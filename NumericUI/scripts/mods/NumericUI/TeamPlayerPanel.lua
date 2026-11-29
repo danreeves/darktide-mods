@@ -151,6 +151,31 @@ local BLITZ_ICON_DETAILED_SIZE = 20
 -- a two-digit count ends where vanilla's ammo icon starts, and the ammo icon has room before the pickup icons
 local BLITZ_CHARGES_AMMO_ICON_SHIFT = 3
 
+-- The upgrade icon on an improved Ammo or Medical Crate looks like the Blitz charge count does on the Blitz icon: in
+-- the bottom-right corner of vanilla's 16px pocketable icon, its chevrons as tall as a digit and ending where a digit
+-- ends, in the icon's colour and with the same dark outline. Its 12px box is the count's box, 6px below the icon's top;
+-- the chevrons fill 48 x 78 of the icon's 128 x 128, centred, and a digit ends 0.5px inside the count's box (measured
+-- in game). X is from the pocketable icon's left edge, as the count's is from the Blitz icon's.
+local POCKETABLE_SLOT_NAME = "slot_pocketable"
+local POCKETABLE_UPGRADE_ICON_SIZE = 12
+local POCKETABLE_UPGRADE_ICON_X = BLITZ_CHARGES_RIGHT_X - 0.5 - POCKETABLE_UPGRADE_ICON_SIZE * (128 - 40) / 128
+local POCKETABLE_UPGRADE_ICON_Y = 6
+local POCKETABLE_UPGRADE_ICON_OUTLINE_COLOR = { 120, 0, 0, 0 }
+
+-- Copies a colour's channels from first_channel on (1 with alpha, 2 without), returning whether any changed
+local function set_color_channels(target, color, first_channel)
+	local changed = false
+
+	for i = first_channel, 4 do
+		if target[i] ~= color[i] then
+			target[i] = color[i]
+			changed = true
+		end
+	end
+
+	return changed
+end
+
 -- NumericUI's team panel numbers that vanilla's _set_dead doesn't hide. The ability cooldown widgets hide
 -- themselves in update_numericui_ability_cd
 local COMBAT_WIDGET_NAMES = { "health_text", "toughness_text", "numeric_ui_ammo_text", "numeric_ui_peril_icon" }
@@ -392,6 +417,59 @@ mod:hook_require(TEAM_HUD_DEF_PATH, function(instance)
 		instance.widget_definitions.numeric_ui_blitz_icon_outline = UIWidget.create_definition(passes, "toughness_bar")
 	else
 		instance.widget_definitions.numeric_ui_blitz_icon_outline = nil
+	end
+
+	local pocketable_definition = instance.widget_definitions.pocketable
+	local pocketable_style = pocketable_definition and pocketable_definition.style.texture
+
+	if
+		pocketable_style
+		and mod.setting("highlight_improved_deployables")
+		and mod.setting("improved_deployables_team_panels")
+		and mod.setting("improved_deployables_annotation")
+	then
+		local icon_x, icon_y, icon_z = unpack(pocketable_style.offset)
+		local x = icon_x + POCKETABLE_UPGRADE_ICON_X
+		local y = icon_y + POCKETABLE_UPGRADE_ICON_Y
+		local passes = {}
+
+		-- every pass shows the same content.texture, the outline behind the icon
+		for i = 1, #OUTLINE_OFFSETS do
+			local outline_offset = OUTLINE_OFFSETS[i]
+
+			passes[i] = {
+				value_id = "texture",
+				style_id = "outline_" .. i,
+				pass_type = "texture",
+				style = {
+					horizontal_alignment = pocketable_style.horizontal_alignment,
+					vertical_alignment = pocketable_style.vertical_alignment,
+					size = { POCKETABLE_UPGRADE_ICON_SIZE, POCKETABLE_UPGRADE_ICON_SIZE },
+					offset = { x + outline_offset[1], y + outline_offset[2], icon_z + 1 },
+					color = POCKETABLE_UPGRADE_ICON_OUTLINE_COLOR,
+				},
+			}
+		end
+
+		passes[#passes + 1] = {
+			value_id = "texture",
+			style_id = "texture",
+			pass_type = "texture",
+			style = {
+				horizontal_alignment = pocketable_style.horizontal_alignment,
+				vertical_alignment = pocketable_style.vertical_alignment,
+				size = { POCKETABLE_UPGRADE_ICON_SIZE, POCKETABLE_UPGRADE_ICON_SIZE },
+				offset = { x, y, icon_z + 2 },
+				-- the update gives it the pocketable icon's colour
+				color = { 255, 255, 255, 255 },
+			},
+		}
+
+		-- hidden until the update shows it: a texture pass without a value draws the engine's placeholder texture
+		instance.widget_definitions.numeric_ui_pocketable_upgrade_icon =
+			UIWidget.create_definition(passes, "toughness_bar", { visible = false })
+	else
+		instance.widget_definitions.numeric_ui_pocketable_upgrade_icon = nil
 	end
 
 	if mod.setting("health_text") then
@@ -930,6 +1008,8 @@ end
 
 -- runs after the HUD destroyed its elements and its renderer, so nothing can draw the icons any more
 mod:hook_safe("UIHud", "destroy", function(self)
+	mod.release_upgrade_icon(self)
+
 	local icons = held_blitz_icons[self]
 
 	if not icons then
@@ -1105,6 +1185,78 @@ local function mark_numericui_peril_owner(self, player)
 	return archetype_name ~= nil
 end
 
+-- Marks a teammate's Ammo or Medical Crate while placing it would give its improved effect, as the weapon HUD marks
+-- your own: colours vanilla's pocketable icon and shows the upgrade icon on it, in the icon's colour. Both follow
+-- vanilla's icon, which only shows while the teammate is alive, not hogtied, and carries something in the slot.
+-- Vanilla never colours that icon after creating the panel, so its colour from before the first tint is the one to go
+-- back to
+local function update_numericui_improved_pocketable(self, extensions, upgrade_widget, t, ui_renderer)
+	local pocketable_widget = self._widgets_by_name.pocketable
+	local pocketable_style = pocketable_widget and pocketable_widget.style.texture
+
+	if not pocketable_style then
+		return
+	end
+
+	local pocketable_content = pocketable_widget.content
+	local keyword = nil
+	local improved = false
+
+	if pocketable_content.visible ~= false and pocketable_content.texture then
+		local visual_loadout_extension = extensions and extensions.visual_loadout
+		local weapon_template = visual_loadout_extension
+			and visual_loadout_extension:weapon_template_from_slot(POCKETABLE_SLOT_NAME)
+
+		keyword = mod.improved_deployable_keyword(POCKETABLE_SLOT_NAME, weapon_template)
+		improved = keyword and mod.is_deployable_improved(keyword, t) or false
+	end
+
+	if self._numericui_tint_improved_pocketable then
+		local color = pocketable_style.color
+		local base_color = self._numericui_pocketable_base_color
+		local tint = improved and mod.improved_deployable_tint(keyword)
+
+		if tint then
+			if not base_color then
+				self._numericui_pocketable_base_color = { color[1], color[2], color[3], color[4] }
+			end
+
+			-- only the RGB, like the weapon HUD
+			if set_color_channels(color, tint, 2) then
+				pocketable_widget.dirty = true
+			end
+		elseif base_color and set_color_channels(color, base_color, 2) then
+			pocketable_widget.dirty = true
+		end
+	end
+
+	if not upgrade_widget then
+		return
+	end
+
+	local upgrade_icon = nil
+
+	if improved then
+		upgrade_icon = mod.upgrade_icon(self._parent)
+	end
+
+	local visible = upgrade_icon ~= nil
+	local content = upgrade_widget.content
+
+	if visible and content.texture ~= upgrade_icon then
+		content.texture = upgrade_icon
+		upgrade_widget.dirty = true
+	end
+
+	if visible and set_color_channels(upgrade_widget.style.texture.color, pocketable_style.color, 1) then
+		upgrade_widget.dirty = true
+	end
+
+	if content.visible ~= visible then
+		self:_set_widget_visible(upgrade_widget, visible, ui_renderer)
+	end
+end
+
 local function update_numericui_player_features(func, self, dt, t, player, ui_renderer)
 	func(self, dt, t, player, ui_renderer)
 
@@ -1151,6 +1303,12 @@ local function update_numericui_player_features(func, self, dt, t, player, ui_re
 	if blitz_charges_widget then
 		update_numericui_blitz_charges(self, player, ability_extension, blitz_charges_widget, ui_renderer)
 	end
+
+	local pocketable_upgrade_widget = self._widgets_by_name.numeric_ui_pocketable_upgrade_icon
+
+	if pocketable_upgrade_widget or self._numericui_tint_improved_pocketable then
+		update_numericui_improved_pocketable(self, extensions, pocketable_upgrade_widget, t, ui_renderer)
+	end
 end
 
 mod:hook("HudElementPersonalPlayerPanel", "_update_player_features", update_numericui_player_features)
@@ -1189,4 +1347,11 @@ mod:hook("HudElementTeamPlayerPanel", "init", function(func, self, _parent, _dra
 	end
 
 	self._numericui_peril_owner_known = mark_numericui_peril_owner(self, data.player)
+
+	-- the upgrade icon has its own widget only while it's on, but the tint needs a flag. A settings change recreates
+	-- the HUD, so the panel keeps the settings it was created with
+	self._numericui_tint_improved_pocketable = mod.setting("highlight_improved_deployables")
+			and mod.setting("improved_deployables_team_panels")
+			and mod.setting("improved_deployables_recolor")
+		or false
 end)
