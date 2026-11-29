@@ -563,6 +563,45 @@ return {
 				},
 			},
 			{
+				setting_id = "improved_deployables_items",
+				type = "group",
+				sub_widgets = {
+					{
+						setting_id = "highlight_improved_deployables",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
+						setting_id = "improved_deployables_annotation",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
+						setting_id = "improved_deployables_recolor",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
+						setting_id = "improved_deployables_team_panels",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
+						-- no alpha: the icon's alpha stays the game's
+						setting_id = "improved_ammo_crate_color",
+						type = "color",
+						default_value = { 255, 144, 238, 144 }, -- ARGB, light_green
+						has_alpha = false,
+					},
+					{
+						setting_id = "improved_medical_crate_color",
+						type = "color",
+						default_value = { 255, 144, 238, 144 }, -- ARGB, light_green
+						has_alpha = false,
+					},
+				},
+			},
+			{
 				setting_id = "boss_health_settings",
 				type = "group",
 				sub_widgets = {

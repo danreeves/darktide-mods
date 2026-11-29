@@ -14,6 +14,8 @@ local HudElementTeamPlayerPanelSettings =
 	require("scripts/ui/hud/elements/team_player_panel/hud_element_team_player_panel_settings")
 local HudElementPlayerWeaponHandlerSettings =
 	require("scripts/ui/hud/elements/player_weapon_handler/hud_element_player_weapon_handler_settings")
+local HudElementPlayerWeaponSettings =
+	require("scripts/ui/hud/elements/player_weapon/hud_element_player_weapon_settings")
 local UIFontSettings = require("scripts/managers/ui/ui_font_settings")
 local FixedFrame = require("scripts/utilities/fixed_frame")
 local TalentSettings = require("scripts/settings/talent/talent_settings")
@@ -137,6 +139,28 @@ local blitz_kill_texts = {}
 for i = 1, blitz_kills_per_charge or 0 do
 	blitz_kill_texts[i] = string_format("%d", i)
 end
+
+-- The upgrade icon of an improved Ammo or Medical Crate stands where a Blitz shows its charge count: its chevrons as
+-- tall as a digit of the count, at the digit's right edge and middle. Vanilla places the count's right edge just inside
+-- the slot's icon and grows its font from the default to the focused size as the slot is wielded.
+local ammo_offsets_icon = HudElementPlayerWeaponHandlerSettings.ammo_offsets_icon
+local AMMO_OFFSET_X_DEFAULT = ammo_offsets_icon.default[1]
+local AMMO_OFFSET_X_SHRINK = ammo_offsets_icon.small[1] - AMMO_OFFSET_X_DEFAULT
+local AMMO_FONT_SIZE_DEFAULT = HudElementPlayerWeaponSettings.ammo_font_size_default
+local AMMO_FONT_SIZE_GROWTH = HudElementPlayerWeaponSettings.ammo_font_size_focused - AMMO_FONT_SIZE_DEFAULT
+-- Per point of the count's font size, measured against a count in game: the icon's size, and how far its right edge
+-- lies from the count's right edge. A digit is 0.716 tall and ends 0.034 inside the count's right edge; the chevrons
+-- fill 48 x 78 of the icon's 128 x 128, centred.
+local DEPLOYABLE_UPGRADE_ICON_SIZE = 0.716 * 128 / 78
+local DEPLOYABLE_UPGRADE_ICON_X = DEPLOYABLE_UPGRADE_ICON_SIZE * 40 / 128 - 0.034
+-- The digit's middle, measured in game with the slot wielded and not: this far below the slot's middle, moving up by
+-- this much per point of font size
+local DEPLOYABLE_UPGRADE_ICON_Y = 9.7
+local DEPLOYABLE_UPGRADE_ICON_Y_PER_FONT_SIZE = -0.309
+-- As the slot is wielded, vanilla moves the count 10 further into the icon, which a Blitz icon leaves room for. The
+-- crates fill more of their icon, so a wielded crate's upgrade icon stays this much further left, which leaves it the
+-- gap a wielded Blitz's count leaves to its icon (measured in game).
+local DEPLOYABLE_UPGRADE_ICON_WIELDED_SHIFT = 7.3
 
 local blitz_icon_size = HudElementPlayerWeaponHandlerSettings.icon_size
 local blitz_cooldown_style = table_clone(UIFontSettings.hud_body)
@@ -295,6 +319,36 @@ mod:hook_require(PLAYER_WEAPON_HUD_DEF_PATH, function(instance)
 			style = blitz_cooldown_style,
 		},
 	}, "background")
+
+	local icon_definition = backups.definitions.widget_definitions.icon
+	local icon_style = icon_definition and icon_definition.style.icon
+
+	if
+		icon_style
+		and mod.setting("highlight_improved_deployables")
+		and mod.setting("improved_deployables_annotation")
+	then
+		-- the update sizes and places it like a Blitz's count, and gives it the icon's colour
+		instance.widget_definitions.deployable_upgrade_icon = UIWidget.create_definition({
+			{
+				value_id = "texture",
+				style_id = "texture",
+				pass_type = "texture",
+				style = {
+					horizontal_alignment = "right",
+					vertical_alignment = "center",
+					size = { 0, 0 },
+					offset = { 0, 0, icon_style.offset[3] + 1 },
+					color = { 255, 255, 255, 255 },
+				},
+			},
+		}, "background", {
+			-- hidden until the update shows it: a texture pass without a value draws the engine's placeholder texture
+			visible = false,
+		})
+	else
+		instance.widget_definitions.deployable_upgrade_icon = nil
+	end
 
 	local spare_ammo_style = table_clone(backups.definitions.widget_definitions.ammo_text_1.style.ammo_spare_1)
 	local modifier = 0.8
@@ -1569,7 +1623,109 @@ local function _update_stimm(self)
 	end
 end
 
-mod:hook_safe("HudElementPlayerWeapon", "update", function(self, dt)
+-- The keyword that improves this slot's Ammo or Medical Crate, or false. An element keeps the item it was created with.
+local function _improvable_keyword(self)
+	local keyword = self._numericui_improvable_keyword
+
+	if keyword == nil then
+		keyword = mod.setting("highlight_improved_deployables")
+				and mod.improved_deployable_keyword(self._slot_name, self._weapon_template)
+			or false
+		self._numericui_improvable_keyword = keyword
+	end
+
+	return keyword
+end
+
+-- Marks the slot's Ammo or Medical Crate while placing it would give its improved effect: colours its icon and shows
+-- the upgrade icon next to it, in the icon's colour. Vanilla only colours the icon in set_wield_anim_progress, which
+-- always runs before this update in the same frame, so the colour written here is the one drawn.
+local function _update_improved_deployable(self, keyword, t, ui_renderer)
+	local improved = mod.is_deployable_improved(keyword, t)
+	local widgets_by_name = self._widgets_by_name
+	local icon_widget = widgets_by_name.icon
+	local tint = improved and mod.setting("improved_deployables_recolor") and mod.improved_deployable_tint(keyword)
+
+	if tint then
+		-- only the RGB: vanilla owns the icon's alpha
+		if _set_color_channels(icon_widget.style.icon.color, tint, 2) then
+			icon_widget.dirty = true
+		end
+
+		self._numericui_icon_tinted = true
+	elseif self._numericui_icon_tinted then
+		self._numericui_icon_tinted = nil
+
+		-- vanilla colours the icon again for its current wield progress
+		self:set_wield_anim_progress(self._wield_anim_progress or 0, ui_renderer)
+		icon_widget.dirty = true
+	end
+
+	local upgrade_widget = widgets_by_name.deployable_upgrade_icon
+
+	if not upgrade_widget then
+		return
+	end
+
+	local upgrade_icon = nil
+
+	if improved then
+		upgrade_icon = mod.upgrade_icon(self._parent)
+	end
+
+	local content = upgrade_widget.content
+	local visible = upgrade_icon ~= nil
+
+	if visible and content.texture ~= upgrade_icon then
+		content.texture = upgrade_icon
+		upgrade_widget.dirty = true
+	end
+
+	if content.visible ~= visible then
+		content.visible = visible
+		upgrade_widget.dirty = true
+	end
+
+	if not visible then
+		return
+	end
+
+	-- where a Blitz's count would stand at the slot's wield progress, at the icon's height and opacity
+	local icon_style = icon_widget.style.icon
+	local progress = self._wield_anim_progress or 0
+	local font_size = AMMO_FONT_SIZE_DEFAULT + AMMO_FONT_SIZE_GROWTH * progress
+	local upgrade_size = font_size * DEPLOYABLE_UPGRADE_ICON_SIZE
+	local x = AMMO_OFFSET_X_DEFAULT + AMMO_OFFSET_X_SHRINK * (1 - progress) - icon_style.size[1]
+		+ font_size * DEPLOYABLE_UPGRADE_ICON_X
+		- DEPLOYABLE_UPGRADE_ICON_WIELDED_SHIFT * progress
+	local y = DEPLOYABLE_UPGRADE_ICON_Y + font_size * DEPLOYABLE_UPGRADE_ICON_Y_PER_FONT_SIZE
+	local style = upgrade_widget.style.texture
+	local size = style.size
+	local style_offset = style.offset
+	local offset = upgrade_widget.offset
+	local icon_offset_y = icon_widget.offset[2]
+	local alpha_multiplier = icon_widget.alpha_multiplier
+
+	if size[1] ~= upgrade_size or style_offset[1] ~= x or style_offset[2] ~= y then
+		size[1] = upgrade_size
+		size[2] = upgrade_size
+		style_offset[1] = x
+		style_offset[2] = y
+		upgrade_widget.dirty = true
+	end
+
+	if offset[2] ~= icon_offset_y or upgrade_widget.alpha_multiplier ~= alpha_multiplier then
+		offset[2] = icon_offset_y
+		upgrade_widget.alpha_multiplier = alpha_multiplier
+		upgrade_widget.dirty = true
+	end
+
+	if _set_color_channels(style.color, icon_style.color, 1) then
+		upgrade_widget.dirty = true
+	end
+end
+
+mod:hook_safe("HudElementPlayerWeapon", "update", function(self, dt, t, ui_renderer)
 	local cached_max_reserve = self._numericui_max_reserve
 
 	if cached_max_reserve then
@@ -1602,5 +1758,11 @@ mod:hook_safe("HudElementPlayerWeapon", "update", function(self, dt)
 			_update_blitz_cooldown_text(self, dt)
 			_update_background_progress(self, "disable_blitz_background_progress")
 		end
+	end
+
+	local deployable_keyword = _improvable_keyword(self)
+
+	if deployable_keyword then
+		_update_improved_deployable(self, deployable_keyword, t, ui_renderer)
 	end
 end)
