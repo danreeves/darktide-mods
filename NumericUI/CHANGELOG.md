@@ -1,5 +1,9 @@
 # NumericUI Changelog
 
+## 26.11.29
+
+Added `Improved Deployables`, on by default: Ammo Crates and Medical Crates that would give their improved effect, such as from a Veteran's Field Improvisation, show an upgrade icon and a colour on your weapon HUD and on your teammates' panels.
+
 ## 26.11.25.2
 
 Fixed the game crashing at startup when NumericUI is near the top of the mod load order. Reported by Ch4do.
