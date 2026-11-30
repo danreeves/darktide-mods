@@ -47,6 +47,7 @@ end
 mod:io_dofile("NumericUI/scripts/mods/NumericUI/utils")
 
 migrate_settings()
+mod:io_dofile("NumericUI/scripts/mods/NumericUI/ImprovedDeployables")
 mod:io_dofile("NumericUI/scripts/mods/NumericUI/TeamPlayerPanel")
 mod:io_dofile("NumericUI/scripts/mods/NumericUI/PlayerAbility")
 mod:io_dofile("NumericUI/scripts/mods/NumericUI/PlayerWeapon")
@@ -179,9 +180,11 @@ end
 
 mod.on_game_state_changed = function(status, state)
 	if state == "GameplayStateRun" then
-		-- Mission-scoped caches (Havoc modifiers, ammo pickup preview and notifications) must not survive a mission.
+		-- Mission-scoped caches (Havoc modifiers, ammo pickup preview and notifications, the team's improved crates)
+		-- must not survive a mission.
 		mod._havoc_ammo_modifier = nil
 		mod._pickup_preview_dirty = false
 		mod.clear_ammo_pickup_notifications()
+		mod.reset_improved_deployables()
 	end
 end
