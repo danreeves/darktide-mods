@@ -1,5 +1,13 @@
 # NumericUI Changelog
 
+## 26.12.08
+
+Fixed errors and missing boss health numbers when three or more bosses have health bars. Reported by gleve0112.
+Fixed the ability timer of the Sister Novitiate's Acts of Faith counting to a full Faith pool instead of the Act's cost.
+Fixed the Sister Novitiate's Act of Faith in the Blitz slot ignoring the `Blitz Cooldown HUD` settings and losing its Faith fill.
+Fixed a Sister Novitiate teammate's ability bar staying full; it now shows how many uses of her Act her Faith pays for.
+Fixed ammo pickup notifications saying "rounds" for the Hand Flamer and Meltagun, which now say fuel, and the Stakethrower, which now says stakes.
+
 ## 26.11.29
 
 Added `Improved Deployables`, on by default: Ammo Crates and Medical Crates that would give their improved effect, such as from a Veteran's Field Improvisation, show an upgrade icon and a colour on your weapon HUD and on your teammates' panels.
