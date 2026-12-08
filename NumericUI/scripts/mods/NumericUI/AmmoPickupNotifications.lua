@@ -31,9 +31,13 @@ local MESSAGE_KEYS = {
 -- templates). Every other weapon that uses ammo fires rounds.
 local AMMO_UNIT_BY_AMMO_FAMILY = {
 	flamer = "fuel",
+	flamer_pistol = "fuel",
 	lasgun = "energy",
 	laspistol = "energy",
 	plasmagun = "energy",
+	meltagun = "fuel",
+	-- the Stakethrower
+	crossbow = "stakes",
 	arc_rifle = "energy",
 	needle_pistol = "needles",
 	shotgun = "shells",
@@ -56,6 +60,7 @@ local GAINED_KEYS = {
 	shells = "ammo_pickup_gained_shells",
 	grenades = "ammo_pickup_gained_grenades",
 	needles = "ammo_pickup_gained_needles",
+	stakes = "ammo_pickup_gained_stakes",
 	fuel = "ammo_pickup_gained_fuel",
 	energy = "ammo_pickup_gained_energy",
 }
@@ -64,6 +69,7 @@ local GAINED_ONE_KEYS = {
 	shells = "ammo_pickup_gained_shells_one",
 	grenades = "ammo_pickup_gained_grenades_one",
 	needles = "ammo_pickup_gained_needles_one",
+	stakes = "ammo_pickup_gained_stakes_one",
 }
 local WASTED_KEY = "ammo_pickup_wasted"
 local WASTED_ONE_KEY = "ammo_pickup_wasted_one"

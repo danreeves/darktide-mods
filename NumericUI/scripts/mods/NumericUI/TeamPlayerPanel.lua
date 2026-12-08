@@ -655,6 +655,41 @@ local function ability_charge_regen_progress(ability_extension, regen_progress_f
 	return math_clamp(charge_resource / cost_per_charge, 0, 1)
 end
 
+-- Darktide 1.14.0's Sister Novitiate has no charges: her Acts of Faith in both slots spend one shared Faith pool. Her
+-- Ability slot's Act is shown as charges anyway, one per use a full pool pays for, the next one filling as Faith comes
+-- back. A teammate's copy of the ability extension errors on the cost methods, so the cost comes from the synced
+-- base-rate time for one use, which the server works out with cost modifiers. Returns the max and remaining charges
+-- and the progress of the next one, or nothing when the slot holds no Act that costs Faith.
+local ACT_OF_FAITH_CHARGE_EPSILON = 0.001
+
+local function act_of_faith_charges(ability_extension, ability, max_regen_time_func)
+	local resource_pool = ability.resource_pool_override or ABILITY_TYPE
+	local max_resource = ability_extension:max_ability_resource(resource_pool)
+	-- the regen max_regen_time_for_ability_charge divides by
+	local base_regen_per_second = (ability.resource_regen_per_second or 0)
+		+ max_resource * (ability.resource_regen_percent_per_second or 0)
+	local cost = (max_regen_time_func(ability_extension, ABILITY_TYPE) or 0) * base_regen_per_second
+
+	if cost <= 0 or max_resource <= 0 then
+		return
+	end
+
+	local max_charges = math_floor(max_resource / cost + ACT_OF_FAITH_CHARGE_EPSILON)
+
+	if max_charges < 1 then
+		max_charges = 1
+	end
+
+	local remaining_resource = ability_extension:remaining_ability_resource(resource_pool)
+	local remaining_charges = math_min(math_floor(remaining_resource / cost + ACT_OF_FAITH_CHARGE_EPSILON), max_charges)
+
+	if remaining_charges >= max_charges then
+		return max_charges, remaining_charges, 1
+	end
+
+	return max_charges, remaining_charges, math_clamp((remaining_resource - remaining_charges * cost) / cost, 0, 1)
+end
+
 local function update_numericui_ability_cd(self, ability_extension, ability_bar_widget, ability_text_widget)
 	local hide_widgets = (self._show_as_dead or self._dead or self._hogtied)
 	local show_ability_text = (mod.setting("ability_cd_text") and ability_text_widget)
@@ -682,15 +717,32 @@ local function update_numericui_ability_cd(self, ability_extension, ability_bar_
 		return
 	end
 
-	local remaining_charges = ability_extension:remaining_ability_charges(ABILITY_TYPE)
-	local max_charges = ability_extension:max_ability_charges(ABILITY_TYPE)
-	local is_regenerating = remaining_charges < max_charges
+	local ability = ability_extension:ability_is_equipped(ABILITY_TYPE)
+	local remaining_charges, max_charges, is_regenerating
 	-- progress of the charge being regenerated, which only exists while a charge is missing
 	local regen_progress = 1
 
-	if is_regenerating then
-		regen_progress =
-			ability_charge_regen_progress(ability_extension, regen_progress_func, max_charges, remaining_charges)
+	-- the same test vanilla's ability icon uses for an Act's shared Faith pool
+	if ability and ability.show_ability_resource_bar and ability.usage_cost_type == "resource" then
+		max_charges, remaining_charges, regen_progress =
+			act_of_faith_charges(ability_extension, ability, max_regen_time_func)
+
+		if not max_charges then
+			hide_numericui_ability_cd(ability_bar_widget, ability_text_widget, show_ability_text, show_ability_bar)
+
+			return
+		end
+
+		is_regenerating = remaining_charges < max_charges
+	else
+		remaining_charges = ability_extension:remaining_ability_charges(ABILITY_TYPE)
+		max_charges = ability_extension:max_ability_charges(ABILITY_TYPE)
+		is_regenerating = remaining_charges < max_charges
+
+		if is_regenerating then
+			regen_progress =
+				ability_charge_regen_progress(ability_extension, regen_progress_func, max_charges, remaining_charges)
+		end
 	end
 
 	if show_ability_text then

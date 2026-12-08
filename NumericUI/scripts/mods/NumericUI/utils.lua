@@ -39,6 +39,38 @@ mod.flush_settings = function()
 	table_clear(setting_cached)
 end
 
+-- Seconds until the Faith pool can pay for an Act of Faith, the Sister Novitiate's abilities since Darktide 1.14.0.
+-- Acts have no charges: an Act in either slot spends from one shared pool, so this counts up to the Act's own cost,
+-- the threshold vanilla's icon fills towards, not up to a full pool. Faith regenerates 1 per second at base, so the
+-- countdown also reads as the Faith still missing. Nil when the pool can already pay, never can (a cost above the
+-- pool's max), or isn't regenerating.
+local function _act_of_faith_time_remaining(ability_extension, ability_type)
+	local resource_pool = ability_extension:get_target_ability_resource_pool(ability_type)
+	local cost = ability_extension:get_ability_resource_cost_per_use(ability_type)
+	local missing_resource = cost - ability_extension:remaining_ability_resource(resource_pool)
+
+	if missing_resource <= 0 or ability_extension:is_ability_resource_regen_paused(resource_pool) then
+		return
+	end
+
+	local max_resource = ability_extension:max_ability_resource(resource_pool)
+	local pool_ability = ability_extension:ability_is_equipped(resource_pool)
+
+	if cost > max_resource or not pool_ability then
+		return
+	end
+
+	local regen_per_second = (pool_ability.resource_regen_per_second or 0)
+		+ max_resource * (pool_ability.resource_regen_percent_per_second or 0)
+		- ability_extension:get_ability_resource_cost_per_second(resource_pool)
+
+	if regen_per_second <= 0 then
+		return
+	end
+
+	return missing_resource / regen_per_second
+end
+
 -- Seconds until the next charge of an ability at its base recharge speed, the way vanilla's
 -- max_regen_time_for_ability_charge and the teammate panel time a charge. Recharge speed buffs, flat regen or regen
 -- modifier, permanent or timed, are left out: the game still applies them to the live missing resource, so they make
@@ -54,6 +86,17 @@ mod.ability_charge_time_remaining = function(ability_extension, buff_extension, 
 		return
 	end
 
+	local ability = ability_extension:ability_is_equipped(ability_type)
+
+	if not ability then
+		return
+	end
+
+	-- the same test vanilla's ability icon uses for an Act's shared Faith pool
+	if ability.show_ability_resource_bar and ability.usage_cost_type == "resource" then
+		return _act_of_faith_time_remaining(ability_extension, ability_type)
+	end
+
 	local missing_resource = missing_resource_func(ability_extension, ability_type)
 
 	if
@@ -61,12 +104,6 @@ mod.ability_charge_time_remaining = function(ability_extension, buff_extension, 
 		or missing_resource <= 0
 		or ability_extension:is_ability_resource_regen_paused(ability_type)
 	then
-		return
-	end
-
-	local ability = ability_extension:ability_is_equipped(ability_type)
-
-	if not ability then
 		return
 	end
 
