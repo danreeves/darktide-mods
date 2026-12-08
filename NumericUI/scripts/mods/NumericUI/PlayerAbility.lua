@@ -20,6 +20,23 @@ local type = type
 local ABILITY_COOLDOWN_FONT_SIZE_DEFAULT = 30
 local ACTIVE_BUFF_SCAN_INTERVAL = 0.1
 local CHORUS_ACTION_NAME = "action_zealot_channel"
+local GRENADE_ABILITY_TYPE = "grenade_ability"
+
+-- The settings an ability icon follows. Since Darktide 1.14.0 the Sister Novitiate's Act of Faith in the Blitz slot is
+-- drawn as an ability icon too, never on the weapon HUD, so that icon follows the Blitz settings like every other
+-- class's Blitz.
+local ABILITY_SETTING_IDS = {
+	cooldown_format = "ability_cooldown_format",
+	disable_background_progress = "disable_ability_background_progress",
+	font_size = "ability_cooldown_font_size",
+	show_active_timer = "show_ability_active_timer",
+}
+local BLITZ_SETTING_IDS = {
+	cooldown_format = "blitz_cooldown_format",
+	disable_background_progress = "disable_blitz_background_progress",
+	font_size = "blitz_cooldown_font_size",
+	show_active_timer = "show_blitz_active_timer",
+}
 
 -- Combat abilities whose action code adds their timed buff, so the ability settings don't name it. Only the buff
 -- names live here; the remaining time is always read from the live buff. The Skitarius' Chordclaw is left out on
@@ -68,6 +85,10 @@ mod:hook(_G, "dofile", function(func, path)
 	end
 	return instance
 end)
+
+local function _setting_ids(self)
+	return self._ability_type == GRENADE_ABILITY_TYPE and BLITZ_SETTING_IDS or ABILITY_SETTING_IDS
+end
 
 local function _player_extension(self, system_name)
 	local parent = self._parent
@@ -126,8 +147,9 @@ local function _active_buff_names(ability)
 		buff_names[buff_to_add] = true
 	end
 
-	local pause_cooldown_settings = ability.pause_cooldown_settings
-	local duration_tracking_buff = pause_cooldown_settings and pause_cooldown_settings.duration_tracking_buff
+	-- pause_resource_regen_settings was named pause_cooldown_settings before Darktide 1.14.0
+	local pause_settings = ability.pause_resource_regen_settings or ability.pause_cooldown_settings
+	local duration_tracking_buff = pause_settings and pause_settings.duration_tracking_buff
 
 	if type(duration_tracking_buff) == "table" then
 		for i = 1, #duration_tracking_buff do
@@ -397,9 +419,11 @@ local function _update_cooldown_text(self)
 		return
 	end
 
+	local setting_ids = _setting_ids(self)
+
 	-- the definition above reads the font size only when this file loads, so a changed setting is applied to the
 	-- live widget here
-	local font_size = mod.setting("ability_cooldown_font_size") or ABILITY_COOLDOWN_FONT_SIZE_DEFAULT
+	local font_size = mod.setting(setting_ids.font_size) or ABILITY_COOLDOWN_FONT_SIZE_DEFAULT
 	local text_style = text_widget.style.text
 
 	if text_style._numericui_font_size ~= font_size then
@@ -410,7 +434,7 @@ local function _update_cooldown_text(self)
 
 	local content = text_widget.content
 
-	if mod.setting("show_ability_active_timer") then
+	if mod.setting(setting_ids.show_active_timer) then
 		local active_time_remaining = _active_time_remaining(self)
 		local time_func = self._numericui_active_time_func
 		local needs_update_tick
@@ -467,15 +491,15 @@ local function _update_cooldown_text(self)
 		content._numericui_last_value = nil
 		new_text = " "
 	else
-		local ability_cooldown_format = mod.setting("ability_cooldown_format")
+		local cooldown_format = mod.setting(setting_ids.cooldown_format)
 
-		if ability_cooldown_format == "percent" then
+		if cooldown_format == "percent" then
 			local percent = math_floor(progress * 100)
 			if content._numericui_last_value ~= percent then
 				content._numericui_last_value = percent
 				new_text = string_format("%d%%", percent)
 			end
-		elseif ability_cooldown_format == "time" then
+		elseif cooldown_format == "time" then
 			local time_remaining = _remaining_cooldown(self)
 
 			if not time_remaining then
@@ -507,7 +531,7 @@ end
 mod.update_ability_active_timer = function()
 	local element = mod._ability_active_timer_element
 
-	if rawget(element, "destroyed") or not mod.setting("show_ability_active_timer") then
+	if rawget(element, "destroyed") or not mod.setting(_setting_ids(element).show_active_timer) then
 		mod._ability_active_timer_element = nil
 
 		return
@@ -537,7 +561,7 @@ end
 mod:hook_safe("HudElementPlayerAbility", "_set_progress", function(self)
 	local progress = self._ability_progress
 
-	if mod.setting("disable_ability_background_progress") and progress < 1.0 then
+	if mod.setting(_setting_ids(self).disable_background_progress) and progress < 1.0 then
 		self._widgets_by_name.ability.content.duration_progress = 0.0
 	end
 
