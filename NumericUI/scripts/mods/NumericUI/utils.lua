@@ -127,6 +127,39 @@ mod.ability_charge_time_remaining = function(ability_extension, buff_extension, 
 	return missing_resource / regen_per_second
 end
 
+-- Seconds until the first of the player's smoke clouds fades, or nil with none. Every cloud keeps the time it fades,
+-- which the server syncs to clients, so with two up the one thrown first fades first. unit_name keeps only one kind of
+-- cloud: the Sister Novitiate's 2h maul special leaves a cloud of its own next to her Holy Grenade's. A cloud a Mortis
+-- Trials boon keeps up for good is skipped: its remaining time is a constant (_is_infinite, a Darktide 1.14.1 internal
+-- of both smoke fog extensions).
+mod.smoke_fog_time_remaining = function(player, t, unit_name)
+	local extension_manager = Managers.state.extension
+	local smoke_fog_system = extension_manager and extension_manager:system("smoke_fog_system")
+	local player_unit_spawn_manager = Managers.state.player_unit_spawn
+
+	if not smoke_fog_system or not player_unit_spawn_manager then
+		return
+	end
+
+	local remaining
+
+	for unit, extension in pairs(smoke_fog_system:unit_to_extension_map()) do
+		if
+			player_unit_spawn_manager:owner(unit) == player
+			and not extension._is_infinite
+			and (not unit_name or Unit.is_a(unit, unit_name))
+		then
+			local smoke_remaining = extension:remaining_duration(t)
+
+			if smoke_remaining > 0 and (not remaining or smoke_remaining < remaining) then
+				remaining = smoke_remaining
+			end
+		end
+	end
+
+	return remaining
+end
+
 -- Havoc's ammo pickup modifier, read once per mission. The game hands it to the DifficultyManager on the server alone,
 -- so clients read it from the Havoc game mode extension instead.
 local function _havoc_ammo_modifier()
