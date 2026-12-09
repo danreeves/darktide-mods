@@ -24,7 +24,7 @@ and can't be removed. A replaced function is restored only while it still holds 
 | `fn`, `fn_calls` | Healthbars marker update functions, only after `wrap_fn` |
 | `drw` | `HudElementWorldMarkers._draw_markers` |
 | `boss` | `HudElementBossHealth.update` and `draw` |
-| `atk` | `AttackReportManager.add_attack_result` |
+| `atk` | `AttackReportManager.add_attack_result`, timed on the attack-report manager instance: Healthbars registers and switches its own hook on the class at runtime, and DMF finds a hook by the class field's current value |
 | `kb` | Lua memory allocated inside `upd` and `drw` (a GC step inside makes it smaller or negative) |
 | `gc_ms` | The engine's GC time for the frame, from `Profiler.lua_stats()` |
 | `frame_ms` | Time between consecutive world-marker updates |

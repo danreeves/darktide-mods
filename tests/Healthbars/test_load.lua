@@ -132,12 +132,11 @@ return {
 			"hook_safe HudElementBossHealth destroy",
 			"hook_require scripts/ui/hud/elements/boss_health/hud_element_boss_health_definitions",
 			"hook_safe HudElementBossHealth update",
-			"hook_safe BtStaggerAction enter",
-			"hook_safe BtStaggerAction leave",
 			"hook_safe HealthExtension init",
 			"hook_safe HuskHealthExtension init",
-			"hook_safe AttackReportManager add_attack_result",
 			"hook HudElementWorldMarkers event_add_world_marker_unit",
 		})
+		-- The attack-report and stagger hooks are registered only once a feature needs them
+		-- (test_hooks.lua).
 	end },
 }

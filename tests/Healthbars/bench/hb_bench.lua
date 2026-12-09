@@ -402,18 +402,40 @@ local function install()
 		end)
 	end
 
-	report[#report + 1] = install_swap(CLASS.AttackReportManager, "AttackReportManager", "add_attack_result",
-		function(original)
-			return function(self, damage_profile, attacked_unit, attacking_unit, attack_direction, hit_world_position,
-				hit_weakspot, damage, attack_result, attack_type, damage_efficiency, is_critical_strike)
-				local h = QPC()
+	-- Attack reports are timed on the manager instance, not its class: Healthbars registers and
+	-- switches its attack-report hook at runtime, and DMF finds that hook by the class field's
+	-- current value (dmf/scripts/mods/dmf/modules/core/hooks.lua:397). Every call goes through
+	-- the instance (scripts/utilities/attack/attack.lua:396, attack_report_manager.lua:157), and
+	-- the wrapper reads the class field on each call, so later DMF hooks are timed too.
+	local attack_report = Managers.state and Managers.state.attack_report
+	local attack_report_class = CLASS.AttackReportManager
 
-				original(self, damage_profile, attacked_unit, attacking_unit, attack_direction, hit_world_position,
-					hit_weakspot, damage, attack_result, attack_type, damage_efficiency, is_critical_strike)
+	if type(attack_report) ~= "table" or type(attack_report_class) ~= "table" then
+		report[#report + 1] = "AttackReportManager instance: not found"
+	elseif find_swap(attack_report, "add_attack_result") then
+		report[#report + 1] = "AttackReportManager instance.add_attack_result: already installed"
+	else
+		local wrapper = function(self, damage_profile, attacked_unit, attacking_unit, attack_direction,
+			hit_world_position, hit_weakspot, damage, attack_result, attack_type, damage_efficiency, is_critical_strike)
+			local h = QPC()
 
-				acc.atk = acc.atk + SINCE(h)
-			end
-		end)
+			attack_report_class.add_attack_result(self, damage_profile, attacked_unit, attacking_unit, attack_direction,
+				hit_world_position, hit_weakspot, damage, attack_result, attack_type, damage_efficiency,
+				is_critical_strike)
+
+			acc.atk = acc.atk + SINCE(h)
+		end
+
+		rawset(attack_report, "add_attack_result", wrapper)
+		B.swaps[#B.swaps + 1] = {
+			owner = attack_report,
+			label = "AttackReportManager instance",
+			key = "add_attack_result",
+			wrapper = wrapper,
+			instance_field = true,
+		}
+		report[#report + 1] = "AttackReportManager instance.add_attack_result: installed"
+	end
 
 	return report
 end
@@ -469,21 +491,29 @@ local function remove()
 	B.knob_sleep, B.knob_visible = false, false
 	restore_max_distance()
 
-	if B.healthbars_toggled then
-		set_healthbars_enabled(true)
-	end
-
+	-- The swaps go first: turning Healthbars back on syncs its hooks, which DMF finds by the
+	-- swapped fields' values.
 	for i = #B.swaps, 1, -1 do
 		local swap = B.swaps[i]
+		local current = swap.instance_field and rawget(swap.owner, swap.key) or swap.owner[swap.key]
 
-		if swap.owner[swap.key] == swap.wrapper then
-			swap.owner[swap.key] = swap.original
+		if current == swap.wrapper then
+			if swap.instance_field then
+				rawset(swap.owner, swap.key, nil)
+			else
+				swap.owner[swap.key] = swap.original
+			end
+
 			report[#report + 1] = swap.label .. "." .. swap.key .. ": restored"
 		else
 			report[#report + 1] = swap.label .. "." .. swap.key .. ": NOT restored, someone replaced it"
 		end
 
 		B.swaps[i] = nil
+	end
+
+	if B.healthbars_toggled then
+		set_healthbars_enabled(true)
 	end
 
 	report[#report + 1] = "Healthbars update functions unwrapped: " .. unwrap_fn().unwrapped
@@ -867,8 +897,9 @@ local function status()
 
 	for i = 1, #B.swaps do
 		local swap = B.swaps[i]
+		local current = swap.instance_field and rawget(swap.owner, swap.key) or swap.owner[swap.key]
 
-		swaps[i] = swap.label .. "." .. swap.key .. (swap.owner[swap.key] == swap.wrapper and "" or " (replaced!)")
+		swaps[i] = swap.label .. "." .. swap.key .. (current == swap.wrapper and "" or " (replaced!)")
 	end
 
 	local alive, drawn, visible = marker_counts(world_markers())

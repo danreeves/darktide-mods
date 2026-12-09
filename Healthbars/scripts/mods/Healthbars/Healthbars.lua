@@ -93,8 +93,17 @@ end
 reset_unit_caches()
 mod._animation_events_available = false
 
+local stagger_setting_enabled = false
+
+-- Settings read per event (staggers, animation callbacks), refreshed with the settings.
+local function refresh_cached_settings()
+	stagger_setting_enabled = mod:get("stagger") == true
+end
+
+refresh_cached_settings()
+
 local function stagger_feature_enabled()
-	return mod:get("stagger") == true
+	return stagger_setting_enabled
 end
 
 local STAGGER_ANIMATION_EVENT_PACK = "healthbars_stagger"
@@ -915,8 +924,120 @@ cache_breed_features()
 mod._healthbar_breed_features = breed_features_by_breed
 current_psykhanium_behavior()
 
+local function on_stagger_enter(_self, unit, _breed, _blackboard, scratchpad)
+	local stagger_time = scratchpad and scratchpad.stagger_time
+
+	if unit and stagger_feature_enabled() and type(stagger_time) == "number" then
+		mod._stagger_end_times[unit] = stagger_time
+	end
+end
+
+local function on_stagger_leave(_self, unit)
+	if unit then
+		mod._stagger_end_times[unit] = nil
+		clear_estimated_stagger(unit)
+	end
+end
+
+local function on_attack_result(_self, _damage_profile, attacked_unit, _attacking_unit, _attack_direction,
+	_hit_world_position, hit_weakspot, damage, _attack_result, _attack_type, _damage_efficiency, is_critical_strike)
+	if attacked_unit and damage > 0 and mod._custom_marker_units[attacked_unit] then
+		local hit_time = Managers.time:time("gameplay")
+		local same_frame = mod._last_hit_time[attacked_unit] == hit_time
+
+		mod._last_hit_time[attacked_unit] = hit_time
+		mod._last_hit_weakspot[attacked_unit] = hit_weakspot == true
+		mod._last_hit_was_critical[attacked_unit] =
+			same_frame and mod._last_hit_was_critical[attacked_unit] == true or is_critical_strike == true
+	end
+end
+
+-- Attack reports give a client's damage numbers their weakspot and critical colours. The host
+-- reads both from the health extension (HealthbarMarker's update_function, last_damaging_unit),
+-- and the armour-type info label gains nothing: a client's hit zone is never set
+-- (scripts/extension_systems/health/husk_health_extension.lua:105-118, set only by the server)
+-- and the label's default zone is the same "center_mass".
+local function attack_report_hook_needed()
+	if mod:get("show_damage_numbers") ~= true then
+		return false
+	end
+
+	local game_session = Managers.state and Managers.state.game_session
+
+	if game_session and game_session:is_server() then
+		return false
+	end
+
+	for _, features in pairs(breed_features_by_breed) do
+		if features.enabled and features.show_damage_numbers then
+			return true
+		end
+	end
+
+	return false
+end
+
+-- Hooks that only some features need. Every call through a DMF hook costs a dispatch and an
+-- allocation, and DMF can't remove a hook, so each is registered the first time its feature is
+-- on and then switched with it. `active` mirrors DMF's own state for the hook.
+local OPTIONAL_HOOKS = {
+	{
+		needed = attack_report_hook_needed,
+		targets = { { "AttackReportManager", "add_attack_result", on_attack_result } },
+	},
+	{
+		needed = stagger_feature_enabled,
+		targets = { { "BtStaggerAction", "enter", on_stagger_enter }, { "BtStaggerAction", "leave", on_stagger_leave } },
+	},
+}
+
+local function sync_optional_hooks()
+	local mod_enabled = mod:is_enabled()
+
+	for i = 1, #OPTIONAL_HOOKS do
+		local optional_hook = OPTIONAL_HOOKS[i]
+		local needed = mod_enabled and optional_hook.needed() == true
+		local targets = optional_hook.targets
+
+		if needed and not optional_hook.registered then
+			for j = 1, #targets do
+				local target = targets[j]
+
+				mod:hook_safe(target[1], target[2], target[3])
+			end
+
+			optional_hook.registered = true
+			optional_hook.active = true
+		elseif optional_hook.registered and optional_hook.active ~= needed then
+			for j = 1, #targets do
+				local target = targets[j]
+
+				if needed then
+					mod:hook_enable(target[1], target[2])
+				else
+					mod:hook_disable(target[1], target[2])
+				end
+			end
+
+			optional_hook.active = needed
+		end
+	end
+end
+
+-- DMF switches all of the mod's hooks when it enables or disables the mod.
+local function set_optional_hooks_active(active)
+	for i = 1, #OPTIONAL_HOOKS do
+		local optional_hook = OPTIONAL_HOOKS[i]
+
+		if optional_hook.registered then
+			optional_hook.active = active
+		end
+	end
+end
+
 mod.on_setting_changed = function(setting_id)
 	MarkerTemplate.on_settings_changed()
+	refresh_cached_settings()
 	cache_breed_features()
 	refresh_colors()
 	current_psykhanium_behavior()
@@ -924,6 +1045,8 @@ mod.on_setting_changed = function(setting_id)
 	if not mod:is_enabled() then
 		return
 	end
+
+	sync_optional_hooks()
 
 	if setting_id == "stagger" then
 		mod._stagger_end_times = new_marker_cache()
@@ -952,6 +1075,7 @@ end
 -- DMF disables the mod's hooks before this (dmf/scripts/mods/dmf/modules/core/toggling.lua:19-21),
 -- so the vanilla healthbars handed back here are not blocked by Healthbars' own hook.
 mod.on_disabled = function()
+	set_optional_hooks_active(false)
 	teardown(true)
 end
 
@@ -964,6 +1088,11 @@ mod.on_unload = function(exit_game)
 end
 
 mod.on_enabled = function()
+	MarkerTemplate.on_settings_changed()
+	refresh_cached_settings()
+	current_psykhanium_behavior()
+	set_optional_hooks_active(true)
+	sync_optional_hooks()
 	sync_animation_events()
 
 	if register_world_marker_template(current_world_markers()) then
@@ -972,10 +1101,25 @@ mod.on_enabled = function()
 	end
 end
 
+-- DMF applies every default with the usual notification before this
+-- (dmf/scripts/mods/dmf/modules/ui/options/dmf_options_view.lua:355-376), so only the marker's
+-- cache needs a reset here.
+mod.on_settings_reset = function()
+	MarkerTemplate.on_settings_changed()
+end
+
+-- Settings changed without a notification are picked up at the next game state at the latest.
+mod.on_game_state_changed = function()
+	MarkerTemplate.on_settings_changed()
+	refresh_cached_settings()
+end
+
 mod:hook_safe("HudElementWorldMarkers", "init", function(self)
 	register_world_marker_template(self)
 	reset_unit_caches()
 	current_psykhanium_behavior()
+	-- Entering or leaving the Psykhanium changes what its full debug display needs.
+	sync_optional_hooks()
 	resync_existing_healthbars()
 end)
 
@@ -1049,29 +1193,6 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
 end)
 
 mod:hook_safe(
-	"BtStaggerAction",
-	"enter",
-	function(_self, unit, _breed, _blackboard, scratchpad)
-		local stagger_time = scratchpad and scratchpad.stagger_time
-
-		if unit and stagger_feature_enabled() and type(stagger_time) == "number" then
-			mod._stagger_end_times[unit] = stagger_time
-		end
-	end
-)
-
-mod:hook_safe(
-	"BtStaggerAction",
-	"leave",
-	function(_self, unit)
-		if unit then
-			mod._stagger_end_times[unit] = nil
-			clear_estimated_stagger(unit)
-		end
-	end
-)
-
-mod:hook_safe(
 	"HealthExtension",
 	"init",
 	function(_self, _extension_init_context, unit, _extension_init_data, _game_object_data)
@@ -1087,22 +1208,6 @@ mod:hook_safe(
 	end
 )
 
-mod:hook_safe(
-	"AttackReportManager",
-	"add_attack_result",
-	function(_self, _damage_profile, attacked_unit, _attacking_unit, _attack_direction, _hit_world_position,
-			hit_weakspot, damage, _attack_result, _attack_type, _damage_efficiency, is_critical_strike)
-		if attacked_unit and damage > 0 and mod._custom_marker_units[attacked_unit] then
-			local hit_time = Managers.time:time("gameplay")
-			local same_frame = mod._last_hit_time[attacked_unit] == hit_time
-
-			mod._last_hit_time[attacked_unit] = hit_time
-			mod._last_hit_weakspot[attacked_unit] = hit_weakspot == true
-			mod._last_hit_was_critical[attacked_unit] =
-				same_frame and mod._last_hit_was_critical[attacked_unit] == true or is_critical_strike == true
-		end
-	end
-)
 
 mod:hook("HudElementWorldMarkers", "event_add_world_marker_unit", function(func, self, marker_type, unit, callback, data)
 	if marker_type == MarkerTemplate.name and not register_world_marker_template(self) then

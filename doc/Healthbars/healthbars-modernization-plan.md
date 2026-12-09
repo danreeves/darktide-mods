@@ -76,7 +76,7 @@ These parts serve both renderer options below.
    - Icons are not held back until the packages report loaded: after a reload the packages are already loaded and adopted, and at game start they finish loading long before the first enemy appears [expected].
    - The first reload after updating from 26.10.24 still runs the old release once; a game restart after updating avoids it.
    - Radar and DMF are not changed; a proposal for them goes into the compatibility report.
-9. **Hook policy.** Each optional hook is registered once, when its feature is first turned on, and enabled or disabled with the setting. Boss bar hooks are registered at load; the attack-report and stagger hooks only when a feature that needs them is on.
+9. **Hook policy.** Each optional hook is registered once, when its feature is first turned on, and enabled or disabled with the setting. Boss bar hooks are registered at load. The attack-report hook is needed only for a client's damage-number colours: the host reads weakspot and critical hits from the health extension, and a client's info label gains nothing from it. The stagger hooks are needed only for the `Stagger` indicator.
 
 ### Renderer decision (gate R)
 
@@ -117,7 +117,7 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | 2 | #252 package ownership | Shared core item 8, with tests | B | Done, not yet tested in game |
 | 3 | Lifecycle | Shared core item 6 | B | Done, not yet tested in game |
 | 4 | Health and DPS correctness | Shared core item 7 (behaviour change) | B | Done, not yet tested in game |
-| 5 | Settings and hook policy | Shared core items 1 and 9 | B | Planned |
+| 5 | Settings and hook policy | Shared core items 1 and 9 | B | Done, not yet tested in game |
 | 6 | Status engine and layout | Shared core items 2, 3 and 5, wired into the current renderer with identical draw output | C | Planned |
 | 7 | 1.14 status corrections | Missing damage-taken sources and dead fallbacks (behaviour change) | C | Planned |
 | 8 | Boss bars | Change-driven indicator updates, bars 3-6, rows clear of the 1.14 boss name | C | Planned |
@@ -161,6 +161,7 @@ Collected per increment; the release-preparation commit writes them into `Health
 - Fixed the kill number and the DPS report of enemies with more health than their breed's base value, for example in Havoc. (increment 4)
 - Fixed the DPS report reading too high when the healthbar was off screen, or while the tactical overlay or a menu was open during the fight. (increment 4)
 - Fixed a huge damage number on enemies that spawn already damaged, such as the Karnak twins in their final fight. (increment 4)
+- Improved performance when damage numbers or the `Stagger` indicator are off. (increment 5)
 
 ## Conventions for new settings
 

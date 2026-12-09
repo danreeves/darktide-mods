@@ -86,7 +86,12 @@ local function new_game(t)
 
 	function Boss.draw() end
 
-	function Attack.add_attack_result() end
+	function Attack.add_attack_result()
+		game.attack_calls = (game.attack_calls or 0) + 1
+	end
+
+	game.Attack = Attack
+	game.attack_report = setmetatable({}, { __index = Attack })
 
 	local cjson = {
 		encode = function(value)
@@ -114,7 +119,7 @@ local function new_game(t)
 					}
 				end,
 			},
-			state = {},
+			state = { attack_report = game.attack_report },
 		},
 		cjson = cjson,
 	}, { __index = _G })
@@ -180,6 +185,27 @@ return {
 
 		t.eq(game.WM.update, original_update)
 		t.eq(#game.exec({ op = "status" }).swaps, 0)
+	end },
+
+	{ "attack reports are timed on the manager instance, so DMF can still toggle the class field", function(t)
+		local game = new_game(t)
+		local class_function = game.Attack.add_attack_result
+
+		game.exec({ op = "install" })
+		t.eq(game.Attack.add_attack_result, class_function, "the class field stays as it was")
+		t.ok(rawget(game.attack_report, "add_attack_result"), "the instance has the wrapper")
+
+		-- A DMF hook added later replaces the class field; the wrapper calls it.
+		local hooked_calls = 0
+
+		game.Attack.add_attack_result = function()
+			hooked_calls = hooked_calls + 1
+		end
+		game.attack_report:add_attack_result()
+		t.eq(hooked_calls, 1)
+
+		game.exec({ op = "remove" })
+		t.eq(rawget(game.attack_report, "add_attack_result"), nil)
 	end },
 
 	{ "remove leaves a function that someone replaced after the install", function(t)

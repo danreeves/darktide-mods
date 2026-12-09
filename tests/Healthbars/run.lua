@@ -20,6 +20,7 @@ local TEST_FILES = {
 	"test_packages",
 	"test_lifecycle",
 	"test_marker",
+	"test_hooks",
 	"test_bench",
 }
 
