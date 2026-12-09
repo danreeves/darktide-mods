@@ -19,7 +19,7 @@ Plans, method descriptions and revision metadata carry no label. Citations: game
 | Healthbars 26.10.24 | `main` at `fa6f02c` |
 | PR #352 | head `3b5b42c`, by Vansinnet; open, not yet run in the game |
 | Game source | decompiled mirror Aussiemon/Darktide-Source-Code at `53cc427` (1.14.1) |
-| DMF | Nexus download `Darktide Mod Framework-8-23-10-04-1696478703` |
+| DMF | the current Nexus release (mod 8), with `.mod`-declared packages |
 
 ## 1. Goal and targets
 
@@ -55,7 +55,7 @@ The asterisk is part of the published figure. For Healthbars this is about 18-22
 
 ## 2. How cost will be measured
 
-**Metric.** The median per-frame Lua CPU time attributable to Healthbars: the median with Healthbars enabled minus the median with it disabled, in the same session and scene. The harness times the world-marker element's update and marker drawing, the boss HUD's update and draw, and `AttackReportManager.add_attack_result`, the hooked entry point that runs per attack. Each result row gives median, mean, P95 and P99 in µs per frame and allocations per frame (Lua heap growth in KB, from `collectgarbage("count")`). Engine calls per frame come from the offline bench; the in-game harness doesn't count them, because wrapping engine functions would slow every caller in the game. The raw data adds the live, drawn and visible marker counts.
+**Metric.** The median per-frame Lua CPU time attributable to Healthbars: the median with Healthbars enabled minus the median with it disabled, in the same session and scene. The harness times the world-marker element's update and marker drawing, the boss HUD's update and draw, and `AttackReportManager.add_attack_result`, the hooked entry point that runs per attack. Each result row gives median, mean, P95 and P99 in µs per frame and allocations per frame (Lua heap growth in KB inside the world-marker update and draw, from `collectgarbage("count")`; the boss HUD and `add_attack_result` are timed, but their allocations are not counted). Engine calls per frame come from the offline bench; the in-game harness doesn't count them, because wrapping engine functions would slow every caller in the game. The raw data adds the live, drawn and visible marker counts.
 
 **Acceptance scene.** Idle, healthbar-only, 80 passive enemies 10-20 m ahead of the camera, UI-throttling mods out of the load order. ABBA blocks (enabled, disabled, disabled, enabled), at least 8: each block discards the 60 frames after the switch, then records 300. No bar is visible in this scene: a bar appears only after damage, a shield change or a debuff change (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2178, 2203, 2412, 2613-2632`, 26.10.24) [source]. The scene therefore measures what markers cost while they show nothing; the forced-visible variant measures drawing.
 
@@ -207,10 +207,10 @@ One commit per increment, on a branch stacked on #352. In-game checkpoints: A af
 
 ### Gate R: the renderer
 
-Chosen at checkpoint A from measurements in the acceptance scene: 26.10.24, #352, a reference healthbar mod in a comparable scene, the world-marker floor on #352, and a forced-visible variant. The floor is the time of the element's `_calculate_markers` minus the time spent in `update_function`, measured as is and with every Healthbars marker's `max_distance` at −1. Rule, to be confirmed at the checkpoint: Path R if the #352 marker path cannot reach 85 % less than 26.10.24 (the floor alone above 15 % of the baseline) or the forced-visible scene stays above target; otherwise Path M.
+Chosen at checkpoint A from measurements in the acceptance scene: 26.10.24, #352, a reference healthbar mod in a comparable scene, the world-marker floor on #352, and a forced-visible variant. The floor is the cost of keeping Healthbars' markers in the world-marker system once their own update returns at once: with every Healthbars marker's `max_distance` at −1, the enabled-minus-disabled time minus the time spent in their `update_function`, as `tests/Healthbars/bench/README.md` computes it. Rule, to be confirmed at the checkpoint: Path R if the #352 marker path cannot reach 85 % less than 26.10.24 (the floor alone above 15 % of the baseline) or the forced-visible scene stays above target; otherwise Path M.
 
 - **Path R: a Healthbars HUD element without world markers.** One element registered through DMF's `register_hud_element` (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:170`) [source] keeps records only for enemies that have something to show. Records come from attack reports, a scan when the HUD is created, and a bounded round-robin scan that catches missed reports and damage-free debuffs. The element projects with a per-frame camera basis, culls at 25 m, runs its own bounded line-of-sight budget, and draws rects, bitmaps and text directly with shared per-frame colours, at visual parity with today. It is built behind a development flag: R1 bars, records and line of sight; R2 damage numbers, DPS report and info label; R3 the status grid; R4 makes it the default and deletes the world-marker template.
-- **Path M: world markers on top of #352.** An idle marker sleeps at element level by setting its own `max_distance` to −1, which skips projection, drawing and the line-of-sight queue. A small always-run part keeps line of sight, shield and health changes, and removal. `on_exit` unregisters the widget and clears per-unit caches, and markers get feature-specific widget definitions ("layout keys"). Creating no marker until one is needed (D1) is decided at checkpoint B.
+- **Path M: world markers on top of #352.** An idle marker sleeps at element level by setting its own `max_distance` to −1, which skips projection, drawing and the line-of-sight queue. A small always-run part keeps line of sight, shield and health changes, and removal. `on_exit` unregisters the widget and clears per-unit caches, and markers get feature-specific widget definitions ("layout keys"). Creating no marker until one is needed is decided at checkpoint B.
 - **What each keeps.** With `max_distance` at −1 the element still looks up the head node, reads the position, computes the distance and calls `update_function` for every live marker (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:292-345, 505-518`) [source], so Path M keeps that base cost per live marker. Path R removes it, but takes over projection, line of sight and fading from the vanilla element and has to match today's visuals [expected].
 
 ### Increments
@@ -290,7 +290,7 @@ Gate R decision: Pending. Reduction against 26.10.24 and verdict on the targets 
 | Final, 80 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
 | Final, 150 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
 
-### 7.4 Other scenes (80 enemies, except the boss scenes)
+### 7.4 Other scenes (80 enemies, except the debuff-heavy scene with 30 and the boss scenes)
 
 | Configuration | Median µs | Mean µs | P95 µs | P99 µs | Allocations/frame | Engine calls/frame (offline) |
 |---|---|---|---|---|---|---|
@@ -316,7 +316,7 @@ Gate R decision: Pending. Reduction against 26.10.24 and verdict on the targets 
 | #352, 3 or more bosses | Pending | Pending | Pending | Pending | Pending | Pending |
 | Final, 3 or more bosses | Pending | Pending | Pending | Pending | Pending | Pending |
 
-### 7.5 Each optional feature alone (final build, 80 enemies)
+### 7.5 Each optional feature alone (final build, 30 enemies)
 
 | Configuration | Median µs | Mean µs | P95 µs | P99 µs | Allocations/frame | Engine calls/frame (offline) |
 |---|---|---|---|---|---|---|

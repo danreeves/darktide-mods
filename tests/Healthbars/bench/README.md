@@ -51,7 +51,7 @@ comparison numbers without it, and use it only for the split of `calc`.
 
 - Run `{ op = "remove" }` before any mod reload. A swapped field left in place during a reload confuses DMF's hook
   records.
-- Never during an online mission someone is playing. Spawning and despawning work only as host, in the Psykhanium.
+- Never in a public mission. In a private Mission Board mission, only a passive capture as a client: no `spawn`, `despawn`, `despawn_all`, boss-bar or enemy-loop commands. Spawning and despawning work only as host, in the Psykhanium.
 - Use a minimal load order: DMF, Healthbars, LuaExec. UIThrottle throttles marker updates, and other mods hook the
   world markers. Run one extra set with UIThrottle on if real-world numbers are wanted.
 - Turn frame generation off and keep the resolution fixed.
@@ -96,7 +96,7 @@ comparison numbers without it, and use it only for the split of `calc`.
 5. `{ op = "spawn", count = 80, breed = "renegade_berzerker" }`. The queue spawns one enemy per frame. Wait until
    `status` shows 80 units and 80 alive markers, then about 5 s more.
 6. `{ op = "collect_garbage" }`, `{ op = "install" }`, then `{ op = "start", repeats = 4 }` (ABBA of on and off,
-   8 blocks of 300 frames). Poll `status` every few seconds, no more often, until the run is done; then save
+   16 blocks of 300 frames, 8 per condition). Poll `status` every few seconds, no more often, until the run is done; then save
    `{ op = "results" }`.
 7. The same with these conditions, each against `off`:
    - `conditions = { vis = { visible = true }, off = { enabled = false } }, a = "vis"`;
@@ -114,7 +114,7 @@ Result files stay outside the repository; the performance report records the sum
 
 ## Reading the numbers
 
-- **Healthbars' cost:** `conditions.on.total_us_mean - conditions.off.total_us_mean`, with both standard errors.
+- **Healthbars' cost:** `conditions.on.total_us_median_of_medians - conditions.off.total_us_median_of_medians`, the median metric of the performance report; the same difference of `total_us_mean`, with both `total_us_stderr`, shows how stable the run was.
 - **Forced-visible cost:** the same with `vis`.
 - **World-marker floor** (gate R in the modernization plan): the cost of keeping the markers in the world-marker
   system once their own update returns at once.

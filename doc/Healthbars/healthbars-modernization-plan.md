@@ -73,7 +73,7 @@ These parts serve both renderer options below.
 8. **#252 package ownership.**
    - `Healthbars.mod` declares no packages. `Healthbars.lua` loads each icon package itself with the reference name `"Healthbars"` and keeps the load ids in `mod:persistent_table`.
    - A reloaded instance adopts the ids after checking each still belongs to that package and reference, so the packages stay loaded across reloads and are never released mid-session.
-   - Indicators wait until the packages report loaded.
+   - Icons are not held back until the packages report loaded: after a reload the packages are already loaded and adopted, and at game start they finish loading long before the first enemy appears [expected].
    - The first reload after updating from 26.10.24 still runs the old release once; a game restart after updating avoids it.
    - Radar and DMF are not changed; a proposal for them goes into the compatibility report.
 9. **Hook policy.** Each optional hook is registered once, when its feature is first turned on, and enabled or disabled with the setting. Boss bar hooks are registered at load; the attack-report and stagger hooks only when a feature that needs them is on.
@@ -120,7 +120,7 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | 5 | Settings and hook policy | Shared core items 1 and 9 | B | Planned |
 | 6 | Status engine and layout | Shared core items 2, 3 and 5, wired into the current renderer with identical draw output | C | Planned |
 | 7 | 1.14 status corrections | Missing damage-taken sources and dead fallbacks (behaviour change) | C | Planned |
-| 8 | Boss bars | Change-driven indicator updates, bars 4-6, rows clear of the 1.14 boss name | C | Planned |
+| 8 | Boss bars | Change-driven indicator updates, bars 3-6, rows clear of the 1.14 boss name | C | Planned |
 | 9-12 | Renderer | Path R steps, or Path M steps, after gate R | B, C | Planned |
 | 13 | Sanctification | `holy` indicator: toggle (on by default), display mode (stacks, time, icon only), own icon and colour, after Phosphor Burn, per-enemy DoT gating, boss bars, 12 languages | D1 | Planned |
 | 14 | Timers (#157, #159) | Timer model; "Time" display where the game data supports it | D1 | Planned |
@@ -128,21 +128,21 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | 16 | Readability (#158) | Optional icon dimming behind centred percent text; default keeps today's look | D2 | Planned |
 | 17 | Expiry cue (#160) | Off by default, with a threshold; only for reliable timers | D2 | Planned |
 | 18 | Obstruction fade (#192) | Line-of-sight test first; a bounded, off-by-default fade, or a written deferral | D2 | Planned |
-| 19 | Reports and README | Final numbers and results, feature documentation, compatibility notes | D2 | Planned |
+| 19 | Reports and README | Final numbers and results, feature documentation, compatibility notes | — | Planned |
 | 20 | Release preparation | `info.json` version and changelog heading; merging to `main` publishes the release | — | Planned |
 
 Behaviour changes get their own commits and changelog lines. Every commit runs the unit tests, the globals check and, where it applies, the offline recorder.
 
 ## Testing
 
-- **Unit tests** in [`tests/Healthbars/`](../../tests/Healthbars/README.md) run outside the game with LuaJIT: loading, settings preservation, and, as the modules arrive, status, layout, timers, migrations and package adoption.
+- **Unit tests** in [`tests/Healthbars/`](../../tests/Healthbars/README.md) run outside the game with LuaJIT: loading, settings preservation, package adoption, lifecycle, health and DPS, and the benchmark harness; as the modules arrive, also status, layout, timers and migrations.
 - **Offline bench and draw-call recorder.** The mod runs with the game's real HUD code and counted stand-ins for engine calls. A commit meant to change nothing visible must produce the same recorded draw calls as its parent. PR #352's author used such a bench; it is used here if it can be shared, and an equivalent is built otherwise.
 - **In-game test sessions.** A dev build is driven through [LuaExec](https://www.nexusmods.com/warhammer40kdarktide/mods/1016)'s `dt-cli`. Host scenarios run in the Psykhanium, client scenarios in private Mission Board missions.
 
   | Session | After | Covers |
   |---|---|---|
   | A | increment 1 | baseline measurements, PR #352 in game, gate R, boss bars with several bosses, #252 reproduction |
-  | B | increments 2-5 | #252 fix, lifecycle, reloads |
+  | B | increments 2-5 and the renderer steps | #252 fix, lifecycle, reloads |
   | C | increments 6-8 | status correctness, boss bars |
   | D1 | increments 13-14 | timers on host and client |
   | D2 | increments 15-18 | full regression matrix and final measurements |
