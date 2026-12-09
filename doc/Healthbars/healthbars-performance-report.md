@@ -1,0 +1,380 @@
+# Healthbars performance report
+
+**Status: baseline, written on 2026-12-09 before any in-game measurement.** This version states the goal and the method, models the cost of Healthbars 26.10.24 from the source, records what PR #352 changed and measured, and ranks what is left. Later commits fill in the results tables in section 7. Until then every result cell reads Pending.
+
+## Claim labels
+
+| Label | Meaning |
+|---|---|
+| `[source]` | Read in game, mod or DMF source, with a citation. "Counted" means counted by hand from the cited lines. |
+| `[measured]` | A number from a measurement, with who measured it and how. Numbers from outside this project are marked external. |
+| `[expected]` | An expectation that has not been measured. |
+| `[hypothesis]` | An explanation that has not been verified. |
+| `[runtime]` | Observed in the running game. Not used yet: this project has not run an in-game test. |
+
+Plans, method descriptions and revision metadata carry no label. Citations: game code as `scripts/….lua:LINE` (1.14.1), mod code as `Healthbars/scripts/mods/Healthbars/X.lua:LINE` with its revision (26.10.24 or #352), DMF as `dmf/scripts/mods/dmf/…:LINE`. In running text, a citation that starts with `:` continues the file of the full citation before it.
+
+| Item | Revision |
+|---|---|
+| Healthbars 26.10.24 | `main` at `fa6f02c` |
+| PR #352 | head `3b5b42c`, by Vansinnet; open, not yet run in the game |
+| Game source | decompiled mirror Aussiemon/Darktide-Source-Code at `53cc427` (1.14.1) |
+| DMF | Nexus download `Darktide Mod Framework-8-23-10-04-1696478703` |
+
+## 1. Goal and targets
+
+Healthbars stays a full-featured mod, but players pay only for the features they turn on. With only healthbars on, its cost should come close to that of lightweight healthbar mods, without dropping visible behaviour or bending benchmark conditions.
+
+**Reference.** Gabe's benchmark, published 2026-11-18, measured the CPU time per frame that each mod adds with only its healthbars shown, at 8, 30 and 80 enemies, in µs [measured, external]:
+
+| Mod | Light, 8 enemies | Heavy, 30 | Extreme, 80 |
+|---|---:|---:|---:|
+| Healthbars | 144 | 577 | 1765 |
+| Simple | 27 | 85 | 237 |
+| Lightweight | 8 | 17 | 37 |
+| Enemies Improved | 408 | 658 | 988* |
+
+The asterisk is part of the published figure. For Healthbars this is about 18-22 µs per enemy [measured, external].
+
+**Targets** for a comparable healthbar-only benchmark:
+
+| Scene | Target | Stretch |
+|---|---:|---:|
+| Light, 8 enemies | ≤ 30 µs | ≤ 15 µs |
+| Heavy, 30 enemies | ≤ 100 µs | ≤ 40 µs |
+| Extreme, 80 enemies | ≤ 250 µs | ≤ 100 µs |
+
+**Relative target.** At least 75 % less than the locally measured 26.10.24 baseline in the extreme scenario; about 85 % less is preferred. Absolute times depend on the machine and the scene, so the relative target uses the local baseline. On Gabe's scale, 250 µs at 80 enemies is 86 % below the published Healthbars figure [measured, external].
+
+**Further acceptance criteria:**
+- no steady-state Lua allocation in the healthbar-only configuration;
+- no new GC spikes and no memory growth with all features on;
+- an optional feature that is switched off costs close to nothing;
+- any regression above about 5 % is justified in this report;
+- anything not measured stays marked Pending.
+
+## 2. How cost will be measured
+
+**Metric.** The median per-frame Lua CPU time attributable to Healthbars: the median with Healthbars enabled minus the median with it disabled, in the same session and scene. The harness times the world-marker element's update and marker drawing, the boss HUD's update and draw, and `AttackReportManager.add_attack_result`, the hooked entry point that runs per attack. Each result row gives median, mean, P95 and P99 in µs per frame and allocations per frame (Lua heap growth in KB, from `collectgarbage("count")`). Engine calls per frame come from the offline bench; the in-game harness doesn't count them, because wrapping engine functions would slow every caller in the game. The raw data adds the live, drawn and visible marker counts.
+
+**Acceptance scene.** Idle, healthbar-only, 80 passive enemies 10-20 m ahead of the camera, UI-throttling mods out of the load order. ABBA blocks (enabled, disabled, disabled, enabled), at least 8: each block discards the 60 frames after the switch, then records 300. No bar is visible in this scene: a bar appears only after damage, a shield change or a debuff change (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2178, 2203, 2412, 2613-2632`, 26.10.24) [source]. The scene therefore measures what markers cost while they show nothing; the forced-visible variant measures drawing.
+
+**Setup.** The Psykhanium, where the player is the host and minion perception is off (`scripts/settings/game_mode/game_mode_settings_shooting_range.lua:8-9`) [source]. Enemies are queued through the minion spawn manager on a fixed grid and kept stationary, the range's own enemy loop is stopped, and Healthbars settings are snapshotted and restored afterwards.
+
+**Timing.**
+- Clock: `Application.query_performance_counter()` with `Application.time_since_query()`, which retail scripts use for millisecond timings (`scripts/extension_systems/weapon/weapon_system.lua:121-127`) [source]. Resolution and read overhead are calibrated first.
+- GC: `Profiler.lua_stats()`, which returns six values including the actual GC time (`LuaGCInfo/scripts/mods/LuaGCInfo/HudElementLuaGCInfo.lua:71-82`, this repository) [source]. `jit.profile` sampling is added if it loads.
+- The game switches the JIT compiler off at boot (`scripts/boot_init.lua:3-5`) [source], so all of this runs in the LuaJIT interpreter.
+
+**No profiler code ships.** The in-game harness lives in `tests/Healthbars/bench/` and runs through LuaExec's `dt-cli`. It swaps function fields directly and restores them only if they still hold its own wrapper. It never uses DMF hooks, because every call through a DMF hook allocates (`dmf/scripts/mods/dmf/modules/core/hooks.lua:97-100, 195-206`) [source]. Wrappers have fixed arity, samples go into buffers allocated before the run, nothing is logged per frame, and results come back as JSON. `tests/Healthbars/bench/README.md` describes the protocol.
+
+**Other scenes.** Forced-visible (all bars visible); mixed (half the enemies behind the camera or beyond 25 m); all features; debuff-heavy; each optional feature alone; 0, 8, 30, 80 and 150 enemies; 1, 2 and 3 or more bosses. One other healthbar mod is measured once as a reference, in a scene comparable for both mods (elites and specials, damaged and kept alive). One run with UIThrottle on, and one passive capture as a client in a private Mission Board mission.
+
+**Confounders.**
+- UIThrottle 1.5 (Nexus mod 1386) wraps the `update_function` of every marker template except nameplates and runs world-marker logic at its own rate, 30 Hz by default (`UIThrottle/scripts/mods/UIThrottle/UIThrottle.lua:25-35, 259-290, 329-385`) [source]. Throttled updates would hide part of Healthbars' cost [expected], so UIThrottle stays out of the acceptance scene.
+- On the host, health reads are Lua fields (`scripts/extension_systems/health/health_extension.lua:65-73`). On a client each health query makes two `GameSession.game_object_field` calls (`scripts/extension_systems/health/husk_health_extension.lua:6-11, 47-55, 75-79`) [source]. The Psykhanium scene therefore underestimates the client cost [expected], which the client capture covers.
+- Disabling a mod only clears the active flag of its hooks; the dispatchers stay installed and keep running (`dmf/scripts/mods/dmf/modules/core/toggling.lua:18-21`; `dmf/scripts/mods/dmf/modules/core/hooks.lua:409-420`) [source]. The enabled-minus-disabled difference leaves that residual out.
+
+**Offline bench and draw-call recorder.** For commits that must not change what is drawn: the mod files plus the game's real `HudElementWorldMarkers`, `UIWidget`, `UIPasses` and `UIRenderer` on LuaJIT with the JIT off, engine functions replaced by counted stand-ins, in seeded fights. #352's bench and recorder are used if they are shared; otherwise an equivalent goes into `tests/Healthbars/offline/`. Every "no visible change" commit must record draw calls byte-identical to its parent's, and every performance commit reports Lua µs and engine-call counts. The bench sees Lua time only, so in-game numbers decide acceptance.
+
+**Reporting.** Improvements are stated against 26.10.24, with #352's share shown separately.
+
+## 3. Cost model of 26.10.24
+
+This section is read from the source; counts were made by hand from the cited lines. It gives no times: the cost of one engine call in the interpreter is measured at checkpoint A.
+
+### 3.1 Where the work runs
+
+- Healthbars adds one world marker for every enemy of an enabled breed when the enemy's health extension is created (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:503-526, 908-930`, 26.10.24) [source].
+- Every frame, the world-marker element runs a position loop over all markers, then calls `update_function` for every live marker, with no distance or visibility culling (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:271-499, 505-518`) [source].
+- Healthbars' `max_distance = 25` (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:58`, 26.10.24) only switches off projection, line of sight and drawing (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:344-347, 485-494`) [source].
+- Each marker with `marker.draw` set goes through `UIWidget.draw` (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:546-614`). The element has no retained mode (`scripts/ui/hud/hud_elements_player.lua:275-285`), so every drawn pass is submitted again each frame [source].
+- Alpha only scales colours (`scripts/managers/ui/ui_widget.lua:341`; `scripts/managers/ui/ui_renderer.lua:227, 411, 862`): a marker at alpha 0 issues the same draw calls as a visible one [source].
+- Line of sight: at most 10 rays every 5 frames, shared by all markers of all types, from a queue sorted in Lua (`scripts/ui/hud/elements/world_markers/hud_element_world_markers_settings.lua:6-7`; `scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:799-829`) [source].
+
+### 3.2 Per marker and frame
+
+Engine calls per marker and frame [source, counted]:
+
+| Marker state | World-marker element | Draw |
+|---|---:|---:|
+| Beyond 25 m | ~11 | 0 |
+| Within 25 m, behind the camera or off screen | ~26 | 0 |
+| Within 25 m and on screen, at any alpha | ~26 | ~178 (3.3) |
+
+- Element: the head node looked up by name, the world position, the offset, `Vector3Box.store` and the distance (~11; `scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:292-345`), plus direction, frustum test and screen projection within 25 m (~15; `:347-432`) [source].
+- `update_function` runs in every state (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2117-2636`, 26.10.24) [source]:
+  - 5-7 `mod:get` with the healthbar on (`:2142-2147, 2162-2164, 2503`). Each is a method call, a second method call for the mod name, table lookups and a `type()` check (`dmf/scripts/mods/dmf/modules/core/settings.lua:82-88`; `dmf/scripts/mods/dmf/modules/dmf_mod_data.lua:187-189`);
+  - health, damage, shield and max-health reads (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2166-2171, 2372-2376`): no engine calls on the host, 4 on a client, 2 more for a shielded enemy (`:306-336`);
+  - 16 indicator slots cleared (32 writes), 4 `table.clear` calls and 15 order lookups, also with no indicator active (`:2220-2255`);
+  - the health-bar logic, 6 `.visible` writes, line-of-sight progress and fade (`:2470-2473, 2510-2515, 2520-2635`).
+
+### 3.3 Drawing one marker
+
+The widget has 39 passes: a logic pass for damage numbers, DPS report and info label, 4 bar rects, a shield rect, the bar end, and 16 indicator slots of one icon and one stacks text each (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:587-738`, 26.10.24). The icons have a visibility function; the texts have none (`:707-709, 712-734`) [source]. A drawn rect, texture or text pass makes 8 engine calls: `Vector3` and `Vector2` for the pass, two `Gui.scale_vector3`, a read and a write of the layer (the HUD sets `start_layer`, `scripts/ui/hud/elements/hud_element_base.lua:230`), `Color` and the `Gui2` call [source, counted]. In the healthbar-only configuration with no indicator active, one drawn marker costs per frame [source, counted]:
+
+| Part | Engine calls | Source |
+|---|---:|---|
+| Widget: position, 2 `ResourceReferenceContext` pushes and pops | 8 | `scripts/managers/ui/ui_widget.lua:381, 405-406, 660-661, 732-736` |
+| Logic pass; its damage-number and label code returns early | 2 | `scripts/managers/ui/ui_widget.lua:655`; `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:343-345, 368-374` (26.10.24) |
+| Bar, ghost bar, max-health bar, background and bar end, 8 each | 40 | `scripts/managers/ui/ui_passes.lua:109-151, 574-587`; `scripts/managers/ui/ui_renderer.lua:201-260, 832-890` |
+| 16 icons, skipped by their visibility function (16 Lua calls) | 0 | `scripts/managers/ui/ui_widget.lua:440-446, 482-484` |
+| 16 stacks texts holding `""`, drawn anyway, 8 each | 128 | `scripts/managers/ui/ui_passes.lua:742-818`; `scripts/managers/ui/ui_renderer.lua:387-443` (no empty-text check) |
+| Total | ~178 | |
+
+An enemy that has not been hit is only made transparent (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2630-2635`, 26.10.24), so within 25 m and on screen it pays this full draw [source].
+
+### 3.4 Status polls and indicators
+
+Only for enemies with DoT or debuff indicators on (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua`, 26.10.24) [source]:
+- Each marker polls every 0.1 s (`:2187-2209`). The poll timer starts at 0 when the marker is created (`:767`), so enemies spawned in the same frame poll in the same frame.
+- A poll walks all 15 status definitions with at least one `mod:get` for each definition of an enabled category (`:1395-1787, 1860-1883`). With every status on that is up to 32 `current_stacks` lookups by template name (`:957-978, 1040-1042, 1172, 1256-1258, 1422-1535`), each a hash lookup and a method call (`scripts/extension_systems/buff/buff_extension_base.lua:659-663`). Add walks of the buff list for named and keyword effects, a record table per active effect (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:1872-1879`), and a parts table for the change signature, built even when nothing is active (`:294-304, 2199`).
+- While an indicator shows, every frame: a placement table per indicator (`:2268, 2276, 2284`), up to 3 `mod:get` per indicator (`:2303, 2309` and the effect's text function) and a colour table for Brittleness (`:1581-1585`).
+
+### 3.5 Damage numbers, DPS report and info label
+
+Per drawn marker and frame while they show (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua`, 26.10.24) [source]: 3 colour tables and a clone (`:392-395`; `Color[name](255, true)` builds a new table, `scripts/foundation/utilities/color.lua:2638-2652`), an options table per text (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:362, 449, 467-468`) and a `string.format` for the DPS report (`:465`). Their timers advance only while the marker is drawn (`:404, 429, 455-459`).
+
+### 3.6 Creation and retention
+
+- Per spawn: the element deep-clones the template (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:77-79, 119`), Healthbars builds a new 39-pass definition with 17 closures (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:587-738`, 26.10.24), `UIWidget.init` deep-clones it again (`scripts/managers/ui/ui_widget.lua:14-53`), and `on_enter` adds per-marker tables, a `HudHealthBarLogic` and a `Localize` call (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:744-782`, 26.10.24) [source]. That comes to roughly 600 tables per spawn [expected]; the retention test measures it.
+- The widget is stored in the element's `_widgets_by_name` (`scripts/ui/hud/elements/hud_element_base.lua:46-54`) and never removed: `_unregister_marker` does not call `_unregister_widget_name` (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:190-227`; `scripts/ui/hud/elements/hud_element_base.lua:56-60`). Every widget created stays reachable until the element is destroyed [source].
+
+### 3.7 Hooks
+
+- Every call through a DMF hook allocates a return-value table, plus a closure when no mod has a normal hook on the same function; `hook_safe` handlers run under `xpcall` (`dmf/scripts/mods/dmf/modules/core/hooks.lua:97-100, 125-139, 181-186, 195-206`; `dmf/scripts/mods/dmf/modules/core/safe_calls.lua:66-72`) [source].
+- `AttackReportManager.add_attack_result` (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:932-947`, 26.10.24) runs for every attack result in the session: on the host from `scripts/utilities/attack/attack.lua:396`, on clients for every result the host sends (`scripts/managers/attack_report/attack_report_manager.lua:147-158, 241`) [source].
+- `HudElementBossHealth.update` (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:861-883`, 26.10.24) runs every frame the boss HUD updates, with or without a boss (`scripts/ui/hud/hud_elements_player.lua:37-48`; `scripts/managers/ui/ui_hud.lua:387-392`). Even in an idle scene this hook allocates every frame [source].
+- `BtStaggerAction.enter` and `leave` (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:885-906`, 26.10.24) run for every stagger of every minion on the host, where the behaviour tree exists (`scripts/extension_systems/unit_templates/minion_unit_template.lua:48, 310, 368`), with the Stagger indicator on or off [source].
+
+### 3.8 Vanilla boss health bar indicators
+
+For each boss bar with Healthbars' indicator widget, every frame: at least 4 `mod:get`, a 16-slot clear, packing and applying placements (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:1979-1990, 2061-2112`, 26.10.24). With the feature off, the 16-slot clear still runs every frame for each boss bar (`:1807-1840, 2062-2066`) [source].
+
+## 4. What PR #352 already changed
+
+PR #352 changes `HealthbarMarker.lua` (+274/−165 lines) and adds one line to `Healthbars.lua` [source]. All rows below are [source], at #352:
+
+| Change | Effect | Source |
+|---|---|---|
+| Stacks texts get a visibility function | empty slot texts are not drawn | `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:798-801` |
+| `widget.visible = false` when the final alpha is 0 | a transparent marker skips its passes but stays in the draw list, so other markers keep their draw layers; its damage-number and DPS timers advance in the update | `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:421-434, 2732-2744` |
+| Indicator slots rebuilt only after a poll, a settings change or an info-label row change | no per-frame slot clear and placement | `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2276-2278, 2307-2313` |
+| Settings cache `_setting`, cleared from `on_setting_changed` | no `mod:get` in hot paths | `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:51-82`; `Healthbars/scripts/mods/Healthbars/Healthbars.lua:766-767` |
+| One shared text options table, named colours looked up once, one reused text colour | no per-frame option tables or colour clones | `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:378-395, 448-456` |
+| Buff-only definitions skipped on an enemy with no buff; the signature returns `""` when nothing is active | cheaper polls on enemies without buffs | `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:326-329, 1944-1953` |
+
+**Its measurements** [measured, external: by the PR author, on a synthetic bench, not in the game]. The bench runs the mod's files and the game's real `HudElementWorldMarkers`, `UIWidget`, `UIPasses` and `UIRenderer` on LuaJIT with the JIT off, engine functions replaced by counted Lua stand-ins, in a seeded fight of elites and specials at 60 fps. Values are Lua µs per frame, the median of three runs of 3,600 frames; the empty HUD costs 4 µs.
+
+| Fight | Display | 26.10.24 | #352 | Change |
+|---|---|---:|---:|---:|
+| Light (8) | Bars only | 124 | 61 | −50 % |
+| Light (8) | Bars and indicators | 154 | 89 | −43 % |
+| Light (8) | Everything on | 181 | 92 | −49 % |
+| Heavy (30) | Bars only | 475 | 222 | −53 % |
+| Heavy (30) | Bars and indicators | 591 | 314 | −47 % |
+| Heavy (30) | Everything on | 718 | 335 | −53 % |
+| Extreme (80) | Bars only | 1,421 | 585 | −59 % |
+| Extreme (80) | Bars and indicators | 1,827 | 911 | −50 % |
+| Extreme (80) | Everything on | 2,249 | 998 | −56 % |
+
+- Engine calls per frame in the heavy fight with indicators: 2,532 → 1,371 (text draws 196 → 17, rects 49 → 38, bitmaps 31 → 28) [measured, external].
+- A recorder wrote every `Gui2.rect`, `Gui2.bitmap`, `Gui2.bitmap_uv` and `Gui2.slug_text` call with all its arguments, leaving out calls that cannot show anything (alpha-0 colour, empty text). The files of 26.10.24 and #352 were byte-identical in three seeded runs of 170,278, 167,003 and 161,657 calls. In the second run 26.10.24 made 563,247 more calls, all invisible. Three deliberate defects each made the files differ [measured, external].
+- The times are Lua time only: the engine's own time for the removed calls is not in them. The bench has no stagger state and no boss bar, so it does not exercise the Stagger indicator or the vanilla boss health bar indicators [measured, external].
+
+**What it leaves** [source unless marked]:
+- Every live marker still runs the element's position loop and the full `update_function` each frame (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:271-518`; `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2204-2745`, #352), including health, shield and max-health reads, the health-bar logic and 6 `.visible` writes (`:2253-2258, 2568, 2607-2612`).
+- A transparent marker within 25 m and on screen still goes through `UIWidget.draw`: 8 engine calls and a 39-pass loop in which every pass stops early (`scripts/managers/ui/ui_widget.lua:405-406, 408-484, 660-661, 712-749`).
+- The PR description puts about 110 of the 222 µs of the heavy bars-only fight in the world-marker system for markers that show nothing [measured, external]. It leaves out creating markers lazily because the first bar would then appear later. The source agrees: a marker's line-of-sight fade-in starts only once its first ray is sent, and rays go out every fifth frame (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2617-2628`, #352; `scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:247-249, 824-826`).
+- Vanilla boss health bar indicators only gained the settings cache; packing and applying still run every frame (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2148-2199`, #352).
+- A setting changed through `mod:set` without notification keeps a stale cached value: the cache is cleared only from `on_setting_changed` (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:766-767`, #352), which `mod:set` triggers only when asked to (`dmf/scripts/mods/dmf/modules/core/settings.lua:58-74`).
+
+## 5. Remaining hotspots on top of #352
+
+Ranked by their expected share of the acceptance metric and of GC work [expected]; checkpoint A confirms or reorders them. Mechanisms are [source], at #352 unless noted.
+
+| # | Hotspot | How often | Healthbar-only? | Planned fix |
+|---|---|---|---|---|
+| 1 | Inherited world-marker cost for every live marker, whatever its visibility: ~11 engine calls (~26 within 25 m), the `update_function` call and its body; a transparent marker within 25 m and on screen also pays the `UIWidget.draw` overhead (8 engine calls) and a 39-pass loop (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:271-518, 546-614`; `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2204-2745`). #352 leaves ~110 of 222 µs here in its heavy fight [measured, external]. | every frame, per live marker | yes | renderer, gate R (9-12) |
+| 2 | Creation per spawn: template deep clone, a 39-pass definition with 33 closures (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:651-806`), the `UIWidget.init` clone, an estimated ~600 tables [expected]; the widget stays in `_widgets_by_name` while the element lives (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:190-227`) | per spawn; retained all mission | yes | gate R: no per-enemy widget (R), or `on_exit` cleanup and feature-specific definitions (M) |
+| 3 | Polls on enemies that carry buffs: up to 32 lookups by name, buff-list walks, a record table per active effect, a signature string, slots rebuilt every 0.1 s even when nothing changed, polls in lockstep (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:326-340, 835, 1941-1970, 2276-2278`) | every 0.1 s per marker | no | status engine (6) |
+| 4 | Always-on hooks with DMF's per-call allocation: `add_attack_result` (every attack result), the boss HUD `update` (every frame), `BtStaggerAction` (every stagger on the host) (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:862-884, 886-907, 933-948`) | per event; per frame | yes | hook policy (5) |
+| 5 | Vanilla boss health bar indicators packed, cleared and applied every frame (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2148-2199`) | every frame per boss bar | no | boss bars (8) |
+
+## 6. Planned increments and expected effect
+
+One commit per increment, on a branch stacked on #352. In-game checkpoints: A after increment 1, B after 2-5, C after 6-8, D1 after 13-14, D2 after 15-18; renderer steps are checked at B and C.
+
+### Gate R: the renderer
+
+Chosen at checkpoint A from measurements in the acceptance scene: 26.10.24, #352, a reference healthbar mod in a comparable scene, the world-marker floor on #352, and a forced-visible variant. The floor is the time of the element's `_calculate_markers` minus the time spent in `update_function`, measured as is and with every Healthbars marker's `max_distance` at −1. Rule, to be confirmed at the checkpoint: Path R if the #352 marker path cannot reach 85 % less than 26.10.24 (the floor alone above 15 % of the baseline) or the forced-visible scene stays above target; otherwise Path M.
+
+- **Path R: a Healthbars HUD element without world markers.** One element registered through DMF's `register_hud_element` (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:170`) [source] keeps records only for enemies that have something to show. Records come from attack reports, a scan when the HUD is created, and a bounded round-robin scan that catches missed reports and damage-free debuffs. The element projects with a per-frame camera basis, culls at 25 m, runs its own bounded line-of-sight budget, and draws rects, bitmaps and text directly with shared per-frame colours, at visual parity with today. It is built behind a development flag: R1 bars, records and line of sight; R2 damage numbers, DPS report and info label; R3 the status grid; R4 makes it the default and deletes the world-marker template.
+- **Path M: world markers on top of #352.** An idle marker sleeps at element level by setting its own `max_distance` to −1, which skips projection, drawing and the line-of-sight queue. A small always-run part keeps line of sight, shield and health changes, and removal. `on_exit` unregisters the widget and clears per-unit caches, and markers get feature-specific widget definitions ("layout keys"). Creating no marker until one is needed (D1) is decided at checkpoint B.
+- **What each keeps.** With `max_distance` at −1 the element still looks up the head node, reads the position, computes the distance and calls `update_function` for every live marker (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:292-345, 505-518`) [source], so Path M keeps that base cost per live marker. Path R removes it, but takes over projection, line of sight and fading from the vanilla element and has to match today's visuals [expected].
+
+### Increments
+
+Expected effects are [expected] throughout.
+
+| # | Increment | Expected effect on cost | Checked at |
+|---|---|---|---|
+| 0 | Baseline documents and test runner | none | — |
+| 1 | Bench tooling: offline bench, recorder, in-game harness | none on the mod; the tooling stays outside it | A |
+| 2 | #252 package ownership | none per frame; load time only | B |
+| 3 | Lifecycle, renderer-neutral | none in steady state; no duplicate markers after a hot reload, which would double the per-marker cost | B |
+| 4 | Health and DPS correctness | small: max health cached per unit instead of looked up every frame | B |
+| 5 | Settings and hook policy | settings cache on the boss path and in `Healthbars.lua`; `add_attack_result` and `BtStaggerAction` hooked only when a feature needs them. The boss HUD `update` hook stays registered from load, and every DMF dispatch allocates (`dmf/scripts/mods/dmf/modules/core/hooks.lua:97-100, 199`) [source], so that hook is checked against the zero-allocation criterion | B |
+| 6 | Status engine and layout modules | poll cost follows the buffs an enemy carries, not the effects Healthbars supports; no per-poll strings or record tables; slots rebuilt only on real changes; staggered poll phases; draw calls unchanged (recorder) | C |
+| 7 | 1.14 status corrections | negligible: two more sources of increased damage taken, dead fallback lookups removed | C |
+| 8 | Boss bars | indicators applied after a change instead of every frame; boss bars 3-6 gain an indicator widget each, paid only while those bars show | C |
+| 9-12 | Renderer, gate R | the main reduction for healthbar-only; see above | B, C |
+| 13 | Sanctification | one more effect in the status engine, paid only when enabled | D1 |
+| 14 | Timers (#157, #159) | text work only for timed slots that are shown | D1 |
+| 15 | Width scale (#191) | applied on a settings change, nothing per frame | D2 |
+| 16 | Readability (#158) | static style, no extra passes by default | D2 |
+| 17 | Expiry cue (#160) | off by default; when on, a loop over active timed slots only | D2 |
+| 18 | Obstruction fade (#192) | off by default; bounded raycasts, or a written deferral | D2 |
+| 19 | Final reports and README | none | — |
+| 20 | Release preparation | none | — |
+
+## 7. Results
+
+Nothing below has been measured yet. Columns follow section 2.
+
+### 7.1 Environment (checkpoint A)
+
+| Item | Value |
+|---|---|
+| Game build | Pending |
+| LuaJIT version and JIT status (`jit.version`, `jit.status()`) | Pending |
+| Clock resolution and read overhead | Pending |
+| Cost of one engine call (`Vector3`, `Gui2.rect`, `Gui2.slug_text` with `""`) | Pending |
+| Frame rate in the acceptance scene | Pending |
+
+### 7.2 Acceptance scene and gate R
+
+| Configuration | Median µs | Mean µs | P95 µs | P99 µs | Allocations/frame | Engine calls/frame (offline) |
+|---|---|---|---|---|---|---|
+| 26.10.24 | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352 | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, world-marker floor (element without `update_function`) | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, every marker at `max_distance` −1 | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, comparable scene (elites and specials, damaged) | Pending | Pending | Pending | Pending | Pending | Pending |
+| Reference healthbar mod, comparable scene | Pending | Pending | Pending | Pending | Pending | Pending |
+| Checkpoint B build | Pending | Pending | Pending | Pending | Pending | Pending |
+| Checkpoint C build | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final build (D2) | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, re-run at D2 | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, re-run at D2 | Pending | Pending | Pending | Pending | Pending | Pending |
+
+Gate R decision: Pending. Reduction against 26.10.24 and verdict on the targets of section 1: Pending.
+
+### 7.3 Enemy count (healthbar-only, idle)
+
+| Configuration | Median µs | Mean µs | P95 µs | P99 µs | Allocations/frame | Engine calls/frame (offline) |
+|---|---|---|---|---|---|---|
+| 26.10.24, 0 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, 8 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, 30 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, 80 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, 150 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, 0 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, 8 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, 30 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, 80 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, 150 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, 0 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, 8 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, 30 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, 80 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, 150 enemies | Pending | Pending | Pending | Pending | Pending | Pending |
+
+### 7.4 Other scenes (80 enemies, except the boss scenes)
+
+| Configuration | Median µs | Mean µs | P95 µs | P99 µs | Allocations/frame | Engine calls/frame (offline) |
+|---|---|---|---|---|---|---|
+| 26.10.24, forced-visible | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, forced-visible | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, forced-visible | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, mixed | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, mixed | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, mixed | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, all features | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, all features | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, all features | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, debuff-heavy | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, debuff-heavy | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, debuff-heavy | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, 1 boss | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, 1 boss | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, 1 boss | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, 2 bosses | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, 2 bosses | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, 2 bosses | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, 3 or more bosses | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, 3 or more bosses | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, 3 or more bosses | Pending | Pending | Pending | Pending | Pending | Pending |
+
+### 7.5 Each optional feature alone (final build, 80 enemies)
+
+| Configuration | Median µs | Mean µs | P95 µs | P99 µs | Allocations/frame | Engine calls/frame (offline) |
+|---|---|---|---|---|---|---|
+| Damage numbers | Pending | Pending | Pending | Pending | Pending | Pending |
+| DPS report | Pending | Pending | Pending | Pending | Pending | Pending |
+| Info label, armour type | Pending | Pending | Pending | Pending | Pending | Pending |
+| Info label, enemy name | Pending | Pending | Pending | Pending | Pending | Pending |
+| DoT indicators | Pending | Pending | Pending | Pending | Pending | Pending |
+| Debuff indicators | Pending | Pending | Pending | Pending | Pending | Pending |
+| Stagger indicator | Pending | Pending | Pending | Pending | Pending | Pending |
+| Vanilla boss health bar indicators, 1 boss | Pending | Pending | Pending | Pending | Pending | Pending |
+| Sanctification | Pending | Pending | Pending | Pending | Pending | Pending |
+
+### 7.6 UIThrottle on, and client cost
+
+UIThrottle at 30 Hz marker logic and 60 Hz positions, in the acceptance scene; client cost from a passive capture in a private Mission Board mission.
+
+| Configuration | Median µs | Mean µs | P95 µs | P99 µs | Allocations/frame | Engine calls/frame (offline) |
+|---|---|---|---|---|---|---|
+| 26.10.24, UIThrottle on | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, UIThrottle on | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, UIThrottle on | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, client | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352, client | Pending | Pending | Pending | Pending | Pending | Pending |
+| Final, client | Pending | Pending | Pending | Pending | Pending | Pending |
+
+### 7.7 Memory and GC
+
+These columns are not per-frame CPU times. GC from the all-features scene; retention from spawn and kill cycles with two full collections; the size of `_widgets_by_name` and the heap at the end of a mission.
+
+| Build | GC ms/frame, median | GC ms/frame, P99 | Retained KB per spawned enemy | `_widgets_by_name` entries at mission end | Lua heap at mission end |
+|---|---|---|---|---|---|
+| 26.10.24 | Pending | Pending | Pending | Pending | Pending |
+| #352 | Pending | Pending | Pending | Pending | Pending |
+| Final | Pending | Pending | Pending | Pending | Pending |
+
+### 7.8 Offline bench per commit (extreme fight, 80, bars only)
+
+The last column records whether the draw-call recording is byte-identical to the parent commit's.
+
+| Commit | Median µs | Mean µs | P95 µs | P99 µs | Allocations/frame | Engine calls/frame | Recorder vs parent |
+|---|---|---|---|---|---|---|---|
+| 26.10.24 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| #352 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 2 #252 package ownership | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 3 Lifecycle | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 4 Health and DPS correctness | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 5 Settings and hook policy | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 6 Status engine and layout | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 7 1.14 status corrections | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 8 Boss bars | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 9 Renderer, step 1 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 10 Renderer, step 2 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 11 Renderer, step 3 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 12 Renderer, step 4 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 13 Sanctification | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 14 Timers | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 15 Width scale | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 16 Readability | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 17 Expiry cue | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 18 Obstruction fade | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
