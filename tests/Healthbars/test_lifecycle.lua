@@ -186,6 +186,9 @@ local function add_enemy(game, unit, options)
 			total_damage_taken = function()
 				return options.damage or 0
 			end,
+			max_health = function()
+				return options.max_health or 1500
+			end,
 		},
 	}
 end

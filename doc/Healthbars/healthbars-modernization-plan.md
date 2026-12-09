@@ -69,7 +69,7 @@ These parts serve both renderer options below.
    A timer is never shown as 0 while stacks remain; it is hidden when the remaining time is unknown.
 5. **Testability.** New modules take their dependencies through an `init` function and don't `require` game scripts at file scope, so the unit tests can load them. Settings migration and package handling move into testable functions. At startup, the mod checks the private game fields it relies on and turns off only the affected feature, with one log line, if a patch removed one.
 6. **Lifecycle.** One teardown path for unloading and disabling. Boss bar widgets are tracked and hidden on the player's own and the spectator HUD. The resync after a reload walks the health system's units, skips dying ones, and starts from their current damage, so a reload doesn't show fake kills or DPS. Dead code goes, Animation Events callbacks register once, and localized texts are read when used.
-7. **Health correctness** (its own commit and changelog line). Damage is capped at the unit's own max health, cached on first update, instead of the breed's base value. The DPS clock runs from first damage to death whether the bar is drawn or not.
+7. **Health correctness** (its own commit and changelog line). A kill counts the unit's own max health, read once, instead of the breed's base value; both health extensions already cap the damage total at the unit's health (`scripts/extension_systems/health/health_extension.lua:98-100`, `husk_health_extension.lua:75-79`) [source]. The DPS report spans first damage to death in main time, so it also counts time in which the HUD hides the world markers, and only damage dealt while the marker existed.
 8. **#252 package ownership.**
    - `Healthbars.mod` declares no packages. `Healthbars.lua` loads each icon package itself with the reference name `"Healthbars"` and keeps the load ids in `mod:persistent_table`.
    - A reloaded instance adopts the ids after checking each still belongs to that package and reference, so the packages stay loaded across reloads and are never released mid-session.
@@ -116,7 +116,7 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | 1 | Bench tooling | In-game measurement harness (done); offline bench and draw-call recorder (pending) | A | In progress |
 | 2 | #252 package ownership | Shared core item 8, with tests | B | Done, not yet tested in game |
 | 3 | Lifecycle | Shared core item 6 | B | Done, not yet tested in game |
-| 4 | Health and DPS correctness | Shared core item 7 (behaviour change) | B | Planned |
+| 4 | Health and DPS correctness | Shared core item 7 (behaviour change) | B | Done, not yet tested in game |
 | 5 | Settings and hook policy | Shared core items 1 and 9 | B | Planned |
 | 6 | Status engine and layout | Shared core items 2, 3 and 5, wired into the current renderer with identical draw output | C | Planned |
 | 7 | 1.14 status corrections | Missing damage-taken sources and dead fallbacks (behaviour change) | C | Planned |
@@ -158,6 +158,9 @@ Collected per increment; the release-preparation commit writes them into `Health
 - Fixed a huge damage number, and an inflated DPS report, on enemies whose healthbar came back after respawning, spectating or a HUD rebuild. (increment 3)
 - Fixed Psykhanium enemies having no healthbar at all after Healthbars was switched off. (increment 3)
 - Fixed the `Stagger` estimates with Animation Events: they were missing or registered twice, depending on the mod order. (increment 3)
+- Fixed the kill number and the DPS report of enemies with more health than their breed's base value, for example in Havoc. (increment 4)
+- Fixed the DPS report reading too high when the healthbar was off screen, or while the tactical overlay or a menu was open during the fight. (increment 4)
+- Fixed a huge damage number on enemies that spawn already damaged, such as the Karnak twins in their final fight. (increment 4)
 
 ## Conventions for new settings
 

@@ -97,15 +97,73 @@ return {
 		}
 	end,
 
-	["scripts/managers/ui/ui_widget"] = function()
+	-- create_definition builds content and style from the passes like
+	-- UIWidget.add_definition_pass does (scripts/managers/ui/ui_widget.lua), without the
+	-- default pass styles: a pass's style is copied to style[style_id], its value to
+	-- content[value_id] and its content table to content[content_id].
+	["scripts/managers/ui/ui_widget"] = function(env)
+		local clone = env.deep_clone
+
 		return {
-			create_definition = function(passes, scenegraph_id, content, size, style)
+			create_definition = function(passes, scenegraph_id, content_overrides, size, style_overrides)
+				local content, style, definition_passes = {}, {}, {}
+
+				for i = 1, #passes do
+					local pass = passes[i]
+					local content_id = pass.content_id
+
+					if pass.content then
+						content_id = content_id or "content_id_" .. i
+						content[content_id] = pass.content
+					elseif content_id then
+						content[content_id] = content[content_id] or {}
+					end
+
+					local style_id = pass.style_id or (pass.style and "style_id_" .. i) or nil
+
+					if style_id then
+						style[style_id] = pass.style and clone(pass.style) or style[style_id] or {}
+					end
+
+					local value_id = pass.value_id or (pass.value ~= nil and "value_id_" .. i) or nil
+
+					if value_id then
+						local target = content_id and content[content_id] or content
+						local value = pass.value
+
+						if type(value) == "table" then
+							value = clone(value)
+						end
+
+						if value ~= nil then
+							target[value_id] = value
+						end
+					end
+
+					definition_passes[i] = {
+						pass_type = pass.pass_type,
+						value_id = value_id,
+						style_id = style_id,
+						content_id = content_id,
+						change_function = pass.change_function,
+						visibility_function = pass.visibility_function,
+					}
+				end
+
+				for k, v in pairs(content_overrides or {}) do
+					content[k] = v
+				end
+
+				for k, v in pairs(style_overrides or {}) do
+					style[k] = v
+				end
+
 				return {
-					passes = passes,
+					passes = definition_passes,
 					scenegraph_id = scenegraph_id,
-					content = content or {},
+					content = content,
 					size = size,
-					style = style or {},
+					style = style,
 				}
 			end,
 		}

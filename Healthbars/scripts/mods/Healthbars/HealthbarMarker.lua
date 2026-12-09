@@ -338,6 +338,21 @@ local function _debuff_signature(debuffs)
 	return table.concat(parts, "|")
 end
 
+-- The unit's own max health, read once while it is alive and kept in the marker. It is set when
+-- the unit spawns and never changes afterwards; the breed's base value from the difficulty
+-- manager is wrong under Havoc and other health modifiers, and on a client every read is a
+-- game-session field (scripts/extension_systems/health/husk_health_extension.lua:81-83).
+local function _unit_max_health(content, health_extension, is_dead)
+	local max_health = content.unit_max_health
+
+	if max_health == nil and health_extension and not is_dead then
+		max_health = health_extension:max_health()
+		content.unit_max_health = max_health
+	end
+
+	return max_health or Managers.state.difficulty:get_minion_max_health(content.breed.name)
+end
+
 local function get_minion_shield_health(unit)
 	local shield_extension = ScriptUnit_has_extension(unit, "shield_system")
 
@@ -513,18 +528,13 @@ local function _draw_damage_numbers(template, ui_renderer, ui_style, ui_content,
 		end
 	end
 
-	-- DPS (only drawn when dead in the original logic)
+	-- DPS report, shown after death. Its time span is set in the update when the unit dies.
 	if show_dps then
-		if not ui_content.damage_has_started_timer then
-			ui_content.damage_has_started_timer = dt
-		elseif not ui_content.dead then
-			ui_content.damage_has_started_timer = ui_content.damage_has_started_timer + dt
-		end
-
 		if ui_content.dead and not advance_dt then
 			local dps_pos = Vector3(x0, y0 - settings.dps_y_offset, z0)
 			local elapsed = ui_content.damage_has_started_timer
-			-- Never below 0: the damage at death can be lower than a seeded total (see on_enter).
+			-- Never below 0, should the damage at death come from the breed's base health
+			-- (see _unit_max_health).
 			local dealt = math_max(ui_content.damage_taken - (ui_content.damage_taken_at_enter or 0), 0)
 			local dps = (elapsed and elapsed > 1) and (dealt / elapsed) or dealt
 			local text = string_format("%d DPS", dps)
@@ -819,6 +829,11 @@ template.on_enter = function(widget, marker, template)
 	content.damage_taken = damage_before_marker
 	-- The DPS report counts only damage dealt while this marker existed.
 	content.damage_taken_at_enter = damage_before_marker
+	-- A marker created inside the health extension's own init sees no extension yet, so its
+	-- first update takes over damage the unit got right after spawning (the Karnak twins come
+	-- back already damaged) instead of showing it as one hit.
+	content.seed_damage_on_update = not existing_health_extension or nil
+	content.unit_max_health = existing_health_extension and existing_health_extension:max_health() or nil
 	content.damage_numbers = {}
 	content.has_active_debuff = false
 	content.shield_health = nil
@@ -2261,8 +2276,19 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 	local health_percent = is_dead and 0 or health_extension:current_health_percent()
 	local shield_health, _, shield_fraction = get_minion_shield_health(unit)
 
-	local max_health = Managers.state.difficulty:get_minion_max_health(content.breed.name)
+	local max_health = _unit_max_health(content, health_extension, is_dead)
 	local damage_taken
+
+	if content.seed_damage_on_update then
+		content.seed_damage_on_update = nil
+
+		if not is_dead then
+			local seeded = health_extension:total_damage_taken()
+
+			content.damage_taken = seeded
+			content.damage_taken_at_enter = seeded
+		end
+	end
 
 	if shield_health ~= nil then
 		local old_shield_health = content.shield_health
@@ -2558,12 +2584,20 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 			end
 		end
 
-		content.damage_has_started = content.damage_has_started or true
+		if not content.damage_has_started then
+			content.damage_has_started = true
+			-- The DPS report spans the first damage to death. It is measured in main time,
+			-- which also runs while the HUD hides the world markers (tactical overlay, menus,
+			-- cutscenes, spectating) and this update isn't called.
+			content.damage_started_t = t - dt
+		end
+
 		content.last_damage_taken_time = t
 		mod._last_hit_time[unit] = nil
 		mod._last_hit_weakspot[unit] = nil
 		mod._last_hit_was_critical[unit] = nil
 	end
+
 
 	-- ----------------------------
 	-- Health bar animation/layout
@@ -2638,6 +2672,8 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 			content.dead = true
 
 			if content.damage_has_started then
+				content.damage_has_started_timer = t - (content.damage_started_t or t)
+
 				local post_kill_display_duration = _post_kill_display_duration()
 				local dps_report_duration = show_dps and _dps_report_duration() or 0
 				local remove_duration = math_max(post_kill_display_duration, dps_report_duration)
