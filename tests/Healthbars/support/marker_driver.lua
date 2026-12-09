@@ -57,18 +57,35 @@ function Driver.new(t, options)
 		env.mod[name] = setmetatable({}, { __mode = "k" })
 	end
 
-	local health = { alive = true, max = options.max_health or 1500, damage = options.damage or 0, max_reads = 0 }
+	local health = {
+		alive = true,
+		max = options.max_health or 1500,
+		damage = options.damage or 0,
+		max_reads = 0,
+		-- Calls per getter. On a client each of these reads game-session fields.
+		reads = { damage_taken = 0, total_damage_taken = 0, current_health_percent = 0 },
+	}
 	local health_extension = {
 		is_alive = function()
 			return health.alive
 		end,
 		current_health_percent = function()
-			return 1 - math.min(health.max, health.damage) / health.max
+			health.reads.current_health_percent = health.reads.current_health_percent + 1
+
+			return math.max(0, 1 - health.damage / health.max)
 		end,
 		-- Both health extensions cap the total at the unit's health
 		-- (health_extension.lua:98-100, husk_health_extension.lua:75-79).
 		total_damage_taken = function()
+			health.reads.total_damage_taken = health.reads.total_damage_taken + 1
+
 			return math.min(health.max, health.damage)
+		end,
+		-- The host's own damage counter is not capped (health_extension.lua:94-96).
+		damage_taken = function()
+			health.reads.damage_taken = health.reads.damage_taken + 1
+
+			return health.damage
 		end,
 		max_health = function()
 			health.max_reads = health.max_reads + 1

@@ -162,6 +162,7 @@ Collected per increment; the release-preparation commit writes them into `Health
 - Fixed the DPS report reading too high when the healthbar was off screen, or while the tactical overlay or a menu was open during the fight. (increment 4)
 - Fixed a huge damage number on enemies that spawn already damaged, such as the Karnak twins in their final fight. (increment 4)
 - Improved performance when damage numbers or the `Stagger` indicator are off. (increment 5)
+- Improved performance in online missions: each healthbar reads its enemy's health once per frame instead of four times. (increment 4 follow-up)
 
 ## Conventions for new settings
 

@@ -65,6 +65,23 @@ return {
 		t.eq(d.content.damage_taken, 1500)
 	end },
 
+	{ "health is read with one getter call per frame, with the game's own fraction and cap", function(t)
+		local d = driver(t, { max_health = 1000 })
+
+		d:update(0.1)
+
+		for _, damage in ipairs({ 250, 500, 1400 }) do
+			d.health.damage = damage
+			d:update(0.1)
+			t.eq(d.content.damage_taken, math.min(1000, damage))
+			t.near(d.marker.bar_logic.fraction, math.max(0, 1 - damage / 1000), 1e-12)
+		end
+
+		t.eq(d.health.reads.damage_taken, 4)
+		t.eq(d.health.reads.current_health_percent, 0)
+		t.eq(d.health.reads.total_damage_taken, 0)
+	end },
+
 	{ "a marker created for a damaged enemy starts from that damage", function(t)
 		local d = driver(t, { damage = 400 })
 

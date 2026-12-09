@@ -2273,20 +2273,21 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 
 	local health_extension = ScriptUnit_has_extension(unit, "health_system")
 	local is_dead = not health_extension or not health_extension:is_alive()
-	local health_percent = is_dead and 0 or health_extension:current_health_percent()
-	local shield_health, _, shield_fraction = get_minion_shield_health(unit)
-
 	local max_health = _unit_max_health(content, health_extension, is_dead)
-	local damage_taken
+	-- One health read per frame. On a client every health getter reads game-session fields, two
+	-- for the percentage and two for the capped total
+	-- (scripts/extension_systems/health/husk_health_extension.lua:6-11, 47-55, 75-79). With the
+	-- unit's own max health kept, damage_taken() gives both, computed as those getters do.
+	local damage_taken = is_dead and max_health or math_min(max_health, health_extension:damage_taken())
+	local health_percent = is_dead and 0 or max_health > 0 and math_max(0, 1 - damage_taken / max_health) or 0
+	local shield_health, _, shield_fraction = get_minion_shield_health(unit)
 
 	if content.seed_damage_on_update then
 		content.seed_damage_on_update = nil
 
 		if not is_dead then
-			local seeded = health_extension:total_damage_taken()
-
-			content.damage_taken = seeded
-			content.damage_taken_at_enter = seeded
+			content.damage_taken = damage_taken
+			content.damage_taken_at_enter = damage_taken
 		end
 	end
 
@@ -2498,12 +2499,6 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 	-- ----------------------------
 	-- Damage & hit info
 	-- ----------------------------
-	if not is_dead then
-		damage_taken = health_extension:total_damage_taken()
-	else
-		damage_taken = max_health
-	end
-
 	if health_extension and (needs_last_hit_zone or needs_hit_reaction_data) then
 		local last_damaging_unit = health_extension:last_damaging_unit()
 		local replicated_critical_hit = mod._last_hit_was_critical[unit]
