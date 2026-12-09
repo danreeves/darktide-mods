@@ -815,10 +815,11 @@ local function update_numericui_faith_bar(ability_bar_widget, faith_fraction)
 	end
 end
 
--- The bar and the number show a Sister Novitiate's Faith as a share of her max, in the cooldown number's three-digit
--- format, at every level, empty included. A teammate's Faith is nil until their unit's synced data has arrived, and
--- their max 0 until it has synced. The server syncs Faith every frame but the max only twice a second, so Faith briefly
--- runs past an increased max
+-- The bar shows a Sister Novitiate's Faith as a share of her max. The number shows that share in percent, or with
+-- faith_as_absolute her whole Faith, as her own HUD's Faith gauge does, which talents can raise to 200 and a Mortis
+-- Trials boon to 300. Either fits the cooldown number's three-digit format. Both show at every level, empty included.
+-- A teammate's Faith is nil until their unit's synced data has arrived, and their max 0 until it has synced. The server
+-- syncs Faith every frame but the max only twice a second, so Faith briefly runs past an increased max
 local function update_numericui_faith(
 	ability_extension,
 	unit_data_extension,
@@ -842,8 +843,14 @@ local function update_numericui_faith(
 	if show_ability_text then
 		local content = ability_text_widget.content
 		local text_style = ability_text_widget.style.text
-		-- from the raw values, so whole Faith divides exactly: 57 / 100 * 100 would floor to 56
-		local percent = math_floor(math_clamp(faith * 100 / max_faith, 0, 100))
+		local value
+
+		if not mod.setting("faith_as_absolute") then
+			-- from the raw values, so whole Faith divides exactly: 57 / 100 * 100 would floor to 56
+			value = math_floor(math_clamp(faith * 100 / max_faith, 0, 100))
+		else
+			value = math_floor(math_clamp(faith, 0, max_faith))
+		end
 
 		if not ability_text_widget.visible then
 			ability_text_widget.visible = true
@@ -855,9 +862,9 @@ local function update_numericui_faith(
 			ability_text_widget.dirty = true
 		end
 
-		if content._numericui_last_value ~= percent then
-			content._numericui_last_value = percent
-			content.text = string_format("%03d", percent)
+		if content._numericui_last_value ~= value then
+			content._numericui_last_value = value
+			content.text = string_format("%03d", value)
 			ability_text_widget.dirty = true
 		end
 	end
