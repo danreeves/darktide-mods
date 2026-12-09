@@ -74,7 +74,7 @@ return {
 					{
 						setting_id = "faith_as_absolute",
 						type = "checkbox",
-						default_value = false,
+						default_value = true,
 					},
 					{
 						setting_id = "blitz_charges_text",

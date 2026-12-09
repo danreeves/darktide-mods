@@ -815,9 +815,9 @@ local function update_numericui_faith_bar(ability_bar_widget, faith_fraction)
 	end
 end
 
--- The bar shows a Sister Novitiate's Faith as a share of her max. The number shows that share in percent, or with
--- faith_as_absolute her whole Faith, as her own HUD's Faith gauge does, which talents can raise to 200 and a Mortis
--- Trials boon to 300. Either fits the cooldown number's three-digit format. Both show at every level, empty included.
+-- The bar shows a Sister Novitiate's Faith as a share of her max. The number shows her whole Faith, as her own HUD's
+-- Faith gauge does, which talents can raise to 200 and a Mortis Trials boon to 300, or with faith_as_absolute off that
+-- share in percent. Either fits the cooldown number's three-digit format. Both show at every level, empty included.
 -- A teammate's Faith is nil until their unit's synced data has arrived, and their max 0 until it has synced. The server
 -- syncs Faith every frame but the max only twice a second, so Faith briefly runs past an increased max
 local function update_numericui_faith(
@@ -845,11 +845,11 @@ local function update_numericui_faith(
 		local text_style = ability_text_widget.style.text
 		local value
 
-		if not mod.setting("faith_as_absolute") then
+		if mod.setting("faith_as_absolute") then
+			value = math_floor(math_clamp(faith, 0, max_faith))
+		else
 			-- from the raw values, so whole Faith divides exactly: 57 / 100 * 100 would floor to 56
 			value = math_floor(math_clamp(faith * 100 / max_faith, 0, 100))
-		else
-			value = math_floor(math_clamp(faith, 0, max_faith))
 		end
 
 		if not ability_text_widget.visible then
