@@ -1175,31 +1175,9 @@ local function _purgator_time_remaining(self, t)
 	return end_t and end_t - t
 end
 
--- Every smoke cloud keeps the time it fades, which the server syncs to clients. With two clouds up, the one thrown
--- first fades first.
+-- The Veteran's smoke clouds, the only kind a Veteran owns
 local function _smoke_time_remaining(self, t)
-	local extension_manager = Managers.state.extension
-	local smoke_fog_system = extension_manager and extension_manager:system("smoke_fog_system")
-	local player_unit_spawn_manager = Managers.state.player_unit_spawn
-
-	if not smoke_fog_system or not player_unit_spawn_manager then
-		return
-	end
-
-	local player = self._data.player
-	local remaining
-
-	for unit, extension in pairs(smoke_fog_system:unit_to_extension_map()) do
-		if player_unit_spawn_manager:owner(unit) == player then
-			local smoke_remaining = extension:remaining_duration(t)
-
-			if smoke_remaining > 0 and (not remaining or smoke_remaining < remaining) then
-				remaining = smoke_remaining
-			end
-		end
-	end
-
-	return remaining
+	return mod.smoke_fog_time_remaining(self._data.player, t)
 end
 
 -- The local player's fire and chem pools by liquid area unit, with the fixed time each one ends. Only the server

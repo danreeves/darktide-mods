@@ -14,13 +14,17 @@ local next = next
 local pairs = pairs
 local rawget = rawget
 local string_format = string.format
+local table_clear = table.clear
 local table_clone = table.clone
 local type = type
 
 local ABILITY_COOLDOWN_FONT_SIZE_DEFAULT = 30
 local ACTIVE_BUFF_SCAN_INTERVAL = 0.1
 local CHORUS_ACTION_NAME = "action_zealot_channel"
+local COMBAT_ABILITY_TYPE = "combat_ability"
 local GRENADE_ABILITY_TYPE = "grenade_ability"
+local BANNER_NETWORK_SPECIAL_RULE = "dauntless_banner_network"
+local HOLY_FOG_UNIT_NAME = "content/characters/player/human/attachments_combat/smoke_fog/smoke_fog_volume_holy_grenade"
 
 -- The settings an ability icon follows. Since Darktide 1.14.0 the Sister Novitiate's Act of Faith in the Blitz slot is
 -- drawn as an ability icon too, never on the weapon HUD, so that icon follows the Blitz settings like every other
@@ -38,6 +42,14 @@ local BLITZ_SETTING_IDS = {
 	show_active_timer = "show_blitz_active_timer",
 }
 
+-- The ability icon whose active timer mod.update keeps counting, by slot: a Sister Novitiate's Acts of Faith in both
+-- slots can run one at once
+local ACTIVE_TIMER_ABILITY_TYPES = { COMBAT_ABILITY_TYPE, GRENADE_ABILITY_TYPE }
+local NUM_ACTIVE_TIMER_ABILITY_TYPES = #ACTIVE_TIMER_ABILITY_TYPES
+local active_timer_elements = {}
+
+mod._ability_active_timer_elements = active_timer_elements
+
 -- Combat abilities whose action code adds their timed buff, so the ability settings don't name it. Only the buff
 -- names live here; the remaining time is always read from the live buff. The Skitarius' Chordclaw is left out on
 -- purpose: its 10 s buff only caps how long the claw can stay out, it is no lingering effect.
@@ -51,6 +63,10 @@ local ACTIVE_BUFFS_BY_ABILITY = {
 		"veteran_combat_ability_stance_master_increased_duration",
 	},
 	veteran_combat_ability_stealth = { "veteran_invisibility" },
+	-- The Sister Novitiate's Prayer, in either slot. An allied Sister's Prayer gives you the same buff, so it counts too.
+	-- The 10 s talent versions are left out: the first matching buff is the one timed, so mixed durations would show
+	-- either one
+	dauntless_prayer = { "dauntless_prayer" },
 }
 
 local style = table_clone(UIFontSettings.hud_body)
@@ -79,6 +95,9 @@ mod:hook(_G, "dofile", function(func, path)
 				value_id = "text",
 				style_id = "text",
 				pass_type = "text",
+				-- A Sister Novitiate's empty Ability or Blitz slot never reaches the hooks below, so it shows this value for
+				-- good. Without one, vanilla fills in "placeholder_text"
+				value = "",
 				style = style,
 			},
 		}, "cooldown")
@@ -286,6 +305,11 @@ end
 -- game releases the ownership when the unit is destroyed, and every mission starts with a new spawn manager, so an
 -- end time left over from an earlier mission's clock is dropped as well.
 local function _tracked_time_remaining(end_times, t)
+	-- a ready Act of Faith is watched every frame, mostly with nothing placed
+	if next(end_times) == nil then
+		return
+	end
+
 	local player_unit_spawn_manager = Managers.state.player_unit_spawn
 	local local_player = Managers.player:local_player(1)
 	local remaining
@@ -356,7 +380,72 @@ mod:hook_safe(StimmFieldCrateUnitTemplate, "local_unit_spawned", _track_stimm_fi
 -- As a client
 mod:hook_safe(StimmFieldCrateUnitTemplate, "husk_init", _track_stimm_field)
 
--- Combat abilities whose effect is no buff on the player
+-- The Sister Novitiate's Holy Grenade leaves a smoke cloud, whose fade time the server syncs to clients
+local function _holy_fog_time_remaining(self, t)
+	return mod.smoke_fog_time_remaining(self._data.player, t, HOLY_FOG_UNIT_NAME)
+end
+
+-- The local player's Sister Novitiate Banners by unit, with the fixed time each one's lifetime ends. Like the Stimm
+-- Field's, the lifetime runs on the server only, so a client's timer is an estimate. The banner unit spawns hidden
+-- when the placing action starts, and its lifetime starts once it is placed, so the clock starts there too.
+local dauntless_talent_settings = TalentSettings.dauntless
+local banner_settings = dauntless_talent_settings
+	and dauntless_talent_settings.abilities
+	and dauntless_talent_settings.abilities.banner
+local banner_end_times = {}
+
+local function _track_banner(extension)
+	if not mod.setting("show_ability_active_timer") and not mod.setting("show_blitz_active_timer") then
+		return
+	end
+
+	local unit = extension._unit
+
+	-- the Buff Drone is placed the same way; only a banner carries this unit data, on the server and on clients
+	if not unit or banner_end_times[unit] or not Unit.has_data(unit, "is_dauntless_banner") then
+		return
+	end
+
+	local owner_unit = _local_player_owner_unit(unit)
+
+	if not owner_unit then
+		return
+	end
+
+	local t = FixedFrame.get_latest_fixed_time()
+	local talent_extension = ScriptUnit.has_extension(owner_unit, "talent_system")
+
+	if talent_extension and talent_extension:has_special_rule(BANNER_NETWORK_SPECIAL_RULE) then
+		-- Banner Network keeps the other banners up and adds to the time they have left
+		local extra_time = banner_settings.network_life_time_restored
+
+		for banner_unit, end_t in pairs(banner_end_times) do
+			if end_t > t then
+				banner_end_times[banner_unit] = end_t + extra_time
+			end
+		end
+	else
+		-- otherwise placing a banner takes down the earlier ones
+		table_clear(banner_end_times)
+	end
+
+	banner_end_times[unit] = t + banner_settings.unit_settings.life_time
+end
+
+local function _banner_time_remaining(_self, t)
+	return _tracked_time_remaining(banner_end_times, t)
+end
+
+if banner_settings then
+	-- As the server, which starts the banner's lifetime job here
+	mod:hook_safe("PredictedUnitExtension", "server_consumed", _track_banner)
+
+	-- As a client, told of the placement by the server
+	mod:hook_safe("PredictedUnitExtension", "resolve_transform", _track_banner)
+end
+
+-- Abilities whose effect is no buff on the player. The Sister Novitiate's Acts of Faith can sit in either slot. Her
+-- Buff Drone is left out: the server keeps it up while enemies are near and takes it down when its pulses run out
 local ACTIVE_TIME_FUNCS = {
 	zealot_relic = _chorus_time_remaining,
 	psyker_force_field = _telekine_shield_time_remaining,
@@ -364,6 +453,8 @@ local ACTIVE_TIME_FUNCS = {
 	psyker_force_field_dome = _telekine_shield_time_remaining,
 	adamant_area_buff_drone = _drone_time_remaining,
 	broker_ability_stimm_field = _stimm_field_time_remaining,
+	dauntless_holy_grenade = _holy_fog_time_remaining,
+	dauntless_banner = banner_settings and _banner_time_remaining,
 }
 
 -- How the equipped ability's active time is read. It is cached on the element, which the ability handler recreates
@@ -381,6 +472,9 @@ local function _active_time_func(self)
 	if not ability then
 		return
 	end
+
+	-- the same test vanilla's ability icon uses for an Act of Faith's shared Faith pool
+	self._numericui_is_act = ability.show_ability_resource_bar and ability.usage_cost_type == "resource" or false
 
 	time_func = ACTIVE_TIME_FUNCS[ability.name]
 
@@ -442,17 +536,23 @@ local function _update_cooldown_text(self)
 		-- Vanilla only calls _set_progress while its progress moves. It stands still once the ability is ready, as
 		-- when kills keep extending Volley Fire, and while regen is paused, as during Chorus or a Stimm Field, so
 		-- mod.update keeps a running timer counting then. It also waits out a pause for an effect that isn't a buff,
-		-- like a Stimm Field crate that a client only sees after the pause began.
+		-- like a Stimm Field crate that a client only sees after the pause began. An Act of Faith never pauses regen,
+		-- and its progress stays full while the Faith left still pays for it, so a ready Act with a timed effect is
+		-- watched until its effect shows up.
 		if active_time_remaining then
 			needs_update_tick = (self._ability_progress or 0) >= 1 or _is_regen_paused(self)
-		else
-			needs_update_tick = time_func and time_func ~= _buff_time_remaining and _is_regen_paused(self)
+		elseif time_func then
+			needs_update_tick = self._numericui_is_act and (self._ability_progress or 0) >= 1
+				or time_func ~= _buff_time_remaining and _is_regen_paused(self)
 		end
 
+		-- one element per slot, since a Sister Novitiate's Acts of Faith in both slots can run a timer at once
+		local ability_type = self._ability_type
+
 		if needs_update_tick then
-			mod._ability_active_timer_element = self
-		elseif mod._ability_active_timer_element == self then
-			mod._ability_active_timer_element = nil
+			active_timer_elements[ability_type] = self
+		elseif active_timer_elements[ability_type] == self then
+			active_timer_elements[ability_type] = nil
 		end
 
 		if active_time_remaining then
@@ -527,17 +627,23 @@ local function _update_cooldown_text(self)
 	end
 end
 
--- Called from mod.update while _update_cooldown_text has registered an element whose progress stands still
+-- Called from mod.update while _update_cooldown_text has registered an element whose progress stands still. A
+-- destroyed element errors on any field it no longer has, so its setting is picked by its slot instead
 mod.update_ability_active_timer = function()
-	local element = mod._ability_active_timer_element
+	for i = 1, NUM_ACTIVE_TIMER_ABILITY_TYPES do
+		local ability_type = ACTIVE_TIMER_ABILITY_TYPES[i]
+		local element = active_timer_elements[ability_type]
 
-	if rawget(element, "destroyed") or not mod.setting(_setting_ids(element).show_active_timer) then
-		mod._ability_active_timer_element = nil
+		if element then
+			local setting_ids = ability_type == GRENADE_ABILITY_TYPE and BLITZ_SETTING_IDS or ABILITY_SETTING_IDS
 
-		return
+			if rawget(element, "destroyed") or not mod.setting(setting_ids.show_active_timer) then
+				active_timer_elements[ability_type] = nil
+			else
+				_update_cooldown_text(element)
+			end
+		end
 	end
-
-	_update_cooldown_text(element)
 end
 
 -- While regen is paused vanilla draws the ability as empty, even when a charge is ready again, as when Practiced

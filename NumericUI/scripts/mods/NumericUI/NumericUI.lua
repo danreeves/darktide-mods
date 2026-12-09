@@ -6,6 +6,7 @@ local mod = get_mod("NumericUI")
 local table_find_by_key = table.find_by_key
 local table_insert = table.insert
 local ipairs = ipairs
+local next = next
 local pairs = pairs
 
 local SETTINGS_SCHEMA_VERSION_ID = "settings_schema_version"
@@ -138,8 +139,11 @@ local RECREATE_HUD_DELAY = 0.25
 
 local initialized = false
 local recreate_hud_delay = 0
+-- the ability icons, one per slot, whose active timer PlayerAbility.lua has handed to the update
+local ability_active_timer_elements = mod._ability_active_timer_elements
+
 mod.update = function(dt)
-	if mod._ability_active_timer_element then
+	if ability_active_timer_elements and next(ability_active_timer_elements) then
 		mod.update_ability_active_timer()
 	end
 

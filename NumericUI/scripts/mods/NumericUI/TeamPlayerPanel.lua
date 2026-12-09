@@ -126,6 +126,48 @@ local BLITZ_ICON_PACKAGE_REFERENCE = "NumericUI_team_blitz_icon"
 -- the team panel definitions' own Blitz icon, loaded with the team panel's package
 local THROWABLE_DEFAULT_ICON = "content/ui/materials/hud/icons/party_throwable"
 
+-- A Sister Novitiate has no Blitz. Her Acts of Faith take the ability and Blitz slots, any two of six or none, and all
+-- spend one Faith pool, the ability slot's. Her panel shows that pool as one bar and, in place of the Blitz icon, a half
+-- circle of six segments, one per Act in the order they sit on the talent tree's arc, left to right. A picked Act's
+-- segment is lit in its slot's colour and the others are dimmed, so Faith never changes it
+local SISTER_ARCHETYPE_NAME = "dauntless"
+local ACT_NUMBERS = {
+	dauntless_holy_grenade = 1,
+	dauntless_whip = 2,
+	dauntless_banner = 3,
+	dauntless_buff_drone = 4,
+	dauntless_prayer = 5,
+	dauntless_syringe = 6,
+}
+local NUM_ACTS = 6
+-- The segments are squares rotated to point away from the arc's centre, on a half ring as wide as the Blitz icon and
+-- centred on its row. The arc's centre is measured from the Blitz icon's top left, the radius to a segment's middle
+local ACT_ARC_MATERIAL = "content/ui/materials/backgrounds/default_square"
+local ACT_ARC_CENTER_X = 8
+local ACT_ARC_CENTER_Y = 11.5
+local ACT_ARC_RADIUS = 5.5
+local ACT_ARC_SEGMENT_LENGTH = 5
+local ACT_ARC_SEGMENT_WIDTH = 2.3
+local ACT_ARC_ABILITY_COLOR = UIHudSettings.color_tint_main_1
+local ACT_ARC_BLITZ_COLOR = UIHudSettings.color_tint_secondary_1
+local ACT_ARC_EMPTY_COLOR = {
+	150,
+	UIHudSettings.color_tint_main_3[2],
+	UIHudSettings.color_tint_main_3[3],
+	UIHudSettings.color_tint_main_3[4],
+}
+-- every segment casts a dark copy 1px down and right, as vanilla's HUD icons do, so the dimmed ones still show on a
+-- bright background
+local ACT_ARC_SHADOW_OFFSET = 1
+local ACT_ARC_SHADOW_COLOR = { 170, 0, 0, 0 }
+local act_arc_style_ids = {}
+
+for i = 1, NUM_ACTS do
+	act_arc_style_ids[i] = "act_" .. i
+end
+
+local FAITH_BAR_COLOR = UIHudSettings.color_tint_secondary_1
+
 -- the Blitz charge count sits in the bottom-right corner of vanilla's 16px Blitz icon. It is right-aligned to end
 -- in the gap before the ammo icon, so a two-digit count (Assail, throwing knives) grows over the Blitz icon instead
 local BLITZ_CHARGES_RIGHT_X = 20
@@ -161,6 +203,14 @@ local POCKETABLE_UPGRADE_ICON_SIZE = 12
 local POCKETABLE_UPGRADE_ICON_X = BLITZ_CHARGES_RIGHT_X - 0.5 - POCKETABLE_UPGRADE_ICON_SIZE * (128 - 40) / 128
 local POCKETABLE_UPGRADE_ICON_Y = 6
 local POCKETABLE_UPGRADE_ICON_OUTLINE_COLOR = { 120, 0, 0, 0 }
+
+-- Golden health ("+N") sits on the health number's row, past the coherency icon, which ends 54px past the bar while
+-- health text is on. Vanilla fills it in, and on every change moves its number to 68 (below 10) or 76 (10 and up) past
+-- the end of the bar. Centred in a fixed box, that step keeps the number's left edge within half a digit from 1 to 100,
+-- so it never runs into the "+". The whole widget is shifted, since vanilla owns the number's offset
+local GOLDEN_HEALTH_TEXT_X = 24
+local GOLDEN_HEALTH_NUMBER_WIDTH = 40
+local GOLDEN_HEALTH_PLUS_X = 42
 
 -- Copies a colour's channels from first_channel on (1 with alpha, 2 without), returning whether any changed
 local function set_color_channels(target, color, first_channel)
@@ -419,6 +469,58 @@ mod:hook_require(TEAM_HUD_DEF_PATH, function(instance)
 		instance.widget_definitions.numeric_ui_blitz_icon_outline = nil
 	end
 
+	-- A Sister Novitiate's Act arc, hidden until a Sister's panel shows it. The engine turns a rotated texture counter-
+	-- clockwise around its pivot, so a segment turned by its angle on the arc points away from the arc's centre
+	if mod.setting("acts_of_faith_arc") then
+		local icon_style = instance.widget_definitions.throwable.style.texture
+		local center_x = icon_style.offset[1] + ACT_ARC_CENTER_X
+		local center_y = icon_style.offset[2] + ACT_ARC_CENTER_Y
+		local half_length = ACT_ARC_SEGMENT_LENGTH / 2
+		local half_width = ACT_ARC_SEGMENT_WIDTH / 2
+		local passes = {}
+
+		for i = 1, NUM_ACTS do
+			-- the middle of the i-th of six equal parts of the half circle, from the left
+			local angle = math.pi * (1 - (i - 0.5) / NUM_ACTS)
+			local x = center_x + ACT_ARC_RADIUS * math.cos(angle) - half_length
+			local y = center_y - ACT_ARC_RADIUS * math.sin(angle) - half_width
+
+			passes[i] = {
+				value = ACT_ARC_MATERIAL,
+				style_id = act_arc_style_ids[i],
+				pass_type = "rotated_texture",
+				style = {
+					horizontal_alignment = icon_style.horizontal_alignment,
+					vertical_alignment = icon_style.vertical_alignment,
+					size = { ACT_ARC_SEGMENT_LENGTH, ACT_ARC_SEGMENT_WIDTH },
+					offset = { x, y, icon_style.offset[3] },
+					pivot = { half_length, half_width },
+					angle = angle,
+					color = ACT_ARC_EMPTY_COLOR,
+				},
+			}
+			passes[NUM_ACTS + i] = {
+				value = ACT_ARC_MATERIAL,
+				style_id = "act_shadow_" .. i,
+				pass_type = "rotated_texture",
+				style = {
+					horizontal_alignment = icon_style.horizontal_alignment,
+					vertical_alignment = icon_style.vertical_alignment,
+					size = { ACT_ARC_SEGMENT_LENGTH, ACT_ARC_SEGMENT_WIDTH },
+					offset = { x + ACT_ARC_SHADOW_OFFSET, y + ACT_ARC_SHADOW_OFFSET, icon_style.offset[3] - 1 },
+					pivot = { half_length, half_width },
+					angle = angle,
+					color = ACT_ARC_SHADOW_COLOR,
+				},
+			}
+		end
+
+		instance.widget_definitions.numeric_ui_act_arc =
+			UIWidget.create_definition(passes, "toughness_bar", { visible = false })
+	else
+		instance.widget_definitions.numeric_ui_act_arc = nil
+	end
+
 	local pocketable_definition = instance.widget_definitions.pocketable
 	local pocketable_style = pocketable_definition and pocketable_definition.style.texture
 
@@ -514,8 +616,45 @@ mod:hook_require(TEAM_HUD_DEF_PATH, function(instance)
 				}),
 			},
 		}, "bar")
+
+		-- Vanilla shows a teammate's golden health only by colouring the bar. Its own panel's widget is filled in for
+		-- team panels too once they support the feature: it writes text_1 and plus_sign, and rewrites the offset of
+		-- the text_1 style
+		instance.widget_definitions.golden_health_text = UIWidget.create_definition(
+			{
+				{
+					value_id = "plus_sign",
+					style_id = "plus_sign",
+					pass_type = "text",
+					value = "+",
+					style = table_merge_recursive(table_clone(health_text_style), {
+						text_color = UIHudSettings.color_tint_10,
+						offset = { GOLDEN_HEALTH_PLUS_X },
+					}),
+				},
+				{
+					value_id = "text_1",
+					style_id = "text_1",
+					pass_type = "text",
+					value = "0",
+					style = table_merge_recursive(table_clone(health_text_style), {
+						horizontal_alignment = "right",
+						text_horizontal_alignment = "center",
+						size = { GOLDEN_HEALTH_NUMBER_WIDTH, bar_size[2] },
+						text_color = UIHudSettings.color_tint_10,
+						offset = { 68 },
+					}),
+				},
+			},
+			"bar",
+			{ visible = false },
+			nil,
+			nil,
+			{ offset = { GOLDEN_HEALTH_TEXT_X, 0, 0 } }
+		)
 	else
 		instance.widget_definitions.health_text = nil
+		instance.widget_definitions.golden_health_text = nil
 	end
 
 	if mod.setting("toughness_text") then
@@ -655,42 +794,98 @@ local function ability_charge_regen_progress(ability_extension, regen_progress_f
 	return math_clamp(charge_resource / cost_per_charge, 0, 1)
 end
 
--- Darktide 1.14.0's Sister Novitiate has no charges: her Acts of Faith in both slots spend one shared Faith pool. Her
--- Ability slot's Act is shown as charges anyway, one per use a full pool pays for, the next one filling as Faith comes
--- back. A teammate's copy of the ability extension errors on the cost methods, so the cost comes from the synced
--- base-rate time for one use, which the server works out with cost modifiers. Returns the max and remaining charges
--- and the progress of the next one, or nothing when the slot holds no Act that costs Faith.
-local ACT_OF_FAITH_CHARGE_EPSILON = 0.001
+-- A Sister Novitiate's Faith as one bar, whatever her Acts cost: Faith is a pool every Act and several talents spend, not
+-- charges or a cooldown
+local function update_numericui_faith_bar(ability_bar_widget, faith_fraction)
+	local content = ability_bar_widget.content
 
-local function act_of_faith_charges(ability_extension, ability, max_regen_time_func)
-	local resource_pool = ability.resource_pool_override or ABILITY_TYPE
-	local max_resource = ability_extension:max_ability_resource(resource_pool)
-	-- the regen max_regen_time_for_ability_charge divides by
-	local base_regen_per_second = (ability.resource_regen_per_second or 0)
-		+ max_resource * (ability.resource_regen_percent_per_second or 0)
-	local cost = (max_regen_time_func(ability_extension, ABILITY_TYPE) or 0) * base_regen_per_second
+	if content._numericui_num_segments ~= 1 then
+		layout_numericui_ability_bar(ability_bar_widget, 1)
+	end
 
-	if cost <= 0 or max_resource <= 0 then
+	local segment_style = ability_bar_widget.style[ability_bar_segment_ids[1]]
+	local segment_size = segment_style.size
+	-- quantize to whole pixels so the retained bar only re-renders when it visibly changes
+	local width = math_floor(content._numericui_segment_width * faith_fraction + 0.5)
+
+	if segment_size[1] ~= width or segment_style.color ~= FAITH_BAR_COLOR then
+		segment_size[1] = width
+		segment_style.color = FAITH_BAR_COLOR
+		ability_bar_widget.dirty = true
+	end
+end
+
+-- The bar shows a Sister Novitiate's Faith as a share of her max. The number shows her whole Faith, as her own HUD's
+-- Faith gauge does, which talents can raise to 200 and a Mortis Trials boon to 300, or with faith_as_absolute off that
+-- share in percent. Either fits the cooldown number's three-digit format. Both show at every level, empty included.
+-- A teammate's Faith is nil until their unit's synced data has arrived, and their max 0 until it has synced. The server
+-- syncs Faith every frame but the max only twice a second, so Faith briefly runs past an increased max
+local function update_numericui_faith(
+	ability_extension,
+	unit_data_extension,
+	ability_bar_widget,
+	ability_text_widget,
+	show_ability_text,
+	show_ability_bar
+)
+	local faith_component = unit_data_extension and unit_data_extension:read_component(ABILITY_TYPE)
+	local max_faith = faith_component and faith_component.resource and ability_extension:max_ability_resource(ABILITY_TYPE)
+
+	if not max_faith or max_faith <= 0 then
+		hide_numericui_ability_cd(ability_bar_widget, ability_text_widget, show_ability_text, show_ability_bar)
+
 		return
 	end
 
-	local max_charges = math_floor(max_resource / cost + ACT_OF_FAITH_CHARGE_EPSILON)
+	local faith = ability_extension:remaining_ability_resource(ABILITY_TYPE)
+	local faith_fraction = math_clamp(faith / max_faith, 0, 1)
 
-	if max_charges < 1 then
-		max_charges = 1
+	if show_ability_text then
+		local content = ability_text_widget.content
+		local text_style = ability_text_widget.style.text
+		local value
+
+		if mod.setting("faith_as_absolute") then
+			value = math_floor(math_clamp(faith, 0, max_faith))
+		else
+			-- from the raw values, so whole Faith divides exactly: 57 / 100 * 100 would floor to 56
+			value = math_floor(math_clamp(faith * 100 / max_faith, 0, 100))
+		end
+
+		if not ability_text_widget.visible then
+			ability_text_widget.visible = true
+			ability_text_widget.dirty = true
+		end
+
+		if text_style.text_color ~= text_style.default_color then
+			text_style.text_color = text_style.default_color
+			ability_text_widget.dirty = true
+		end
+
+		if content._numericui_last_value ~= value then
+			content._numericui_last_value = value
+			content.text = string_format("%03d", value)
+			ability_text_widget.dirty = true
+		end
 	end
 
-	local remaining_resource = ability_extension:remaining_ability_resource(resource_pool)
-	local remaining_charges = math_min(math_floor(remaining_resource / cost + ACT_OF_FAITH_CHARGE_EPSILON), max_charges)
+	if show_ability_bar then
+		if not ability_bar_widget.visible then
+			ability_bar_widget.visible = true
+			ability_bar_widget.dirty = true
+		end
 
-	if remaining_charges >= max_charges then
-		return max_charges, remaining_charges, 1
+		update_numericui_faith_bar(ability_bar_widget, faith_fraction)
 	end
-
-	return max_charges, remaining_charges, math_clamp((remaining_resource - remaining_charges * cost) / cost, 0, 1)
 end
 
-local function update_numericui_ability_cd(self, ability_extension, ability_bar_widget, ability_text_widget)
+local function update_numericui_ability_cd(
+	self,
+	ability_extension,
+	unit_data_extension,
+	ability_bar_widget,
+	ability_text_widget
+)
 	local hide_widgets = (self._show_as_dead or self._dead or self._hogtied)
 	local show_ability_text = (mod.setting("ability_cd_text") and ability_text_widget)
 	local show_ability_bar = (mod.setting("ability_cd_bar") and ability_bar_widget)
@@ -707,6 +902,19 @@ local function update_numericui_ability_cd(self, ability_extension, ability_bar_
 		return
 	end
 
+	if self._numericui_is_sister then
+		update_numericui_faith(
+			ability_extension,
+			unit_data_extension,
+			ability_bar_widget,
+			ability_text_widget,
+			show_ability_text,
+			show_ability_bar
+		)
+
+		return
+	end
+
 	-- Darktide 1.13.0 regenerates abilities as a resource instead of counting down a cooldown
 	local regen_progress_func = ability_extension.get_ability_resource_regen_progress
 	local max_regen_time_func = ability_extension.max_regen_time_for_ability_charge
@@ -717,32 +925,15 @@ local function update_numericui_ability_cd(self, ability_extension, ability_bar_
 		return
 	end
 
-	local ability = ability_extension:ability_is_equipped(ABILITY_TYPE)
-	local remaining_charges, max_charges, is_regenerating
+	local remaining_charges = ability_extension:remaining_ability_charges(ABILITY_TYPE)
+	local max_charges = ability_extension:max_ability_charges(ABILITY_TYPE)
+	local is_regenerating = remaining_charges < max_charges
 	-- progress of the charge being regenerated, which only exists while a charge is missing
 	local regen_progress = 1
 
-	-- the same test vanilla's ability icon uses for an Act's shared Faith pool
-	if ability and ability.show_ability_resource_bar and ability.usage_cost_type == "resource" then
-		max_charges, remaining_charges, regen_progress =
-			act_of_faith_charges(ability_extension, ability, max_regen_time_func)
-
-		if not max_charges then
-			hide_numericui_ability_cd(ability_bar_widget, ability_text_widget, show_ability_text, show_ability_bar)
-
-			return
-		end
-
-		is_regenerating = remaining_charges < max_charges
-	else
-		remaining_charges = ability_extension:remaining_ability_charges(ABILITY_TYPE)
-		max_charges = ability_extension:max_ability_charges(ABILITY_TYPE)
-		is_regenerating = remaining_charges < max_charges
-
-		if is_regenerating then
-			regen_progress =
-				ability_charge_regen_progress(ability_extension, regen_progress_func, max_charges, remaining_charges)
-		end
+	if is_regenerating then
+		regen_progress =
+			ability_charge_regen_progress(ability_extension, regen_progress_func, max_charges, remaining_charges)
 	end
 
 	if show_ability_text then
@@ -1075,6 +1266,80 @@ mod:hook_safe("UIHud", "destroy", function(self)
 	end
 end)
 
+-- Whether the panel's player is a Sister Novitiate, read again only when their profile changes, which gives a new table
+local function update_numericui_sister(self, player)
+	local profile = player:profile()
+
+	if profile == self._numericui_profile then
+		return
+	end
+
+	local archetype = profile and profile.archetype
+	local is_sister = archetype ~= nil and archetype.name == SISTER_ARCHETYPE_NAME
+
+	self._numericui_profile = profile
+
+	if is_sister ~= (self._numericui_is_sister or false) then
+		self._numericui_is_sister = is_sister
+		-- vanilla presents its Blitz icon again only on a change, which puts it back when the arc goes
+		self._grenade_ability_status = nil
+	end
+end
+
+-- The arc takes the place of vanilla's Blitz icon, which shows a Sister's Blitz slot Act with a generic icon, or none.
+-- Vanilla shows its icon again whenever it presents it, so it's hidden again before the panel draws, and before
+-- NumericUI's outline follows it. The arc shows where vanilla shows that icon: while the teammate is alive and not
+-- hogtied. A slot reads nil while its Act isn't known yet, as for a moment after a teammate's unit spawns, and then the
+-- arc stays hidden rather than showing a slot as empty. An Act missing from ACT_NUMBERS, as from a later game update,
+-- lights no segment
+local function update_numericui_act_arc(self, ability_extension, widget, ui_renderer)
+	local combat_ability, grenade_ability = nil, nil
+
+	if self._numericui_is_sister then
+		local icon_widget = self._widgets_by_name.throwable
+
+		if icon_widget.content.visible ~= false then
+			self:_set_widget_visible(icon_widget, false, ui_renderer)
+		end
+
+		if ability_extension and not self._dead and not self._hogtied then
+			combat_ability = ability_extension:ability_is_equipped(ABILITY_TYPE)
+			grenade_ability = ability_extension:ability_is_equipped(GRENADE_ABILITY_TYPE)
+		end
+	end
+
+	local visible = combat_ability ~= nil and grenade_ability ~= nil
+	local content = widget.content
+
+	if
+		visible
+		and (
+			content._numericui_combat_ability ~= combat_ability
+			or content._numericui_grenade_ability ~= grenade_ability
+		)
+	then
+		-- the empty slots' placeholder ability has no number
+		local combat_act = ACT_NUMBERS[combat_ability.name]
+		local grenade_act = ACT_NUMBERS[grenade_ability.name]
+		local style = widget.style
+
+		content._numericui_combat_ability = combat_ability
+		content._numericui_grenade_ability = grenade_ability
+
+		for i = 1, NUM_ACTS do
+			style[act_arc_style_ids[i]].color = i == combat_act and ACT_ARC_ABILITY_COLOR
+				or i == grenade_act and ACT_ARC_BLITZ_COLOR
+				or ACT_ARC_EMPTY_COLOR
+		end
+
+		widget.dirty = true
+	end
+
+	if content.visible ~= visible then
+		self:_set_widget_visible(widget, visible, ui_renderer)
+	end
+end
+
 -- vanilla only sets its icon here, when the Blitz's charge status, visibility or small icon changes
 mod:hook(
 	"HudElementTeamPlayerPanel",
@@ -1310,14 +1575,25 @@ local function update_numericui_improved_pocketable(self, extensions, upgrade_wi
 end
 
 local function update_numericui_player_features(func, self, dt, t, player, ui_renderer)
+	local widgets_by_name = self._widgets_by_name
+	-- only team panels have the Act arc and the ability cooldown widgets, which show a Sister's Faith in place of a
+	-- cooldown, and each of them can be turned off on its own
+	local act_arc_widget = widgets_by_name.numeric_ui_act_arc
+	local ability_bar_widget = widgets_by_name.ability_bar
+	local ability_text_widget = widgets_by_name.ability_text
+
+	if act_arc_widget or ability_bar_widget or ability_text_widget then
+		update_numericui_sister(self, player)
+	end
+
 	func(self, dt, t, player, ui_renderer)
 
 	if not self._numericui_peril_owner_known then
 		self._numericui_peril_owner_known = mark_numericui_peril_owner(self, player)
 	end
 
-	local ammo_text_widget = self._widgets_by_name.numeric_ui_ammo_text
-	local peril_icon_widget = self._widgets_by_name.numeric_ui_peril_icon
+	local ammo_text_widget = widgets_by_name.numeric_ui_ammo_text
+	local peril_icon_widget = widgets_by_name.numeric_ui_peril_icon
 	local extensions = self:_player_extensions(player)
 	local unit_data_extension = extensions and extensions.unit_data
 
@@ -1339,24 +1615,29 @@ local function update_numericui_player_features(func, self, dt, t, player, ui_re
 		update_numericui_ability_cd(
 			self,
 			ability_extension,
-			self._widgets_by_name.ability_bar,
-			self._widgets_by_name.ability_text
+			unit_data_extension,
+			ability_bar_widget,
+			ability_text_widget
 		)
 	end
 
-	local blitz_icon_outline_widget = self._widgets_by_name.numeric_ui_blitz_icon_outline
+	if act_arc_widget then
+		update_numericui_act_arc(self, ability_extension, act_arc_widget, ui_renderer)
+	end
+
+	local blitz_icon_outline_widget = widgets_by_name.numeric_ui_blitz_icon_outline
 
 	if blitz_icon_outline_widget then
 		update_numericui_blitz_icon_outline(self, blitz_icon_outline_widget, ui_renderer)
 	end
 
-	local blitz_charges_widget = self._widgets_by_name.numeric_ui_blitz_charges
+	local blitz_charges_widget = widgets_by_name.numeric_ui_blitz_charges
 
 	if blitz_charges_widget then
 		update_numericui_blitz_charges(self, player, ability_extension, blitz_charges_widget, ui_renderer)
 	end
 
-	local pocketable_upgrade_widget = self._widgets_by_name.numeric_ui_pocketable_upgrade_icon
+	local pocketable_upgrade_widget = widgets_by_name.numeric_ui_pocketable_upgrade_icon
 
 	if pocketable_upgrade_widget or self._numericui_tint_improved_pocketable then
 		update_numericui_improved_pocketable(self, extensions, pocketable_upgrade_widget, t, ui_renderer)
@@ -1386,6 +1667,8 @@ end)
 
 mod:hook("HudElementTeamPlayerPanel", "init", function(func, self, _parent, _draw_layer, _start_scale, data)
 	HudElementTeamPlayerPanelSettings.feature_list.health_text = mod.setting("health_text")
+	-- the golden health number comes with the health number
+	HudElementTeamPlayerPanelSettings.feature_list.golden_health_text = mod.setting("health_text")
 	HudElementTeamPlayerPanelSettings.feature_list.toughness_text = mod.setting("toughness_text")
 	HudElementTeamPlayerPanelSettings.feature_list.level = mod.setting("level")
 
