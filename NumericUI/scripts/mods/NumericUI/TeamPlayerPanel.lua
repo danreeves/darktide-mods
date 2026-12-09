@@ -148,8 +148,10 @@ local ACT_ARC_CENTER_Y = 11.5
 local ACT_ARC_RADIUS = 5.5
 local ACT_ARC_SEGMENT_LENGTH = 5
 local ACT_ARC_SEGMENT_WIDTH = 2.3
-local ACT_ARC_ABILITY_COLOR = UIHudSettings.color_tint_main_1
-local ACT_ARC_BLITZ_COLOR = UIHudSettings.color_tint_secondary_1
+-- the Ability slot's Act takes the yellow of the panel's ability bar and number and of her Faith bar, the Blitz slot's
+-- Act the white of the Blitz icon and Blitz count
+local ACT_ARC_ABILITY_COLOR = UIHudSettings.color_tint_secondary_1
+local ACT_ARC_BLITZ_COLOR = UIHudSettings.color_tint_main_1
 local ACT_ARC_EMPTY_COLOR = {
 	150,
 	UIHudSettings.color_tint_main_3[2],
