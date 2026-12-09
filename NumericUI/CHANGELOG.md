@@ -1,5 +1,9 @@
 # NumericUI Changelog
 
+## 26.12.09.1
+
+Changed the Acts of Faith half circle on Sister Novitiate teammates' panels to light the Act in her Ability slot yellow, like her Faith bar, and the one in her Blitz slot white.
+
 ## 26.12.09
 
 Added a Faith bar and number to Sister Novitiate teammates' panels, in place of the ability cooldown bar and counter. The number shows her Faith as her own HUD does. Turn off `Show team's Faith as absolute value` to show it as a percentage of her max Faith.
