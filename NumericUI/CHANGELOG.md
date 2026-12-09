@@ -1,5 +1,15 @@
 # NumericUI Changelog
 
+## 26.12.09
+
+Added a Faith bar and number to Sister Novitiate teammates' panels, in place of the ability cooldown bar and counter. The number shows her Faith as her own HUD does. Turn off `Show team's Faith as absolute value` to show it as a percentage of her max Faith.
+Added a half circle to Sister Novitiate teammates' panels that shows which Acts of Faith she has equipped, in place of the Blitz icon. Turn off `Show team's Acts of Faith` to keep the Blitz icon.
+Added duration timers for Shield of Aversion, the Sanctification Grenade's holy vapour and Icon of Purity to `Show ability duration while active` and `Show Blitz duration while active`.
+Added Gilded Health ("+N") to teammates' health text.
+Added `Show Sister Novitiate tag skull`. The Sister's tag skull no longer follows `Show Veteran tag skull`.
+Fixed "placeholder_text" showing over a Sister Novitiate's empty Ability or Blitz slot. Reported by nonamemaddox.
+Fixed the dodge reset bar starting part empty with talents that speed up dodge recovery.
+
 ## 26.12.08
 
 Fixed errors and missing boss health numbers when three or more bosses have health bars. Reported by gleve0112.
