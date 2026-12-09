@@ -113,7 +113,7 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | # | Increment | Content | Checked at | Status |
 |---|---|---|---|---|
 | 0 | Baseline documents | This plan, the three companion documents, the unit-test runner and checks | — | Done |
-| 1 | Bench tooling | Offline bench and draw-call recorder; in-game measurement harness | A | Planned |
+| 1 | Bench tooling | In-game measurement harness (done); offline bench and draw-call recorder (pending) | A | In progress |
 | 2 | #252 package ownership | Shared core item 8, with tests | B | Planned |
 | 3 | Lifecycle | Shared core item 6 | B | Planned |
 | 4 | Health and DPS correctness | Shared core item 7 (behaviour change) | B | Planned |

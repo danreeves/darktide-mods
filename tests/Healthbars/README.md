@@ -19,6 +19,8 @@ scripts exit with code 1 on a failure. The game runs Lua with the JIT compiler o
 | `check_globals.lua` | Compiles every mod file and lists the globals it reads and writes, from the bytecode (`GGET`/`GSET`, as `luajit -bl` shows them). A read of a name outside the allowlist is most likely a typo or a missing `local`; any write is a leak. `--list` prints everything. |
 | `test_load.lua` | Every mod file loads; the `.mod` file, the hooks registered at load and the marker widget's passes are what the current version has. |
 | `test_settings.lua` | Setting ids are unique, every setting and dropdown option has an English text, and every setting of 26.10.24 keeps its id, type, default, dropdown values and range. |
+| `test_bench.lua` | Drives the in-game benchmark harness through simulated frames: install and remove rules, block recording, the knobs, boss encounters and the per-marker probe. |
+| `bench/` | The in-game benchmark harness, `hb-bench.sh` to send it commands through LuaExec's `dt-cli`, and the measurement protocol ([`bench/README.md`](bench/README.md)). |
 | `support/env.lua` | A fresh global table per test with Lua's standard library, the game's additions the mod uses, a DMF-like `mod` object that records hooks and log lines, and small stand-ins for engine globals. Reading a global or requiring a path without a stand-in raises an error. |
 | `support/game_modules.lua` | Stand-ins for the game modules the mod requires. |
 | `support/files.lua` | The mod's Lua files, for `check_globals.lua`. Add new files here. |
