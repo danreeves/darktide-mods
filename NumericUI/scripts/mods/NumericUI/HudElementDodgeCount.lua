@@ -390,8 +390,9 @@ HudElementDodgeCount.update = function(self, dt, t, ui_renderer, render_settings
 		local weapon_consecutive_dodges_reset = weapon_dodge_template
 				and weapon_dodge_template.consecutive_dodges_reset
 			or 0
-		local buff_modifier = stat_buffs.dodge_cooldown_reset_modifier
-		local buff_dodge_cooldown_reset_modifier = buff_modifier and 1 - (buff_modifier - 1) or 1
+		-- the way PlayerCharacterStateDodging applies it since Darktide 1.10.0: a multiplier based at 1, which buffs
+		-- that speed up the reset lower
+		local buff_dodge_cooldown_reset_modifier = stat_buffs.dodge_cooldown_reset_modifier or 1
 		local relative_cooldown = (base_dodge_template.consecutive_dodges_reset + weapon_consecutive_dodges_reset)
 			* buff_dodge_cooldown_reset_modifier
 

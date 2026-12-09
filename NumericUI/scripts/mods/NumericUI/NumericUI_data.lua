@@ -82,6 +82,11 @@ return {
 						default_value = false,
 					},
 					{
+						setting_id = "acts_of_faith_arc",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
 						-- no alpha: the percent after the ammo count is coloured with RGB-only text markup
 						setting_id = "peril_color_settings",
 						type = "group",
@@ -633,6 +638,11 @@ return {
 					},
 					{
 						setting_id = "show_skit_ping_skull",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
+						setting_id = "show_dauntless_ping_skull",
 						type = "checkbox",
 						default_value = true,
 					},
