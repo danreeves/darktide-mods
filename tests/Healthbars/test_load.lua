@@ -128,6 +128,8 @@ return {
 		t.eq(type(env.mod.on_disabled), "function")
 		t.same(hook_list(env), {
 			"hook_safe HudElementWorldMarkers init",
+			"hook_safe HudElementWorldMarkers destroy",
+			"hook_safe HudElementBossHealth destroy",
 			"hook_require scripts/ui/hud/elements/boss_health/hud_element_boss_health_definitions",
 			"hook_safe HudElementBossHealth update",
 			"hook_safe BtStaggerAction enter",

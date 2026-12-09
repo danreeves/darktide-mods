@@ -23,7 +23,6 @@ local tostring = tostring
 local rawget = rawget
 local type = type
 local Color = Color
-local Localize = Localize
 local Managers = Managers
 local GameSession_game_object_field = GameSession.game_object_field
 local ScriptUnit_extension = ScriptUnit.extension
@@ -525,7 +524,9 @@ local function _draw_damage_numbers(template, ui_renderer, ui_style, ui_content,
 		if ui_content.dead and not advance_dt then
 			local dps_pos = Vector3(x0, y0 - settings.dps_y_offset, z0)
 			local elapsed = ui_content.damage_has_started_timer
-			local dps = (elapsed and elapsed > 1) and (ui_content.damage_taken / elapsed) or ui_content.damage_taken
+			-- Never below 0: the damage at death can be lower than a seeded total (see on_enter).
+			local dealt = math_max(ui_content.damage_taken - (ui_content.damage_taken_at_enter or 0), 0)
+			local dps = (elapsed and elapsed > 1) and (dealt / elapsed) or dealt
 			local text = string_format("%d DPS", dps)
 
 			UIRenderer_draw_text(ui_renderer, text, dps_font_size, font_type, dps_pos, ui_style.size, ui_style
@@ -811,8 +812,13 @@ end
 
 template.on_enter = function(widget, marker, template)
 	local content = widget.content
+	local existing_health_extension = HEALTH_ALIVE[marker.unit] and ScriptUnit_has_extension(marker.unit, "health_system")
+	local damage_before_marker = existing_health_extension and existing_health_extension:total_damage_taken() or 0
+
 	content.spawn_progress_timer = 0
-	content.damage_taken = 0
+	content.damage_taken = damage_before_marker
+	-- The DPS report counts only damage dealt while this marker existed.
+	content.damage_taken_at_enter = damage_before_marker
 	content.damage_numbers = {}
 	content.has_active_debuff = false
 	content.shield_health = nil

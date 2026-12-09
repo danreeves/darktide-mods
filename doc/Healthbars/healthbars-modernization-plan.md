@@ -115,7 +115,7 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | 0 | Baseline documents | This plan, the three companion documents, the unit-test runner and checks | — | Done |
 | 1 | Bench tooling | In-game measurement harness (done); offline bench and draw-call recorder (pending) | A | In progress |
 | 2 | #252 package ownership | Shared core item 8, with tests | B | Done, not yet tested in game |
-| 3 | Lifecycle | Shared core item 6 | B | Planned |
+| 3 | Lifecycle | Shared core item 6 | B | Done, not yet tested in game |
 | 4 | Health and DPS correctness | Shared core item 7 (behaviour change) | B | Planned |
 | 5 | Settings and hook policy | Shared core items 1 and 9 | B | Planned |
 | 6 | Status engine and layout | Shared core items 2, 3 and 5, wired into the current renderer with identical draw output | C | Planned |
@@ -154,6 +154,10 @@ Behaviour changes get their own commits and changelog lines. Every commit runs t
 Collected per increment; the release-preparation commit writes them into `Healthbars/CHANGELOG.md`, with credits.
 
 - Fixed a crash when reloading mods while Healthbars icons are on screen. After updating, restart the game once before reloading mods. (increment 2, #252)
+- Fixed duplicate healthbars after reloading mods. (increment 3)
+- Fixed a huge damage number, and an inflated DPS report, on enemies whose healthbar came back after respawning, spectating or a HUD rebuild. (increment 3)
+- Fixed Psykhanium enemies having no healthbar at all after Healthbars was switched off. (increment 3)
+- Fixed the `Stagger` estimates with Animation Events: they were missing or registered twice, depending on the mod order. (increment 3)
 
 ## Conventions for new settings
 

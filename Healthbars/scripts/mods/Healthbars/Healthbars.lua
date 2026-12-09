@@ -5,7 +5,7 @@ local mod = get_mod("Healthbars")
 local Breeds = require("scripts/settings/breed/breeds")
 local BreedActions = require("scripts/settings/breed/breed_actions")
 require("scripts/extension_systems/health/health_extension_base")
-local HealthExtension = require("scripts/extension_systems/health/health_extension")
+require("scripts/extension_systems/health/health_extension")
 require("scripts/extension_systems/behavior/nodes/actions/bt_stagger_action")
 local EnemyFeatures = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures")
 local enemy_feature_setting_id = EnemyFeatures.setting_id
@@ -80,13 +80,17 @@ local function is_unit_alive(unit)
 	return alive and alive[unit] or false
 end
 
-mod._custom_marker_units = mod._custom_marker_units or new_marker_cache()
-mod._last_hit_time = mod._last_hit_time or new_marker_cache()
-mod._last_hit_weakspot = mod._last_hit_weakspot or new_marker_cache()
-mod._last_hit_was_critical = mod._last_hit_was_critical or new_marker_cache()
-mod._stagger_end_times = mod._stagger_end_times or new_marker_cache()
-mod._estimated_stagger_start_times = mod._estimated_stagger_start_times or new_marker_cache()
-mod._estimated_stagger_states = mod._estimated_stagger_states or new_marker_cache()
+local function reset_unit_caches()
+	mod._custom_marker_units = new_marker_cache()
+	mod._last_hit_time = new_marker_cache()
+	mod._last_hit_weakspot = new_marker_cache()
+	mod._last_hit_was_critical = new_marker_cache()
+	mod._stagger_end_times = new_marker_cache()
+	mod._estimated_stagger_start_times = new_marker_cache()
+	mod._estimated_stagger_states = new_marker_cache()
+end
+
+reset_unit_caches()
 mod._animation_events_available = false
 
 local function stagger_feature_enabled()
@@ -151,11 +155,6 @@ local animation_events_callback_definition = {
 	stagger_finished = on_stagger_animation_finished,
 }
 
-local function publish_animation_events_definitions(enabled)
-	mod.animation_events_add_packs = enabled and animation_events_pack_definition or nil
-	mod.animation_events_add_callbacks = enabled and animation_events_callback_definition or nil
-end
-
 local function contains_reference(array, wanted)
 	if array then
 		for i = 1, #array do
@@ -204,39 +203,54 @@ local function animation_event_still_registered(animation_events, wanted)
 	return false
 end
 
+local function has_callback(callbacks, event_name, callback)
+	for i = 1, #callbacks do
+		local entry = callbacks[i]
+
+		if entry.event_name == event_name and entry.callback == callback then
+			return true
+		end
+	end
+
+	return false
+end
+
+-- Registers the stagger pack and callbacks directly, once. They are not added to
+-- animation_events.events, because its initialize() registers every callback listed there
+-- again, and nothing is published for its collect_mod_definitions() for the same reason.
 local function register_animation_events_definitions(animation_events)
-	publish_animation_events_definitions(true)
+	local changed = false
 
 	if not contains_reference(animation_events.packs, animation_events_pack_definition) then
 		animation_events.packs[#animation_events.packs + 1] = animation_events_pack_definition
-
-		for i = 1, #stagger_animation_events do
-			animation_events.all_events[stagger_animation_events[i]] = true
-		end
+		changed = true
 	end
 
-	if not contains_reference(animation_events.events, animation_events_callback_definition) then
-		animation_events.events[#animation_events.events + 1] = animation_events_callback_definition
+	for i = 1, #stagger_animation_events do
+		animation_events.all_events[stagger_animation_events[i]] = true
+	end
 
-		for event_name, callback in pairs(animation_events_callback_definition) do
-			animation_events.all_events[event_name] = true
+	for event_name, callback in pairs(animation_events_callback_definition) do
+		animation_events.all_events[event_name] = true
+
+		if not has_callback(animation_events.callbacks, event_name, callback) then
 			animation_events:register_callback(event_name, callback)
+			changed = true
 		end
 	end
 
-	if type(animation_events.clear_indices) == "function" then
+	if changed and type(animation_events.clear_indices) == "function" then
 		animation_events:clear_indices()
 	end
 end
 
 local function unregister_animation_events_definitions(animation_events)
-	publish_animation_events_definitions(false)
-
-	if not animation_events then
+	if not animation_events or type(animation_events.packs) ~= "table" then
 		return
 	end
 
 	remove_reference(animation_events.packs, animation_events_pack_definition)
+	-- Older Healthbars versions also listed the callbacks there.
 	remove_reference(animation_events.events, animation_events_callback_definition)
 
 	local callbacks = animation_events.callbacks
@@ -283,7 +297,21 @@ local function refresh_animation_events_availability()
 	return available == true
 end
 
-publish_animation_events_definitions(mod:get("stagger") == true)
+-- Registers the stagger estimates with animation_events while Healthbars and the Stagger
+-- indicator are on, and removes them otherwise.
+local function sync_animation_events()
+	if not refresh_animation_events_availability() then
+		return
+	end
+
+	local animation_events = get_mod("animation_events")
+
+	if mod:is_enabled() and stagger_feature_enabled() then
+		register_animation_events_definitions(animation_events)
+	else
+		unregister_animation_events_definitions(animation_events)
+	end
+end
 
 local COLOR_BLEED = { 255, 255, 0, 0 }
 local COLOR_BURN = { 255, 255, 102, 0 }
@@ -311,9 +339,7 @@ end
 refresh_colors()
 
 function mod.on_all_mods_loaded()
-	if not refresh_animation_events_availability() then
-		publish_animation_events_definitions(false)
-	end
+	sync_animation_events()
 end
 
 local breed_features_by_breed = {}
@@ -547,43 +573,59 @@ local function add_custom_healthbar_marker(unit)
 	return true
 end
 
-local function visit_units_from_container(container, seen_units, visitor)
-	if not container then
+-- Calls visitor(unit) for every unit the health system tracks whose health is still alive, and
+-- returns how many calls returned true. A dying unit stays in the map until its extensions are
+-- removed, so HEALTH_ALIVE keeps the resync from giving it a fresh marker.
+local function visit_live_health_units(health_system, visitor)
+	local unit_to_extension_map = health_system._unit_to_extension_map
+	local health_alive = rawget(_G, "HEALTH_ALIVE")
+
+	if not unit_to_extension_map or not health_alive then
 		return 0
 	end
 
 	local count = 0
 
-	for key, value in pairs(container) do
-		local unit = nil
-
-		if is_unit_alive(key) then
-			unit = key
-		elseif type(value) == "table" then
-			local value_unit = value._unit
-			if is_unit_alive(value_unit) then
-				unit = value_unit
-			end
-		end
-
-		if unit and not seen_units[unit] then
-			seen_units[unit] = true
-
-			if visitor(unit) then
-				count = count + 1
-			end
+	for unit in pairs(unit_to_extension_map) do
+		if health_alive[unit] and visitor(unit) then
+			count = count + 1
 		end
 	end
 
 	return count
 end
 
-local function remove_custom_healthbar_markers(world_markers)
-	local markers_by_type = world_markers and world_markers._markers_by_type
-	local custom_markers = markers_by_type and markers_by_type[MarkerTemplate.name]
-	local event_manager = Managers.event
+local function usable_element(element)
+	return element ~= nil and not element.destroyed
+end
 
-	if not custom_markers or not event_manager then
+-- Gives a unit the vanilla Psykhanium healthbar back, through that element. The vanilla
+-- template starts at 0 damage in on_enter, which runs before the callback
+-- (scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:126-134), so the
+-- callback sets the damage already taken; otherwise all of it would show as one hit.
+local function add_vanilla_damage_indicator(world_markers, unit)
+	world_markers:event_add_world_marker_unit("damage_indicator", unit, function(id)
+		local markers_by_id = world_markers._markers_by_id
+		local marker = markers_by_id and markers_by_id[id]
+		local health_extension = marker and ScriptUnit.has_extension(unit, "health_system")
+
+		if health_extension then
+			marker.widget.content.damage_taken = health_extension:total_damage_taken()
+		end
+	end)
+end
+
+-- Removes every Healthbars marker from one world-marker element, through that element. The
+-- units of the removed markers are appended to `removed_units` when it is given.
+local function remove_custom_healthbar_markers(world_markers, removed_units)
+	if not usable_element(world_markers) then
+		return 0
+	end
+
+	local markers_by_type = world_markers._markers_by_type
+	local custom_markers = markers_by_type and markers_by_type[MarkerTemplate.name]
+
+	if not custom_markers then
 		return 0
 	end
 
@@ -598,7 +640,11 @@ local function remove_custom_healthbar_markers(world_markers)
 				custom_marker_units[marker.unit] = nil
 			end
 
-			event_manager:trigger("remove_world_marker", marker.id)
+			if removed_units then
+				removed_units[#removed_units + 1] = marker.unit
+			end
+
+			world_markers:_unregister_marker(marker)
 			removed = removed + 1
 		end
 	end
@@ -622,25 +668,39 @@ local function resync_existing_healthbars()
 		return 0
 	end
 
-	local seen_units = {}
 	local behavior = current_psykhanium_behavior()
 	local world_markers = mod._world_markers
+
+	if not usable_element(world_markers) then
+		world_markers = nil
+	end
 
 	if mod._inactive_outside_psykhanium then
 		return remove_custom_healthbar_markers(world_markers)
 	end
 
 	if not behavior or not world_markers then
-		local added = 0
-		local add_custom = function(unit)
-			return add_custom_healthbar_marker(unit)
+		-- Units that already have a Healthbars marker, for example after a mod reload whose old
+		-- instance could not remove its own.
+		local existing_markers = world_markers and world_markers._markers_by_type and
+			world_markers._markers_by_type[MarkerTemplate.name]
+		local has_marker = {}
+
+		for i = 1, existing_markers and #existing_markers or 0 do
+			has_marker[existing_markers[i].unit] = true
 		end
 
-		added = added + visit_units_from_container(health_system._unit_to_extension_map, seen_units, add_custom)
-		added = added + visit_units_from_container(health_system._health_extensions, seen_units, add_custom)
-		added = added + visit_units_from_container(health_system._extensions, seen_units, add_custom)
+		local custom_marker_units = mod._custom_marker_units
 
-		return added
+		return visit_live_health_units(health_system, function(unit)
+			if has_marker[unit] then
+				custom_marker_units[unit] = true
+
+				return false
+			end
+
+			return add_custom_healthbar_marker(unit)
+		end)
 	end
 
 	local markers_by_type = world_markers._markers_by_type
@@ -701,14 +761,10 @@ local function resync_existing_healthbars()
 		return true
 	end
 
-	visit_units_from_container(health_system._unit_to_extension_map, seen_units, reconcile_unit)
-	visit_units_from_container(health_system._health_extensions, seen_units, reconcile_unit)
-	visit_units_from_container(health_system._extensions, seen_units, reconcile_unit)
-
-	local event_manager = Managers.event
+	visit_live_health_units(health_system, reconcile_unit)
 
 	for i = 1, #marker_ids_to_remove do
-		event_manager:trigger("remove_world_marker", marker_ids_to_remove[i])
+		world_markers:event_remove_world_marker(marker_ids_to_remove[i])
 	end
 
 	local added = 0
@@ -720,24 +776,18 @@ local function resync_existing_healthbars()
 	end
 
 	for i = 1, #vanilla_units_to_add do
-		event_manager:trigger("add_world_marker_unit", "damage_indicator", vanilla_units_to_add[i])
+		add_vanilla_damage_indicator(world_markers, vanilla_units_to_add[i])
 		added = added + 1
 	end
 
 	return added
 end
 
-local function hide_existing_boss_indicators()
-	local boss_health = mod._boss_health_element
-	local widget_groups = boss_health and boss_health._widget_groups
-
-	if not widget_groups then
-		return
-	end
-
+local function hide_boss_indicators_of(boss_health)
+	local widget_groups = usable_element(boss_health) and boss_health._widget_groups
 	local hide_indicator = MarkerTemplate.hide_vanilla_boss_indicator
 
-	if not hide_indicator then
+	if not widget_groups or not hide_indicator then
 		return
 	end
 
@@ -748,6 +798,28 @@ local function hide_existing_boss_indicators()
 		if widget then
 			hide_indicator(widget)
 		end
+	end
+end
+
+-- The live HUDs: the player's own and, while spectating, the spectator HUD.
+local function hud_elements(element_name)
+	local ui_manager = Managers.ui
+	local hud = ui_manager and ui_manager:get_hud()
+	local spectator_hud = ui_manager and rawget(ui_manager, "_spectator_hud")
+
+	return hud and hud:element(element_name), spectator_hud and spectator_hud:element(element_name)
+end
+
+local function hide_existing_boss_indicators()
+	local own, spectator = hud_elements("HudElementBossHealth")
+
+	hide_boss_indicators_of(own)
+	hide_boss_indicators_of(spectator)
+
+	local tracked = mod._boss_health_element
+
+	if tracked ~= own and tracked ~= spectator then
+		hide_boss_indicators_of(tracked)
 	end
 end
 
@@ -767,8 +839,66 @@ end
 local function current_world_markers()
 	local ui_manager = Managers.ui
 	local hud = ui_manager and ui_manager:get_hud()
+	local world_markers = hud and hud:element("HudElementWorldMarkers")
 
-	return hud and hud:element("HudElementWorldMarkers")
+	return usable_element(world_markers) and world_markers or nil
+end
+
+-- Removes Healthbars from the HUDs and from animation_events. Used when the mod is disabled and
+-- before a mod reload, so the old instance leaves no markers, template, indicators or callbacks
+-- behind for the new one (or for a disabled mod).
+-- With `restore_vanilla_bars`, Psykhanium enemies that had a Healthbars marker get the vanilla
+-- healthbar back, which Healthbars kept them from having. A reload doesn't need that: the new
+-- instance takes them over again.
+local function teardown(restore_vanilla_bars)
+	local own, spectator = hud_elements("HudElementWorldMarkers")
+	local tracked = mod._world_markers
+	local elements = { own, spectator }
+	local restore = restore_vanilla_bars and is_psykhanium()
+	local health_alive = rawget(_G, "HEALTH_ALIVE")
+
+	if tracked ~= own and tracked ~= spectator then
+		elements[#elements + 1] = tracked
+	end
+
+	for i = 1, 3 do
+		local world_markers = elements[i]
+
+		if usable_element(world_markers) then
+			local removed_units = restore and {} or nil
+
+			remove_custom_healthbar_markers(world_markers, removed_units)
+
+			local marker_templates = world_markers._marker_templates
+
+			if marker_templates and marker_templates[MarkerTemplate.name] == MarkerTemplate then
+				marker_templates[MarkerTemplate.name] = nil
+			end
+
+			if removed_units and #removed_units > 0 and health_alive then
+				local vanilla_markers = world_markers._markers_by_type and world_markers._markers_by_type.damage_indicator
+				local has_vanilla_marker = {}
+
+				for j = 1, vanilla_markers and #vanilla_markers or 0 do
+					has_vanilla_marker[vanilla_markers[j].unit] = true
+				end
+
+				for j = 1, #removed_units do
+					local unit = removed_units[j]
+
+					if health_alive[unit] and not has_vanilla_marker[unit] then
+						add_vanilla_damage_indicator(world_markers, unit)
+					end
+				end
+			end
+		end
+	end
+
+	mod._world_markers = nil
+	reset_unit_caches()
+	unregister_animation_events_definitions(get_mod("animation_events"))
+	hide_existing_boss_indicators()
+	mod._boss_health_element = nil
 end
 
 local function setting_requires_marker_resync(setting_id)
@@ -799,16 +929,7 @@ mod.on_setting_changed = function(setting_id)
 		mod._stagger_end_times = new_marker_cache()
 		mod._estimated_stagger_start_times = new_marker_cache()
 		mod._estimated_stagger_states = new_marker_cache()
-
-		if stagger_feature_enabled() then
-			if refresh_animation_events_availability() then
-				register_animation_events_definitions(get_mod("animation_events"))
-			else
-				publish_animation_events_definitions(false)
-			end
-		else
-			unregister_animation_events_definitions(get_mod("animation_events"))
-		end
+		sync_animation_events()
 	end
 
 	if setting_id == "show_vanilla_boss_bar_indicators" then
@@ -828,25 +949,22 @@ mod.on_setting_changed = function(setting_id)
 	end
 end
 
+-- DMF disables the mod's hooks before this (dmf/scripts/mods/dmf/modules/core/toggling.lua:19-21),
+-- so the vanilla healthbars handed back here are not blocked by Healthbars' own hook.
 mod.on_disabled = function()
-	remove_custom_healthbar_markers(current_world_markers() or mod._world_markers)
-	mod._world_markers = nil
-	mod._custom_marker_units = new_marker_cache()
-	mod._stagger_end_times = new_marker_cache()
-	mod._estimated_stagger_start_times = new_marker_cache()
-	mod._estimated_stagger_states = new_marker_cache()
-	unregister_animation_events_definitions(get_mod("animation_events"))
-	hide_existing_boss_indicators()
+	teardown(true)
+end
+
+-- DMF calls this before a mod reload (exit_game false) and when the game closes (true). On
+-- exit the HUDs are destroyed anyway.
+mod.on_unload = function(exit_game)
+	if not exit_game then
+		teardown(false)
+	end
 end
 
 mod.on_enabled = function()
-	if stagger_feature_enabled() then
-		if refresh_animation_events_availability() then
-			register_animation_events_definitions(get_mod("animation_events"))
-		else
-			publish_animation_events_definitions(false)
-		end
-	end
+	sync_animation_events()
 
 	if register_world_marker_template(current_world_markers()) then
 		current_psykhanium_behavior()
@@ -856,29 +974,54 @@ end
 
 mod:hook_safe("HudElementWorldMarkers", "init", function(self)
 	register_world_marker_template(self)
-	mod._custom_marker_units = new_marker_cache()
-	mod._last_hit_time = new_marker_cache()
-	mod._last_hit_weakspot = new_marker_cache()
-	mod._last_hit_was_critical = new_marker_cache()
-	mod._stagger_end_times = new_marker_cache()
-	mod._estimated_stagger_start_times = new_marker_cache()
-	mod._estimated_stagger_states = new_marker_cache()
+	reset_unit_caches()
 	current_psykhanium_behavior()
 	resync_existing_healthbars()
 end)
 
+-- Element references must not outlive their HUD.
+mod:hook_safe("HudElementWorldMarkers", "destroy", function(self)
+	if mod._world_markers == self then
+		mod._world_markers = nil
+	end
+end)
+
+mod:hook_safe("HudElementBossHealth", "destroy", function(self)
+	if mod._boss_health_element == self then
+		mod._boss_health_element = nil
+	end
+end)
+
+-- Runs inside require() and can't be disabled, so it checks every table it touches.
 mod:hook_require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_definitions", function(instance)
 	local HudElementBossHealthSettings = require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_settings")
-	local health_bar_width = HudElementBossHealthSettings.size[1]
-	local health_bar_width_small = HudElementBossHealthSettings.size_small[1]
-	local small_bar_center_offset = (health_bar_width - health_bar_width_small) * 0.5
+	local size = HudElementBossHealthSettings and HudElementBossHealthSettings.size
+	local size_small = HudElementBossHealthSettings and HudElementBossHealthSettings.size_small
 
-	instance.single_target_widget_definitions.healthbars_indicators =
-		MarkerTemplate.create_vanilla_boss_indicator_definition(health_bar_width, 0)
-	instance.left_double_target_widget_definitions.healthbars_indicators =
-		MarkerTemplate.create_vanilla_boss_indicator_definition(health_bar_width_small, -small_bar_center_offset)
-	instance.right_double_target_widget_definitions.healthbars_indicators =
-		MarkerTemplate.create_vanilla_boss_indicator_definition(health_bar_width_small, small_bar_center_offset)
+	if type(instance) ~= "table" or not size or not size_small then
+		return
+	end
+
+	local health_bar_width = size[1]
+	local health_bar_width_small = size_small[1]
+	local small_bar_center_offset = (health_bar_width - health_bar_width_small) * 0.5
+	local single = instance.single_target_widget_definitions
+	local left = instance.left_double_target_widget_definitions
+	local right = instance.right_double_target_widget_definitions
+
+	if single then
+		single.healthbars_indicators = MarkerTemplate.create_vanilla_boss_indicator_definition(health_bar_width, 0)
+	end
+
+	if left then
+		left.healthbars_indicators =
+			MarkerTemplate.create_vanilla_boss_indicator_definition(health_bar_width_small, -small_bar_center_offset)
+	end
+
+	if right then
+		right.healthbars_indicators =
+			MarkerTemplate.create_vanilla_boss_indicator_definition(health_bar_width_small, small_bar_center_offset)
+	end
 end)
 
 mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
@@ -939,15 +1082,7 @@ mod:hook_safe(
 mod:hook_safe(
 	"HuskHealthExtension",
 	"init",
-	function(self, _extension_init_context, unit, _extension_init_data, _game_session, _game_object_id, _owner_id)
-		-- Make sure husks have the methods needed
-		self.set_last_damaging_unit = HealthExtension.set_last_damaging_unit
-		self.last_damaging_unit = HealthExtension.last_damaging_unit
-		self.last_hit_zone_name = HealthExtension.last_hit_zone_name
-		self.last_hit_was_critical = HealthExtension.last_hit_was_critical
-		self.was_hit_by_critical_hit_this_render_frame = HealthExtension.was_hit_by_critical_hit_this_render_frame
-
-		-- Set has a healthbar
+	function(_self, _extension_init_context, unit, _extension_init_data, _game_session, _game_object_id, _owner_id)
 		add_custom_healthbar_marker(unit)
 	end
 )

@@ -18,6 +18,7 @@ local TEST_FILES = {
 	"test_load",
 	"test_settings",
 	"test_packages",
+	"test_lifecycle",
 	"test_bench",
 }
 
