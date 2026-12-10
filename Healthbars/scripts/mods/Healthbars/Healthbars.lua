@@ -11,6 +11,28 @@ local EnemyFeatures = mod:io_dofile("Healthbars/scripts/mods/Healthbars/Healthba
 local enemy_feature_setting_id = EnemyFeatures.setting_id
 local MarkerTemplate = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarMarker")
 
+-- The packages declared in Healthbars.mod, held once more for the whole session.
+-- The HUD's gui keeps a material for every icon it has drawn by name until the gui itself is
+-- destroyed, and the HUD lives through a DMF hot reload. DMF releases the declared packages on a
+-- reload before it loads them again, so a package that nobody else holds would start to unload
+-- while the HUD still references its materials, which the engine answers with a failed assert.
+-- These references live in a persistent table, so a reload neither releases nor repeats them.
+local HELD_PACKAGES = {
+	"packages/ui/hud/player_weapon/player_weapon",
+	"packages/ui/views/inventory_background_view/inventory_background_view",
+	"packages/ui/views/character_appearance_view/character_appearance_view",
+	"packages/ui/material_sets/circumstances",
+}
+local held_packages = mod:persistent_table("held_packages")
+
+for i = 1, #HELD_PACKAGES do
+	local package_name = HELD_PACKAGES[i]
+
+	if not held_packages[package_name] and Application.can_get_resource("package", package_name) then
+		held_packages[package_name] = Managers.package:load(package_name, "Healthbars")
+	end
+end
+
 mod.textures = {
 	bleed = "content/ui/materials/icons/presets/preset_13",
 	chordclaw_bleed = "content/ui/materials/icons/item_types/scars",
