@@ -80,7 +80,31 @@ template.on_settings_changed = function()
 	settings_revision = settings_revision + 1
 end
 
-local size = { 120, 6 }
+-- The bar's look, in UI units before the HUD scale, with ARGB colours. The marker widget is built
+-- from it (create_widget_defintion), and a renderer that draws the bars without world markers can
+-- read the same values, so both look alike.
+local BAR_WIDTH = 120
+local BAR_HEIGHT = 6
+
+template.bar_style = {
+	width = BAR_WIDTH,
+	height = BAR_HEIGHT,
+	-- Taken off the background's and the max-health marker's width, as a gap next to the fill.
+	spacing = 2,
+	shield_height = 2,
+	cap_size = { 12, BAR_HEIGHT + 12 },
+	cap_material = "content/ui/materials/bars/simple/end",
+	colors = {
+		background = UIHudSettings.color_tint_0,
+		ghost = { 255, 220, 100, 100 },
+		health_max = { 200, 255, 255, 255 },
+		bar = { 255, 220, 20, 20 },
+		shield = { 255, 255, 255, 255 },
+		cap = { 255, 255, 255, 255 },
+	},
+}
+
+local size = { BAR_WIDTH, BAR_HEIGHT }
 template.size = size
 template.name = "custom_healthbar"
 template.unit_node = "j_head"
@@ -117,7 +141,7 @@ template.damage_number_settings = {
 
 template.bar_settings = {
 	animate_on_health_increase = true,
-	bar_spacing = 2,
+	bar_spacing = template.bar_style.spacing,
 	duration_health_ghost = 0.2,
 	health_animation_threshold = 0.1,
 	alpha_fade_delay = 0.3,
@@ -262,7 +286,6 @@ local COLOR_RED = { 255, 255, 0, 0 }
 local COLOR_MAGENTA = { 255, 255, 0, 255 }
 local COLOR_STAGGER = { 255, 95, 152, 180 }
 local DEFAULT_STATUS_TEXT_COLOR = COLOR_YELLOW
-local SHIELD_BAR_HEIGHT = 2
 
 local SLOT_CACHE = {}
 local DEFAULT_SLOT_BASE_Y = -((template.size[2] * 0.5) + BAR_TO_DEBUFF_MARGIN_Y + (ICON_SIZE * 0.5))
@@ -664,8 +687,10 @@ template.create_widget_defintion = function(template, scenegraph_id)
 	local header_font_settings = UIFontSettings[header_font_setting_name]
 	local header_font_color = header_font_settings.text_color
 
-	local bar_size = { template.size[1], template.size[2] }
-	local bar_offset = { -template.size[1] * 0.5, 0, 0 }
+	local bar_style = template.bar_style
+	local colors = bar_style.colors
+	local bar_size = { bar_style.width, bar_style.height }
+	local bar_offset = { -bar_style.width * 0.5, 0, 0 }
 
 	local passes = {
 		{
@@ -694,7 +719,7 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				vertical_alignment = "center",
 				offset = bar_offset,
 				size = bar_size,
-				color = UIHudSettings.color_tint_0,
+				color = colors.background,
 			},
 		},
 		{
@@ -705,7 +730,7 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				vertical_alignment = "center",
 				offset = { bar_offset[1], bar_offset[2], 2 },
 				size = bar_size,
-				color = { 255, 220, 100, 100 },
+				color = colors.ghost,
 			},
 		},
 		{
@@ -717,7 +742,7 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				horizontal_alignment = "center",
 				offset = { bar_offset[1], bar_offset[2], 1 },
 				size = bar_size,
-				color = { 200, 255, 255, 255 },
+				color = colors.health_max,
 			},
 		},
 		{
@@ -728,7 +753,7 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				vertical_alignment = "center",
 				offset = { bar_offset[1], bar_offset[2], 3 },
 				size = bar_size,
-				color = { 255, 220, 20, 20 },
+				color = colors.bar,
 			},
 		},
 		{
@@ -739,24 +764,24 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				vertical_alignment = "center",
 				offset = {
 					bar_offset[1],
-					bar_offset[2] - (bar_size[2] - SHIELD_BAR_HEIGHT) * 0.5,
+					bar_offset[2] - (bar_size[2] - bar_style.shield_height) * 0.5,
 					5,
 				},
-				size = { bar_size[1], SHIELD_BAR_HEIGHT },
-				color = COLOR_WHITE,
+				size = { bar_size[1], bar_style.shield_height },
+				color = colors.shield,
 				visible = false,
 			},
 		},
 		{
-			value = "content/ui/materials/bars/simple/end",
+			value = bar_style.cap_material,
 			style_id = "bar_end",
 			pass_type = "texture",
 			style = {
 				vertical_alignment = "center",
 				horizontal_alignment = "right",
 				offset = { bar_offset[1], bar_offset[2], 4 },
-				size = { 12, bar_size[2] + 12 },
-				color = COLOR_WHITE,
+				size = { bar_style.cap_size[1], bar_style.cap_size[2] },
+				color = colors.cap,
 			},
 		},
 	}

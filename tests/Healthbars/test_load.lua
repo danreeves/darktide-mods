@@ -118,6 +118,83 @@ return {
 		t.eq(#definition.passes, 39)
 	end },
 
+	{ "the marker template exports the bar's look, and the widget's bar passes are built from it", function(t)
+		local env = t.Env.new()
+
+		load_localization(env)
+
+		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
+		local bar_style = template.bar_style
+
+		-- The values the widget definition held as literals before bar_style existed.
+		t.eq(bar_style.width, 120)
+		t.eq(bar_style.height, 6)
+		t.eq(bar_style.spacing, 2)
+		t.eq(bar_style.shield_height, 2)
+		t.same(bar_style.cap_size, { 12, 18 })
+		t.eq(bar_style.cap_material, "content/ui/materials/bars/simple/end")
+		t.same(bar_style.colors, {
+			background = bar_style.colors.background,
+			ghost = { 255, 220, 100, 100 },
+			health_max = { 200, 255, 255, 255 },
+			bar = { 255, 220, 20, 20 },
+			shield = { 255, 255, 255, 255 },
+			cap = { 255, 255, 255, 255 },
+		})
+		t.same(template.size, { 120, 6 })
+		t.eq(template.bar_settings.bar_spacing, 2)
+
+		-- Another style reaches every bar pass of the definition.
+		local custom = setmetatable({
+			bar_style = {
+				width = 100,
+				height = 10,
+				spacing = 3,
+				shield_height = 4,
+				cap_size = { 8, 20 },
+				cap_material = "cap_material",
+				colors = {
+					background = { 1, 1, 1, 1 },
+					ghost = { 2, 2, 2, 2 },
+					health_max = { 3, 3, 3, 3 },
+					bar = { 4, 4, 4, 4 },
+					shield = { 5, 5, 5, 5 },
+					cap = { 6, 6, 6, 6 },
+				},
+			},
+		}, { __index = template })
+		local definition = template.create_widget_defintion(custom, "pivot")
+		local style = definition.style
+
+		t.same(style.background.size, { 100, 10 })
+		t.same(style.background.offset, { -50, 0, 0 })
+		t.same(style.background.color, { 1, 1, 1, 1 })
+		t.same(style.ghost_bar.offset, { -50, 0, 2 })
+		t.same(style.ghost_bar.color, { 2, 2, 2, 2 })
+		t.same(style.health_max.offset, { -50, 0, 1 })
+		t.same(style.health_max.color, { 3, 3, 3, 3 })
+		t.same(style.bar.size, { 100, 10 })
+		t.same(style.bar.color, { 4, 4, 4, 4 })
+		t.same(style.shield_bar.offset, { -50, -3, 5 })
+		t.same(style.shield_bar.size, { 100, 4 })
+		t.same(style.shield_bar.color, { 5, 5, 5, 5 })
+		t.same(style.bar_end.offset, { -50, 0, 4 })
+		t.same(style.bar_end.size, { 8, 20 })
+		t.same(style.bar_end.color, { 6, 6, 6, 6 })
+
+		local cap_material
+
+		for i = 1, #definition.passes do
+			local pass = definition.passes[i]
+
+			if pass.style_id == "bar_end" then
+				cap_material = definition.content[pass.value_id]
+			end
+		end
+
+		t.eq(cap_material, "cap_material")
+	end },
+
 	{ "the main file loads and registers its hooks", function(t)
 		local env = t.Env.new()
 
