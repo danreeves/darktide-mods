@@ -108,7 +108,7 @@ The rule, agreed at that session: if the marker-based path can't get 85 % below 
 - Leaving markers unregister their widget names and clear per-unit caches.
 - Per-marker layouts with only the passes the enabled features need, with the full layout as the protected fallback.
 
-### R1 status: built behind the development flag, not yet measured in game
+### R1 status: built behind the development flag, measured in game at checkpoint B
 
 R1 (bars, records and line of sight) is on the branch, up to `3ef23e3`. Nothing of it has run in the game. With the flag at its default the world markers draw the bars as before: every R1 commit recorded draw calls byte-identical to its parent's in the offline bench. R1 has no changelog entry.
 
@@ -131,6 +131,7 @@ R1 (bars, records and line of sight) is on the branch, up to `3ef23e3`. Nothing 
   - A candidate killed with nothing for R1 to draw is released at once.
 - **Checked offline:** the records against the real marker's update function, bit for bit, over a matrix of post-kill, DPS, show-bar, per-enemy and Psykhanium settings and random fights; the draw against the game's world-marker element over 1,152 frames of render settings (127,582 draw calls, no difference); the bench's fight drawn by both renderers, equal except where the design differs; no Lua allocation per frame, host and client. Offline, R1 takes 82 % less Lua time than the world markers in the heavy fight (performance report, 7.9) [measured, offline].
 - **Expected in game:** about 175 µs per frame for 80 forced-visible bars, against the 250 µs target [expected]; the cost model is in section 6 of the performance report.
+- **Measured at checkpoint B (2026-12-11):** 310 µs per frame for 80 forced-visible bars (update 147, draw 163), so the R1 gate is missed by 24 %; 11 µs with 80 undamaged enemies; the world markers cost 3,036 µs in the same scene. The model took the game's Lua to run at the offline speed; it runs at about a third of it. Path M cannot reach the target either, so the plan's fallback is the maintainer's decision (performance report 7.10).
 - **Next, checkpoint B:** the R1 gate first (regression test R-03); if it misses, Path M by the rule above, and R1 stays behind the flag until it is removed. Then R-00 to R-15. Open points for B:
   - the engine cost of `Camera.inside_frustum`, the one call of R1 not measured yet (R-00);
   - whether a client's attack report arrives within 0.35 s of the health change it reports [hypothesis] (R-04; the harness needs a counter for it);

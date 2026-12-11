@@ -346,6 +346,8 @@ Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, an
 - A `Gui2` call that cannot show anything (alpha 0, off screen) still costs half or more of a drawn one, so leaving such calls out, as #352 and R1 do, saves engine time too.
 - Section 6's R1 cost model is built on these values.
 
+**The same calls at checkpoint B (R-00, the harness's `probe`)** [measured]. 2026-12-11, R1 build, the same PC, scene and resolution; three probes, each the median of three interleaved rounds of 2,000 calls. Changed against B0: `Camera.inside_frustum` 0.230 (0.227-0.237), measured for the first time; `Gui2.rect` on screen 0.425 (0.373-0.475); `Gui2.bitmap` on screen 0.433 (0.417-0.506); `GameSession.game_object_field` 0.199; idle `HudHealthBarLogic:update` 0.167, 0 bytes. Everything else is within 0.01 µs of B0, and the 1-px floor and the render pass are as above. Section 6's model took `inside_frustum` at 0.14, so it was 0.09 µs low per drawn bar.
+
 ### 7.2 Acceptance scene and gate R
 
 | Configuration | Median µs | Mean µs | P95 µs | P99 µs | Allocations/frame | Engine calls/frame (offline) |
@@ -356,7 +358,7 @@ Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, an
 | #352, every marker at `max_distance` −1 | 404 | 427 | 499 | 616 | 0 KB | — |
 | 26.10.24, comparable scene (elites and specials, damaged) | Pending | Pending | Pending | Pending | Pending | Pending |
 | Reference healthbar mod, comparable scene | Pending | Pending | Pending | Pending | Pending | Pending |
-| Checkpoint B build | Pending | Pending | Pending | Pending | Pending | Pending |
+| Checkpoint B build, R1 (Path R) idle: R1's own update and draw (7.10) | 11 | 11.2 | — | — | 0 KB | — |
 | Checkpoint C build | Pending | Pending | Pending | Pending | Pending | Pending |
 | Final build (D2) | Pending | Pending | Pending | Pending | Pending | Pending |
 | 26.10.24, re-run at D2 | Pending | Pending | Pending | Pending | Pending | Pending |
@@ -401,7 +403,7 @@ Gate R decision: **Path R**, decided at checkpoint A (2026-12-11). R1 is measure
 |---|---|---|---|---|---|---|
 | 26.10.24, forced-visible | 5,936 | 5,939 | 6,246 | 6,443 | 0 KB | — |
 | #352, forced-visible | 2,681 | 2,650 | 2,916 | 3,076 | 0 KB | — |
-| R1 (Path R), forced-visible: the R1 gate, R-03 (expected ≈ 175, section 6) | Pending | Pending | Pending | Pending | Pending | 889 in section 6's scene |
+| R1 (Path R), forced-visible: the R1 gate, R-03 (expected ≈ 175, section 6); R1's own update and draw (7.10) | 310 (update 147, draw 163) | 323 | — | — | 0 KB | 889 in section 6's scene |
 | Final, forced-visible | Pending | Pending | Pending | Pending | Pending | Pending |
 | 26.10.24, mixed | Pending | Pending | Pending | Pending | Pending | Pending |
 | #352, mixed | Pending | Pending | Pending | Pending | Pending | Pending |
@@ -546,3 +548,27 @@ PR #360's bench at `3ef23e3`, the heavy fight (30 elites and specials, 120 horde
 - About 131 engine calls per bar on screen for the world markers against about 22 for R1. These are averages over the fight: they include bars that are damaged or animating, records projected but not drawn, and, for the markers, the `Vector3` field reads the stand-ins count. They are not the per-bar counts of section 6, which come from `HealthbarsDraw.lua`.
 - R1's largest counts per frame: `Vector3()` 52.0, `Vector3.to_elements` 28.3, `Unit.world_position` 18.7, `Color()` 17.1, `Gui2.rect` 15.2, `Camera.inside_frustum` 11.2, `Gui2.bitmap` 7.6, `Camera.world_to_screen` 7.6, `GameSession.game_object_field` 4.3 (the markers: 30.0).
 - Rays over the run: 8,159 for the world markers, 7,465 for R1.
+
+### 7.10 Checkpoint B: R1 in the game
+
+2026-12-11, R1 build (`761a85c`), deployed after a game restart, minimal load order (DMF, Healthbars, LuaExec), the Psykhanium as host, 2560×1440, 80 passive Ragers 10-20 m ahead, healthbar-only settings applied and restored by the harness. Every run is 16 blocks in ABBA order, 300 recorded frames each after 60 dropped ones; R drew all 80 bars in every frame of every forced-visible block. No Lua error in the console log after about 50 renderer switches between blocks [measured].
+
+**The "Healthbars off" baseline changed.** Since increment 3, disabling Healthbars in the Psykhanium gives every enemy of a breed it draws the vanilla Psykhanium bar back. The harness spawns its Ragers outside the range's own loop, so with Healthbars off they now carry vanilla `damage_indicator` markers that cost about 1.8 ms and 22.5 KB per frame in the world-marker element [measured]. Healthbars-on minus Healthbars-off is therefore no longer the checkpoint A metric. R's cost below is its own work, the runtime's update and draw timed inclusive (`r_upd`, `r_drw`); the world-marker element costs the same about 165 µs in every R condition (its other markers), and UIHud's dispatch of the element is about 0.3 µs (section 6).
+
+| Scene, 80 Ragers | R1 update | R1 draw | R1 total (median) | Mean | Notes |
+|---|---|---|---|---|---|
+| Idle: none damaged, nothing drawn | 10 | 1 | **11** | 11.2 | 80 candidates; the four blocks not following a forced-visible block |
+| 80 records, updated, nothing drawn (`sleep`) | 131 | 0 | **131** | — | about 1.6 µs per record and frame |
+| **80 bars forced visible (R1 gate, R-03)** | 147 | 163 | **310** | 323 | update p99 199, draw p99 288 |
+
+| Same scene, all 80 bars visible, ABBA of the two renderers | Total µs per frame, both elements | Frame time |
+|---|---|---|
+| R1 | **488** (R 310 + world-marker element 165 + rest) | 6.92 ms |
+| World markers (this branch) | **3,036** | 8.38 ms |
+
+- **The gate is missed.** R1 costs 310 µs with 80 visible bars against the 250 µs target: 24 % over it, and 77 % over the model's 175 µs. It is 89 % below the world markers in the same scene and 95 % below 26.10.24's forced-visible cost at checkpoint A (5,936 µs).
+- **Where the model went wrong.** Section 6 took the game's Lua to run at the offline speed. R1's update alone costs about 1.6 µs per record in the game against about 0.6 µs offline: interpreted Lua in the game runs at roughly a third of the offline speed for this code [measured], as the second review of the design warned. The engine calls were close: 163 µs of draw for 80 bars is about 2.0 µs per bar, of which about 1.4 µs are engine calls at the 7.1 costs.
+- **Idle is cheap.** With 80 undamaged enemies R1 costs 11 µs, against 1,928 µs for #352's markers at checkpoint A; the 250 µs target of the acceptance scene (PF-04) is met with a wide margin, the 100 µs stretch too.
+- **The plan's fallback does not apply as written.** The gate rule sends a miss to Path M, but the world markers cost about 2,870 µs in this scene once the shared world-marker element is taken off, and Path M's floor alone was 404 µs at checkpoint A, so Path M cannot reach 250 µs with visible bars either. The choice between optimizing R1 and accepting it is the maintainer's.
+- **Levers** [expected, per frame at 80 records]: skip `HudHealthBarLogic:update` for a settled record whose health has not changed (exact, about 15-20 µs); test the screen rectangle in Lua after `world_to_screen` instead of `Camera.inside_frustum` (about 18 µs; the frustum's near and far planes play no part within 25 m [inferred]); find the rest of the 1.6 µs per record with a line profile offline at the game's ratio, because the game's sampling profiler shows every mod file as one anonymous chunk.
+
