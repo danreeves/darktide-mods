@@ -124,7 +124,13 @@ return {
 		load_localization(env)
 
 		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
-		local bar_style = template.bar_style
+		local bar_style = template.get_bar_style()
+
+		-- The world-marker element clones the template for every marker (table.clone copies nested
+		-- tables, hud_element_world_markers.lua:76-78): the style is handed out by a function, so
+		-- the clones share it and no marker copies it.
+		t.eq(rawget(template, "bar_style"), nil)
+		t.eq(env.G.table.clone(template).get_bar_style(), bar_style)
 
 		-- The values the widget definition held as literals before bar_style existed.
 		t.eq(bar_style.width, 120)
@@ -145,23 +151,26 @@ return {
 		t.eq(template.bar_settings.bar_spacing, 2)
 
 		-- Another style reaches every bar pass of the definition.
-		local custom = setmetatable({
-			bar_style = {
-				width = 100,
-				height = 10,
-				spacing = 3,
-				shield_height = 4,
-				cap_size = { 8, 20 },
-				cap_material = "cap_material",
-				colors = {
-					background = { 1, 1, 1, 1 },
-					ghost = { 2, 2, 2, 2 },
-					health_max = { 3, 3, 3, 3 },
-					bar = { 4, 4, 4, 4 },
-					shield = { 5, 5, 5, 5 },
-					cap = { 6, 6, 6, 6 },
-				},
+		local custom_style = {
+			width = 100,
+			height = 10,
+			spacing = 3,
+			shield_height = 4,
+			cap_size = { 8, 20 },
+			cap_material = "cap_material",
+			colors = {
+				background = { 1, 1, 1, 1 },
+				ghost = { 2, 2, 2, 2 },
+				health_max = { 3, 3, 3, 3 },
+				bar = { 4, 4, 4, 4 },
+				shield = { 5, 5, 5, 5 },
+				cap = { 6, 6, 6, 6 },
 			},
+		}
+		local custom = setmetatable({
+			get_bar_style = function()
+				return custom_style
+			end,
 		}, { __index = template })
 		local definition = template.create_widget_defintion(custom, "pivot")
 		local style = definition.style

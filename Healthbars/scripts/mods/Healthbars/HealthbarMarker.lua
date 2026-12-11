@@ -83,10 +83,16 @@ end
 -- The bar's look, in UI units before the HUD scale, with ARGB colours. The marker widget is built
 -- from it (create_widget_defintion), and a renderer that draws the bars without world markers can
 -- read the same values, so both look alike.
+--
+-- It is handed out by template.get_bar_style rather than kept on the template: the world-marker
+-- element copies the template for every marker with table.clone, which copies every nested table
+-- and only the reference of a function (hud_element_world_markers.lua:76-78, 118-119; table.lua:
+-- 37-52), so a table here would cost each spawn nine tables. The widget clones its style, so the
+-- colours are never written through it (ui_widget.lua:31-33).
 local BAR_WIDTH = 120
 local BAR_HEIGHT = 6
 
-template.bar_style = {
+local BAR_STYLE = {
 	width = BAR_WIDTH,
 	height = BAR_HEIGHT,
 	-- Taken off the background's and the max-health marker's width, as a gap next to the fill.
@@ -103,6 +109,10 @@ template.bar_style = {
 		cap = { 255, 255, 255, 255 },
 	},
 }
+
+template.get_bar_style = function()
+	return BAR_STYLE
+end
 
 local size = { BAR_WIDTH, BAR_HEIGHT }
 template.size = size
@@ -141,7 +151,7 @@ template.damage_number_settings = {
 
 template.bar_settings = {
 	animate_on_health_increase = true,
-	bar_spacing = template.bar_style.spacing,
+	bar_spacing = BAR_STYLE.spacing,
 	duration_health_ghost = 0.2,
 	health_animation_threshold = 0.1,
 	alpha_fade_delay = 0.3,
@@ -687,7 +697,7 @@ template.create_widget_defintion = function(template, scenegraph_id)
 	local header_font_settings = UIFontSettings[header_font_setting_name]
 	local header_font_color = header_font_settings.text_color
 
-	local bar_style = template.bar_style
+	local bar_style = template.get_bar_style()
 	local colors = bar_style.colors
 	local bar_size = { bar_style.width, bar_style.height }
 	local bar_offset = { -bar_style.width * 0.5, 0, 0 }

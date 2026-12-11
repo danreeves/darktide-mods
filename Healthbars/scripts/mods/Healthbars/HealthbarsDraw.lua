@@ -79,7 +79,7 @@ local SHIELD = 4
 local CAP = 5
 
 -- deps:
---   template            HealthbarMarker.lua's template: bar_style, fade_settings, max_distance,
+--   template            HealthbarMarker.lua's template: get_bar_style, fade_settings, max_distance,
 --                       position_offset, unit_node
 --   Gui2_rect, Gui2_bitmap, Color_create (Color.create), Vector3, Vector3_to_elements,
 --   Unit_world_position, Unit_has_node, Unit_node, Camera_local_position, Camera_local_rotation,
@@ -91,7 +91,7 @@ local CAP = 5
 --   new_array           Script.new_array
 function Draw.new(deps)
 	local template = deps.template
-	local style = template.bar_style
+	local style = template.get_bar_style()
 	local colors = style.colors
 	local fade = template.fade_settings
 	local position_offset = template.position_offset

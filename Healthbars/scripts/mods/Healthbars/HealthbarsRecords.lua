@@ -916,8 +916,8 @@ end
 
 -- deps:
 --   HudHealthBarLogic  the game's class (scripts/ui/hud/elements/hud_health_bar_logic)
---   template           HealthbarMarker.lua's template: bar_style, bar_settings, damage_number_settings,
---                      remove_on_death_duration
+--   template           HealthbarMarker.lua's template: get_bar_style, bar_settings,
+--                      damage_number_settings, remove_on_death_duration
 --   cfg                the settings snapshot (Records.read_settings); shared with the runtime
 --   dev                development knobs: force_visible, los_assume_clear; shared with the runtime
 --   has_extension      ScriptUnit.has_extension
@@ -929,7 +929,7 @@ end
 --                      then kept for it
 function Records.new(deps)
 	local template = deps.template
-	local style = template.bar_style
+	local style = template.get_bar_style()
 	local dns = template.damage_number_settings
 	local new_array = deps.new_array
 	local new_map = deps.new_map
