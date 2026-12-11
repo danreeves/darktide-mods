@@ -286,7 +286,7 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire color and DoT/debuff di
 - **Warpfire** uses a player-selectable icon tint, with **Sanctified Cerulean** as the default option.
 - **Increased damage taken (total)** is a **combined value**, so it can jump between color tiers quickly depending on team debuffs.
 - Vanilla Psykhanium damage indicators are suppressed only in the **Psykhanium**, which avoids duplicate bars there while keeping regular mission behavior intact.
-- Healthbars uses native DMF nested settings and declares its settings icon packages through the `.mod` package list instead of manually managing their package lifecycle.
+- Healthbars uses native DMF nested settings and declares its icon packages in its `.mod` file. It also holds its own reference to each of them for the whole game session, so reloading mods never unloads an icon the HUD may still be drawing. After updating from 26.10.24 or older, restart the game once before reloading mods.
 
 ## Known issues
 - With **Alf's DMF Mod Settings Extensions** and its tabbed settings interface enabled, Healthbars' DMF dropdown icon styling currently overrides ALF's extension-specific dropdown icon coloring. This is a settings-menu presentation issue only.

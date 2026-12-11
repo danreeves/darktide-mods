@@ -237,6 +237,13 @@ local function add_engine_globals(env, G)
 			end,
 		},
 		state = {},
+		package = env.package_manager,
+	}
+
+	G.Application = {
+		can_get_resource = function(resource_type, name)
+			return env.missing_resources[name] == nil
+		end,
 	}
 
 	G.GameSession = {
@@ -277,6 +284,8 @@ end
 --   modules    = { path = value }        -- extra or replacement `require` results
 --   localize   = { key = text }          -- what Localize returns
 --   persistent = table                   -- mod:persistent_table store, to simulate a reload
+--   package_manager = table              -- Managers.package; a fresh FakePackageManager by default
+--   missing_resources = { name = true }  -- what Application.can_get_resource reports missing
 function Env.new(options)
 	options = options or {}
 
@@ -285,6 +294,7 @@ function Env.new(options)
 		settings = options.settings or {},
 		localize = options.localize or {},
 		persistent = options.persistent or {},
+		missing_resources = options.missing_resources or {},
 		language = options.language or "en",
 		colors = {},
 		units = {},
@@ -295,6 +305,9 @@ function Env.new(options)
 		loaded = {},
 		t = 0,
 	}, Env)
+
+	env.package_manager = options.package_manager or
+		dofile(env.root .. "tests/Healthbars/support/fake_package_manager.lua").new()
 
 	local G = new_globals(env)
 

@@ -17,6 +17,7 @@ ROOT = ROOT == "" and "" or ROOT .. "/"
 local TEST_FILES = {
 	"test_load",
 	"test_settings",
+	"test_packages",
 	"test_bench",
 }
 
