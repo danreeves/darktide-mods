@@ -497,7 +497,7 @@ Managers.state = {
 		get_challenge = function() return 3 end,
 	},
 	mission = { mission = function() return { game_mode_name = "coop_complete_objective", name = "bench" } end, mission_name = function() return "bench" end },
-	game_session = { game_session = function() return "session" end },
+	game_session = { game_session = function() return "session" end, is_server = function() return false end },
 	unit_spawner = { game_object_id = function(_, u) return u.go_id end, unit = function() return nil end },
 	player_unit_spawn = {
 		owner = function(_, unit)
