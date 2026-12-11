@@ -668,30 +668,63 @@ test("no health getter runs once HEALTH_ALIVE is cleared", function(t)
 	end
 end)
 
-test("a candidate death with nothing to show is released at once", function(t)
+test("a candidate death that would draw nothing is released at once", function(t)
 	local w = world(t, { settings = settings({ post_kill_display_duration = 0, show_dps = false }) })
-	local unit = w:spawn()
 
-	w:frame()
-	w:kill(unit)
-	w:frame()
-	t.eq(w:entry(unit), nil)
+	local function killed_candidate(options)
+		local unit = w:spawn(options)
 
-	-- With a DPS report it is kept for the report's time (R2 draws it), without the bar.
+		w:frame()
+		w:kill(unit)
+		w:frame()
+
+		return w:entry(unit)
+	end
+
+	t.eq(killed_candidate(), nil, "post-kill 0, no DPS report")
+
+	-- R1 draws no DPS report: a record kept for it would draw nothing for its 3 s.
 	w:set("show_dps", true)
+	t.eq(killed_candidate(), nil, "post-kill 0, DPS report on")
 
-	local other = w:spawn()
+	-- Once the renderer draws the report (R2), the candidate is kept for the report's time, without
+	-- the bar.
+	w.st.draws_dps = true
 
-	w:frame()
-	w:kill(other)
-	w:frame()
-
-	local e = w:entry(other)
+	local e = killed_candidate()
 
 	t.eq(e.state, w.Records.REC)
 	t.eq(e.pk_visible, false)
 	t.eq(e.bar_on, false)
 	t.ok(e.dps_t > 0)
+	w.st.draws_dps = false
+
+	-- A post-kill bar draws nothing while the bar is off, by the setting or for the breed.
+	w:set("post_kill_display_duration", 2)
+	w:set("show_bar", false)
+	t.eq(killed_candidate(), nil, "show_bar off")
+	w:set("show_bar", true)
+	t.eq(killed_candidate({ features = { enabled = true, show_healthbar = false, show_dps = true } }), nil,
+		"the breed's bar off")
+
+	-- With the bar on, the dead bar shows for the post-kill time.
+	e = killed_candidate()
+	t.eq(e.state, w.Records.REC)
+	t.eq(e.bar_on, true)
+	t.eq(e.pk_t, 2)
+
+	-- A record keeps its death as before: its timers run whatever R1 draws.
+	w:set("post_kill_display_duration", 0)
+
+	local unit = w:spawn()
+
+	w:frame()
+	w:hit(unit, 100)
+	w:frame()
+	w:kill(unit)
+	w:frame()
+	t.eq(w:entry(unit).dying, true)
+	t.ok(w:entry(unit).dps_t > 0)
 end)
 
 test("a unit deleted or left without a death is released, with no getter", function(t)

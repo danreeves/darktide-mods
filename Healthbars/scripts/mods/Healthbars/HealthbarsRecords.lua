@@ -622,6 +622,21 @@ local function entry_show_dps(st, e)
 	return cfg.full_debug or e.features.show_dps == true and cfg.show_dps
 end
 
+-- Whether a dying candidate would draw anything as a record. R1 draws only the bar, and a dead bar
+-- only for the post-kill time while the bar is on [src HM:2271-2272, 2700-2708]. The DPS report
+-- counts once R2 draws it and sets st.draws_dps; until then a record kept for the report alone
+-- would run its bar logic, timers and fades for the report's time (3 s by default) with nothing on
+-- screen, for every one-shot kill.
+local function death_draws(st, e)
+	local cfg = st.cfg
+
+	if cfg.post_kill > 0 and cfg.show_bar and (cfg.full_debug or e.features.show_healthbar == true) then
+		return true
+	end
+
+	return st.draws_dps and cfg.dps_dur > 0 and entry_show_dps(st, e) == true
+end
+
 -- The shield, read as HM reads it [src HM:379-409]. A change against an earlier valid read opens
 -- the window [src HM:2319-2327]. An invalid read hides the shield line but keeps the value for the
 -- next comparison, as HM does.
@@ -705,9 +720,9 @@ local function health_gone(st, e, t, dt)
 		return
 	end
 
-	-- A candidate that would show nothing is not promoted: post-kill 0 and no DPS report. For
-	-- candidates, this leaves out the two frames in which a marker still shows such a dead bar.
-	if e.state == CAND and st.cfg.post_kill <= 0 and not (entry_show_dps(st, e) and st.cfg.dps_dur > 0) then
+	-- A candidate that would draw nothing is not promoted (death_draws). With post-kill 0 and no
+	-- DPS report this also leaves out the two frames in which a marker still shows such a dead bar.
+	if e.state == CAND and not death_draws(st, e) then
 		release(st, e)
 
 		return
@@ -894,6 +909,8 @@ end
 --   new_array, new_map Script.new_array and Script.new_map
 --   warning            function(text), for one-time warnings
 --   los_policy         "settle" (default) or "fade" (the markers' pending ray counts as clear)
+--   draws_dps          true once the renderer draws the DPS report (R2); a dying candidate is
+--                      then kept for it
 function Records.new(deps)
 	local template = deps.template
 	local style = template.bar_style
@@ -910,6 +927,7 @@ function Records.new(deps)
 		game_object_field = deps.game_object_field,
 		warning = deps.warning or false,
 		los_policy = deps.los_policy or "settle",
+		draws_dps = deps.draws_dps == true,
 		-- HM's constants: the bar width, the gap next to the fill, half the end cap, the window, its
 		-- fade and the removal delay of a dead bar that never took damage [src HM:83-158, 2632-2655].
 		W = W,

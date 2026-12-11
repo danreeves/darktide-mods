@@ -12,9 +12,10 @@
 -- markers' behaviour for a marker whose first ray just went out; ray results reach both sides only
 -- while the record could show (window open, bar on), as HealthbarsSight only casts for those.
 --
--- Numbers are compared bit for bit. The one difference by design is tested apart at the end: a
--- candidate killed with nothing to show is released, where the marker still shows the dead bar for
--- two frames.
+-- Numbers are compared bit for bit. The differences by design are tested apart: a candidate killed
+-- with nothing to show is released, where the marker still shows the dead bar for two frames; and
+-- one killed with only a DPS report to show (which R1 does not draw) is released too, while the
+-- marker draws none of the bar's passes either.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local HEALTH_BAR_LOGIC = "scripts/ui/hud/elements/hud_health_bar_logic"
@@ -535,6 +536,54 @@ tests[#tests + 1] = { "a candidate killed with nothing to show is released, wher
 	t.ok(d.widget.alpha_multiplier > 0)
 	d:update(twin:next_dt())
 	t.ok(d.widget.alpha_multiplier > 0 and d.marker.remove == true)
+end }
+
+tests[#tests + 1] = { "a candidate killed with only a DPS report to show is released; the marker draws no bar either", function(t)
+	local twin = new_twin(t, {
+		seed = 15,
+		settings = { show_bar = true, show_dps = true, dps_report_duration = 3, post_kill_display_duration = 0 },
+		features = { show_healthbar = true, show_dps = true },
+	})
+	local d = twin.d
+
+	twin:run(0.2)
+	twin:hit(300)
+	twin:frame()
+	twin:run_until(function()
+		return d.content.visibility_delay == nil and d.content.fade_delay == nil
+	end, 7)
+	twin:run(1.3)
+	t.eq(twin:entry().state, twin.Records.CAND)
+
+	-- The one-shot kill: R1 draws no DPS report, so the record side releases at once.
+	twin.Records.on_unit_died(twin.st, d.unit, d.t)
+	d:kill()
+
+	local dt = twin:next_dt()
+
+	twin.Records.update(twin.st, dt, d.t + dt)
+	t.eq(twin:entry(), nil, "released at once")
+
+	-- The marker keeps the dead enemy for its report's 3 s, and draws none of the bar's passes.
+	local frames = 0
+	local style = d.widget.style
+
+	while not d.marker.remove do
+		d:update(dt)
+		frames = frames + 1
+
+		for _, id in ipairs({ "bar", "ghost_bar", "background", "shield_bar", "health_max", "bar_end" }) do
+			local s = style[id]
+			local drawn = d.widget.visible and d.widget.alpha_multiplier > 0 and s.visible and s.size[1] > 0
+
+			t.ok(not drawn, "frame " .. frames .. ": the marker draws its " .. id)
+		end
+
+		dt = twin:next_dt()
+		t.ok(frames < 1000, "the marker is removed")
+	end
+
+	t.ok(frames > 3 * 30, "the marker kept its report for " .. frames .. " frames")
 end }
 
 tests[#tests + 1] = { "a record's first life: a small hit during the ghost's animation, a heal, a kill", function(t)
