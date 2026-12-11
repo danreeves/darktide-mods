@@ -24,6 +24,7 @@ local TEST_FILES = {
 	"test_bench",
 	"test_records",
 	"test_r_parity",
+	"test_sight",
 	"test_alloc",
 }
 

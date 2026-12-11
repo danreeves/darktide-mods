@@ -9,5 +9,6 @@ return {
 		"Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua",
+		"Healthbars/scripts/mods/Healthbars/HealthbarsSight.lua",
 	},
 }
