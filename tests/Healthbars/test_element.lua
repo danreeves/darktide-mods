@@ -393,6 +393,50 @@ test("a hit bar is drawn after its first ray; nothing to show costs no camera ca
 	t.eq(w.runtime.has(b), true)
 end)
 
+test("a bar that dies while the HUD is hidden is placed by the unit its handle names when the HUD is back", function(t)
+	local w = world(t, { settings = { post_kill_display_duration = 2 } })
+	local unit = w:spawn()
+	local natives = w.natives
+	local world_position = natives.Unit_world_position
+	local heads = { [unit] = true }
+
+	-- Node lookups by unit: the enemy has its head (7), any other unit only its root (1); an index
+	-- the unit has no node for is an error, as an engine call with it is.
+	natives.Unit_has_node = function(u, name)
+		return name == "j_head" and heads[u] == true
+	end
+	natives.Unit_world_position = function(u, node)
+		assert(node == 1 or node == 7 and heads[u], "Unit.world_position with a node the unit has not")
+
+		return world_position(u, node)
+	end
+
+	w:create_hud()
+	w:frames(2)
+	w:hit(unit, 100)
+	w:frames(3)
+	t.eq(w.runtime.n_drawn, 1)
+	t.eq(w:entry(unit).node, 7)
+
+	-- The HUD is hidden (the tactical overlay): no update and no draw, while unit_died still comes.
+	-- The enemy dies, its body is deleted, and its handle comes back for a unit without health or a
+	-- head node.
+	w:kill(unit)
+	w:delete(unit)
+	w.G.ALIVE[unit] = 1
+	w.env.units[unit] = {}
+	heads[unit] = nil
+
+	-- The HUD is back: the death is taken, and the dead bar is placed at that unit's root.
+	w:frames(2)
+
+	local e = w:entry(unit)
+
+	t.eq(e.dying, true)
+	t.eq(w.runtime.n_drawn, 1)
+	t.eq(e.node, 1)
+end)
+
 test("sleep: the draw returns before any camera work; the records still update", function(t)
 	local w = world(t)
 	local unit = w:spawn()

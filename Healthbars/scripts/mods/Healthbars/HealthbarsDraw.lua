@@ -42,7 +42,8 @@
 -- a frame, hud_element_world_markers.lua:812-822]. Engine calls per bar: 6 to place it, 3 for a
 -- full fill and 3 for the end cap (2 each with a shared colour), 1 more for a fill that is not full
 -- (its size), and 4 for a background, ghost or shield line (3 with a shared colour, the shield's 2
--- when full). A bar in view at alpha 0 costs 4 (placed, no pixel).
+-- when full). A bar in view at alpha 0 costs 4 (placed, no pixel). The head node's lookup (1 or 2)
+-- runs once per record, and in every frame of a dying one.
 --
 -- The records in view with something to show are listed, in spawn order, with their anchor and
 -- squared distance, for HealthbarsSight.lua's rays.
@@ -455,7 +456,14 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings)
 			if alive[unit] then
 				local node = e.node
 
-				if node == 0 then
+				-- The head node is looked up once while the unit lives: HealthbarsRecords.lua lets go
+				-- of a live record before its handle can name another unit. A dying record's is looked
+				-- up in every frame, as the world-marker element does for every marker [src
+				-- hud_element_world_markers.lua:300-304]: the body can be deleted while the bar still
+				-- shows (a ragdoll past the cap [src minion_ragdoll.lua:166-179, 236]), also while
+				-- the HUD is hidden, and the handle can then name a unit without health [hypothesis
+				-- that handles are reused], whose nodes the old index may be past.
+				if node == 0 or e.dying then
 					local unit_node = st.unit_node
 
 					node = st.Unit_has_node(unit, unit_node) and st.Unit_node(unit, unit_node) or 1

@@ -15,7 +15,8 @@ end
 
 -- Engine stand-ins. A pinhole camera at `camera.pos` looking along +y, 1920 x 1080 with a 90 degree
 -- horizontal view, screen y growing upwards as world markers read it; units are tables with a
--- position and a head node (index 7) 1.6 m up. Every call is counted by name, and the draw calls are
+-- position and a head node (index 7) 1.6 m up, or only their root (index 1) when `head` is false; an
+-- index the unit has no node for is an error. Every call is counted by name, and the draw calls are
 -- kept with copies of their arguments.
 local function engine(env)
 	local G = env.G
@@ -69,6 +70,7 @@ local function engine(env)
 		Unit_world_position = function(unit, node)
 			count("Unit.world_position")
 			assert(G.ALIVE[unit], "Unit.world_position on a unit that is not ALIVE")
+			assert(node == 1 or node == 7 and unit.head, "Unit.world_position with a node the unit has not")
 
 			return { unit.x, unit.y, unit.z + (node == 7 and 1.6 or 0) }
 		end,
@@ -381,7 +383,7 @@ test("only bars in reach, ahead of the camera and inside the frustum are drawn",
 	t.eq(e.counts["Unit.world_position"], 5, "a bar with nothing to show is not placed")
 end)
 
-test("the anchor is the head node plus 0.4 up; the node is looked up once, the root without a head", function(t)
+test("the anchor is the head node plus 0.4 up; a live record looks it up once, the root without a head", function(t)
 	local Draw, st, e, env = new_draw(t)
 	local rec = record(env, 0, 10, 2)
 	local headless = record(env, 0, 10, 2)
@@ -396,6 +398,31 @@ test("the anchor is the head node plus 0.4 up; the node is looked up once, the r
 	-- head 1.6 + 0.4: the anchor is at the camera's height.
 	t.same({ rec.ax, rec.ay, rec.az, rec.d2 }, { 0, 10, 2, 100 })
 	t.near(headless.az, 0.4, 1e-12)
+end)
+
+test("a dying record looks its node up in every frame: its handle may name another unit by then", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local rec = record(env, 0, 10, 2)
+
+	draw(Draw, st, e, { rec })
+	t.eq(rec.node, 7)
+
+	-- The enemy died. While its bar still shows, the body is deleted and the handle names a new unit
+	-- that has only its root node: the head's index 7 is past its nodes.
+	rec.dying = true
+	rec.unit.head = false
+	t.eq(draw(Draw, st, e, { rec }), 1)
+	t.eq(rec.node, 1)
+	t.near(rec.az, 0.4, 1e-12, "the new unit's root plus 0.4 up")
+	draw(Draw, st, e, { rec })
+	t.eq(e.counts["Unit.has_node"], 3, "once for the live record, then in every frame")
+
+	-- A dying record whose body is still there keeps its head.
+	local ragdoll = record(env, 0, 10, 2, { dying = true })
+
+	draw(Draw, st, e, { ragdoll })
+	t.eq(ragdoll.node, 7)
+	t.same({ ragdoll.ax, ragdoll.ay, ragdoll.az }, { 0, 10, 2 })
 end)
 
 test("a unit that is no longer ALIVE is not touched", function(t)
