@@ -46,8 +46,7 @@ Records.REC = REC
 
 -- Pool size kept after a detach; it grows only while more enemies are tracked at once.
 local POOL_KEEP = 64
--- Work caps per frame.
-local SEEDS_PER_FRAME = 32
+-- Work cap per frame.
 local WATCH_PER_FRAME = 32
 -- AttackReportManager's ring [src attack_report_manager.lua:23]. More new entries than the cap in
 -- one frame (a long hidden HUD, a burst) are skipped, and the sweep runs at double rate instead.
@@ -340,22 +339,6 @@ local function remove_seed(st, e)
 	seed[n] = nil
 	st.n_seed = n - 1
 	e.si = 0
-end
-
--- Moves an unseeded entry to the top of the seed list, so a reported unit is seeded next.
-local function seed_to_top(st, e)
-	local seed = st.seed
-	local i = e.si
-	local n = st.n_seed
-
-	if i ~= n then
-		local top = seed[n]
-
-		seed[i] = top
-		top.si = i
-		seed[n] = e
-		e.si = n
-	end
 end
 
 -- Inserts a record in seq order: bars overlap in spawn order, as markers overlap in their
@@ -857,10 +840,6 @@ local function on_report(st, e, t, own_hit, weakspot, critical)
 			e.read_until = read_until
 		end
 	elseif e.state == CAND then
-		if not e.seeded and e.si > 0 then
-			seed_to_top(st, e)
-		end
-
 		arm_watch(st, e, t, st.watch_offsets)
 	end
 
@@ -1224,16 +1203,17 @@ end
 -- Per frame
 -- ---------------------------------------------------------------------------
 
--- Seeds up to SEEDS_PER_FRAME new candidates.
+-- Seeds every candidate that waits for its first read, as every marker takes over its damage at its
+-- first update, with no cap [src HM:870, 2320-2326; hud_element_world_markers.lua:505-516]. A cap
+-- would leave the rest for a later frame, and a hit before that would become part of their
+-- baseline and open no window: a horde spawns all its minions in one frame [src
+-- flood_horde_template.lua:178-193, 222-242], and a client can get a batch of them at once. A seed
+-- reads two Lua fields on the host, two or three game-object fields on a client, once per enemy, as
+-- the marker's first update does.
 local function seed_step(st, t, dt)
 	local seed = st.seed
-	local count = st.n_seed
 
-	if count > SEEDS_PER_FRAME then
-		count = SEEDS_PER_FRAME
-	end
-
-	for _ = 1, count do
+	while st.n_seed > 0 do
 		local e = seed[st.n_seed]
 
 		remove_seed(st, e)

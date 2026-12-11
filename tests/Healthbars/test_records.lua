@@ -109,22 +109,48 @@ test("a new enemy is read at the next update, and damage before that is not a hi
 	t.eq(w.st.n_seed, 0)
 end)
 
-test("at most 32 enemies are seeded per frame, a reported one first", function(t)
-	local w = world(t, { settings = settings() })
-	local units = {}
+test("a horde spawned in one frame is seeded at the next update, so a hit after it shows on every enemy", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = world(t, { settings = settings(), is_server = is_server })
+		local units = {}
 
-	for i = 1, 40 do
-		units[i] = w:spawn()
+		w:frame()
+
+		-- More enemies than any per-frame budget, all from the init hook between two updates.
+		for i = 1, 200 do
+			units[i] = w:spawn()
+		end
+
+		-- Damage before the first read is the baseline, as for every marker.
+		w:hit(units[200], 100)
+		w:frame()
+		t.eq(w.st.n_seed, 0, where .. ": every enemy was seeded")
+
+		for i = 1, 200 do
+			t.eq(w:entry(units[i]).seeded, true, where .. ": seeded " .. i)
+		end
+
+		t.eq(w:entry(units[200]).state, w.Records.CAND, where .. ": damage before the first read")
+
+		-- A grenade hits all of them before the next update: every one opens its window, as every
+		-- marker took its baseline at its first update. The watch list reads 32 reported enemies a
+		-- frame, so the last ones open theirs a few frames later.
+		for i = 1, 200 do
+			w:hit(units[i], 100)
+		end
+
+		w:frames(8)
+
+		for i = 1, 200 do
+			local e = w:entry(units[i])
+
+			t.eq(e.state, w.Records.REC, where .. ": record " .. i)
+			t.ok(e.window >= 0, where .. ": window of " .. i)
+		end
+
+		w:check_invariants(t)
 	end
-
-	-- The first one spawned is at the bottom of the seed stack; a report moves it to the top.
-	w:report(units[1])
-	w.st.sweep_acc = -1e9 -- keep the sweep from seeding on demand in this test
-	w:frame()
-	t.eq(w.st.n_seed, 8)
-	t.eq(w:entry(units[1]).seeded, true, "the reported enemy was seeded first")
-	w:frame()
-	t.eq(w.st.n_seed, 0)
 end)
 
 test("a client reads max health once and the host's seeding makes no engine read", function(t)
@@ -239,7 +265,8 @@ test("lane B reads at most 32 candidates a frame after a HUD is created and afte
 		t.ok(w.st.cands[i].probe_t > hidden_at, "every candidate read within 5 frames")
 	end
 
-	-- Enemies from the init hook before a new HUD's first update: 32 seeds a frame, plus the rate.
+	-- Enemies from the init hook before a new HUD's first update are all seeded in it, as each
+	-- marker reads its unit at its first update; lane B then reads at its rate.
 	w:detach()
 	w:attach()
 
@@ -248,9 +275,12 @@ test("lane B reads at most 32 candidates a frame after a HUD is created and afte
 	end
 
 	local seeds = w.st.n_seeds
+	local before = w.reads.damage_taken
 
 	w:frame(dt)
-	t.ok(w.st.n_seeds - seeds <= 32 + math.ceil(100 * dt / 0.2), "seeds in the first frame: " .. w.st.n_seeds - seeds)
+	t.eq(w.st.n_seeds - seeds, 100, "seeds in the first frame")
+	t.eq(w.st.n_seed, 0)
+	t.ok(w.reads.damage_taken - before <= 100 + math.ceil(100 * dt / 0.2), "reads in the first frame")
 end)
 
 -- ---------------------------------------------------------------------------
