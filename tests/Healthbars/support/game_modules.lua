@@ -71,6 +71,89 @@ return {
 		return HudHealthBarLogic
 	end,
 
+	-- The base class of HUD elements (scripts/ui/hud/elements/hud_element_base.lua), made with the
+	-- env's class() so a subclass gets copies of its methods (class.lua:58-104). init keeps the fields
+	-- the game's sets (lines 10-21) without a scenegraph or widgets; events go through
+	-- Managers.event as there (lines 262-306). begin_update, update, end_update and draw only record
+	-- that they ran, so a test sees whether UIHud called them.
+	["scripts/ui/hud/elements/hud_element_base"] = function(env)
+		local G = env.G
+		local HudElementBase = G.class("HudElementBase")
+
+		local function record(kind, self)
+			env.calls[#env.calls + 1] = { kind = kind, args = { self } }
+		end
+
+		HudElementBase.init = function(self, parent, draw_layer, start_scale, definitions)
+			self._definitions = definitions
+			self._draw_layer = draw_layer
+			self._parent = parent
+			self._event_list = {}
+			self._ui_scenegraph = { definition = definitions.scenegraph_definition, scale = start_scale }
+			self._widgets, self._widgets_by_name = {}, {}
+		end
+
+		HudElementBase.set_visible = function() end
+
+		HudElementBase.begin_update = function(self, dt, t, ui_renderer, render_settings)
+			record("HudElementBase.begin_update", self)
+			render_settings.start_layer = self._draw_layer
+		end
+
+		HudElementBase.update = function(self)
+			record("HudElementBase.update", self)
+		end
+
+		HudElementBase.end_update = function(self)
+			record("HudElementBase.end_update", self)
+		end
+
+		HudElementBase.draw = function(self, dt, t, ui_renderer, render_settings)
+			record("HudElementBase.draw", self)
+			render_settings.start_layer = self._draw_layer
+		end
+
+		HudElementBase.destroy = function(self, ui_renderer)
+			self:_unregister_events()
+			self.destroyed = true
+		end
+
+		HudElementBase._register_event = function(self, event_name, function_name)
+			function_name = function_name or event_name
+
+			G.Managers.event:register(self, event_name, function_name)
+
+			self._event_list[event_name] = function_name
+		end
+
+		HudElementBase._unregister_event = function(self, event_name)
+			G.Managers.event:unregister(self, event_name)
+
+			self._event_list[event_name] = nil
+		end
+
+		HudElementBase._unregister_events = function(self)
+			for event_name in pairs(self._event_list) do
+				self:_unregister_event(event_name)
+			end
+
+			self._event_list = {}
+		end
+
+		return HudElementBase
+	end,
+
+	-- scripts/settings/ui/ui_workspace_settings.lua:3-16
+	["scripts/settings/ui/ui_workspace_settings"] = function()
+		return {
+			screen = {
+				scale = "fit",
+				size = { 1920, 1080 },
+				position = { 0, 0, 2 },
+			},
+		}
+	end,
+
 	["scripts/managers/ui/ui_font_settings"] = function()
 		return defaults(function()
 			return {

@@ -11,5 +11,7 @@ return {
 		"Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsSight.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsDraw.lua",
+		"Healthbars/scripts/mods/Healthbars/HealthbarsRuntime.lua",
+		"Healthbars/scripts/mods/Healthbars/HudElementHealthbarsOverhead.lua",
 	},
 }

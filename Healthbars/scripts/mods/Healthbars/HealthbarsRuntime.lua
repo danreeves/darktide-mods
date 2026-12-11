@@ -1,0 +1,473 @@
+-- Path R's runtime: the life of the healthbar HUD element (HudElementHealthbarsOverhead.lua) and
+-- what it does per frame. It owns the states of HealthbarsRecords.lua (which enemies are tracked and
+-- what their bars show), HealthbarsSight.lua (line of sight) and HealthbarsDraw.lua (the bars on
+-- screen), and connects them to the game:
+-- - the element's registration with DMF (`element_settings`), whose validation decides in which
+--   HUDs the element exists;
+-- - attach and detach, when a HUD creates or destroys the element: the managers of the game
+--   session, a fresh line-of-sight context, and a scan of the health system for the enemies that are
+--   already there;
+-- - intake: the health extension's init hook (Healthbars.lua), the resync's ensure and drop, and the
+--   unit_died event the element registers;
+-- - per frame: the attack report ring and the records in the element's update, the bars and the
+--   rays in its draw;
+-- - the settings snapshot, the development knobs and the counters.
+--
+-- The element forwards to the functions of the runtime table, read at every call, so a harness can
+-- swap them. Every entry point returns at once for an element that is not the attached one, so an
+-- element whose HUD was not cleaned up does nothing.
+--
+-- The states are built at the first attach, with the engine functions Healthbars.lua hands over then:
+-- while the world-marker renderer is in use, the element is never created and Path R costs nothing.
+-- Nothing here requires a file. No table, closure or string is created per frame.
+--
+-- Labels in comments: [src F:n] confirmed in the source, [inferred] follows from the cited code but
+-- was not observed.
+
+local Runtime = {}
+
+local pairs = pairs
+local rawget = rawget
+
+Runtime.CLASS_NAME = "HudElementHealthbarsOverhead"
+Runtime.FILENAME = "Healthbars/scripts/mods/Healthbars/HudElementHealthbarsOverhead"
+-- The world-marker element's groups in the mission HUD [src hud_elements_player.lua:275-285], so
+-- the bars update and draw exactly when world markers do [src ui_hud.lua:387, 433].
+Runtime.VISIBILITY_GROUPS = { "alive", "communication_wheel", "player_in_danger_zone" }
+-- Game modes without the element: the hubs have no enemies [src game_mode_settings_hub.lua:13;
+-- game_mode_settings_prologue_hub.lua:13; game_mode_settings.lua:71-73].
+Runtime.EXCLUDED_GAME_MODES = {
+	hub = true,
+	hub_singleplay = true,
+	prologue_hub = true,
+}
+
+-- UIManager triggers it after it created a player or spectator HUD [src ui_manager.lua:464-494].
+local HUD_CREATED_EVENT = "event_player_hud_created"
+
+local EXCLUDED_GAME_MODES = Runtime.EXCLUDED_GAME_MODES
+
+-- deps:
+--   mod                the Healthbars mod object; mod._renderer is "markers" or "r"
+--   Records, Sight, Draw  HealthbarsRecords.lua, HealthbarsSight.lua, HealthbarsDraw.lua
+--   HudHealthBarLogic  the game's class (scripts/ui/hud/elements/hud_health_bar_logic)
+--   template           HealthbarMarker.lua's template
+--   features_of        function(unit): the unit's breed features (Healthbars.lua), or nil
+--   refresh_behavior   function(): brings the mod's Psykhanium flags up to date, before the
+--                      settings snapshot reads them (Healthbars.lua's current_psykhanium_behavior)
+--   natives            function(): the engine's functions, called once at the first attach:
+--                      Gui2_rect, Gui2_bitmap, Color_create, Vector3, Vector3_to_elements,
+--                      Unit_world_position, Unit_has_node, Unit_node, Camera_local_position,
+--                      Camera_local_rotation, Quaternion_forward, Camera_inside_frustum,
+--                      Camera_world_to_screen, Actor_unit, has_extension, game_object_field,
+--                      RENDER_PASS_LAYER, bor, resolution, new_array, new_map
+--   warning            function(text), optional; mod:warning by default
+--   los_policy         optional, HealthbarsRecords.lua's line-of-sight policy
+function Runtime.new(deps)
+	local mod = deps.mod
+	local Records = deps.Records
+	local Sight = deps.Sight
+	local Draw = deps.Draw
+	local features_of = deps.features_of
+	local refresh_behavior = deps.refresh_behavior
+	local warning = deps.warning or function(text)
+		mod:warning(text)
+	end
+
+	local Records_poll_ring = Records.poll_ring
+	local Records_update = Records.update
+	local Records_spawn = Records.spawn
+	local Sight_set_time = Sight.set_time
+	local Sight_dispatch = Sight.dispatch
+	local Draw_draw = Draw.draw
+
+	-- The settings snapshot (Records.read_settings) and the development knobs, shared with the
+	-- records. The knobs live here, so they outlast detach and attach.
+	local cfg = {}
+	local dev = {
+		-- Every seeded candidate becomes a record, and every record keeps its window open.
+		force_visible = false,
+		-- The draw returns before any camera work.
+		sleep = false,
+		-- New records start in clear view instead of waiting for their first ray.
+		los_assume_clear = false,
+	}
+
+	-- Built at the first attach.
+	local records, sight, drawing = false, false, false
+	local has_extension = false
+
+	local R = {
+		cfg = cfg,
+		dev = dev,
+		-- The element of the current HUD, and that HUD.
+		attached = false,
+		parent = false,
+		records = false,
+		sight = false,
+		drawing = false,
+		listening = false,
+		warned_attach = false,
+		hud_warned = false,
+		-- Counters, for the harness and the tests.
+		n_attaches = 0,
+		n_detaches = 0,
+		n_drawn = 0,
+	}
+
+	-- Whether a HUD gets the element. UIHud calls it before it requires the element's file, so a
+	-- false costs nothing per frame [src ui_hud.lua:249-268]. The player HUD's params have no
+	-- renderer name, the spectator HUD's do [src ui_manager.lua:464-494]; the spectator HUD has no
+	-- world markers either, so spectating shows no bars, as today.
+	local function validate(params)
+		if mod._renderer ~= "r" or not mod:is_enabled() or params and params.renderer_name ~= nil then
+			return false
+		end
+
+		local state = Managers.state
+		local game_mode = state and state.game_mode
+		local game_mode_name = game_mode and game_mode:game_mode_name() or "hub"
+
+		return not EXCLUDED_GAME_MODES[game_mode_name]
+	end
+
+	R.validate = validate
+
+	-- What Healthbars.lua registers with DMF (mod:register_hud_element). No package: DMF and UIHud
+	-- ignore it [src ui_hud.lua:229-269], and the end cap's material is held by Healthbars.lua. No
+	-- allowed_game_modes: through DMF that would create an element that never becomes visible
+	-- [inferred ui_hud.lua:179-205].
+	R.element_settings = {
+		class_name = Runtime.CLASS_NAME,
+		filename = Runtime.FILENAME,
+		use_hud_scale = true,
+		visibility_groups = {
+			Runtime.VISIBILITY_GROUPS[1],
+			Runtime.VISIBILITY_GROUPS[2],
+			Runtime.VISIBILITY_GROUPS[3],
+		},
+		validation_function = validate,
+	}
+
+	local function build()
+		local natives = deps.natives()
+
+		has_extension = natives.has_extension
+		records = Records.new({
+			HudHealthBarLogic = deps.HudHealthBarLogic,
+			template = deps.template,
+			cfg = cfg,
+			dev = dev,
+			has_extension = has_extension,
+			game_object_field = natives.game_object_field,
+			new_array = natives.new_array,
+			new_map = natives.new_map,
+			warning = warning,
+			los_policy = deps.los_policy,
+		})
+		sight = Sight.new({
+			Actor_unit = natives.Actor_unit,
+			Vector3 = natives.Vector3,
+			new_array = natives.new_array,
+			warning = warning,
+		})
+		drawing = Draw.new({
+			template = deps.template,
+			Gui2_rect = natives.Gui2_rect,
+			Gui2_bitmap = natives.Gui2_bitmap,
+			Color_create = natives.Color_create,
+			Vector3 = natives.Vector3,
+			Vector3_to_elements = natives.Vector3_to_elements,
+			Unit_world_position = natives.Unit_world_position,
+			Unit_has_node = natives.Unit_has_node,
+			Unit_node = natives.Unit_node,
+			Camera_local_position = natives.Camera_local_position,
+			Camera_local_rotation = natives.Camera_local_rotation,
+			Quaternion_forward = natives.Quaternion_forward,
+			Camera_inside_frustum = natives.Camera_inside_frustum,
+			Camera_world_to_screen = natives.Camera_world_to_screen,
+			RENDER_PASS_LAYER = natives.RENDER_PASS_LAYER,
+			bor = natives.bor,
+			resolution = natives.resolution,
+			new_array = natives.new_array,
+		})
+		R.records = records
+		R.sight = sight
+		R.drawing = drawing
+	end
+
+	-- The records start tracking with this game session's managers; a second bind drops what the
+	-- first tracked.
+	local function bind()
+		local state = Managers.state
+		local session_manager = state and state.game_session
+		local is_server = session_manager and session_manager:is_server() or false
+
+		Records.bind(records, is_server, session_manager, state and state.unit_spawner, state and state.attack_report)
+	end
+
+	-- Tracks every unit the health system holds whose health is alive, as the marker resync does
+	-- (Healthbars.lua, visit_live_health_units). Records.spawn keeps the enabled breeds.
+	local function scan()
+		local state = Managers.state
+		local extension_manager = state and state.extension
+		local health_system = extension_manager and extension_manager:system("health_system")
+		local unit_to_extension_map = health_system and health_system._unit_to_extension_map
+		local health_alive = HEALTH_ALIVE
+
+		if not unit_to_extension_map or not health_alive then
+			return 0
+		end
+
+		local count = 0
+
+		for unit, extension in pairs(unit_to_extension_map) do
+			if health_alive[unit] and Records_spawn(records, unit, extension, features_of(unit)) then
+				count = count + 1
+			end
+		end
+
+		return count
+	end
+
+	-- Reads the settings snapshot again. Called when a setting, the mod's state or the game state
+	-- changes, and at attach; never per frame. While the snapshot says inactive (outside the
+	-- Psykhanium with "only active in the Psykhanium", or its vanilla-only mode), the records keep
+	-- nothing: Records.update does nothing then, so they would not let go of their entries.
+	function R.refresh_cfg()
+		refresh_behavior()
+		Records.read_settings(cfg, mod)
+
+		if records and records.bound and not cfg.active and (records.n_recs > 0 or records.n_cands > 0) then
+			bind()
+		end
+	end
+
+	local function detach_state()
+		Sight.detach(sight)
+		Records.wipe(records)
+		R.attached = false
+		R.parent = false
+		R.n_detaches = R.n_detaches + 1
+	end
+
+	-- The element of a new HUD: from its init. Line of sight gets a new context and raycast object,
+	-- and every live enemy becomes a candidate.
+	function R.attach(element, parent)
+		if not records then
+			build()
+		end
+
+		if R.attached and R.attached ~= element then
+			if not R.warned_attach then
+				R.warned_attach = true
+				warning("Healthbars: a second overhead healthbar element replaced the first")
+			end
+
+			detach_state()
+		end
+
+		R.attached = element
+		R.parent = parent
+		R.n_attaches = R.n_attaches + 1
+		R.refresh_cfg()
+		bind()
+
+		local state = Managers.state
+
+		Sight.attach(sight, state and state.game_mode)
+		scan()
+	end
+
+	-- The element's HUD is destroyed (DMF removes the element, or UIHud destroys it): results of rays
+	-- still on their way are ignored, every entry goes back to the pool.
+	function R.detach(element)
+		if not element or element ~= R.attached then
+			return
+		end
+
+		detach_state()
+	end
+
+	-- unit_died, which the element registers [src health_extension.lua:232-246;
+	-- health_system.lua:71-84]. A plain dispatch inside the kill: two table writes, nothing that can
+	-- fail. The death is read at the next update.
+	function R.on_unit_died(element, unit)
+		if element ~= R.attached then
+			return
+		end
+
+		local t = records.last_t
+
+		Records.on_unit_died(records, unit, t >= 0 and t or 0)
+	end
+
+	-- The health extension's init hook (host and client) [src health_system.lua:47-51]: a new unit.
+	-- An entry the unit handle still has is released first, whatever the unit is (Records.spawn).
+	function R.on_health_extension(unit, extension)
+		if not records or not records.bound then
+			return
+		end
+
+		Records_spawn(records, unit, extension, features_of(unit))
+	end
+
+	-- The resync's adapter (Healthbars.lua): whether a unit is tracked, track it, stop tracking it.
+	function R.has(unit)
+		return records and records.bound and records.by_unit[unit] ~= nil or false
+	end
+
+	function R.ensure(unit)
+		if not records or not records.bound or records.by_unit[unit] then
+			return false
+		end
+
+		local extension = has_extension(unit, "health_system")
+
+		if not extension then
+			return false
+		end
+
+		return Records_spawn(records, unit, extension, features_of(unit)) ~= nil
+	end
+
+	function R.drop(unit)
+		if records and records.bound then
+			Records.drop(records, unit)
+		end
+	end
+
+	-- The element's update: the attack reports since the last frame, then the records. UIHud calls it
+	-- only while the element is visible [src ui_hud.lua:387].
+	function R.update(element, dt, t)
+		if element ~= R.attached or not cfg.active then
+			return
+		end
+
+		Sight_set_time(sight, t)
+		Records_poll_ring(records, Managers.state.attack_report, t, R.parent)
+		Records_update(records, dt, t)
+	end
+
+	-- The element's draw: the bars, then the rays for the bars in view. The element has set the
+	-- render settings' start layer. Nothing to show costs one comparison.
+	function R.draw(element, dt, t, ui_renderer, render_settings)
+		if element ~= R.attached then
+			return
+		end
+
+		if not cfg.active or dev.sleep or records.n_want == 0 then
+			R.n_drawn = 0
+
+			return
+		end
+
+		-- UIHud keeps the camera [src ui_hud.lua:149-158].
+		local camera = R.parent:player_camera()
+
+		if not camera then
+			R.n_drawn = 0
+
+			return
+		end
+
+		local drawn = Draw_draw(drawing, records.recs, records.n_recs, camera, ui_renderer, render_settings)
+
+		Sight_dispatch(sight, drawing.seen, drawing.n_seen, drawing.camera_position, drawing.cx, drawing.cy,
+			drawing.cz)
+		R.n_drawn = drawn
+	end
+
+	-- The HUD-created check. If a player HUD that should have the element has none attached (its
+	-- creation failed, and DMF then forgets the registration [src custom_hud_elements.lua:218-232,
+	-- 244-260]), it says so once. It does not register again: the error came from this mod's own
+	-- element and would come again.
+	local function check_hud()
+		if R.hud_warned or mod._renderer ~= "r" or not mod:is_enabled() then
+			return
+		end
+
+		local ui_manager = Managers.ui
+		local hud = ui_manager and ui_manager:get_hud()
+
+		if not hud or not validate(rawget(hud, "_params")) then
+			return
+		end
+
+		local attached = R.attached
+
+		if attached and attached._parent == hud then
+			return
+		end
+
+		R.hud_warned = true
+		warning("Healthbars: this HUD has no overhead healthbar element; Path R draws no bars")
+	end
+
+	R.check_hud = check_hud
+
+	local listener = {
+		[HUD_CREATED_EVENT] = function()
+			check_hud()
+		end,
+	}
+
+	-- Registers or unregisters the HUD-created check (Path R only; teardown unregisters it).
+	function R.listen_hud(on)
+		local event_manager = Managers.event
+
+		if not event_manager then
+			return
+		end
+
+		if on and not R.listening then
+			event_manager:register(listener, HUD_CREATED_EVENT, HUD_CREATED_EVENT)
+			R.listening = true
+		elseif not on and R.listening then
+			event_manager:unregister(listener, HUD_CREATED_EVENT)
+			R.listening = false
+		end
+	end
+
+	-- Copies the counters into `out` (a table of the caller's), for the harness.
+	function R.dev_snapshot(out)
+		out = out or {}
+		out.attached = R.attached ~= false
+		out.attaches = R.n_attaches
+		out.detaches = R.n_detaches
+		out.bars_drawn = R.n_drawn
+
+		local st = records
+
+		out.candidates = st and st.n_cands or 0
+		out.records = st and st.n_recs or 0
+		out.wanted = st and st.n_want or 0
+		out.seed_waiting = st and st.n_seed or 0
+		out.watched = st and st.n_watch or 0
+		out.pool = st and st.n_pool or 0
+		out.entries_created = st and st.n_created or 0
+		out.seeds = st and st.n_seeds or 0
+		out.probes = st and st.n_probes or 0
+		out.reports = st and st.n_reports or 0
+		out.ring_ok = st and st.ring_ok or false
+		out.ring_skips = st and st.n_ring_skips or 0
+		out.boosts = st and st.n_boosts or 0
+		out.promotions = st and st.n_promotions or 0
+		out.demotions = st and st.n_demotions or 0
+		out.releases = st and st.n_releases or 0
+
+		local si = sight
+
+		out.line_of_sight = si and si.enabled or false
+		out.first_rays = si and si.n_first_rays or 0
+		out.refresh_rays = si and si.n_refresh_rays or 0
+		out.ray_results = si and si.n_results or 0
+		out.rays_ignored = si and si.n_ignored or 0
+
+		return out
+	end
+
+	return R
+end
+
+return Runtime

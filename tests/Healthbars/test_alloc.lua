@@ -4,7 +4,12 @@
 -- Records part (HealthbarsRecords.lua): 80 records held visible plus 40 candidates, attack reports
 -- every frame, the sweep, lane A and the read windows on a client, the watch list and shields.
 -- Promotions, deaths and HudHealthBarLogic's animations allocate at event rate and are kept out of
--- the measured frames. Update and draw of the HUD element join this file with the runtime.
+-- the measured frames.
+--
+-- Element part (HudElementHealthbarsOverhead.lua through HealthbarsRuntime.lua): the same fight with
+-- the whole element, updated and drawn by a UIHud: the ring, the records, the bars and the rays,
+-- with a wall before every third enemy. The engine stand-ins hand out tables from a ring
+-- (support/runtime_world.lua), as the engine's own values are not Lua tables.
 
 local FRAMES = 1000
 
@@ -84,6 +89,63 @@ local function measure(t, is_server)
 	t.eq(after - before, 0, (is_server and "host" or "client") .. ": bytes allocated in " .. FRAMES .. " frames")
 end
 
+local function measure_element(t, is_server)
+	local RWorld = dofile(t.root .. "tests/Healthbars/support/runtime_world.lua")
+	local w = RWorld.new(t, {
+		is_server = is_server,
+		natives = "reusing",
+		settings = { show_bar = true, show_dps = true, post_kill_display_duration = 2, dps_report_duration = 3 },
+	})
+	local units = {}
+
+	for i = 1, 120 do
+		units[i] = w:spawn({ shield = i % 10 == 0 and { 100, 100 } or nil })
+	end
+
+	for i = 1, 120, 3 do
+		w.blocked[units[i]] = true
+	end
+
+	w:create_hud()
+	w:frames(10, 1 / 144)
+
+	for i = 1, 80 do
+		w:hit(units[i], 100)
+	end
+
+	w:run(0.5, 1 / 144)
+
+	for i = 1, 80 do
+		w:entry(units[i]).window = 1e9
+	end
+
+	steady_frames(w, units, 2500)
+	t.eq(w.st.n_recs, 80)
+	t.eq(w.st.n_cands, 40)
+
+	collectgarbage("collect")
+	collectgarbage("stop")
+	steady_frames(w, units, 10)
+
+	local before = heap_bytes()
+	local gui_calls = w.n_gui
+	local results = w.runtime.sight.n_results
+	local reports = w.st.n_reports
+
+	steady_frames(w, units, FRAMES)
+
+	local after = heap_bytes()
+
+	collectgarbage("restart")
+
+	t.eq(w.st.n_recs, 80)
+	t.eq(w.runtime.n_drawn, 80 - 27, "the bars without a wall in front are drawn")
+	t.ok(w.n_gui - gui_calls >= FRAMES * 2 * (80 - 27), "the frames drew")
+	t.ok(w.runtime.sight.n_results - results >= FRAMES, "the frames cast rays and took their results")
+	t.eq(w.st.n_reports - reports, 4 * FRAMES, "the frames read reports")
+	t.eq(after - before, 0, (is_server and "host" or "client") .. ": bytes allocated in " .. FRAMES .. " frames")
+end
+
 return {
 	{ "records: 1,000 steady frames allocate nothing on the host", function(t)
 		measure(t, true)
@@ -91,5 +153,13 @@ return {
 
 	{ "records: 1,000 steady frames allocate nothing on a client", function(t)
 		measure(t, false)
+	end },
+
+	{ "element: 1,000 steady frames of update and draw with 80 records allocate nothing on the host", function(t)
+		measure_element(t, true)
+	end },
+
+	{ "element: 1,000 steady frames of update and draw with 80 records allocate nothing on a client", function(t)
+		measure_element(t, false)
 	end },
 }

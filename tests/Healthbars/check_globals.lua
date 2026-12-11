@@ -25,7 +25,7 @@ local LUA = {
 -- really provides it.
 local GAME = {
 	"ALIVE", "Application", "Color", "GameSession", "HEALTH_ALIVE", "Localize", "Managers", "RESOLUTION_LOOKUP",
-	"ScriptUnit", "Unit", "Vector3", "fassert", "get_mod", "new_mod",
+	"ScriptUnit", "Unit", "Vector3", "class", "fassert", "get_mod", "new_mod",
 }
 
 local allowed = {}

@@ -1,7 +1,7 @@
 -- A small game for HealthbarsRecords.lua: enemies with host or client health extensions, the
 -- unit_died event, AttackReportManager's ring, shields and a frame loop. It loads the real
 -- HealthbarMarker.lua template and the game's own HudHealthBarLogic, so a test that uses it needs a
--- copy of the game's source (t.need_game_source).
+-- copy of the game's source (t.need_game_source), unless it asks for the logic's stand-in.
 --
 -- The extensions follow the game's: the host's getters return Lua fields
 -- (scripts/extension_systems/health/health_extension.lua:49-104), a client's read the unit's game
@@ -29,12 +29,18 @@ local BREED = {
 --   features   = { ... } overrides of the breed's features
 --   los_policy = "settle" | "fade"
 --   ring       = false for a manager without the ring fields
+--   logic      = "game" (default) | "stand_in": support/game_modules.lua's HudHealthBarLogic, whose
+--                fractions follow the health at once and need no copy of the game's source
 function World.new(t, options)
 	options = options or {}
 
-	t.need_game_source()
+	local game_logic = options.logic ~= "stand_in"
 
-	local env = t.Env.new({ settings = options.settings or {}, game_modules = { HEALTH_BAR_LOGIC } })
+	if game_logic then
+		t.need_game_source()
+	end
+
+	local env = t.Env.new({ settings = options.settings or {}, game_modules = game_logic and { HEALTH_BAR_LOGIC } or nil })
 	local G = env.G
 
 	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
