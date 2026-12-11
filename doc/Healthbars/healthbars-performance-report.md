@@ -281,7 +281,7 @@ Where the time goes, 80 markers, medians per frame [measured]:
 
 #352 alone takes 69 % off 26.10.24 in the acceptance scene and 55 % with every bar visible [measured]; 1,928 µs is still far above the 250 µs target for 80 enemies. The floor is 6.6 % of the 26.10.24 cost with `update_function` and about 2.4 % without it, so Path M passes the first half of the gate rule; the forced-visible scene, at 2,681 µs on #352, is the second half (7.4).
 
-Gate R decision: pending, to be decided with the maintainer at checkpoint A. Reduction against 26.10.24 and verdict on the targets of section 1: pending the final build.
+Gate R decision: **Path R**, decided at checkpoint A (2026-12-11). R1 is measured against the forced-visible target before the world-marker template is removed; if it misses, the work falls back to Path M. Reduction against 26.10.24 and verdict on the targets of section 1: pending the final build.
 
 ### 7.3 Enemy count (healthbar-only, idle)
 

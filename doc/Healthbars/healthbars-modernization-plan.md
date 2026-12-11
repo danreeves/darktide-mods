@@ -89,6 +89,8 @@ The first in-game test session measures, in one scene (80 passive enemies 10-20 
 
 The rule, agreed at that session: if the marker-based path can't get 85 % below 26.10.24 (its floor alone is above 15 % of the baseline), or the forced-visible variant misses the target, the renderer becomes Path R; otherwise Path M.
 
+**Decided at checkpoint A (2026-12-11): Path R.** The floor passed: with every marker out of range, #352 costs 6.6 % of 26.10.24, about 2.4 % without Healthbars' own update. The forced-visible scene did not: 2,681 µs on #352 against the 250 µs target for 80 enemies, because a world-marker widget costs about 28 µs per visible bar (performance report, 7.2 and 7.4). R1 is built next, before increment 6, and measured against the forced-visible target before anything is removed; if it misses, the work falls back to Path M.
+
 **Path R — a Healthbars HUD element instead of world markers.**
 
 - A single HUD element registered through DMF. It keeps today's game-mode and Psykhanium behaviour and today's vanilla damage-indicator suppression, and has defined spectator behaviour.
@@ -121,7 +123,7 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | 6 | Status engine and layout | Shared core items 2, 3 and 5, wired into the current renderer with identical draw output | C | Planned |
 | 7 | 1.14 status corrections | Missing damage-taken sources and dead fallbacks (behaviour change) | C | Planned |
 | 8 | Boss bars | Change-driven indicator updates, bars 3-6, rows clear of the 1.14 boss name | C | Planned |
-| 9-12 | Renderer | Path R steps, or Path M steps, after gate R | B, C | Planned |
+| 9-12 | Renderer | Path R (decided at checkpoint A): R1 bars, records and line of sight, built next behind a development flag; R2 numbers, DPS report and info label; R3 status grid, after increment 6; R4 switches it on and removes the world-marker template | B, C | Planned |
 | 13 | Sanctification | `holy` indicator: toggle (on by default), display mode (stacks, time, icon only), own icon and colour, after Phosphor Burn, per-enemy DoT gating, boss bars, 12 languages | D1 | Planned |
 | 14 | Timers (#157, #159) | Timer model; "Time" display where the game data supports it | D1 | Planned |
 | 15 | Width scale (#191) | Healthbar width 50-150 %, default 100 %; boss bars unchanged | D2 | Planned |
