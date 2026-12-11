@@ -1,6 +1,6 @@
 # Healthbars performance report
 
-**Status: baseline, written on 2026-12-09 before any in-game measurement.** This version states the goal and the method, models the cost of Healthbars 26.10.24 from the source, records what PR #352 changed and measured, and ranks what is left. Later commits fill in the results tables in section 7. Until then every result cell reads Pending.
+**Status: baseline of 2026-12-09, updated for checkpoint A and for R1 of Path R.** This report states the goal and the method, models the cost of Healthbars 26.10.24 from the source, records what PR #352 changed and measured, and ranks what is left. Checkpoint A (2026-12-11) filled parts of section 7 and chose Path R. R1 of Path R is built behind a development flag and has not run in the game yet: section 6 models its cost from engine call costs measured in the game (7.1) and Lua times measured offline, and 7.9 compares it offline with the world markers. Every result cell that has not been measured reads Pending.
 
 ## Claim labels
 
@@ -10,15 +10,19 @@
 | `[measured]` | A number from a measurement, with who measured it and how. Numbers from outside this project are marked external. |
 | `[expected]` | An expectation that has not been measured. |
 | `[hypothesis]` | An explanation that has not been verified. |
-| `[runtime]` | Observed in the running game. Not used yet: this project has not run an in-game test. |
+| `[runtime]` | Observed in the running game. 7.1 writes it `[runtime-confirmed]`. |
+| `[measured, offline]` | A number from the offline bench or the unit tests' stand-ins: LuaJIT with the JIT off on one PC, engine calls replaced by Lua stand-ins. Lua time only. |
+| `[inferred]` | Follows from the cited code but was not observed. |
 
-Plans, method descriptions and revision metadata carry no label. Citations: game code as `scripts/….lua:LINE` (1.14.1), mod code as `Healthbars/scripts/mods/Healthbars/X.lua:LINE` with its revision (26.10.24 or #352), DMF as `dmf/scripts/mods/dmf/…:LINE`. In running text, a citation that starts with `:` continues the file of the full citation before it.
+Plans, method descriptions and revision metadata carry no label. Citations: game code as `scripts/….lua:LINE` (1.14.1), mod code as `Healthbars/scripts/mods/Healthbars/X.lua:LINE` with its revision (26.10.24, #352 or R1), DMF as `dmf/scripts/mods/dmf/…:LINE`. In running text, a citation that starts with `:` continues the file of the full citation before it.
 
 | Item | Revision |
 |---|---|
 | Healthbars 26.10.24 | `main` at `fa6f02c` |
 | PR #352 | head `3b5b42c`, by Vansinnet; open, not yet run in the game |
 | Game source | decompiled mirror Aussiemon/Darktide-Source-Code at `53cc427` (1.14.1) |
+| Game source of the offline runs for R1 | the same mirror at `eed37a4` (1.14.2), which changes no game file this report cites |
+| Healthbars R1 (Path R, behind a development flag) | branch `healthbars-modernization` at `3ef23e3` |
 | DMF | the current Nexus release (mod 8), with `.mod`-declared packages |
 
 ## 1. Goal and targets
@@ -209,9 +213,74 @@ One commit per increment, on a branch stacked on #352. In-game checkpoints: A af
 
 Chosen at checkpoint A from measurements in the acceptance scene: 26.10.24, #352, a reference healthbar mod in a comparable scene, the world-marker floor on #352, and a forced-visible variant. The floor is the cost of keeping Healthbars' markers in the world-marker system once their own update returns at once: with every Healthbars marker's `max_distance` at −1, the enabled-minus-disabled time minus the time spent in their `update_function`, as `tests/Healthbars/bench/README.md` computes it. Rule, to be confirmed at the checkpoint: Path R if the #352 marker path cannot reach 85 % less than 26.10.24 (the floor alone above 15 % of the baseline) or the forced-visible scene stays above target; otherwise Path M.
 
-- **Path R: a Healthbars HUD element without world markers.** One element registered through DMF's `register_hud_element` (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:170`) [source] keeps records only for enemies that have something to show. Records come from attack reports, a scan when the HUD is created, and a bounded round-robin scan that catches missed reports and damage-free debuffs. The element projects with a per-frame camera basis, culls at 25 m, runs its own bounded line-of-sight budget, and draws rects, bitmaps and text directly with shared per-frame colours, at visual parity with today. It is built behind a development flag: R1 bars, records and line of sight; R2 damage numbers, DPS report and info label; R3 the status grid; R4 makes it the default and deletes the world-marker template.
+- **Path R: a Healthbars HUD element without world markers.** One element registered through DMF's `register_hud_element` (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:170`) [source] keeps records only for enemies that have something to show. Records come from attack reports, a scan when the HUD is created, and a bounded round-robin scan that catches missed reports and damage-free debuffs. The element places each bar with the world-marker element's own camera calls and culls at 25 m as it does, runs its own bounded line-of-sight budget, and draws rects, bitmaps and text directly with shared per-frame colours, at visual parity with today. It is built behind a development flag: R1 bars, records and line of sight; R2 damage numbers, DPS report and info label; R3 the status grid; R4 makes it the default and deletes the world-marker template. R1 is built; its expected cost is below, its offline comparison with the world markers in 7.9.
 - **Path M: world markers on top of #352.** An idle marker sleeps at element level by setting its own `max_distance` to −1, which skips projection, drawing and the line-of-sight queue. A small always-run part keeps line of sight, shield and health changes, and removal. `on_exit` unregisters the widget and clears per-unit caches, and markers get feature-specific widget definitions ("layout keys"). Creating no marker until one is needed is decided at checkpoint B.
 - **What each keeps.** With `max_distance` at −1 the element still looks up the head node, reads the position, computes the distance and calls `update_function` for every live marker (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:292-345, 505-518`) [source], so Path M keeps that base cost per live marker. Path R removes it, but takes over projection, line of sight and fading from the vanilla element and has to match today's visuals [expected].
+
+### R1 cost model (Path R)
+
+What R1 should cost in the game, built from the engine call costs measured in the game (7.1) and Lua times measured offline. Every total is [expected]; each input carries its own label. Checkpoint B measures R1 (regression row R-03), and its numbers replace these.
+
+**Inputs.**
+
+- Engine calls, µs per call [measured, B0 in 7.1]: `Vector3` 0.03; `Color.create` 0.03; `Gui2.rect` 0.33 and `Gui2.bitmap` of the bar's end cap 0.39, on screen; `Unit.world_position` with `Vector3.to_elements` 0.042; `Camera.world_to_screen` with `to_elements` 0.154; `GameSession.game_object_field` 0.225 (0.21-0.24).
+- Not measured yet [hypothesis]: `Camera.inside_frustum` is taken at 0.14, like `Camera.world_to_screen` without `to_elements` (0.136); the five camera calls per frame (`Camera.local_position`, `Camera.local_rotation`, `Quaternion.forward` and two `to_elements`) at 0.15 together, from the rotation read (0.06) and the position read (0.042). The harness's `probe` measures `inside_frustum` since R1 (R-00); every 0.1 µs more adds 8 µs to the 80-bar rows.
+- Lua [measured, offline]: R1's update and draw (`Healthbars/scripts/mods/Healthbars/HealthbarsRuntime.lua`, R1) in the unit tests' element world (`tests/Healthbars/support/runtime_world.lua`) with the game's `HudHealthBarLogic`: host unless a row says client, 60 fps, enemies 6-18 m ahead of the camera, line of sight clear, 4 × 3,000 frames per scene. The engine stand-ins return constants, and their own cost, 0.008 µs per call, is subtracted with their count. Lua in the game is taken to run at the offline speed [hypothesis: the game's idle `HudHealthBarLogic:update` took 0.175 µs in B0 and takes about 0.22 µs offline].
+- UIHud's dispatch of one more element, with the HUD scale applied and aborted around its update and its draw (`scripts/managers/ui/ui_hud.lua:316-333, 373-408, 429-454`): 0.34 µs per frame [measured, offline: a copy of those lines]. Disabling Healthbars removes the element, so the metric of section 2 sees all of it.
+- Healthbars' `HudElementBossHealth.update` hook (registered at load, increment 5) is the same with both renderers and is Healthbars' only hook that runs every frame. With no boss its handler returns after two field reads; DMF's dispatch around it costs about 0.18 µs per frame, of which about 0.14 µs also runs while Healthbars is disabled, because the dispatcher stays installed (section 2), so the metric sees about 0.04 µs [measured, offline: a copy of `dmf/scripts/mods/dmf/modules/core/hooks.lua:97-100, 125-139, 181-206`]. Its allocation per frame (3.7) is unchanged by R1. The rows below leave it out.
+
+**Engine calls per bar** in `Healthbars/scripts/mods/Healthbars/HealthbarsDraw.lua` (R1) [source, counted], at the unit costs above:
+
+| Part | Calls | µs |
+|---|---:|---|
+| Placing a bar in view: head position, anchor, frustum test, screen position | 6 | 0.042 + 0.03 + 0.14 + 0.154 = 0.37 |
+| Full fill: position, colour, `Gui2.rect` | 3 | 0.03 + 0.03 + 0.33 = 0.39 |
+| End cap: position, colour, `Gui2.bitmap` | 3 | 0.03 + 0.03 + 0.39 = 0.45 |
+| **Full bar** | **12** | **1.21**; 1.15 when both colours are the frame's shared ones |
+| Damaged bar: the fill's own size, plus a background (position, size, colour, `Gui2.rect`) | +5 | 0.03 + 0.42 = +0.45, so **1.66** |
+| Ghost or shield line: position, size, colour, `Gui2.rect` | +4 | +0.42 |
+| Per frame: the camera; shared sizes and colours; 1-2 ray directions | 5; up to 4; 1-2 | 0.15; up to 0.12; up to 0.06 |
+
+The two `Gui2` calls are 0.72 µs of a full bar's 1.21. In the offline bench's heavy fight the world markers make about 131 engine calls per bar on screen and R1 about 22 (7.9).
+
+**Scenes, host**, µs per frame. Lua is the offline update and the offline draw net of the stand-ins; engine is the offline element's call counts times the unit costs; the total adds 0.34 µs of UIHud dispatch.
+
+| Scene | Lua, update | Lua, draw | Engine (calls) | Total | Target (stretch) | #352 [measured] |
+|---|---:|---:|---:|---:|---|---|
+| 80 idle: all candidates, nothing to show | 2.05 | 0.20 | 0 (0) | **2.6** | — | 1,928 (7.2) |
+| 8 visible of 80 | 7.53 | 5.59 | 9.83 (102) | 23.3 | ≤ 30 (15) | — |
+| 30 visible of 80 | 18.67 | 14.49 | 36.36 (366) | 69.9 | ≤ 100 (40) | — |
+| **80 forced visible, full (R1 gate, R-03)** | 46.56 | 33.49 | 94.35 (889) | **174.7** | **≤ 250** (100) | 2,681 (7.4) |
+| 8 damaged of 80 | 7.50 | 7.09 | 13.04 (129) | 28.0 | ≤ 30 | — |
+| 30 damaged of 80 | 18.80 | 17.36 | 48.48 (470) | 85.0 | ≤ 100 | — |
+| 80 damaged | 46.40 | 41.67 | 129.12 (1,248) | 217.5 | ≤ 250 | — |
+| Kill-heavy: 150 tracked; 20 kills per second outright and 10 per second 2 s after a hit, each replaced; about 20 bars drawn, 50 records, 130 candidates | 40.58 | 15.34 | 32.67 (325) | 88.9 | — | — |
+
+- The "visible" rows hold each bar open after a hit of 0.1 % of its health, so the fill needs its own size; the 80-bar gate row is the harness's forced-visible condition, full bars. "Damaged" bars are at 70 %, settled.
+- Example, the gate row: engine = 244 `Vector3` × 0.03 + 80 `Color.create` × 0.03 + 80 `Gui2.rect` × 0.33 + 80 `Gui2.bitmap` × 0.39 + 80 × (0.042 + 0.154 + 0.14) + 0.15 = 7.32 + 2.40 + 26.40 + 31.20 + 26.88 + 0.15 = 94.35; Lua draw = 40.34 − 889 × 0.0077 = 33.49; total = 46.56 + 33.49 + 94.35 + 0.34 = 174.74.
+- **Client:** each health read is a game-object field. 80 idle candidates: 6.67 reads per frame by the sweep, 1.50 µs, and 4.3 µs in all. The gate: 12.53 reads per frame (records every 0.1 s), 2.82 µs, but less Lua in the update (38.91 µs), 169.1 µs in all. Kill-heavy: 15.10 reads, 3.40 µs, 90.7 µs in all.
+
+**Reading the table** [expected]:
+
+- The R1 gate comes to about 175 µs: 30 % below the 250 µs target, 93.5 % below #352 (2,681 µs) and 97.1 % below 26.10.24 (5,936 µs) with every bar visible (7.4). Every scene meets its target and none its stretch: the 100 µs stretch at 80 bars is out of reach while the engine calls alone take 94 µs, 57.6 of them in `Gui2`.
+- Idle drops from 1,928 µs (#352 in the acceptance scene, 7.2) to about 3 µs: 80 candidates cost 2.25 µs of Lua, no engine call on the host and 1.5 µs of reads on a client.
+- Lua is 46 % of the gate's total: the update 0.58 µs per record (0.22 of it in `HudHealthBarLogic:update`, offline), the draw 0.42 µs per bar.
+- **Kill-heavy.** With the defaults (post-kill 0, DPS report on for 3 s) an enemy killed after a hit stays a record for the report's 3 s with its bar hidden, because R2 will draw the report there; R1 draws nothing for it. With the DPS report off the same scene keeps about 20 records instead of 50, and its update takes 22.1 µs instead of 40.6 [measured, offline]: about 18.5 µs per frame, 0.62 µs per dying record, that R1 spends for R2. A candidate killed with nothing to draw is released at once.
+
+**Outside the element's own time** (frame time, not in the harness's `r_upd` and `r_drw`):
+
+- 1-2 refresh rays per frame in steady play, up to 10 while new bars appear, cast in the game mode manager's update. The world-marker element casts up to 10 every fifth frame for every marker type (3.1).
+- The game mode manager's ray queue moves its integer keys down with every ray, so its table rehashes now and then (`scripts/managers/game_mode/game_mode_manager.lua:99-148`). That is the game's amortized cost, which the world markers pay too [inferred]; the harness's KB per frame is judged on the median.
+- One `unit_died` dispatch per death, and the DMF dispatch of the health-extension init hooks per spawn, as today.
+
+**Once per event** [expected]: the scan when a HUD is created reads every tracked enemy, on a client with 2 game-object reads each (150 enemies: about 68 µs of reads); an entry's first promotion creates its `HudHealthBarLogic`, the only allocation, at event rate.
+
+**Allocation:** none per frame, over 1,000 frames of a steady and of a churning fight (windows running out, deaths, releases, respawns), host and client, through the whole element with the garbage collector stopped; `HudHealthBarLogic`'s own event-rate allocations are counted apart (`tests/Healthbars/test_alloc.lua`) [measured, offline].
+
+**Levers for checkpoint B**, if R-03 misses, in order of parity safety:
+
+1. Skip `HudHealthBarLogic:update` for a settled record whose health has not changed. With no animation running and an unchanged value it sets no fraction (`scripts/ui/hud/elements/hud_health_bar_logic.lua:41-44, 133-167`) [source], so the bars stay exact. It saves 0.175 µs per record per frame, 14 µs at 80 [measured in B0, × 80]. R1 calls the logic every frame, as its design says; the skip needs the maintainer's agreement.
+2. Until R2 draws the DPS report, release a dying record that R1 cannot draw: about 18.5 µs per frame in the kill-heavy row [measured, offline].
 
 ### Increments
 
@@ -240,7 +309,7 @@ Expected effects are [expected] throughout.
 
 ## 7. Results
 
-Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4; everything else is still pending. Columns follow section 2.
+Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, and the B0 probe after it added the engine call costs to 7.1. 7.9 adds R1's offline comparison with the world markers. Everything else is still pending. Columns follow section 2.
 
 **How the checkpoint A numbers were taken** [measured]. One session per build, the game restarted between them, minimal load order (DMF, Healthbars, LuaExec; UIThrottle not loaded), the Psykhanium as host with its own enemy loop stopped. 80 passive Ragers on a grid 10-20 m ahead of a fixed camera (in the #352 session five of them stood at 21.5-22 m, because five grid points were off the navmesh); all 80 healthbar markers were in range and drawn. Healthbar-only settings, applied by the harness and restored afterwards. Each scene is 16 blocks in ABBA order, 8 with Healthbars enabled and 8 with it disabled through DMF, 300 recorded frames each after 60 dropped ones. A µs value is the median of the enabled blocks' medians minus the same for the disabled blocks; Mean is the same difference of block means; P95 and P99 are differences of the medians of the per-block percentiles. Allocations are the median per frame of `collectgarbage("count")` deltas inside the world-marker update and draw. The engine-call column comes only from the offline bench (7.8), a different scene.
 
@@ -251,8 +320,31 @@ Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4; ev
 | Game build | `game_version = 1.14.0-b840071` in the console log, engine branch `Patch1.14.x` [runtime-confirmed] |
 | LuaJIT version and JIT status (`jit.version`, `jit.status()`) | `LuaJIT 2.1.1771479498`, JIT off [runtime-confirmed] |
 | Clock resolution and read overhead | `Application.query_performance_counter` and `time_since_query`: about 1 µs resolution; one read 0.04 µs, a mark and a read 0.064 µs [measured]. A handle is a slot that doesn't outlive the frame (a handle kept to a later frame read −1) [runtime-confirmed], so the harness takes frame time from the `dt` the HUD passes |
-| Cost of one engine call (`Vector3`, `Gui2.rect`, `Gui2.slug_text` with `""`) | Pending |
+| Cost of one engine call | The engine calls Path R makes, from the B0 probe: table below [measured]. `Gui2.slug_text` (R2's text) is not measured yet |
+| `Gui.scale_vector3` and the 1-px floor | `Gui.scale_vector3(Vector3(0.3, 0.3, 7), 1.3333)` returns `(1, 1, 7)`, and at scale 1 `(0.3, 0.3)` becomes `(1, 1)`: x and y have a floor of 1 px, z is not scaled [runtime-confirmed, B0] |
+| The HUD renderer's render pass | `render_pass_flag` and `base_render_pass` are nil on the HUD's renderer [runtime-confirmed, B0] |
 | Frame rate in the acceptance scene | 26.10.24, all 80 bars forced visible: frame time 13-15 ms with Healthbars enabled and about 7 ms with it disabled (six samples of the main timer's `dt`, not a block statistic) [measured] |
+
+**Engine call costs (R-00, the B0 probe)** [measured]. 2026-12-11, after checkpoint A, as host in the Psykhanium at 2560×1440 with a HUD renderer scale of 1.3333. Each value is µs per call net of an empty loop, the median of 3 runs of 2,000 calls inside one frame. B0 was a one-off script; since R1 the harness's `probe` makes the same calls and a few more, `Camera.inside_frustum` among them (`tests/Healthbars/bench/README.md`, "Engine call costs and the 1-px floor").
+
+| Call | µs per call |
+|---|---|
+| `Vector3(1, 2, 3)` | 0.03 |
+| `Color.create(a, r, g, b)` | 0.03 |
+| `Gui2.rect`, on screen, alpha 255 | 0.33 (0.29-0.35) |
+| `Gui2.rect`, off screen, alpha 0 | 0.17-0.26 |
+| `Gui2.bitmap` of the bar's end cap (`content/ui/materials/bars/simple/end`), on screen | 0.39 (0.38-0.42) |
+| `Gui2.bitmap`, off screen, alpha 0 | 0.20 |
+| `Unit.world_position` and `Vector3.to_elements` | 0.042 |
+| `Camera.world_to_screen` | 0.136; with `to_elements` 0.154 |
+| `Quaternion.to_elements(Camera.local_rotation(camera))` | 0.06 |
+| `GameSession.game_object_field(session, id, "damage")`, a client's health read | 0.21-0.24 |
+| `ScriptUnit.has_extension` (Lua) | 0.016 |
+| `HudHealthBarLogic:update` with an unchanged value (Lua) | 0.175, 0 bytes allocated |
+
+- The `Gui2` values differed by up to 0.09 µs between runs, the others by 0.03 µs or less.
+- A `Gui2` call that cannot show anything (alpha 0, off screen) still costs half or more of a drawn one, so leaving such calls out, as #352 and R1 do, saves engine time too.
+- Section 6's R1 cost model is built on these values.
 
 ### 7.2 Acceptance scene and gate R
 
@@ -281,7 +373,7 @@ Where the time goes, 80 markers, medians per frame [measured]:
 
 #352 alone takes 69 % off 26.10.24 in the acceptance scene and 55 % with every bar visible [measured]; 1,928 µs is still far above the 250 µs target for 80 enemies. The floor is 6.6 % of the 26.10.24 cost with `update_function` and about 2.4 % without it, so Path M passes the first half of the gate rule; the forced-visible scene, at 2,681 µs on #352, is the second half (7.4).
 
-Gate R decision: **Path R**, decided at checkpoint A (2026-12-11). R1 is measured against the forced-visible target before the world-marker template is removed; if it misses, the work falls back to Path M. Reduction against 26.10.24 and verdict on the targets of section 1: pending the final build.
+Gate R decision: **Path R**, decided at checkpoint A (2026-12-11). R1 is measured against the forced-visible target before the world-marker template is removed; if it misses, the work falls back to Path M. R1 is built, and section 6 expects about 175 µs in that scene [expected]; checkpoint B measures it (R-03). Reduction against 26.10.24 and verdict on the targets of section 1: pending the final build.
 
 ### 7.3 Enemy count (healthbar-only, idle)
 
@@ -309,6 +401,7 @@ Gate R decision: **Path R**, decided at checkpoint A (2026-12-11). R1 is measure
 |---|---|---|---|---|---|---|
 | 26.10.24, forced-visible | 5,936 | 5,939 | 6,246 | 6,443 | 0 KB | — |
 | #352, forced-visible | 2,681 | 2,650 | 2,916 | 3,076 | 0 KB | — |
+| R1 (Path R), forced-visible: the R1 gate, R-03 (expected ≈ 175, section 6) | Pending | Pending | Pending | Pending | Pending | 889 in section 6's scene |
 | Final, forced-visible | Pending | Pending | Pending | Pending | Pending | Pending |
 | 26.10.24, mixed | Pending | Pending | Pending | Pending | Pending | Pending |
 | #352, mixed | Pending | Pending | Pending | Pending | Pending | Pending |
@@ -396,7 +489,7 @@ The last column records whether the draw-call recording is byte-identical to the
 | 6 Status engine and layout | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 7 1.14 status corrections | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 8 Boss bars | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| 9 Renderer, step 1 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 9 Renderer, step 1 (R1) | Pending | Pending | Pending | Pending | Pending | Pending | Byte-identical with the flag at its default (world markers) for every R1 commit, on the heavy fight (600 frames: `bars`, `debuffs`, `full`, `full_alt`) |
 | 10 Renderer, step 2 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 11 Renderer, step 3 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 12 Renderer, step 4 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
@@ -406,3 +499,50 @@ The last column records whether the draw-call recording is byte-identical to the
 | 16 Readability | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 17 Expiry cue | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 18 Obstruction fade | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+
+#### R1 against the world markers (heavy fight)
+
+PR #360's bench at `3ef23e3`, the heavy fight (30 elites and specials, 120 horde enemies), each renderer on the same seeded fight, on one PC with game source 1.14.2 [measured, offline]. Path R runs through `renderer=r`. How the bench runs Path R's element, and the options below, are in `scripts/bench/healthbars/README.md`.
+
+**What they draw.** `record.lua --compare` recordings of 2,100 frames (1,500 after 600 warm-up frames), compared by `compare.lua --bars-only`: within a frame the order of the calls and each bar's place in the layers do not count, numbers compare within 0.001, and a difference is classed as a LOS transition (only the alpha differs), size, position, colour, or presence (a call on one side only). `los=assume_clear` starts new bars in clear view with both renderers, which takes their different first line of sight out of the comparison.
+
+| Configs | Lines, markers / R1 | Equal | LOS transitions | Size, position, colour | Only markers / only R1 | Frames differing |
+|---|---|---:|---:|---|---|---:|
+| `bars`, both in clear view | 55,079 / 55,073 | 55,073 | 0 | 0, 0, 0 | 6 / 0 | 2 |
+| `hudscale`, `alpha`, `intensity`, `snap`, `renderpass`, `layer7`, each both in clear view | 55,079 / 55,073 | 55,073 | 0 | 0, 0, 0 | 6 / 0 | 2 |
+| `bars`, both at their default line of sight | 55,040 / 54,896 | 54,824 | 39 | 0, 0, 0 | 177 / 33 | 65 |
+| `bars`, markers at their default, R1 in clear view | 55,040 / 55,073 | 54,992 | 42 | 0, 0, 0 | 6 / 39 | 15 |
+| `bars` with `peer=client`, both in clear view | 55,079 / 54,998 | 54,512 | 301 | 39, 11, 0 | 216 / 135 | 113 |
+| `debuffs`, both in clear view | 65,135 / 55,073 | 52,808 | 2,238 | 0, 0, 0 | 10,089 / 27 | 1,530 |
+| `full`, both in clear view | 45,549 / 39,982 | 22,922 | 5,539 | 0, 13, 0 | 17,075 / 11,508 | 1,957 |
+| `full_alt`, both in clear view | 48,192 / 42,423 | 24,649 | 5,789 | 0, 13, 0 | 17,741 / 11,972 | 1,957 |
+
+- **Every render config draws the same.** HUD scale, alpha, colour intensity, pixel snap, render pass and draw layer give R1 exactly the world markers' calls. The 6 calls only the markers make, in frames 1377 and 1378, are one enemy killed by one hit while its bar was not showing: the markers draw its dead bar for two frames, R1 draws nothing, a difference by design. The markers' recording also left out 36,361 calls 0 wide or high, which cannot draw a pixel; R1 makes none.
+- **First line of sight.** At their defaults, a marker that never cast a ray fades in from its first ray, while an R1 bar stays hidden until its first result and then shows at once ("settle"; R1 also hides a bar that comes back after more than 1 s without a ray). So in the two rows at a default line of sight a bar appears a few frames earlier on one side or the other.
+- **`peer=client`.** A killing blow's report names no unit, and so does one report in ten. R1 then finds the change by reading, up to 0.1 s later for a record and up to 0.2 s plus a frame for a candidate, where the markers read every frame.
+- **`debuffs`, `full` and `full_alt` differ by design.** In R1 a debuff does not keep a bar visible (R3), and R1 draws no text (R2). In `full` and `full_alt` the two renderers also meet different walls, because they cast different rays.
+- These numbers are the same as at the bench commit (`202a082`), except the row with both at their default line of sight: R1 drew 54,959 lines there before `4e59299`, which hides a returning bar until a fresh ray, and 54,896 from it on.
+
+**What it costs.** `heavy bars 3600 time`, three runs each, µs per frame:
+
+| Run | Median of each run | Mean |
+|---|---|---|
+| Empty HUD (`none`) | 4.6 / 4.6 / 4.5 | 5.2-5.4 |
+| World markers | 248.6 / 251.6 / 252.4 | 263-267 |
+| R1 | 47.9 / 48.9 / 50.1 | 52-55 |
+| R1, `peer=client` | 48.4 / 49.2 / 48.5 | 53 |
+
+- Net of the empty HUD, the medians of the three runs give the world markers 247.0 µs and R1 44.3 µs: 82 % less Lua time per frame.
+- Per frame the world markers kept 30.0 markers alive and drew 12.2 (in view and in reach, also transparent ones); R1 kept 20.1 records and 9.9 candidates and drew 7.6 bars.
+
+`heavy bars 3600 count`, engine calls (stand-ins) per frame:
+
+| Run | Calls per frame | Bars on screen | Calls per bar on screen | Net of the empty HUD's 11 calls |
+|---|---:|---:|---:|---:|
+| Empty HUD | 11 | — | — | — |
+| World markers | 1,006.6 | 7.60 | 132.5 | 131.0 |
+| R1 | 177.8 | 7.58 | 23.4 | 22.0 |
+
+- About 131 engine calls per bar on screen for the world markers against about 22 for R1. These are averages over the fight: they include bars that are damaged or animating, records projected but not drawn, and, for the markers, the `Vector3` field reads the stand-ins count. They are not the per-bar counts of section 6, which come from `HealthbarsDraw.lua`.
+- R1's largest counts per frame: `Vector3()` 52.0, `Vector3.to_elements` 28.3, `Unit.world_position` 18.7, `Color()` 17.1, `Gui2.rect` 15.2, `Camera.inside_frustum` 11.2, `Gui2.bitmap` 7.6, `Camera.world_to_screen` 7.6, `GameSession.game_object_field` 4.3 (the markers: 30.0).
+- Rays over the run: 8,159 for the world markers, 7,465 for R1.

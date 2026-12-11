@@ -1,6 +1,6 @@
 # Healthbars compatibility and correctness report
 
-Status: baseline, written before the first increment of the Healthbars modernization, and updated for increments 2-5: increment 2 is PR #361 (the #252 fix, §3.4), increment 3 the lifecycle fixes marked below, increment 4 the health and DPS fixes, increment 5 the hook policy. None of them is tested in game yet. It lists what Healthbars 26.10.24, with PR #352 applied, gets wrong or relies on against Darktide 1.14.1, the Darktide Mod Framework (DMF) and other mods, and which planned increment fixes each item. Later increments update the entries.
+Status: baseline, written before the first increment of the Healthbars modernization, and updated for increments 2-5 and for R1 of Path R: increment 2 is PR #361 (the #252 fix, §3.4), increment 3 the lifecycle fixes marked below, increment 4 the health and DPS fixes, increment 5 the hook policy, and R1 the Healthbars HUD element behind a development flag (§8.8, §9). None of them is tested in game yet. It lists what Healthbars 26.10.24, with PR #352 applied, gets wrong or relies on against Darktide 1.14.1, the Darktide Mod Framework (DMF) and other mods, and which planned increment fixes each item. Later increments update the entries.
 
 ## Claim labels
 
@@ -13,12 +13,13 @@ Every factual claim carries one label.
 | [measured] | A number from a measurement |
 | [expected] | An expectation not yet verified |
 | [hypothesis] | An unverified explanation |
+| [inferred] | Follows from the cited code but was not observed |
 
-No in-game test has been run for this report. The only [runtime] items come from issue #252 (§3.1, §3.5) and one crash during development (§3.6). Planned designs, including every "Planned" column, stay [expected] until their increment lands and is tested. Unlabelled cells in the finding and audit tables are [source].
+No in-game test has been run for this report. The only [runtime] items come from issue #252 (§3.1, §3.5), one crash during development (§3.6) and the engine call probe run after checkpoint A (§9.1). Planned designs, including every "Planned" column, stay [expected] until their increment lands and is tested. Unlabelled cells in the finding and audit tables are [source].
 
 Citations:
 - Game code: `scripts/...lua:LINE` in the decompiled 1.14.1 scripts. Other versions are named, for example "at 1.13.4".
-- Mod code: `Healthbars/scripts/mods/Healthbars/X.lua:LINE`, with the revision: 26.10.24, #352, or #361 for the #252 fix; an older commit is named in place, for example `888f3ec`.
+- Mod code: `Healthbars/scripts/mods/Healthbars/X.lua:LINE`, with the revision: 26.10.24, #352, #361 for the #252 fix, or R1 for the branch at `3ef23e3`; an older commit is named in place, for example `888f3ec`.
 - DMF: `dmf/scripts/mods/dmf/...:LINE`; the Darktide Mod Loader: `mods/base/mod_manager.lua:LINE`.
 - Other mods: the path inside the mod, at the version named in §1.
 
@@ -28,6 +29,7 @@ Citations:
 |---|---|
 | Healthbars 26.10.24 | `main` at `fa6f02c` |
 | PR #352 (per-frame cost) | head `3b5b42c`; the modernization branch starts from it |
+| Healthbars R1 (Path R, behind a development flag) | branch `healthbars-modernization` at `3ef23e3` |
 | Darktide | 1.14.1 scripts; 1.13.4 and 1.14.0 where a change is dated |
 | DMF | the current release, with `.mod`-declared packages |
 | Other mods | Recolor Boss Health Bars 2.4, BossHealthFix 1.0.1, UIThrottle 1.5, Radar 4.0.0, Animation Events (Nexus mod 21), Alf's DMF Extensions 3.0.2, NumericUI from this repository |
@@ -307,8 +309,9 @@ Planned [expected]: computed per buff instance, from `buff:duration()`; `{min, m
 - It wraps `update_function` in place on every registered template and on each per-marker clone (`UIThrottle/scripts/mods/UIThrottle/UIThrottle.lua:259-290, 367`). Healthbars registers its module-level template table by reference (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:739`, 26.10.24), so the wrapper is written onto Healthbars' own table [source].
 - On skipped logic frames `update_function` isn't called; on due frames it gets the accumulated `dt` [source]. Its own `remove_dead_markers` checks `marker.remove` and `ALIVE`, like vanilla (`UIThrottle/scripts/mods/UIThrottle/UIThrottle.lua:314-327`) [source].
 - Other HUD elements with their own `update`, DMF-injected ones included, are throttled to `general_hud_fps` (30), unless they are protected, have a dedicated rate or carry an exemption field such as `_ui_throttle_exempt` (`UIThrottle/scripts/mods/UIThrottle/UIThrottle.lua:9-21, 182-207, 568-662, 693-698`; `scripts/managers/ui/ui_hud.lua:229-244`) [source].
-- That covers `HudElementBossHealth`, so Healthbars' boss hook runs at that rate with accumulated `dt` [source]. A Healthbars HUD element (path R) would lag in position unless it is exempt [expected].
-- Planned: teardown removes the template entry instead of restoring function fields; path R avoids the `general_hud_fps` lag; one test run with UIThrottle at 30/60 (checkpoint B) [expected].
+- That covers `HudElementBossHealth`, so Healthbars' boss hook runs at that rate with accumulated `dt` [source].
+- Path R's element carries `_ui_throttle_exempt`, so UIThrottle leaves its update alone (§8.8) [source]; it also places its bars in its draw, which UIThrottle does not throttle [source]. Path R therefore shows no throttle lag, a change from today's markers, whose positions follow UIThrottle's rate [expected].
+- Planned: teardown removes the template entry instead of restoring function fields; one test run with UIThrottle at 30/60 (checkpoint B, CMP-08 and R-05) [expected].
 
 ### 8.6 Radar
 
@@ -328,6 +331,52 @@ NumericUI fixed the same 1.14 gap for its numbers [source]:
 
 Healthbars increment 8 follows the same pattern [expected].
 
+### 8.8 Path R's HUD element (R1)
+
+R1 of Path R draws the healthbars from a HUD element of Healthbars' own instead of world markers. It is built behind a development flag and not tested in game; with the flag at its default nothing below runs except the registration. Mod lines in this section are at R1.
+
+**Class name.**
+- The element's class is `HudElementHealthbarsOverhead` (`Healthbars/scripts/mods/Healthbars/HudElementHealthbarsOverhead.lua:23`) [source].
+- `class()` keeps every class in the global `CLASSES` table by name (`scripts/foundation/utilities/class.lua:58-104`), so another mod's class of the same name would share one table, and DMF refuses to inject a second element of a name a HUD already has (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:99-102`) [source]. The name carries the mod's name for that reason; none of the other mods this report covers uses it [source].
+- The class clears `begin_update` and `end_update` after `class()` on every run of the file, as `class()` copies the base class's methods in each time, and UIHud calls them only when present (`Healthbars/scripts/mods/Healthbars/HudElementHealthbarsOverhead.lua:34-35`; `scripts/foundation/utilities/class.lua:58-104`; `scripts/managers/ui/ui_hud.lua:388-396`) [source]. That saves a render pass per frame for an element without widgets.
+
+**Registration** (`Healthbars/scripts/mods/Healthbars/HealthbarsRuntime.lua:122-154`; `Healthbars/scripts/mods/Healthbars/Healthbars.lua:1496`) [source]:
+- `mod:register_hud_element` with the world-marker element's visibility groups (`alive`, `communication_wheel`, `player_in_danger_zone`) and HUD scale (`scripts/ui/hud/hud_elements_player.lua:275-285`), so the bars update and draw exactly when the markers do; no package and no `allowed_game_modes`.
+- It is registered whatever the renderer, as the last statement of `Healthbars.lua`. Its validation function returns true only with Path R, Healthbars enabled, a player HUD (the spectator HUD's params carry a `renderer_name`, `scripts/managers/ui/ui_manager.lua:464-494`) and a game mode other than `hub`, `hub_singleplay` and `prologue_hub`. UIHud calls it before it requires the file, so a false costs nothing per frame (`scripts/managers/ui/ui_hud.lua:249-268`).
+- DMF runs the element's file again for every HUD that creates it (`dmf/scripts/mods/dmf/modules/core/require.lua:66-70`; `dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:104-106`), so the file keeps no state.
+- Spectating: the spectator HUD has no world-marker element and gets no Path R element either, so spectating shows no overhead bars, as today [source].
+- If a player HUD that should have the element has none attached, because the element failed to load and DMF then dropped its registration (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:218-232, 244-260`), Healthbars logs one warning from `event_player_hud_created` and does not register again (`Healthbars/scripts/mods/Healthbars/HealthbarsRuntime.lua:387-438`) [source].
+
+**UIThrottle exemption.**
+- UIThrottle 1.5 wraps every HUD element that UIHud adds (`UIThrottle/scripts/mods/UIThrottle/UIThrottle.lua:693-698`), DMF-injected ones included, since DMF injects through `UIHud._setup_element` and `_add_element` (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:104-106`; `scripts/managers/ui/ui_hud.lua:229-268`) [source].
+- An element with a true `_ui_throttle_exempt` keeps its own update; UIThrottle reads the flag with normal indexing, so a class field counts, and marks the element `exempt` (`UIThrottle/scripts/mods/UIThrottle/UIThrottle.lua:182-207, 601-606`) [source]. Path R's class sets it (`Healthbars/scripts/mods/Healthbars/HudElementHealthbarsOverhead.lua:28`) [source]. UIThrottle never wraps a `draw` [source].
+- Without the flag, UIThrottle would run the element's update at `general_hud_fps` (30) with accumulated `dt` (§8.5), so health reads and timers would run late [inferred]. The harness's `status` reports the mode the element got; checkpoint B expects `exempt` (R-05) [expected].
+
+**DMF internals on the development path.** The live renderer switch `mod.dev_set_renderer(name)` (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:1449-1492`) is for development only; nothing in the mod calls it [source]. It uses:
+- `mod:persistent_table("dev")`, a public DMF function, for the flag: it outlasts a hot reload and is never written to the settings file (`dmf/scripts/mods/dmf/modules/core/persistent_tables.lua:5-12, 26-41`) [source].
+- `dmf.remove_injected_hud_elements(mod)` and `dmf.inject_hud_elements(mod)`, which DMF lists under its internal functions, not under the `DMFMod` methods (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:241-265`) [source]. The switch checks that both exist, and without them it logs that the switch takes effect at the next HUD [source].
+- The order matters [source]:
+  - DMF marks an element INJECTED for every HUD it was offered to, also when its validation said no, and injects only one that is not marked (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:95-97, 104-108`).
+  - Removing resets the mark to REGISTERED, takes the element out of the HUD's `_elements_array` with `table.remove` and destroys it, which detaches Path R (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:40-86`).
+  - So the switch removes, then injects, and the new validation decides.
+- Both act on DMF's `_player_hud`, the last HUD that ran `_setup_elements` (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:218-219`) [source].
+- Disabling and enabling Healthbars run the same two functions through `set_mod_state`, and a hot reload runs the removal first (`dmf/scripts/mods/dmf/modules/core/toggling.lua:10-22`; `dmf/scripts/mods/dmf/dmf_loader.lua:89-92`) [source]. On a reload with Path R, DMF injects the element while `Healthbars.lua` is still loading, because the mod counts as enabled during the load, and `set_mod_state` then finds it marked (`dmf/scripts/mods/dmf/modules/dmf_mod_data.lua:112`; `dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:95-97, 196-209`), so one element and one attach result [inferred]; checkpoint B checks it (R-10).
+- `UIHud.update` and `UIHud.draw` walk `_elements_array` with a limit fixed when the loop starts (`scripts/managers/ui/ui_hud.lua:373-375, 429-431`) [source], so removing the element from inside an element's update would leave the loop a nil to index. The in-game harness therefore applies its conditions, which switch the renderer or turn Healthbars off, at the start of `UIManager.update`, outside both loops (`tests/Healthbars/bench/README.md`) [source]. Anyone calling `dev_set_renderer` from code that runs inside the HUD's loops would hit the same crash [inferred].
+
+**The attack-report ring.** Path R learns of hits by reading the attack report manager's ring instead of hooking `add_attack_result` (`Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua:878-900, 1169-1220`) [source]:
+- Fields read: the manager's `_ring_buffer` and `_write_index`, and in each entry `attacked_unit`, `attacking_unit`, `attack_type`, `hit_weakspot` and `is_critical_strike` (`scripts/managers/attack_report/attack_report_manager.lua:23, 38-60, 101-145`) [source]. The ring has 2,048 preallocated entries; `_write_index` is the next slot to write and wraps as `index % 2048 + 1`.
+- Who writes it: the host right after it applied the damage (`scripts/utilities/attack/attack.lua:391-396`); a client when the host's `rpc_add_attack_result` arrives (`scripts/managers/attack_report/attack_report_manager.lua:147-158`). The host sends a killing blow on a minion without the unit (`scripts/managers/attack_report/attack_report_manager.lua:211-226`) [source]; Path R learns of those deaths from `unit_died` and its sweep.
+- Check at each HUD and each new manager: `_ring_buffer` is a table with an entry at 2,048 and none at 2,049, and `_write_index` is a number. Reading starts at the current write index [source].
+- Fallback: if the check fails, the ring is not read, the sweep that reads every candidate at least every 0.2 s runs at twice its rate, and one warning is logged (`Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua:878-900, 1327`) [source]. Records are read every 0.1 s on a client and every frame on the host anyway, so bars that already show stay current; a hit on an enemy without a bar shows up to about 0.1 s later [inferred].
+- Limits: more than 256 new entries in one frame are skipped, and a gap of more than 0.5 s between two updates (a hidden HUD can lap the ring unseen) doubles the sweep's rate until it has read every candidate (`Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua:54-55, 82, 1191-1198, 1649-1651`) [source].
+- With Path R, Healthbars never hooks `add_attack_result` or `BtStaggerAction` (§9.2) [source].
+
+**Other game interfaces it uses** [source]:
+- Line of sight: one raycast object per HUD from the game mode manager, with the vanilla filter `filter_interactable_line_of_sight_marker_check`, and its `add_safe_raycast` queue (`Healthbars/scripts/mods/Healthbars/HealthbarsSight.lua:141-176`; `scripts/managers/game_mode/game_mode_manager.lua:95-118`). The manager calls the result callback without protection (`scripts/managers/game_mode/game_mode_manager.lua:71-93`), so it only writes fields. If the object cannot be created, every bar counts as in clear view, with one warning.
+- The health system's `_unit_to_extension_map` for the scan when a HUD is created and for giving vanilla bars back on disable in the Psykhanium (§9.3).
+- The game's `HudHealthBarLogic` for each record's bar animation.
+- The health-extension init hooks need `ALIVE` and `HEALTH_ALIVE` set when they run. The extension manager registers the unit's position, which fills `ALIVE`, before it adds the extensions, and the health system sets `HEALTH_ALIVE` before it creates its extension (`scripts/foundation/managers/extension/extension_manager.lua:208-240`; `scripts/managers/position_lookup/position_lookup_manager.lua:39-40, 50-53`; `scripts/extension_systems/health/health_system.lua:47-51`) [source]. Otherwise an enemy would be tracked only from the next scan; checkpoint B confirms it in game (R-10) [expected].
+
 ## 9. Engine and private-field assumptions
 
 ### 9.1 Runtime
@@ -335,21 +384,29 @@ Healthbars increment 8 follows the same pattern [expected].
 - The game turns the LuaJIT compiler off at boot (`scripts/boot_init.lua:3-5`) [source].
 - `Darktide.exe` contains the version string `LuaJIT 2.1.1771479498`, not 2.1.0-beta3 [source]; checkpoint A confirms `jit.version` in game.
 - Errors in unprotected code (§2) stop the game, so every new hook or callback either runs under DMF protection or validates its inputs first [expected].
+- What Path R's direct drawing relies on, from the engine call probe after checkpoint A (performance report 7.1) [runtime]:
+  - `Gui.scale_vector3` floors x and y at 1 px and leaves z unscaled: `(0.3, 0.3, 7)` at scale 1.3333 gives `(1, 1, 7)`, and `(0.3, 0.3)` at scale 1 gives `(1, 1)`. Path R applies the same floor to its positions and sizes, so a bar drawn with `Gui2` directly matches one drawn through `UIRenderer` (`scripts/managers/ui/ui_renderer.lua:837-838`) [source].
+  - The HUD renderer's `render_pass_flag` and `base_render_pass` are nil. Path R still follows `UIRenderer` when they are set (`Healthbars/scripts/mods/Healthbars/HealthbarsDraw.lua`, R1), which the offline parity check covers [measured, offline].
+  - Path R makes some colours and size vectors once per frame and passes each to many `Gui2` calls. The world-marker element passes one camera-position `Vector3` to every ray of a frame (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:812-822`) [source]; that the engine reads a `Color` or `Vector3` only during the call is [inferred], and wrong colours or sizes in the checkpoint B screenshots would show otherwise (R-15).
 
 ### 9.2 Hooks and callbacks
 
-All lines are in `Healthbars/scripts/mods/Healthbars/Healthbars.lua` at 26.10.24 unless noted. Every column but Planned is [source]; Planned is [expected].
+All lines are in `Healthbars/scripts/mods/Healthbars/Healthbars.lua` at 26.10.24 unless noted. Every column but Planned is [source]; Planned is [expected], except what it says R1 does, which is [source] at R1 and not tested in game. The last four rows are Path R's, which R1 adds behind the development flag (§8.8).
 
 | Target | Kind and lines | Runs | Protected | Planned |
 |---|---|---|---|---|
-| `HudElementWorldMarkers.init` | `hook_safe`, 834-845 | each player HUD build | yes | path M keeps it; path R drops it |
-| `HudElementWorldMarkers.event_add_world_marker_unit` | `hook`, 949-965 | every unit world-marker add, any type | no | kept for the Psykhanium suppression; path M also passes a layout key |
+| `HudElementWorldMarkers.init` | `hook_safe`, 834-845 | each player HUD build | yes | path M keeps it; R1 keeps it with both renderers, to track the element for the Psykhanium's vanilla bars, and registers the template only for the world markers |
+| `HudElementWorldMarkers.event_add_world_marker_unit` | `hook`, 949-965 | every unit world-marker add, any type | no | kept for the Psykhanium suppression; path M also passes a layout key; R1 refuses Healthbars' own marker type while Path R draws the bars |
 | boss definitions file | `hook_require`, 847-859 | every `require` of the file | no | nil-guarded (3); dynamic groups (8) |
 | `HudElementBossHealth.update` | `hook_safe`, 861-883 | every frame the boss element updates, on the own and the spectator HUD, with or without bosses | yes | registered at load (5); change-driven apply (8) |
-| `BtStaggerAction.enter`, `leave` | `hook_safe`, 885-906 | each stagger, host only | yes | registered only while Stagger is on (5) |
-| `HealthExtension.init`, `HuskHealthExtension.init` | `hook_safe`, 908-930 | each spawn | yes | husk method copy removed (3) |
-| `AttackReportManager.add_attack_result` | `hook_safe`, 932-947 | every attack report: per attack on the host, per forwarded report on clients (`scripts/utilities/attack/attack.lua:394-396`; `scripts/managers/attack_report/attack_report_manager.lua:147-158, 241`) | yes | registered only while a feature needs it (5) |
+| `BtStaggerAction.enter`, `leave` | `hook_safe`, 885-906 | each stagger, host only | yes | registered only while Stagger is on (5) and, since R1, the world markers draw the bars |
+| `HealthExtension.init`, `HuskHealthExtension.init` | `hook_safe`, 908-930 | each spawn | yes | husk method copy removed (3); R1 hands the unit and its extension to Path R's runtime when Path R draws the bars |
+| `AttackReportManager.add_attack_result` | `hook_safe`, 932-947 | every attack report: per attack on the host, per forwarded report on clients (`scripts/utilities/attack/attack.lua:394-396`; `scripts/managers/attack_report/attack_report_manager.lua:147-158, 241`) | yes | registered only while a feature needs it (5); never while Path R draws the bars, which reads the attack-report ring instead (R1, §8.8) |
 | marker `on_enter`, `update_function`, logic pass | template callbacks, `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:661-665, 812-851, 2204-2745` (#352) | per marker added, per marker per frame, per drawn marker | no | path M: definitions validated once; path R: replaced |
+| `HudElementHealthbarsOverhead` `init`, `update`, `draw`, `destroy` | HUD element registered with DMF, `Healthbars/scripts/mods/Healthbars/HudElementHealthbarsOverhead.lua:37-89` (R1) | each player HUD build with Path R; every frame the world markers update and draw | no: UIHud calls them directly, DMF protects only the injection (`dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:197-208, 221-230`) | R1: forwards to the runtime, which does nothing for an element that is not the attached one |
+| `unit_died` | event, registered by the element (`Healthbars/scripts/mods/Healthbars/HudElementHealthbarsOverhead.lua:49`, R1) | each death, host and client | no: `EventManager.trigger` is a plain call (`scripts/managers/event/event_manager.lua:60-76`) | R1: two table writes; `HudElementBase.destroy` unregisters it |
+| `event_player_hud_created` | listener of `Managers.event` (`Healthbars/scripts/mods/Healthbars/HealthbarsRuntime.lua:416-438`, R1) | each player and spectator HUD creation, with Path R only | no | R1: the one-time warning of §8.8 |
+| line-of-sight result | `add_safe_raycast` callback (`Healthbars/scripts/mods/Healthbars/HealthbarsSight.lua:150-152`, R1) | each ray result | no: the game mode manager calls it directly (`scripts/managers/game_mode/game_mode_manager.lua:71-93`) | R1: field writes only, ignored after the HUD is gone or the enemy was released |
 
 ### 9.3 Private fields
 
@@ -366,6 +423,10 @@ Planned check, increment 6: at startup Healthbars checks each field it relies on
 | network fields `shield_health`, `shield_max_health` | `scripts/extension_systems/shield/minion_shield_extension.lua:38, 163` | shield bar (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:364-365`, #352) | shield bar |
 | `BLACKBOARDS[unit].stagger.num_triggered_staggers`, `scratchpad.stagger_time` | `scripts/utilities/attack/stagger.lua:453`; `scripts/extension_systems/behavior/nodes/actions/bt_stagger_action.lua:128, 154` | Stagger (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:1446-1452`, #352; `Healthbars/scripts/mods/Healthbars/Healthbars.lua:889-894`, 26.10.24) | Stagger time |
 | Animation Events `packs`, `events`, `callbacks`, `all_events`, `register_callback`, `clear_indices` | `animation_events/scripts/mods/animation_events/animation_events.lua:11-15, 129-134, 168-170` | estimated Stagger (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:185-262`, 26.10.24; the check at 247-262 also needs `minion_handle_event` and `handle_callbacks`) | the estimate (already checked today) |
+| `AttackReportManager._ring_buffer`, `_write_index`; in each entry `attacked_unit`, `attacking_unit`, `attack_type`, `hit_weakspot`, `is_critical_strike` | `scripts/managers/attack_report/attack_report_manager.lua:23, 38-60, 101-145` | Path R's hit intake (`Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua:878-900, 1169-1220`, R1) | the ring intake; the sweep then runs at twice its rate, with one warning. R1 already checks the two manager fields and the ring's size at each HUD (§8.8) |
+| DMF `dmf.remove_injected_hud_elements`, `dmf.inject_hud_elements` (internal functions) | `dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:244-265` | the development switch `mod.dev_set_renderer` (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:1449-1492`, R1) | the live switch, which then takes effect at the next HUD; R1 already checks both |
+| `UIHud._params`; the element's `_parent` with its `player_camera()` and `player_unit()` | `scripts/managers/ui/ui_hud.lua:19, 137, 149`; `scripts/ui/hud/elements/hud_element_base.lua:13` | Path R's HUD-created check, camera and own hits (`Healthbars/scripts/mods/Healthbars/HealthbarsRuntime.lua:392-412, 373`; `Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua:1203`, R1) | the HUD-created check; the bars (no camera) |
+| `UIRenderer.gui`, `render_pass_flag`, `base_render_pass` | `scripts/managers/ui/ui_renderer.lua:83-107` | Path R's draw (`Healthbars/scripts/mods/Healthbars/HealthbarsDraw.lua:198-226`, R1) | Path R's bars |
 
 ## 10. Not doing
 

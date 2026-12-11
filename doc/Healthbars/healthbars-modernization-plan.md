@@ -8,7 +8,7 @@ Every increment updates this plan and three companion documents:
 - [Compatibility report](healthbars-compatibility-report.md): lifecycle, Darktide 1.14, status data, other mods.
 - [Regression tests](healthbars-regression-tests.md): what was tested, where, with which result.
 
-Claims in these documents carry a label: **[source]** read in the game, mod or DMF source; **[runtime]** observed in the running game; **[measured]** a number from a measurement; **[expected]** not yet verified; **[hypothesis]** an unverified explanation.
+Claims in these documents carry a label: **[source]** read in the game, mod or DMF source; **[runtime]** observed in the running game; **[measured]** a number from a measurement, **[measured, offline]** one from the offline bench or the unit tests rather than the game; **[inferred]** follows from the cited code but was not observed; **[expected]** not yet verified; **[hypothesis]** an unverified explanation.
 
 ## Goals
 
@@ -89,16 +89,16 @@ The first in-game test session measures, in one scene (80 passive enemies 10-20 
 
 The rule, agreed at that session: if the marker-based path can't get 85 % below 26.10.24 (its floor alone is above 15 % of the baseline), or the forced-visible variant misses the target, the renderer becomes Path R; otherwise Path M.
 
-**Decided at checkpoint A (2026-12-11): Path R.** The floor passed: with every marker out of range, #352 costs 6.6 % of 26.10.24, about 2.4 % without Healthbars' own update. The forced-visible scene did not: 2,681 µs on #352 against the 250 µs target for 80 enemies, because a world-marker widget costs about 28 µs per visible bar (performance report, 7.2 and 7.4). R1 is built next, before increment 6, and measured against the forced-visible target before anything is removed; if it misses, the work falls back to Path M.
+**Decided at checkpoint A (2026-12-11): Path R.** The floor passed: with every marker out of range, #352 costs 6.6 % of 26.10.24, about 2.4 % without Healthbars' own update. The forced-visible scene did not: 2,681 µs on #352 against the 250 µs target for 80 enemies, because a world-marker widget costs about 28 µs per visible bar (performance report, 7.2 and 7.4). R1 was built next, before increment 6 (status below). Checkpoint B measures it against the forced-visible target before anything is removed; if it misses, the work falls back to Path M.
 
 **Path R — a Healthbars HUD element instead of world markers.**
 
-- A single HUD element registered through DMF. It keeps today's game-mode and Psykhanium behaviour and today's vanilla damage-indicator suppression, and has defined spectator behaviour.
-- Enemies become candidates when their health extension is created. A record is created when an enemy takes damage, when the HUD is created for an already damaged enemy, or when a slow round-robin check finds a change that came without a damage report (shield, tracked debuffs, stagger).
-- Health is read only for a short time after each change.
-- Positions are projected in Lua from one camera basis per frame. Bars are culled by squared distance.
-- Line of sight uses its own bounded raycast budget, with the vanilla filter and fade speeds.
-- Drawing goes straight to the renderer with shared per-frame colours and sizes, honouring HUD scale, alpha and render pass. It looks the same as today; the draw-call recorder proves it where the primitives match.
+- A single HUD element registered through DMF. It keeps today's game-mode and Psykhanium behaviour and today's vanilla damage-indicator suppression. Like the world markers, it shows no bars while spectating.
+- Enemies become candidates when their health extension is created, or when a HUD is created (a scan of the health system, from each enemy's current damage). A candidate becomes a record, which may show a bar, when its health or shield changes, and goes back to being a candidate a second after it has nothing left to show. R3 adds tracked debuffs and stagger as changes.
+- Health is read only where something can change: a candidate when an attack report or a death names it, and in a sweep at least every 0.2 s for changes without a report; a record every frame on the host, where a read is a Lua field, and on a client every 0.1 s and in a short window after each report.
+- Bars are placed with the world-marker element's own engine calls (reach, behind the camera, frustum, screen position), so they land where the markers do.
+- Line of sight uses its own bounded raycast budget, with the vanilla filter and fade speed. A new bar waits for its first result instead of fading in through a wall.
+- Drawing goes straight to the renderer with shared per-frame colours and sizes, honouring HUD scale, alpha and render pass. It looks the same as today: an offline check runs the game's own world-marker element next to Path R's draw and finds the same draw calls.
 - Built behind a development flag in steps: bars, records and line of sight; numbers, DPS and label; status grid. The last step switches it on and removes the world-marker template.
 
 **Path M — world markers on top of PR #352.**
@@ -107,6 +107,36 @@ The rule, agreed at that session: if the marker-based path can't get 85 % below 
 - An always-run tier keeps line-of-sight progress, the shield trigger, bar animation while health changes, and removal of dead units when not drawn.
 - Leaving markers unregister their widget names and clear per-unit caches.
 - Per-marker layouts with only the passes the enabled features need, with the full layout as the protected fallback.
+
+### R1 status: built behind the development flag, not yet measured in game
+
+R1 (bars, records and line of sight) is on the branch, up to `3ef23e3`. Nothing of it has run in the game. With the flag at its default the world markers draw the bars as before: every R1 commit recorded draw calls byte-identical to its parent's in the offline bench. R1 has no changelog entry.
+
+- **The flag.** `mod:persistent_table("dev").renderer`, `"markers"` (the default) or `"r"`. It survives a hot reload and is never saved, so a game restart always comes back to the world markers. `get_mod("Healthbars").dev_set_renderer("r")` (or `"markers"`) switches it for the session, also mid-fight; the in-game harness has a `renderer` condition for it. Nothing in the mod calls it.
+- **Files**, in `Healthbars/scripts/mods/Healthbars/`:
+  - `HudElementHealthbarsOverhead.lua`: the HUD element, which forwards to the runtime;
+  - `HealthbarsRuntime.lua`: registration, attach and detach, intake, the settings snapshot, the development knobs and the counters;
+  - `HealthbarsRecords.lua`: candidates and records, health reads, the visibility window, fades, death and removal;
+  - `HealthbarsSight.lua`: line of sight;
+  - `HealthbarsDraw.lua`: placing and drawing the bars.
+
+  `HealthbarMarker.lua` gives both renderers the bar's look through `template.get_bar_style()`.
+- **What R1 draws:** the bar with its ghost, background, end cap and shield line, and the world markers' visibility window, fades, line of sight, post-kill display and removal. Not yet: damage numbers, the DPS report and the info label (R2); DoT and debuff icons, and debuffs or stagger keeping a bar visible (R3).
+- **Decisions in R1.** Each can be changed later in a commit of its own.
+  - Bars are placed with the world-marker element's engine calls, not projected in Lua.
+  - Each record runs the game's own `HudHealthBarLogic`, so the bar animates exactly as a marker's does.
+  - Every new bar, also after the player's own hit, stays hidden until its first line-of-sight result, about two frames, instead of fading in through a wall. The player's own melee and ranged hits get the first ray. A result younger than 1 s is reused when a bar comes back; an older one hides the bar until a new result.
+  - Today's quirks stay, so the tests can prove parity: after a hit during the fade-out the bar fades out and then pops back to full; a thin ghost sliver can stay on a bar; with post-kill 0 and the DPS report off, a dead bar flashes for two frames.
+  - Bars beyond the 30th share the top draw layer, as today. Spectating shows no bars, as today.
+  - A candidate killed with nothing for R1 to draw is released at once.
+- **Checked offline:** the records against the real marker's update function, bit for bit, over a matrix of post-kill, DPS, show-bar, per-enemy and Psykhanium settings and random fights; the draw against the game's world-marker element over 1,152 frames of render settings (127,582 draw calls, no difference); the bench's fight drawn by both renderers, equal except where the design differs; no Lua allocation per frame, host and client. Offline, R1 takes 82 % less Lua time than the world markers in the heavy fight (performance report, 7.9) [measured, offline].
+- **Expected in game:** about 175 µs per frame for 80 forced-visible bars, against the 250 µs target [expected]; the cost model is in section 6 of the performance report.
+- **Next, checkpoint B:** the R1 gate first (regression test R-03); if it misses, Path M by the rule above, and R1 stays behind the flag until it is removed. Then R-00 to R-15. Open points for B:
+  - the engine cost of `Camera.inside_frustum`, the one call of R1 not measured yet (R-00);
+  - whether a client's attack report arrives within 0.35 s of the health change it reports [hypothesis] (R-04; the harness needs a counter for it);
+  - whether colours and sizes shared by the bars of one frame draw correctly (R-15);
+  - one element and one attach after a hot reload (R-10).
+- **A lever for B,** if the gate misses: skipping `HudHealthBarLogic:update` for a settled record whose health has not changed gives the same bars and saves about 14 µs per frame at 80 bars. R1 calls it every frame, as its design says; the change needs the maintainer's agreement.
 
 ## Increments
 
@@ -123,7 +153,7 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | 6 | Status engine and layout | Shared core items 2, 3 and 5, wired into the current renderer with identical draw output | C | Planned |
 | 7 | 1.14 status corrections | Missing damage-taken sources and dead fallbacks (behaviour change) | C | Planned |
 | 8 | Boss bars | Change-driven indicator updates, bars 3-6, rows clear of the 1.14 boss name | C | Planned |
-| 9-12 | Renderer | Path R (decided at checkpoint A): R1 bars, records and line of sight, built next behind a development flag; R2 numbers, DPS report and info label; R3 status grid, after increment 6; R4 switches it on and removes the world-marker template | B, C | Planned |
+| 9-12 | Renderer | Path R (decided at checkpoint A): R1 bars, records and line of sight, behind a development flag; R2 numbers, DPS report and info label; R3 status grid, after increment 6; R4 switches it on and removes the world-marker template | B, C | R1 done behind the flag, not yet tested in game; R2-R4 planned |
 | 13 | Sanctification | `holy` indicator: toggle (on by default), display mode (stacks, time, icon only), own icon and colour, after Phosphor Burn, per-enemy DoT gating, boss bars, 12 languages | D1 | Planned |
 | 14 | Timers (#157, #159) | Timer model; "Time" display where the game data supports it | D1 | Planned |
 | 15 | Width scale (#191) | Healthbar width 50-150 %, default 100 %; boss bars unchanged | D2 | Planned |
@@ -137,14 +167,14 @@ Behaviour changes get their own commits and changelog lines. Every commit runs t
 
 ## Testing
 
-- **Unit tests** in [`tests/Healthbars/`](../../tests/Healthbars/README.md) run outside the game with LuaJIT: loading, settings preservation, package adoption, lifecycle, health and DPS, and the benchmark harness; as the modules arrive, also status, layout, timers and migrations.
-- **Offline bench and draw-call recorder** from PR #360 by Vansinnet (`scripts/bench/healthbars/`). The mod runs with the game's real HUD code and counted stand-ins for engine calls in seeded fights. A commit meant to change nothing visible must produce the same recorded draw calls as its parent. It has no boss bar and no stagger, so those still need the game.
+- **Unit tests** in [`tests/Healthbars/`](../../tests/Healthbars/README.md) run outside the game with LuaJIT: loading, settings preservation, package adoption, lifecycle, health and DPS, the benchmark harness, and Path R's records, line of sight, draw, element and allocations; as the modules arrive, also status, layout, timers and migrations. Tests that run game files (`HudHealthBarLogic`, the world-marker element) need a copy of the game's Lua source and are skipped without one.
+- **Offline bench and draw-call recorder** from PR #360 by Vansinnet (`scripts/bench/healthbars/`). The mod runs with the game's real HUD code and counted stand-ins for engine calls in seeded fights. A commit meant to change nothing visible must produce the same recorded draw calls as its parent. It has no boss bar and no stagger, so those still need the game. Since R1 it also runs Path R's element (`renderer=r`): `compare.lua` compares the two renderers' recordings frame by frame, and `parity.lua` checks Path R's draw against the game's world-marker element over a grid of render settings.
 - **In-game test sessions.** A dev build is driven through [LuaExec](https://www.nexusmods.com/warhammer40kdarktide/mods/1016)'s `dt-cli`. Host scenarios run in the Psykhanium, client scenarios in private Mission Board missions.
 
   | Session | After | Covers |
   |---|---|---|
   | A | increment 1 | baseline measurements, PR #352 in game, gate R, boss bars with several bosses, #252 reproduction |
-  | B | increments 2-5 and the renderer steps | #252 fix, lifecycle, reloads |
+  | B | increments 2-5 and the renderer steps | #252 fix, lifecycle, reloads; Path R: the R1 gate first, then the R rows of the regression tests |
   | C | increments 6-8 | status correctness, boss bars |
   | D1 | increments 13-14 | timers on host and client |
   | D2 | increments 15-18 | full regression matrix and final measurements |
