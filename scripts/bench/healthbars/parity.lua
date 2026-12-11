@@ -1,0 +1,564 @@
+-- Path R's draw against the world-marker element's, call for call (part A of the R1 parity checks).
+--
+-- One side is the game's own HudElementWorldMarkers with Healthbars' marker template: the real
+-- update (projection, line of sight off, the template's update function writing the bar's styles)
+-- and the real draw (distance fade, layers, UIWidget.draw of the template's widget, UIPasses,
+-- UIRenderer), read from a copy of the game's Lua source. The other side is HealthbarsDraw.lua with
+-- records that carry the bar the template's update function wrote into each widget (the geometry,
+-- the shield line, the alpha; test_r_parity.lua shows HealthbarsRecords.lua computes the same
+-- values). Both draw from the same camera, with the stand-ins of natives.lua, and every Gui2 draw
+-- call is captured.
+--
+-- A frame holds 40 markers. Their bars cycle through the health fractions 1, 0.999, 0.6, 0.004 and
+-- 0, with and without a ghost 0.2 ahead, without a shield and with half or a full one, at line of
+-- sight 1 or 0.4. Their places cycle through bars in view from 2 to 25 m (so the distance fade runs
+-- from 1 to 0.1), at the 12.5 m and 25 m edges, just beyond 25 m, behind the camera, outside the view,
+-- at the screen's edges, and on pixels where a pass lands less than a pixel right of or below the
+-- screen's corner (the 1-px floor); every fourth frame has all of them in view, more than the 31
+-- bars after which the layers stop growing. The last marker of every second frame has its bar off.
+-- Each frame has its own render settings: the cells of HUD scale {1, 1.3333, 0.75} x render
+-- settings' alpha {1, 0.5} x renderer alpha {1, 0.5} x colour intensity {none, 0.8} x pixel snap
+-- {none, on} x render pass {none, "rp", "rp" with hdr} x start layer {0, 7} x material flags
+-- {none, 4} x render pass flag {none, on}, one frame each (1,152 frames).
+--
+-- The call lists must be the same once the calls that cannot put a pixel on screen are left out,
+-- on both sides: a rect or bitmap 0 wide or high, and a colour with alpha 0 (record.lua's rule).
+-- Numbers are compared exactly. Which markers are in view must agree too.
+--
+-- Usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames]
+--   frames: the number of render-setting cells to run, from the first (default: all)
+-- The last line is "parity: ..." with the counts; the exit code is 1 on any difference.
+local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
+local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
+
+if not SOURCE_ROOT or not MOD_ROOT then
+	io.stderr:write("usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames]\n")
+	os.exit(1)
+end
+
+local SOURCE = SOURCE_ROOT:gsub("[/\\]+$", "") .. "/"
+local MOD_DIR = MOD_ROOT:gsub("[/\\]+$", "") .. "/scripts/mods/Healthbars/"
+local MAX_FRAMES = tonumber(arg[3] or "")
+
+package.path = SOURCE .. "?.lua;" .. BENCH_DIR .. "/?.lua;" .. package.path
+
+local N = require("natives")
+
+-- Capture ------------------------------------------------------------------------------------------
+-- The draw functions are wrapped before the game's renderer keeps them (ui_renderer.lua:59-63).
+local format, concat, sort = string.format, table.concat, table.sort
+local capture = false
+
+local function serialize(value)
+	local kind = type(value)
+
+	if kind == "number" then
+		return format("%.17g", value)
+	elseif kind == "table" then
+		local keys = {}
+
+		for key in pairs(value) do
+			keys[#keys + 1] = key
+		end
+
+		sort(keys, function(a, b)
+			return tostring(a) < tostring(b)
+		end)
+
+		local parts = {}
+
+		for i = 1, #keys do
+			parts[i] = tostring(keys[i]) .. "=" .. serialize(rawget(value, keys[i]))
+		end
+
+		return "{" .. concat(parts, ",") .. "}"
+	end
+
+	return tostring(value)
+end
+
+-- record.lua's rule plus a size of 0: such a call puts no pixel on screen.
+local function invisible(name, ...)
+	local size
+
+	if name == "rect" then
+		size = select(3, ...)
+	elseif name == "bitmap" then
+		size = select(5, ...)
+	end
+
+	if size and (size[1] == 0 or size[2] == 0) then
+		return true
+	end
+
+	for i = 1, select("#", ...) do
+		local argument = select(i, ...)
+
+		if type(argument) == "table" then
+			local color = rawget(argument, "color")
+
+			if type(color) == "table" and color[1] == 0 then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+for _, name in ipairs({ "rect", "bitmap", "bitmap_uv", "slug_text" }) do
+	local original = Gui2[name]
+
+	rawset(Gui2, name, function(...)
+		if capture and not invisible(name, ...) then
+			local parts = { name }
+
+			for i = 2, select("#", ...) do
+				parts[#parts + 1] = serialize((select(i, ...)))
+			end
+
+			capture[#capture + 1] = concat(parts, " ")
+		end
+
+		return original(...)
+	end)
+end
+
+-- A render pass flag the material flags can show (natives.lua answers 0 for every flag).
+rawset(GuiMaterialFlag, "GUI_RENDER_PASS_LAYER", 64)
+
+-- Globals the game defines (as bench.lua) --------------------------------------------------------------
+GameParameters = {}
+BUILD = "release"
+PLATFORM = "win32"
+DEDICATED_SERVER = false
+IS_WINDOWS = true
+ALIVE = {}
+HEALTH_ALIVE = {}
+BLACKBOARDS = setmetatable({}, { __mode = "k" })
+POSITION_LOOKUP = {}
+Managers = {}
+
+function fassert(c, ...) if not c then error(string.format(...), 2) end end
+function ferror(...) error(string.format(...), 2) end
+Log = setmetatable({}, { __index = function() return function() end end })
+EngineOptimized = setmetatable({}, { __index = function() return function() end end })
+
+require("table.clear")
+require("scripts/foundation/utilities/class")
+CLASS = setmetatable({}, { __index = function(_, k) return CLASSES[k] or class(k) end })
+require("scripts/foundation/utilities/settings")
+require("scripts/foundation/utilities/callback")
+require("scripts/foundation/utilities/table")
+require("scripts/foundation/utilities/math")
+require("scripts/foundation/utilities/string")
+require("scripts/foundation/utilities/color")
+
+package.preload["scripts/managers/ui/ui_sequence_animator"] = function()
+	return class("UISequenceAnimator")
+end
+package.preload["scripts/managers/input/input_device"] = function() return { gamepad_active = false } end
+package.preload["scripts/managers/ui/ui_passes_testify"] = function() return nil end
+
+local objects_by_id = {}
+
+GameSession = {
+	game_object_field = function(_, id, field)
+		local object = objects_by_id[id]
+
+		return object and object[field]
+	end,
+}
+
+ScriptUnit = {
+	has_extension = function(unit, system)
+		return unit.extensions[system]
+	end,
+	extension = function(unit, system)
+		return assert(unit.extensions[system], system)
+	end,
+}
+
+Managers.event = { register = function() end, unregister = function() end, trigger = function() end }
+Managers.state = {
+	game_mode = { create_safe_raycast_object = function() return {} end, add_safe_raycast = function() end },
+	game_session = { game_session = function() return "session" end, is_server = function() return true end },
+	unit_spawner = { game_object_id = function(_, unit) return unit.go_id end },
+	difficulty = { get_minion_max_health = function() return 1000 end },
+}
+-- No level world, so the world-marker element casts no ray and its line of sight stays as set.
+Managers.world = { has_world = function() return false end }
+Managers.localization = { localize = function(_, key) return key end, language = function() return "en" end }
+Managers.font = { data_by_type = function(_, font_type) return { path = "content/ui/fonts/" .. tostring(font_type), render_flags = 0 } end }
+Managers.time = { time = function() return 0 end }
+
+-- The game's HUD code -----------------------------------------------------------------------------
+require("scripts/ui/hud/elements/hud_element_base")
+
+local WorldMarkersSettings = require("scripts/ui/hud/elements/world_markers/hud_element_world_markers_settings")
+
+WorldMarkersSettings.marker_templates = {}
+
+local HudElementWorldMarkers = require("scripts/ui/hud/elements/world_markers/hud_element_world_markers")
+
+-- The mod: its marker template and the draw -------------------------------------------------------
+local BREED_SHOWN = { name = "renegade_berzerker", display_name = "loc_breed_display_name_renegade_berzerker",
+	tags = { minion = true, elite = true }, hit_zone_weakspot_types = {} }
+local BREED_HIDDEN = { name = "chaos_poxwalker", display_name = "loc_breed_display_name_chaos_poxwalker",
+	tags = { minion = true, horde = true }, hit_zone_weakspot_types = {} }
+
+local function features(show_healthbar)
+	return { enabled = true, show_healthbar = show_healthbar, show_damage_numbers = false, show_dps = false,
+		show_info_label = false, info_label_content = "armour_type", show_dots = false, show_debuffs = false }
+end
+
+local settings = { show_bar = true, show_damage_numbers = false, show_dps = false, show_armour_type = false }
+local mod = {
+	_healthbar_breed_features = { [BREED_SHOWN.name] = features(true), [BREED_HIDDEN.name] = features(false) },
+}
+
+for _, name in ipairs({ "_custom_marker_units", "_last_hit_time", "_last_hit_weakspot", "_last_hit_was_critical",
+	"_stagger_end_times", "_estimated_stagger_start_times", "_estimated_stagger_states" }) do
+	mod[name] = setmetatable({}, { __mode = "k" })
+end
+
+function mod.get(_, id) return settings[id] end
+function mod.localize(_, id) return id end
+
+get_mod = function(name)
+	return name == "Healthbars" and mod or nil
+end
+
+local template = dofile(MOD_DIR .. "HealthbarMarker.lua")
+local Draw = dofile(MOD_DIR .. "HealthbarsDraw.lua")
+
+local draw_state = Draw.new({
+	template = template,
+	Gui2_rect = Gui2.rect,
+	Gui2_bitmap = Gui2.bitmap,
+	Color_create = Color.create,
+	Vector3 = Vector3,
+	Vector3_to_elements = Vector3.to_elements,
+	Unit_world_position = Unit.world_position,
+	Unit_has_node = Unit.has_node,
+	Unit_node = Unit.node,
+	Camera_local_position = Camera.local_position,
+	Camera_local_rotation = Camera.local_rotation,
+	Quaternion_forward = Quaternion.forward,
+	Camera_inside_frustum = Camera.inside_frustum,
+	Camera_world_to_screen = Camera.world_to_screen,
+	RENDER_PASS_LAYER = GuiMaterialFlag.GUI_RENDER_PASS_LAYER,
+	bor = bit.bor,
+	resolution = RESOLUTION_LOOKUP,
+	new_array = function() return {} end,
+})
+
+-- The scene ---------------------------------------------------------------------------------------
+local MARKERS = 40
+local HEAD_HEIGHT = 1.6
+local camera = { pos = { 0, 0, 1.7 }, rot = N.quat(math.pi * 0.5, 0.05) }
+local parent = {
+	player = function() return { viewport_name = "player1" } end,
+	player_camera = function() return camera end,
+}
+local world_markers = HudElementWorldMarkers:new(parent, 0, 1)
+
+world_markers._player_camera = camera
+world_markers._marker_templates[template.name] = template
+
+-- One bar state: health fraction, ghost ahead of it, shield fraction (false: no shield), line of
+-- sight.
+local STATES = {}
+
+for _, health in ipairs({ 1, 0.999, 0.6, 0.004, 0 }) do
+	for _, ghost in ipairs({ 0, 0.2 }) do
+		for _, shield in ipairs({ false, 0.5, 1 }) do
+			for _, los in ipairs({ 1, 0.4 }) do
+				STATES[#STATES + 1] = { health, math.min(1, health + ghost), shield, los }
+			end
+		end
+	end
+end
+
+-- The template's bar logic in a state given by the frame (HudHealthBarLogic's interface).
+local BarLogic = {}
+
+BarLogic.__index = BarLogic
+
+function BarLogic.update() end
+
+function BarLogic.animated_health_fractions(self)
+	return self.health, self.ghost, 1
+end
+
+local units, markers, entries = {}, {}, {}
+
+for i = 1, MARKERS do
+	local health = { damage = 0, max = 1000 }
+	local unit = {
+		x = 0, y = 10, z = 0, go_id = i, nodes = { j_head = 7 }, node_heights = { [1] = 0, [7] = HEAD_HEIGHT },
+		extensions = {},
+	}
+	local breed = i == MARKERS and BREED_HIDDEN or BREED_SHOWN
+
+	unit.extensions.unit_data_system = { breed = function() return breed end }
+	unit.extensions.health_system = {
+		is_alive = function() return true end,
+		damage_taken = function() return health.damage end,
+		total_damage_taken = function() return health.damage end,
+		max_health = function() return health.max end,
+		last_damaging_unit = function() return nil end,
+		last_hit_zone_name = function() return nil end,
+		was_hit_by_critical_hit_this_render_frame = function() return false end,
+	}
+	objects_by_id[i] = { shield_health = 0, shield_max_health = 100 }
+	ALIVE[unit] = true
+	HEALTH_ALIVE[unit] = true
+	units[i] = unit
+	world_markers:event_add_world_marker_unit(template.name, unit)
+end
+
+for i, marker in ipairs(world_markers._markers_by_type[template.name]) do
+	marker.bar_logic = setmetatable({ health = 1, ghost = 1 }, BarLogic)
+	markers[i] = marker
+	-- A record as HealthbarsRecords.lua keeps it, with the fields HealthbarsDraw reads and writes.
+	entries[i] = {
+		unit = marker.unit, node = 0, vis = 0, alpha = 0, bar_on = false, w_h = 0, w_g = 0, off_g = 0, w_b = 0,
+		off_b = 0, off_cap = 0, w_s = 0, in_view = false, ax = 0, ay = 0, az = 0, d2 = 0,
+	}
+end
+
+-- Where the anchor (head + 0.4) of marker j is in frame f: distance and angles from the camera's
+-- forward axis (+y), cycling through places in view, at the edges of the distance fade and of
+-- reach, behind, outside the view and at the screen's edges.
+local function golden(n)
+	return n * 0.6180339887 % 1
+end
+
+-- The world position that natives.lua's camera shows at pixel (X, Y), at `depth` ahead.
+local function at_pixel(X, Y, depth)
+	local f, r, u = N.axes(camera.rot)
+	local half_w, half_h = N.screen_w * 0.5, N.screen_h * 0.5
+	local right = (X - half_w) / half_w * depth
+	local up = (Y - half_h) / half_w * depth
+	local pos = camera.pos
+
+	return pos[1] + f[1] * depth + r[1] * right + u[1] * up, pos[2] + f[2] * depth + r[2] * right + u[2] * up,
+		pos[3] + f[3] * depth + r[3] * right + u[3] * up
+end
+
+local function place(f, j, scale)
+	local kind = f % 4 == 0 and (f + j * 3) % 5 or (f + j * 3) % 12
+	local u1, u2, u3 = golden(f * 17 + j), golden(f * 7 + j * 5 + 1), golden(f * 3 + j * 11 + 2)
+	local distance, yaw, pitch
+
+	if kind == 10 or kind == 11 then
+		-- The fill's left edge and the bar's top (kind 10), or the end cap of an empty bar and its
+		-- top (kind 11), less than a pixel into the screen: xb - 60 or xb - 66 and yb - 3 or yb - 9
+		-- between 0 and 1 UI units.
+		local x0, y0 = kind == 10 and 60 or 66, kind == 10 and 3 or 9
+		local ax, ay, az = at_pixel((x0 + 0.05 + 0.9 * u2) * scale, (y0 + 0.05 + 0.9 * u3) * scale, 3 + 15 * u1)
+
+		return ax, ay, az - template.position_offset[3] - HEAD_HEIGHT
+	elseif kind <= 4 then
+		distance, yaw, pitch = 2 + 22.99 * u1, (u2 - 0.5) * 1.4, (u3 - 0.5) * 0.6
+	elseif kind == 5 then
+		distance, yaw, pitch = ({ 12.5, 18.75, 25, 25.000001, 24.999999, 12.499999 })[f % 6 + 1], (u2 - 0.5) * 0.2, 0
+	elseif kind == 6 then
+		distance, yaw, pitch = 3 + 20 * u1, math.pi + (u2 - 0.5) * 2, 0
+	elseif kind == 7 then
+		distance, yaw, pitch = 3 + 20 * u1, (u2 < 0.5 and -1 or 1) * (0.9 + u3 * 0.5), 0
+	elseif kind == 8 then
+		-- Around the left and right screen edges (90 degrees across, edges at +-45 degrees).
+		distance, yaw, pitch = 4 + 18 * u1, (u2 < 0.5 and -1 or 1) * (math.pi * 0.25 + (u3 - 0.5) * 0.02), 0
+	else
+		-- Around the top and bottom edges.
+		distance, yaw, pitch = 4 + 18 * u1, (u2 - 0.5) * 0.5, (u3 < 0.5 and -1 or 1) * (0.51 + (u2 - 0.5) * 0.02)
+	end
+
+	-- The camera's yaw and pitch, plus the marker's.
+	local cam_yaw, cam_pitch = camera.rot.yaw + yaw, camera.rot.pitch + pitch
+	local ax = camera.pos[1] + distance * math.cos(cam_yaw) * math.cos(cam_pitch)
+	local ay = camera.pos[2] + distance * math.sin(cam_yaw) * math.cos(cam_pitch)
+	local az = camera.pos[3] + distance * math.sin(cam_pitch)
+
+	return ax, ay, az - template.position_offset[3] - HEAD_HEIGHT
+end
+
+-- The render settings cells.
+local CELLS = {}
+
+for _, scale in ipairs({ 1, 1.3333, 0.75 }) do
+	for _, rs_alpha in ipairs({ 1, 0.5 }) do
+		for _, renderer_alpha in ipairs({ 1, 0.5 }) do
+			for _, intensity in ipairs({ false, 0.8 }) do
+				for _, snap in ipairs({ false, true }) do
+					for _, pass in ipairs({ false, "rp", "rp_hdr" }) do
+						for _, start_layer in ipairs({ 0, 7 }) do
+							for _, flags in ipairs({ false, 4 }) do
+								for _, pass_flag in ipairs({ false, true }) do
+									CELLS[#CELLS + 1] = {
+										scale = scale, rs_alpha = rs_alpha, renderer_alpha = renderer_alpha,
+										intensity = intensity, snap = snap, pass = pass, start_layer = start_layer,
+										flags = flags, pass_flag = pass_flag,
+									}
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+local function describe(cell)
+	return format("scale=%s alpha=%s/%s intensity=%s snap=%s pass=%s start_layer=%s flags=%s pass_flag=%s",
+		tostring(cell.scale), tostring(cell.rs_alpha), tostring(cell.renderer_alpha), tostring(cell.intensity),
+		tostring(cell.snap), tostring(cell.pass), tostring(cell.start_layer), tostring(cell.flags),
+		tostring(cell.pass_flag))
+end
+
+local input_service = setmetatable({}, { __index = function() return function() return false end end })
+local frames = MAX_FRAMES and math.min(MAX_FRAMES, #CELLS) or #CELLS
+local counts = { frames = 0, in_view = 0, bars = 0, capped = 0, calls = 0, differences = 0, view_differences = 0 }
+local reported = 0
+
+local function report(text)
+	counts.differences = counts.differences + 1
+
+	if reported < 20 then
+		reported = reported + 1
+		print(text)
+	end
+end
+
+for f = 1, frames do
+	local cell = CELLS[f]
+	local ui_renderer = {
+		name = "ui_hud_renderer",
+		gui = { hud_gui = true },
+		gui_retained = { hud_gui = true },
+		ui_scenegraph_queue = {},
+		alpha_multiplier = cell.renderer_alpha,
+		color_intensity_multiplier = 1,
+		base_render_pass = cell.pass and "rp" or nil,
+		render_pass_flag = cell.pass_flag and "render_pass" or nil,
+		scale = 1,
+		inverse_scale = 1,
+		dt = 0,
+	}
+	local render_settings = {
+		scale = cell.scale,
+		inverse_scale = 1 / cell.scale,
+		alpha_multiplier = cell.rs_alpha,
+		color_intensity_multiplier = cell.intensity or nil,
+		snap_pixel_positions = cell.snap or nil,
+		material_flags = cell.flags or nil,
+		hdr = cell.pass == "rp_hdr" or nil,
+	}
+
+	world_markers._draw_layer = cell.start_layer
+
+	-- The frame's bars and places.
+	for j = 1, MARKERS do
+		local marker = markers[j]
+		local content = marker.widget.content
+		local state = STATES[(f * MARKERS + j) % #STATES + 1]
+		local unit = units[j]
+
+		marker.bar_logic.health = state[1]
+		marker.bar_logic.ghost = state[2]
+		unit.extensions.shield_system = state[3] and {} or nil
+		objects_by_id[j].shield_health = state[3] and state[3] * 100 or 0
+		content.line_of_sight_progress = state[4]
+		-- An open window: the alpha is the line of sight.
+		content.visibility_delay = 5
+		unit.x, unit.y, unit.z = place(f, j, cell.scale)
+		-- The hidden breed's bar shows in every second frame, so its widget is drawn both ways.
+		mod._healthbar_breed_features[BREED_HIDDEN.name].show_healthbar = f % 2 == 1
+	end
+
+	-- The world-marker element, as UIHud runs it (ui_hud.lua:387-396, 433-446).
+	world_markers:begin_update(0, 0, ui_renderer, render_settings, input_service)
+	world_markers:update(0, 0, ui_renderer, render_settings, input_service)
+	world_markers:end_update(0, 0, ui_renderer, render_settings, input_service)
+
+	-- The records: the bar each widget got.
+	for j = 1, MARKERS do
+		local widget = markers[j].widget
+		local style = widget.style
+		local e = entries[j]
+
+		e.alpha = widget.alpha_multiplier
+		e.vis = widget.visible and 1 or 0
+		e.bar_on = style.bar.visible == true
+		e.w_h = style.bar.size[1]
+		e.w_g = style.ghost_bar.size[1]
+		e.off_g = style.ghost_bar.offset[1]
+		e.w_b = style.background.size[1]
+		e.off_b = style.background.offset[1]
+		e.off_cap = style.bar_end.offset[1]
+		e.w_s = style.shield_bar.visible and style.shield_bar.size[1] or 0
+	end
+
+	local marker_calls = {}
+
+	capture = marker_calls
+	world_markers:draw(0, 0, ui_renderer, render_settings, input_service)
+
+	local draw_calls = {}
+
+	-- The HUD element sets its draw layer as the start layer before drawing (hud_element_base.lua:230).
+	render_settings.start_layer = cell.start_layer
+	capture = draw_calls
+	Draw.draw(draw_state, entries, MARKERS, camera, ui_renderer, render_settings)
+	capture = false
+
+	counts.frames = counts.frames + 1
+	counts.bars = counts.bars + draw_state.n_bars
+
+	if draw_state.n_bars > 31 then
+		counts.capped = counts.capped + 1
+	end
+	counts.calls = counts.calls + #marker_calls
+
+	for j = 1, MARKERS do
+		local e = entries[j]
+
+		if e.bar_on and e.vis > 0 then
+			if e.in_view then
+				counts.in_view = counts.in_view + 1
+			end
+
+			if markers[j].draw ~= e.in_view then
+				counts.view_differences = counts.view_differences + 1
+
+				if reported < 20 then
+					reported = reported + 1
+					print(format("frame %d marker %d: in view %s, world marker drawn %s", f, j, tostring(e.in_view),
+						tostring(markers[j].draw)))
+				end
+			end
+		end
+	end
+
+	local count = math.max(#marker_calls, #draw_calls)
+
+	for i = 1, count do
+		if marker_calls[i] ~= draw_calls[i] then
+			report(format("frame %d (%s) call %d:\n  marker: %s\n  draw:   %s", f, describe(cell), i,
+				tostring(marker_calls[i]), tostring(draw_calls[i])))
+
+			break
+		end
+	end
+end
+
+local text = format(
+	"parity: frames=%d states=%d bars=%d in_view=%d capped_frames=%d calls=%d differences=%d view_differences=%d",
+	counts.frames, #STATES, counts.bars, counts.in_view, counts.capped, counts.calls, counts.differences,
+	counts.view_differences)
+
+print(text)
+os.exit((counts.differences == 0 and counts.view_differences == 0 and counts.calls > 0) and 0 or 1)

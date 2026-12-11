@@ -25,6 +25,7 @@ local TEST_FILES = {
 	"test_records",
 	"test_r_parity",
 	"test_sight",
+	"test_draw",
 	"test_alloc",
 }
 
@@ -34,6 +35,18 @@ local t = dofile(ROOT .. "tests/Healthbars/support/t.lua")
 Env.root = ROOT
 t.Env = Env
 t.root = ROOT
+
+-- The interpreter running the tests (the first word of the command line), for a test that runs a
+-- script of its own, such as the bench's parity.lua.
+do
+	local first = -1
+
+	while arg and arg[first - 1] do
+		first = first - 1
+	end
+
+	t.interpreter = arg and arg[first] or "luajit"
+end
 
 local filter = arg and arg[1]
 local passed, failed, skipped = 0, 0, 0

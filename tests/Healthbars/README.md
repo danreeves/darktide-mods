@@ -11,11 +11,17 @@ luajit tests/Healthbars/check_globals.lua
 `run.lua` takes an optional filter (`luajit tests/Healthbars/run.lua settings` runs only `test_settings.lua`). Both
 scripts exit with code 1 on a failure. The game runs Lua with the JIT compiler off, so `run.lua` turns it off too.
 
-Some tests run game files instead of a stand-in (today the game's `HudHealthBarLogic`, which Path R's records and the
-markers both use). They read them from a copy of the game's Lua source: the folder that holds the game's `scripts`
-folder, named by the `HB_GAME_SOURCE` environment variable, or else the `../Darktide-Source-Code/` checkout next to this
-repository that `.luarc.json` and the offline bench mention. No file of the game is in this repository. Without a copy
-those tests are skipped and `run.lua` prints them as `skip` and counts them apart.
+Some tests run game files instead of a stand-in: the game's `HudHealthBarLogic`, which Path R's records and the markers
+both use, and the world-marker element with `UIWidget` and `UIRenderer`, which the bench's `parity.lua` runs against
+Path R's draw (`test_draw.lua` starts it with the interpreter that runs `run.lua`). They read them from a copy of the
+game's Lua source: the folder that holds the game's `scripts` folder, named by the `HB_GAME_SOURCE` environment
+variable, or else the `../Darktide-Source-Code/` checkout next to this repository that `.luarc.json` and the offline
+bench mention. No file of the game is in this repository. Without a copy those tests are skipped and `run.lua` prints
+them as `skip` and counts them apart.
+
+```sh
+HB_GAME_SOURCE=/path/to/Darktide-Source-Code luajit tests/Healthbars/run.lua
+```
 
 ## What is here
 
@@ -31,6 +37,7 @@ those tests are skipped and `run.lua` prints them as `skip` and counts them apar
 | `test_records.lua` | Path R's `HealthbarsRecords.lua`: which enemies are tracked, seeding, the attack report ring (watch checkpoints, client read windows, the 256 cap, boosts, a new manager, missing fields), the sweep's 0.25 s bound, host and client deaths (also a client unit that loses its extension without `unit_died`), no health read after `HEALTH_ALIVE` is cleared, reused unit handles, hysteresis, spawn order, shields, line of sight at promotion, the settings snapshot, the pool, and a seeded property test of the containers at 30 and 144 fps. Needs the game source. |
 | `test_r_parity.lua` | The twin driver: one scripted fight through the real marker (`support/marker_driver.lua`) and through `HealthbarsRecords.lua`, both with the game's `HudHealthBarLogic`, compared bit for bit every frame (alpha, timers, damage, line of sight, and each bar pass drawn or not and where) over post-kill, DPS, show-bar, per-breed and Psykhanium settings, plus a hit during the fade-out, a ghost that keeps an old target, an unset post-kill time, the two-frame flash of a dead bar, random fights in which records come back, and the one difference by design. Needs the game source. |
 | `test_sight.lua` | Path R's `HealthbarsSight.lua`: the raycast object and its filter, the rays (from the camera to the anchor), at most 8 first rays per frame in spawn order with the local player's own hits first, one or two refresh rays by frames in view and distance, no second ray in flight, a refresh period no longer than the world-marker element's for the same bars (a model of its schedule), the result (blocked by another unit's actor), "settle", results ignored after a release or a detach, no raycast object, and no allocation per frame. Three tests run it with the records and need the game source. |
+| `test_draw.lua` | Path R's `HealthbarsDraw.lua` with engine stand-ins: a full and a damaged bar's rects and end cap where the marker widget puts them, the HUD scale, the 1-px floor, the alpha and colour intensity, the distance fade, which bars are drawn (reach, behind, frustum, nothing to show, not ALIVE), the head node, the in-view list for the line of sight, layers up to the cap, pixel snap, render pass and material flags, the engine calls per bar, and no allocation per frame. Its last test runs the bench's `parity.lua` (needs the game source). |
 | `test_alloc.lua` | 1,000 steady frames with the garbage collector stopped allocate nothing (records: 80 records and 40 candidates, host and client). Needs the game source. |
 | `test_bench.lua` | Drives the in-game benchmark harness through simulated frames: install and remove rules, block recording, the knobs, boss encounters, the per-marker probe, and `probe`'s engine call costs and 1-px floor. |
 | `bench/` | The in-game benchmark harness, `hb-bench.sh` to send it commands through LuaExec's `dt-cli`, and the measurement protocol ([`bench/README.md`](bench/README.md)). |

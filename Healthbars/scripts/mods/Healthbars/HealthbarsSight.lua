@@ -19,7 +19,7 @@
 -- - Refresh rays for records that have a result: REFRESH_RAYS_MANY per frame while more than
 --   REFRESH_SPLIT records have one, else 1. The record with the most frames in view since its last
 --   result goes first, the nearer one on a tie, as the world-marker element sorts its queue
---   [src hud_element_world_markers.lua:11-23, 487-489]. With E such records and a result two frames
+--   [src hud_element_world_markers.lua:11-23, 485-486]. With E such records and a result two frames
 --   after the ray [inferred game_mode_manager.lua:120-148, 368-390], each is refreshed every
 --   max(ceil(E / rays), 2) frames. The world-marker element casts up to 10 rays every 5th frame
 --   [src hud_element_world_markers_settings.lua:6-7; hud_element_world_markers.lua:247-249], a

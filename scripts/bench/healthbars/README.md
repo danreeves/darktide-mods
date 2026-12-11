@@ -1,9 +1,10 @@
 # Healthbars bench
 
-Two offline tools for working on what Healthbars costs per frame. Nothing here ships with the mod, and neither tool needs the game running.
+Offline tools for working on what Healthbars costs per frame and what it draws. Nothing here ships with the mod, and none of them needs the game running.
 
 - `bench.lua` measures the Lua time and the engine calls Healthbars adds to a frame in a seeded fight.
 - `record.lua` writes every visible draw call of that fight to a file, so two versions of the mod can be compared: the same file means they draw the same.
+- `parity.lua` checks that Path R's draw (`HealthbarsDraw.lua`) makes the same calls as the world-marker element for the same bars, over a grid of render settings.
 
 It is a model, not an in-game measurement. Read "What it is not" before quoting a number.
 
@@ -76,6 +77,18 @@ cmp before.txt after.txt
 `record.lua` takes the output file and then the arguments of `bench.lua` up to the frame count. Each line of the file is one `Gui2.rect`, `Gui2.bitmap`, `Gui2.bitmap_uv` or `Gui2.slug_text` call with all its arguments: position with layer, size, colour, text, font size and options. Calls that cannot show anything are left out (a colour with alpha 0, an empty text) and counted as `left_out`, so a change that only stops drawing invisible things leaves the file as it was.
 
 Run `full` and `full_alt` as well as `debuffs`: between them they cover the damage numbers, the DPS report, the labels, the post-kill display, blocked sight lines and both DoT layouts. A recording of 1,500 frames is about 35 MB.
+
+## Path R's draw against the world markers
+
+```sh
+luajit -joff scripts/bench/healthbars/parity.lua ../Darktide-Source-Code Healthbars
+```
+
+`parity.lua` runs the game's own `HudElementWorldMarkers` with Healthbars' marker template (its update, the template's update function writing each bar's styles, the distance fade, the layers, `UIWidget.draw`, `UIPasses` and `UIRenderer`) and `HealthbarsDraw.lua` with records that carry the bar each widget got, from the same camera, and captures every `Gui2` draw call of both. Each frame holds 40 bars over health fractions, ghosts, shields, line of sight, places in and out of view and reach, the screen's edges and the 1-px floor; each of its 1,152 frames has its own render settings (HUD scale, HUD and renderer alpha, colour intensity, pixel snap, render pass and hdr, start layer, material flags, render pass flag). The call lists must be equal, number for number, once calls that cannot show anything (0 wide or high, alpha 0) are left out on both sides, and both must agree on which bars are in view. The last line is `parity: ... differences=0 view_differences=0`; the exit code is 1 on a difference, and the first differences are printed.
+
+The unit tests run it too: `test_draw.lua` starts it when they find a copy of the game's source, named by the `HB_GAME_SOURCE` environment variable (the folder that holds the game's `scripts` folder) or else `../Darktide-Source-Code`, and skip it otherwise (see `tests/Healthbars/README.md`).
+
+That `HealthbarsRecords.lua` gives each record the same bar the template's update function gives its widget is `test_r_parity.lua`'s job; together the two cover the bar from the health read to the draw call.
 
 ## What it is not
 
