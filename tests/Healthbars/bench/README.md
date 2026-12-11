@@ -38,6 +38,14 @@ All timing goes through `Application.query_performance_counter` and `Application
 recorded in blocks: a block applies its condition, discards `drop` frames, then records `frames` frames into buffers
 allocated when the run starts. Nothing is logged per frame.
 
+The frames are counted in the world-marker element's update, but a block's condition is applied in a swap of
+`UIManager.update`, at the start of the next frame. A condition turns Healthbars off or on through DMF or switches its
+renderer, and DMF then takes Path R's element out of the HUD's element array or appends it. `UIHud.update` and
+`UIHud.draw` walk that array with a limit fixed when the loop starts
+(`scripts/managers/ui/ui_hud.lua:373-375, 427-429`), so an element taken out during the world-marker update would
+leave the loop a nil to index and crash the game. The frame in which a block starts still runs under the previous
+condition and is dropped on top of `drop`.
+
 Conditions:
 
 | Condition | Meaning |
@@ -72,7 +80,7 @@ comparison numbers without it, and use it only for the split of `calc`.
 |---|---|
 | `probe` | LuaJIT version and JIT state, `jit.profile` availability, clock resolution and cost, `Profiler.lua_stats()`, Lua heap, game mode, host or client, Healthbars and UIThrottle state, Healthbars' renderer and whether it has Path R, markers by type; engine call costs, the 1-px floor and the HUD render pass (see below) |
 | `status` | Installed swaps, Healthbars' renderer, Healthbars markers alive, drawn and visible, Path R's knobs, the mode UIThrottle gave its element (`exempt` expected) and its counters (`dev_snapshot`), spawned units, knobs, changed settings, the run's progress |
-| `install`, `remove` | Install or remove the timing wrappers (Path R's two only with a Healthbars that has it). `remove` also ends a run, restores the knobs (Path R's too, once the harness set them), turns Healthbars back on if the harness turned it off, and switches back to the renderer from before the harness's first switch. |
+| `install`, `remove` | Install or remove the timing wrappers (Path R's two only with a Healthbars that has it) and the `UIManager.update` swap that applies the conditions; `start` refuses to run without that swap. `remove` also ends a run, drops a condition not yet applied, restores the knobs (Path R's too, once the harness set them), turns Healthbars back on if the harness turned it off, and switches back to the renderer from before the harness's first switch. |
 | `wrap_fn`, `unwrap_fn` | Time every Healthbars marker update |
 | `start` | Start a run: `pattern` (condition names in order) or `a`, `b` and `repeats` for ABBA, plus `conditions`, `frames` (300) and `drop` (60) |
 | `results`, `raw`, `clear` | Per-block summaries (mean, median, P95, P99, min, max; with Path R also its counters when the block's recording started and ended, `r_at_start` and `r_at_end`, and `r_us_per_drawn_bar`) and per-condition means with standard errors, with Path R's bars drawn (`r_drawn_mean`, and `r_drawn_min`, the fewest in any frame); one block's raw series (`block = n`); forget the results |

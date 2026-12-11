@@ -97,7 +97,37 @@ local function new_game(t, options)
 
 		healthbars._hb_runtime = runtime
 		game.runtime = runtime
-		game.r_element = { _ui_throttle_mode = "exempt", _ui_throttle_reason = "flag" }
+
+		-- HudElementHealthbarsOverhead: it forwards to the runtime table's functions, read at every
+		-- call.
+		local RElement = { __class_name = "HudElementHealthbarsOverhead" }
+
+		RElement.__index = RElement
+
+		function RElement.update(self, dt, t)
+			runtime.update(self, dt, t)
+		end
+
+		function RElement.draw(self, dt, t, ui_renderer, render_settings)
+			runtime.draw(self, dt, t, ui_renderer, render_settings)
+		end
+
+		game.r_element = setmetatable({ _ui_throttle_mode = "exempt", _ui_throttle_reason = "flag" }, RElement)
+	end
+
+	-- The player HUD's element array, which UIHud walks (game.frame). DMF appends a mod's element
+	-- when it injects it and takes it out with table.remove when it removes it
+	-- (dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:54-57, 104-108).
+	local elements_array = { element }
+
+	game.elements_array = elements_array
+
+	local function hud_remove(hud_element)
+		for i = #elements_array, 1, -1 do
+			if elements_array[i] == hud_element then
+				table.remove(elements_array, i)
+			end
+		end
 	end
 
 	-- The bars of the renderer in use: markers in the world-marker element, or Path R's element
@@ -121,9 +151,11 @@ local function new_game(t, options)
 			if attach and not runtime.attached then
 				runtime.attached = game.r_element
 				runtime.n_attaches = runtime.n_attaches + 1
+				elements_array[#elements_array + 1] = game.r_element
 			elseif not attach then
 				runtime.attached = false
 				runtime.n_drawn = 0
+				hud_remove(game.r_element)
 			end
 		end
 	end
@@ -144,7 +176,7 @@ local function new_game(t, options)
 		end
 	end
 
-	local WM = {}
+	local WM = { __class_name = "HudElementWorldMarkers" }
 
 	function WM.update(self, dt, t, ui_renderer, render_settings, input_service)
 		spend(0.005)
@@ -166,6 +198,12 @@ local function new_game(t, options)
 
 	function WM._draw_markers(self, dt, t, input_service, ui_renderer, render_settings)
 		spend(0.003 * #self._markers_by_type[HB_TYPE])
+	end
+
+	-- HudElementBase.draw draws the widgets, and the world-marker element's _draw_widgets its markers
+	-- (hud_element_world_markers.lua:241-244).
+	function WM.draw(self, dt, t, ui_renderer, render_settings, input_service)
+		self:_draw_markers(dt, t, input_service, ui_renderer, render_settings)
 	end
 
 	setmetatable(element, { __index = WM })
@@ -190,8 +228,23 @@ local function new_game(t, options)
 		end,
 	}
 
+	-- UIManager: the game calls its update every frame before post_update, which updates the HUD
+	-- (scripts/game_states/state_game.lua:431, 513; scripts/managers/ui/ui_manager.lua:1050, 1147-1156).
+	local UIManager = {}
+
+	function UIManager.update(self, dt, t)
+		game.ui_updates = (game.ui_updates or 0) + 1
+	end
+
+	game.UIManager = UIManager
+
 	local G = setmetatable({
-		CLASS = { HudElementWorldMarkers = WM, HudElementBossHealth = Boss, AttackReportManager = Attack },
+		CLASS = {
+			HudElementWorldMarkers = WM,
+			HudElementBossHealth = Boss,
+			AttackReportManager = Attack,
+			UIManager = UIManager,
+		},
 		Application = {
 			-- clock_overhead (ms, default 0) is spent after the read, so it lands in the interval
 			-- the handle measures, as a real mark-and-read does.
@@ -207,7 +260,9 @@ local function new_game(t, options)
 			end,
 		},
 		Managers = {
-			ui = {
+			-- An instance of the class above: its methods are read through the class table, as
+			-- class() instances read them (scripts/foundation/utilities/class.lua:58-80).
+			ui = setmetatable({
 				get_hud = function()
 					return {
 						element = function(_, name)
@@ -215,7 +270,7 @@ local function new_game(t, options)
 						end,
 					}
 				end,
-			},
+			}, { __index = UIManager }),
 			state = { attack_report = game.attack_report },
 		},
 		cjson = cjson,
@@ -254,25 +309,31 @@ local function new_game(t, options)
 		return chunk(command)
 	end
 
-	-- One game frame: attack reports arrive (game.reports_per_frame), then the HUD updates and
-	-- draws its elements in order, Path R's after the world markers'. Path R's element reads the
-	-- runtime's functions at every call.
+	-- One game frame: attack reports arrive (game.reports_per_frame), UIManager.update runs, then
+	-- the HUD updates and draws its elements in order, Path R's after the world markers'. Path R's
+	-- element reads the runtime's functions at every call.
+	--
+	-- UIHud.update and UIHud.draw walk the element array with a limit fixed when the loop starts and
+	-- index every element (scripts/managers/ui/ui_hud.lua:373-375, 427-429). The loops below do the
+	-- same, so an element taken out of the array during the walk fails here as it crashes the game.
+	local function hud_walk(method)
+		local array = elements_array
+
+		for i = 1, #array do
+			local hud_element = array[i]
+			local _ = hud_element.__class_name
+
+			hud_element[method](hud_element, 0.016, 0, nil, {}, nil)
+		end
+	end
+
 	function game.frame()
 		local reports = game.reports_per_frame or 0
 
 		game.attack_report._write_index = (game.attack_report._write_index - 1 + reports) % 2048 + 1
-		element:update(0.016, 0, nil, nil, nil)
-
-		if runtime and runtime.attached then
-			runtime.update(runtime.attached, 0.016, 0)
-		end
-
-		element:_draw_markers(0.016, 0, nil, nil, nil)
-
-		if runtime and runtime.attached then
-			runtime.draw(runtime.attached, 0.016, 0, nil, {})
-		end
-
+		G.Managers.ui:update(0.016, 0)
+		hud_walk("update")
+		hud_walk("draw")
 		spend(1)
 	end
 
@@ -554,22 +615,86 @@ local function add_engine(game, options)
 end
 
 return {
-	{ "install swaps six functions and remove restores the originals", function(t)
+	{ "install swaps seven functions and remove restores the originals", function(t)
 		local game = new_game(t)
 		local original_update = game.WM.update
+		local original_ui_update = game.UIManager.update
 
 		local report = game.exec({ op = "install" })
 
-		-- Six swaps, and a line for the Path R runtime this Healthbars doesn't have.
-		t.eq(#report, 7)
+		-- Six timing swaps, a line for the Path R runtime this Healthbars doesn't have, and the
+		-- UIManager.update swap that applies the conditions.
+		t.eq(#report, 8)
 		t.eq(report[7], "Path R runtime: not found")
+		t.eq(report[8], "UIManager.update: installed")
 		t.ok(game.WM.update ~= original_update, "update is wrapped")
-		t.eq(#game.exec({ op = "status" }).swaps, 6)
+		t.ok(game.UIManager.update ~= original_ui_update, "UIManager.update is wrapped")
+		t.eq(#game.exec({ op = "status" }).swaps, 7)
+
+		-- The wrapper calls the original.
+		game.frame()
+		t.eq(game.ui_updates, 1)
 
 		game.exec({ op = "remove" })
 
 		t.eq(game.WM.update, original_update)
+		t.eq(game.UIManager.update, original_ui_update)
 		t.eq(#game.exec({ op = "status" }).swaps, 0)
+	end },
+
+	{ "a run needs the UIManager.update swap, where its conditions are applied", function(t)
+		local game = new_game(t)
+
+		game.globals.CLASS.UIManager = nil
+
+		local report = game.exec({ op = "install" })
+
+		t.eq(report[8], "UIManager.update: not found")
+
+		local reply = game.exec({ op = "start", repeats = 1 })
+
+		t.ok(reply.error and reply.error:find("UIManager.update is not swapped", 1, true), tostring(reply.error))
+		game.exec({ op = "remove" })
+	end },
+
+	{ "a block's condition is applied at the next UIManager.update, outside the HUD's element walk", function(t)
+		local game = new_game(t)
+
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "off" }, conditions = { off = { enabled = false } }, frames = 2, drop = 1 })
+
+		-- The frame boundary in the world-marker update queues the condition and changes nothing.
+		local toggles_in_hud = 0
+		local WM_update = game.WM.update
+
+		game.WM.update = function(...)
+			local before = game.toggles
+
+			WM_update(...)
+			toggles_in_hud = toggles_in_hud + game.toggles - before
+		end
+
+		game.frame()
+		t.eq(game.healthbars.enabled, true, "queued, not applied")
+
+		-- UIManager.update applies it, before the HUD's update.
+		game.frame()
+		t.eq(game.healthbars.enabled, false)
+		t.eq(toggles_in_hud, 0, "no DMF state change inside the HUD's update")
+
+		for _ = 1, 10 do
+			game.frame()
+		end
+
+		local results = game.exec({ op = "results" })
+
+		t.eq(results.run.done, true)
+		t.eq(results.blocks[1].frames, 2)
+		t.eq(results.blocks[1].markers_at_start, 0, "the dropped frame ran under the condition")
+		t.eq(game.healthbars.enabled, true, "the final condition, applied the same way")
+		t.eq(toggles_in_hud, 0)
+		game.WM.update = WM_update
+		game.exec({ op = "remove" })
 	end },
 
 	{ "attack reports are timed on the manager instance, so DMF can still toggle the class field", function(t)
@@ -911,11 +1036,12 @@ return {
 		local update, draw = runtime.update, runtime.draw
 		local report = game.exec({ op = "install" })
 
-		t.eq(#report, 8)
+		t.eq(#report, 9)
 		t.eq(report[7], "Path R runtime.update: installed")
 		t.eq(report[8], "Path R runtime.draw: installed")
+		t.eq(report[9], "UIManager.update: installed")
 		t.ok(runtime.update ~= update and runtime.draw ~= draw, "both are wrapped")
-		t.eq(#game.exec({ op = "status" }).swaps, 8)
+		t.eq(#game.exec({ op = "status" }).swaps, 9)
 
 		game.exec({ op = "remove" })
 
@@ -947,10 +1073,15 @@ return {
 		t.eq(plan[1].r_at_end.bars_drawn, 0)
 
 		game.frame()
-		t.eq(game.healthbars._renderer, "r", "the first block switched the renderer")
+		t.eq(game.healthbars._renderer, "markers", "the first frame queues the block's condition")
+		game.frame()
+		t.eq(game.healthbars._renderer, "r", "the next frame's UIManager.update switched the renderer")
 		t.eq(runtime.dev.force_visible, true)
 		t.eq(#game.element._markers_by_type[HB_TYPE], 0, "no markers with Path R")
+		t.eq(game.elements_array[2], game.r_element, "Path R's element after the world markers")
 
+		-- The off blocks take Path R's element out of the HUD's element array; the fake HUD's walk
+		-- fails if that happens during the walk, as the game's does.
 		for _ = 1, 40 do
 			game.frame()
 		end
@@ -1020,15 +1151,19 @@ return {
 			drop = 1,
 		})
 		game.frame()
+		game.frame()
 
 		t.eq(dev.sleep, true)
 		t.eq(dev.los_assume_clear, true)
 		t.eq(dev.force_visible, false)
 
+		-- 1 + 1 dropped frames and 3 recorded ones; the on block's condition comes in the frame after.
 		for _ = 1, 4 do
 			game.frame()
 		end
 
+		t.eq(dev.sleep, true, "the sleep block is still recording")
+		game.frame()
 		t.eq(dev.sleep, false, "the on block clears sleep")
 		t.eq(dev.los_assume_clear, false)
 
@@ -1109,8 +1244,43 @@ return {
 			drop = 1,
 		})
 		game.frame()
+		game.frame()
+		t.eq(game.healthbars.enabled, false, "the condition was applied")
 		t.eq(game.healthbars._renderer, "markers")
 		t.eq(game.switches, 0)
 		game.exec({ op = "remove" })
+	end },
+
+	{ "a markers block after a Path R block switches back without touching the HUD's element walk", function(t)
+		local game = new_game(t, { path_r = true })
+
+		game.exec({ op = "install" })
+		game.exec({
+			op = "start",
+			pattern = { "r", "m", "r" },
+			conditions = { r = { renderer = "r", visible = true }, m = { renderer = "markers", visible = true } },
+			frames = 3,
+			drop = 2,
+		})
+
+		-- dev_set_renderer("markers") takes Path R's element out of the HUD's element array, as
+		-- DMF's remove_injected_hud_elements does; the fake HUD's walk fails if that happens in it.
+		for _ = 1, 40 do
+			game.frame()
+		end
+
+		local results = game.exec({ op = "results" })
+
+		t.eq(results.run.done, true)
+		t.eq(results.run.error, nil)
+		t.eq(#results.blocks, 3)
+		t.eq(game.switches, 3)
+		t.eq(results.blocks[1].stats.r_drawn.min, 4)
+		t.eq(results.blocks[2].stats.r_drawn.max, 0)
+		t.eq(results.blocks[2].markers_at_end, 4)
+		t.eq(results.blocks[3].stats.r_drawn.min, 4)
+		game.exec({ op = "remove" })
+		t.eq(game.healthbars._renderer, "markers")
+		t.eq(#game.elements_array, 1)
 	end },
 }

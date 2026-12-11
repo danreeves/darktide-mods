@@ -9,7 +9,9 @@
 -- State lives in LuaExec's persistent table, so it survives between execs (not game restarts).
 -- The harness swaps class fields directly instead of using DMF hooks, which allocate on every
 -- call and can't be removed. A swapped field is restored only while it still holds the
--- harness's own wrapper. Run { op = "remove" } before any mod reload.
+-- harness's own wrapper. Run { op = "remove" } before any mod reload. Frames are counted in the
+-- world-marker element's update; a run's conditions are applied in a swap of UIManager.update,
+-- outside the HUD's element loops (see queue_condition).
 --
 -- Path R (the HUD element HudElementHealthbarsOverhead) is measured through its runtime table,
 -- get_mod("Healthbars")._hb_runtime: its update and draw are swapped there (the element reads them
@@ -219,6 +221,42 @@ local function apply_condition(condition)
 	set_path_r_knobs(B.knob_visible, B.knob_sleep, condition.los_assume_clear == true)
 end
 
+-- A condition turns Healthbars off or on through DMF and switches its renderer, and DMF then takes
+-- Path R's element out of the player HUD's element array or appends it
+-- (dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:40-111, modules/core/toggling.lua:10-22).
+-- UIHud.update and UIHud.draw walk that array with a limit fixed when the loop starts and index
+-- every element (scripts/managers/ui/ui_hud.lua:373-375, 427-429), and the frame boundary runs
+-- inside the world-marker element's update: an element taken out there leaves the loop a nil at
+-- its end, and the game crashes. So the frame boundary only queues a condition, and the
+-- UIManager.update swap applies it at the start of the next frame, before the HUD's update
+-- (scripts/game_states/state_game.lua:431, 513; scripts/managers/ui/ui_manager.lua:1147-1156).
+-- `block_index` is false for the condition that ends a run.
+local function queue_condition(condition, block_index)
+	B.pending_condition = condition
+	B.pending_block = block_index
+end
+
+local function apply_pending()
+	local condition = B.pending_condition
+
+	if not condition then
+		return
+	end
+
+	local block_index = B.pending_block
+
+	B.pending_condition = nil
+	B.pending_block = nil
+
+	local ok, err = pcall(apply_condition, condition)
+	local run = B.run
+
+	if not ok and block_index and run and not run.done then
+		run.done = true
+		run.error = "applying block " .. tostring(block_index) .. ": " .. tostring(err)
+	end
+end
+
 local function apply_knobs(element)
 	if not (B.knob_sleep or B.knob_visible) then
 		return
@@ -273,22 +311,15 @@ local function record_frame(run)
 	run.index = index + 1
 end
 
+-- The block's condition applies at the start of the next frame (queue_condition); the rest of this
+-- frame still runs under the previous one, so it is dropped on top of the block's `drop` frames.
 local function start_block(run, element)
 	local block = run.plan[run.block_index]
 
 	run.current = block
-
-	local ok, err = pcall(apply_condition, block)
-
-	if not ok then
-		run.done = true
-		run.error = "applying block " .. tostring(run.block_index) .. ": " .. tostring(err)
-
-		return
-	end
-
+	queue_condition(block, run.block_index)
 	run.phase = "drop"
-	run.left = run.drop
+	run.left = run.drop + 1
 end
 
 local function advance(run, element)
@@ -316,7 +347,7 @@ local function advance(run, element)
 		if run.block_index > #run.plan then
 			run.done = true
 
-			pcall(apply_condition, run.final or {})
+			queue_condition(run.final or {}, false)
 		else
 			start_block(run, element)
 		end
@@ -370,7 +401,7 @@ local function frame_boundary(element, dt)
 	apply_knobs(element)
 end
 
-B.impl = { frame_boundary = frame_boundary }
+B.impl = { frame_boundary = frame_boundary, apply_pending = apply_pending }
 
 -- ---------------------------------------------------------------------------------------------
 -- Swaps
@@ -583,6 +614,16 @@ local function install()
 		end)
 	end
 
+	-- Where a run's conditions are applied (queue_condition): the start of every frame, outside the
+	-- HUD's element loops.
+	report[#report + 1] = install_swap(CLASS.UIManager, "UIManager", "update", function(original)
+		return function(self, dt, t)
+			B.impl.apply_pending()
+
+			return original(self, dt, t)
+		end
+	end)
+
 	return report
 end
 
@@ -634,6 +675,8 @@ local function remove()
 		B.run.error = "stopped by remove"
 	end
 
+	-- remove restores what a queued condition would have set.
+	B.pending_condition, B.pending_block = nil, nil
 	B.knob_sleep, B.knob_visible = false, false
 	restore_max_distance()
 
@@ -1483,6 +1526,10 @@ local function start(options)
 
 	if B.run and not B.run.done then
 		return { error = "a run is in progress" }
+	end
+
+	if not find_swap(CLASS.UIManager, "update") then
+		return { error = "UIManager.update is not swapped, so no condition could be applied: run remove, then install" }
 	end
 
 	local conditions = options.conditions or {
