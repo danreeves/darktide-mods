@@ -1,0 +1,1182 @@
+-- Synthetic cost benchmark for Healthbars.
+-- Runs the mod's real files inside the game's real HUD code (HudElementBase, HudElementWorldMarkers,
+-- UIWidget, UIPasses, UIRenderer, UIScenegraph, HuskHealthExtension, read from a copy of the game's
+-- Lua source), with engine natives as Lua stand-ins (natives.lua), a fake DMF and a seeded fight.
+-- Usage: luajit -joff bench.lua <game source> <Healthbars folder> [scenario] [config] [frames] [mode]
+--   game source: the folder that holds the game's `scripts` folder
+--   Healthbars folder: the mod folder to measure, or `none` for the cost of the empty HUD
+--   scenario: light | heavy (default) | extreme
+--   config: bars (default) | debuffs | full | full_alt, see README.md
+--   mode: time (default) | count
+-- The fight is the same in every config: enemies carry debuffs whether or not the mod shows them.
+local SOURCE_ROOT, MOD_ROOT, SCENARIO, CONFIG = arg[1], arg[2], arg[3] or "heavy", arg[4] or "bars"
+local FRAMES = tonumber(arg[5] or "3600")
+local MODE = arg[6] or "time"
+local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
+
+if not SOURCE_ROOT or not MOD_ROOT then
+	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode]\n")
+	os.exit(1)
+end
+
+local KNOWN_SCENARIOS = { light = true, heavy = true, extreme = true }
+local KNOWN_CONFIGS = { bars = true, debuffs = true, full = true, full_alt = true }
+
+if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (MODE ~= "time" and MODE ~= "count") then
+	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt; frames: a number; mode: time | count\n")
+	os.exit(1)
+end
+
+local SOURCE = SOURCE_ROOT:gsub("[/\\]+$", "") .. "/"
+local WITH_MOD = MOD_ROOT ~= "none"
+-- The configs with every display on also get critical and weakspot hits, and walls that block the
+-- line of sight of a changing third of the markers, so that those paths run too.
+local FULL = CONFIG == "full" or CONFIG == "full_alt"
+local DT = 1 / 60
+
+package.path = SOURCE .. "?.lua;" .. BENCH_DIR .. "/?.lua;" .. package.path
+
+-- A microsecond clock: the performance counter on Windows, os.clock elsewhere.
+local ffi = require("ffi")
+local TICK_US, now_ticks
+
+if ffi.os == "Windows" then
+	ffi.cdef([[
+	int QueryPerformanceCounter(int64_t *c);
+	int QueryPerformanceFrequency(int64_t *f);
+	]])
+
+	local qpc = ffi.new("int64_t[1]")
+	local qpf = ffi.new("int64_t[1]")
+
+	ffi.C.QueryPerformanceFrequency(qpf)
+
+	TICK_US = 1e6 / tonumber(qpf[0])
+	now_ticks = function()
+		ffi.C.QueryPerformanceCounter(qpc)
+
+		return qpc[0]
+	end
+else
+	TICK_US = 1e6
+	now_ticks = os.clock
+end
+
+local N = require("natives")
+
+-- Seeded generator --------------------------------------------------------------------------------
+local rng = 12345
+
+local function rand()
+	rng = rng * 16807 % 2147483647
+
+	return rng / 2147483647
+end
+
+local function rand_range(a, b)
+	return a + (b - a) * rand()
+end
+
+-- Globals the game defines ------------------------------------------------------------------------
+GameParameters = {}
+BUILD = "release"
+PLATFORM = "win32"
+DEDICATED_SERVER = false
+IS_WINDOWS = true
+ALIVE = {}
+HEALTH_ALIVE = {}
+BLACKBOARDS = setmetatable({}, { __mode = "k" })
+POSITION_LOOKUP = {}
+Managers = {}
+
+function fassert(c, ...) if not c then error(string.format(...), 2) end end
+function ferror(...) error(string.format(...), 2) end
+function Log() end
+Log = setmetatable({}, { __index = function() return function() end end })
+
+local function read_file(path)
+	local f = assert(io.open(path, "rb"))
+	local s = f:read("*a")
+
+	f:close()
+
+	return s
+end
+
+EngineOptimized = setmetatable({}, { __index = function() return function() end end })
+require("table.clear")
+require("scripts/foundation/utilities/class")
+-- The game's class registry as DMF and mods read it (CLASS.Name); unknown classes get a placeholder.
+CLASS = setmetatable({}, { __index = function(_, k) return CLASSES[k] or class(k) end })
+require("scripts/foundation/utilities/settings")
+require("scripts/foundation/utilities/callback")
+require("scripts/foundation/utilities/table")
+require("scripts/foundation/utilities/math")
+require("scripts/foundation/utilities/string")
+require("scripts/foundation/utilities/color")
+
+local GS_FIELD = N.native("GameSession.game_object_field", function(_, id, field)
+	local u = N.units_by_go[id]
+
+	return u and u.go[field] or 0
+end)
+
+GameSession = { game_object_field = GS_FIELD }
+
+-- Breeds parsed from the game's breed files (name, tags, a few fields) ----------------------------
+local breeds = {}
+local breed_list = {}
+
+do
+	local list = read_file(SOURCE .. "scripts/settings/breed/breeds.lua")
+
+	for path in list:gmatch('_create_breed_entry%("([^"]+)"%)') do
+		local text = read_file(SOURCE .. path .. ".lua")
+		local block = text:match("\n%s*tags = (%b{})")
+		local tags = {}
+
+		if block then
+			for tag in block:gmatch("%[breed_tags%.([%w_]+)%]%s*=%s*true") do
+				tags[tag] = true
+			end
+
+			for tag in block:gmatch("\n%s*([%w_]+)%s*=%s*true") do
+				tags[tag] = true
+			end
+		end
+
+		local name = text:match('\nlocal breed_name = "([%w_]+)"') or path:match("([%w_]+)_breed$")
+		local breed = {
+			name = name,
+			tags = tags,
+			breed_type = "minion",
+			ranged = text:find("\n%s*ranged = true") ~= nil,
+			base_height = tonumber(text:match("\n%s*base_height = ([%d%.]+)")) or 1.8,
+			display_name = "loc_breed_display_name_" .. name,
+			armor_type = "armored",
+			hit_zones = {},
+		}
+
+		breeds[name] = breed
+		breed_list[#breed_list + 1] = breed
+	end
+end
+
+local function is_elite_or_special(b)
+	return b.tags.elite or b.tags.special
+end
+
+local elite_pool, horde_pool = {}, {}
+
+for _, b in ipairs(breed_list) do
+	local name = b.name
+
+	if b.tags.minion and not name:find("mutator") and not b.tags.monster and not b.tags.captain and not b.tags.cultist_captain then
+		if is_elite_or_special(b) then
+			elite_pool[#elite_pool + 1] = b
+		elseif b.tags.horde or b.tags.roamer then
+			horde_pool[#horde_pool + 1] = b
+		end
+	end
+end
+
+table.sort(elite_pool, function(a, b) return a.name < b.name end)
+table.sort(horde_pool, function(a, b) return a.name < b.name end)
+
+-- Game modules the mod requires: real where it runs offline, otherwise data-only stand-ins ----------
+package.preload["scripts/settings/breed/breeds"] = function() return breeds end
+package.preload["scripts/settings/breed/breed_actions"] = function() return {} end
+package.preload["scripts/extension_systems/behavior/nodes/actions/bt_stagger_action"] = function()
+	local c = class("BtStaggerAction")
+	c.enter = function() end
+	c.leave = function() end
+	return c
+end
+package.preload["scripts/extension_systems/health/health_extension"] = function()
+	local c = class("HealthExtension", "HealthExtensionBase")
+	c.init = function() end
+	return c
+end
+package.preload["scripts/managers/ui/ui_sequence_animator"] = function()
+	local c = class("UISequenceAnimator")
+	return c
+end
+package.preload["scripts/managers/input/input_device"] = function() return { gamepad_active = false } end
+package.preload["scripts/managers/ui/ui_passes_testify"] = function() return nil end
+
+-- The world -------------------------------------------------------------------------------------------
+N.units_by_go = {}
+
+local units = {}
+local next_go = 0
+local camera = { pos = { 0, 0, 1.7 }, rot = N.quat(math.pi * 0.5, 0) }
+local player_unit = { x = 0, y = 0, z = 0, nodes = { j_head = 7 }, node_heights = { [1] = 0, [7] = 1.7 }, player = true, extensions = {} }
+
+player_unit.extensions.unit_data_system = {
+	breed = function() return { name = "human", tags = {} } end,
+	read_component = function() return { alternate_fire = false, is_active = false } end,
+}
+
+ALIVE[player_unit] = true
+HEALTH_ALIVE[player_unit] = true
+
+local HuskHealthExtension
+
+-- Buffs: a minion's buff extension as a client has it (buff_extension_base.lua: _buffs, _stacking_buffs,
+-- _keywords, _stat_buffs and their getters) and buff instances with the methods of buffs/buff.lua.
+-- The templates carry the fields of the game's (settings/buff/weapon_buff_templates.lua).
+local BUFF_TEMPLATES = {
+	bleed = { max_stacks = 16, keywords = { "bleeding" } },
+	flamer_assault = { max_stacks = 31, keywords = { "burning" } },
+	warp_fire = { max_stacks = 31, keywords = { "burning", "warpfire_burning" } },
+	neurotoxin_interval_buff = { max_stacks = 30, keywords = { "toxin" } },
+	shock_grenade_interval = { max_stacks = 1, keywords = { "electrocuted", "shock_grenade_shock" } },
+	rending_debuff = { max_stacks = 16, stat_buffs = { rending_multiplier = 0.025 } },
+}
+
+for name, template in pairs(BUFF_TEMPLATES) do
+	template.name = name
+end
+
+local Buff = {}
+
+Buff.__index = Buff
+
+function Buff.template_name(self) return self._template.name end
+function Buff.template(self) return self._template end
+function Buff.stack_count(self) return self._stacks end
+function Buff.max_stacks(self) return self._template.max_stacks end
+function Buff.start_time(self) return self._start end
+function Buff.duration(self) return self._until - self._start end
+function Buff.duration_progress(self)
+	local span = self._until - self._start
+
+	return span > 0 and math.max(0, 1 - ((N.now or 0) - self._start) / span) or 0
+end
+
+local BuffExtension = {}
+
+BuffExtension.__index = BuffExtension
+
+function BuffExtension.buffs(self) return self._buffs end
+function BuffExtension.keywords(self) return self._keywords end
+function BuffExtension.stat_buffs(self) return self._stat_buffs end
+function BuffExtension.has_keyword(self, keyword) return not not self._keywords[keyword] end
+
+function BuffExtension.has_any_keyword(self, keywords)
+	for i = 1, #keywords do
+		if self._keywords[keywords[i]] then
+			return true
+		end
+	end
+
+	return false
+end
+
+function BuffExtension.current_stacks(self, name)
+	local buff = self._stacking_buffs[name]
+
+	return buff and buff._stacks or 0
+end
+
+function BuffExtension.buff_duration_progress(self, name)
+	local buff = self._stacking_buffs[name]
+
+	return buff and buff:duration_progress() or 0
+end
+
+-- As _update_stat_buffs_and_keywords (buff_extension_base.lua:330-353): the same two tables are
+-- cleared and filled again.
+function BuffExtension._refresh(self)
+	local keywords, stat_buffs = self._keywords, self._stat_buffs
+	local rending = 0
+
+	table.clear(keywords)
+	table.clear(stat_buffs)
+
+	for i = 1, #self._buffs do
+		local buff = self._buffs[i]
+		local template = buff._template
+
+		for j = 1, template.keywords and #template.keywords or 0 do
+			keywords[template.keywords[j]] = true
+		end
+
+		if template.stat_buffs then
+			rending = rending + template.stat_buffs.rending_multiplier * math.min(buff._stacks, template.max_stacks)
+		end
+	end
+
+	if rending > 0 then
+		stat_buffs.rending_multiplier = 1 + rending
+	end
+end
+
+function BuffExtension._add(self, name, stacks, duration)
+	local buff = self._stacking_buffs[name]
+	local template = BUFF_TEMPLATES[name]
+	local now = N.now or 0
+
+	if not buff then
+		buff = setmetatable({ _template = template, _stacks = 0 }, Buff)
+		self._stacking_buffs[name] = buff
+		self._buffs[#self._buffs + 1] = buff
+	end
+
+	buff._stacks = math.min(buff._stacks + stacks, template.max_stacks)
+	buff._start = now
+	buff._until = now + duration
+	self:_refresh()
+end
+
+function BuffExtension._expire(self, now)
+	local buffs = self._buffs
+	local changed = false
+
+	for i = #buffs, 1, -1 do
+		if buffs[i]._until <= now then
+			self._stacking_buffs[buffs[i]._template.name] = nil
+			table.remove(buffs, i)
+			changed = true
+		end
+	end
+
+	if changed then
+		self:_refresh()
+	end
+end
+
+local function buff_extension()
+	return setmetatable({ _buffs = {}, _stacking_buffs = {}, _keywords = {}, _stat_buffs = {} }, BuffExtension)
+end
+
+-- What a hit leaves on an enemy, with its own generator so the fight is the same with or without it:
+-- chance, stacks added (from, to) and seconds until the debuff is gone unless it is applied again.
+local DEBUFF_ON_HIT = {
+	{ "bleed", 0.5, 2, 6, 4 },
+	{ "rending_debuff", 0.5, 2, 6, 5 },
+	{ "flamer_assault", 0.3, 3, 8, 6 },
+	{ "warp_fire", 0.15, 2, 5, 8 },
+	{ "neurotoxin_interval_buff", 0.15, 3, 8, 5 },
+	{ "shock_grenade_interval", 0.15, 1, 1, 8 },
+}
+local buff_rng = 24680
+
+local function buff_rand()
+	buff_rng = buff_rng * 16807 % 2147483647
+
+	return buff_rng / 2147483647
+end
+
+local function apply_debuffs(u)
+	local ext = u.extensions.buff_system
+
+	for i = 1, #DEBUFF_ON_HIT do
+		local d = DEBUFF_ON_HIT[i]
+
+		if buff_rand() < d[2] then
+			ext:_add(d[1], d[3] + math.floor(buff_rand() * (d[4] - d[3] + 1)), d[5])
+		end
+	end
+end
+
+local function spawn(breed, x, y)
+	next_go = next_go + 1
+
+	local max_health = rand_range(300, 3000)
+	local u = {
+		x = x,
+		y = y,
+		home_x = x,
+		home_y = y,
+		z = 0,
+		yaw = rand_range(0, 6.28),
+		breed = breed,
+		nodes = { j_head = 7, j_spine = 5, j_hips = 3 },
+		node_heights = { [1] = 0, [3] = 1.0, [5] = 1.3, [7] = breed.base_height - 0.15 },
+		go = { health = max_health, damage = 0, hit_mass = 1 },
+		go_id = next_go,
+		data = {},
+	}
+
+	N.units_by_go[next_go] = u
+
+	local unit_data = {
+		breed = function() return breed end,
+		breed_name = function() return breed.name end,
+		is_companion = function() return false end,
+		read_component = function() return {} end,
+	}
+
+	u.extensions = {
+		unit_data_system = unit_data,
+		buff_system = buff_extension(),
+		toughness_system = nil,
+	}
+
+	ALIVE[u] = true
+	HEALTH_ALIVE[u] = true
+	POSITION_LOOKUP[u] = N.vec(x, y, 0)
+	BLACKBOARDS[u] = { perception = {}, behavior = {} }
+	units[#units + 1] = u
+
+	-- The game creates the health extension on spawn; the mod hooks its init.
+	local ext = HuskHealthExtension:new({}, u, { has_health_bar = false }, "session", next_go, 1)
+
+	u.extensions.health_system = ext
+
+	return u
+end
+
+ScriptUnit = {
+	has_extension = function(unit, system)
+		local e = unit.extensions
+
+		return e and e[system]
+	end,
+	extension = function(unit, system)
+		local e = unit.extensions
+
+		return assert(e and e[system], system)
+	end,
+}
+
+-- Managers ------------------------------------------------------------------------------------------
+local receivers = {}
+
+Managers.event = {
+	register = function(_, obj, event, method)
+		receivers[event] = receivers[event] or {}
+		receivers[event][#receivers[event] + 1] = { obj, method }
+	end,
+	unregister = function(_, obj, event)
+		local list = receivers[event]
+
+		if list then
+			for i = #list, 1, -1 do
+				if list[i][1] == obj then
+					table.remove(list, i)
+				end
+			end
+		end
+	end,
+	trigger = function(_, event, ...)
+		local list = receivers[event]
+
+		if list then
+			for i = 1, #list do
+				local r = list[i]
+
+				r[1][r[2]](r[1], ...)
+			end
+		end
+	end,
+}
+
+local raycasts = {}
+local raycast_count = 0
+
+Managers.state = {
+	game_mode = {
+		game_mode_name = function() return "coop_complete_objective" end,
+		create_safe_raycast_object = function() return {} end,
+		add_safe_raycast = function(_, obj, from, dir, len, cb, ...)
+			if N.counting then
+				N.counts["raycast"] = (N.counts["raycast"] or 0) + 1
+			end
+
+			raycast_count = raycast_count + 1
+			raycasts[#raycasts + 1] = { cb, { ... } }
+		end,
+		settings = function() return {} end,
+	},
+	difficulty = {
+		get_minion_max_health = function(_, name) return 1000 end,
+		get_table_entry_by_challenge = function() return 1 end,
+		get_difficulty = function() return 3 end,
+		get_challenge = function() return 3 end,
+	},
+	mission = { mission = function() return { game_mode_name = "coop_complete_objective", name = "bench" } end, mission_name = function() return "bench" end },
+	game_session = { game_session = function() return "session" end },
+	unit_spawner = { game_object_id = function(_, u) return u.go_id end, unit = function() return nil end },
+	player_unit_spawn = {
+		owner = function(_, unit)
+			if unit == player_unit then
+				return Managers.player._local
+			end
+		end,
+	},
+	extension = {
+		system = function(_, name) return Managers._systems[name] end,
+		has_system = function(_, name) return Managers._systems[name] ~= nil end,
+		system_by_extension = function() return nil end,
+	},
+	camera = {},
+}
+
+Managers._systems = {}
+
+local local_player = {
+	player_unit = player_unit,
+	remote = false,
+	is_human_controlled = function() return true end,
+	local_player_id = function() return 1 end,
+	peer_id = function() return "me" end,
+	unique_id = function() return "me" end,
+	name = function() return "Bench" end,
+	archetype_name = function() return "veteran" end,
+	viewport_name = "player1",
+}
+
+Managers.player = {
+	_local = local_player,
+	local_player = function() return local_player end,
+	local_player_safe = function() return local_player end,
+	players = function() return { me = local_player } end,
+	player_by_unit = function(_, u) return u == player_unit and local_player or nil end,
+}
+Managers.world = { has_world = function() return true end, world = function() return {} end }
+World.physics_world = function() return { physics_world = true } end
+World.get_data = function(_, key) if key == "physics_world" then return { physics_world = true } end end
+Managers.localization = { localize = function(_, key) return key end, language = function() return "en" end }
+Managers.time = { time = function() return N.now or 0 end, has_timer = function() return true end }
+Managers.ui = { get_hud = function() return Managers._hud end, play_2d_sound = function() end }
+Managers.input = {}
+Managers.font = { data_by_type = function(_, font_type) return { path = "content/ui/fonts/" .. tostring(font_type), render_flags = 0 } end }
+Managers.package = { has_loaded = function() return true end, load = function() end, release = function() end }
+
+-- Real game classes --------------------------------------------------------------------------------
+require("scripts/extension_systems/health/health_extension_base")
+HuskHealthExtension = require("scripts/extension_systems/health/husk_health_extension")
+
+local AttackReportManager = class("AttackReportManager")
+
+AttackReportManager.add_attack_result = function() end
+
+local attack_report_manager = AttackReportManager:new()
+
+local UIWidget = require("scripts/managers/ui/ui_widget")
+local UIRenderer = require("scripts/managers/ui/ui_renderer")
+require("scripts/ui/hud/elements/hud_element_base")
+local WorldMarkersSettings = require("scripts/ui/hud/elements/world_markers/hud_element_world_markers_settings")
+
+-- The benchmark measures health bars only, so no vanilla marker templates are loaded.
+WorldMarkersSettings.marker_templates = {}
+
+local HudElementWorldMarkers = require("scripts/ui/hud/elements/world_markers/hud_element_world_markers")
+
+require("scripts/ui/hud/elements/hud_health_bar_logic")
+
+-- Fake DMF ------------------------------------------------------------------------------------------
+local mods = {}
+local mod_settings = {}
+local unknown_calls = {}
+
+local function resolve(obj)
+	if type(obj) == "string" then
+		local found = CLASSES[obj] or rawget(_G, obj)
+
+		if not found then
+			-- A class the benchmark does not run (boss bar, views): a placeholder keeps the hook harmless.
+			io.stderr:write("[dmf] placeholder hook target " .. obj .. "\n")
+			found = class(obj)
+		end
+
+		return found
+	end
+
+	return obj
+end
+
+local function mod_path(path)
+	local rest = path:match("^[^/]+/(.*)$")
+
+	return MOD_ROOT .. "/" .. rest .. (rest:match("%.lua$") and "" or ".lua")
+end
+
+local mod_mt = {}
+
+mod_mt.__index = mod_mt
+
+function mod_mt.get(self, id)
+	return mod_settings[id]
+end
+
+function mod_mt.set(self, id, value)
+	mod_settings[id] = value
+end
+
+function mod_mt.is_enabled() return true end
+function mod_mt.get_name(self) return self._name end
+function mod_mt.localize(self, id) return id end
+function mod_mt.echo() end
+function mod_mt.info() end
+function mod_mt.warning() end
+function mod_mt.notify() end
+function mod_mt.debug() end
+function mod_mt.error(self, ...) io.stderr:write("[mod error] " .. string.format(...) .. "\n") end
+
+function mod_mt.io_dofile(self, path)
+	return dofile(mod_path(path))
+end
+
+mod_mt.dofile = mod_mt.io_dofile
+
+function mod_mt.hook_safe(self, obj, method, handler)
+	local target = resolve(obj)
+	local orig = target[method] or function() end
+
+	target[method] = function(...)
+		local a, b, c, d = orig(...)
+
+		handler(...)
+
+		return a, b, c, d
+	end
+end
+
+function mod_mt.hook(self, obj, method, handler)
+	local target = resolve(obj)
+	local orig = target[method] or function() end
+
+	target[method] = function(...)
+		return handler(orig, ...)
+	end
+end
+
+function mod_mt.hook_origin(self, obj, method, handler)
+	resolve(obj)[method] = handler
+end
+
+function mod_mt.hook_require(self, path, cb)
+	local loaded = package.loaded[path]
+
+	if loaded ~= nil then
+		cb(loaded)
+	end
+end
+
+function mod_mt.add_require_path() end
+function mod_mt.command() end
+function mod_mt.register_view() end
+function mod_mt.persistent_table(self, name, default)
+	self._persistent = self._persistent or {}
+	self._persistent[name] = self._persistent[name] or default or {}
+
+	return self._persistent[name]
+end
+
+local function new_mod(name)
+	local m = setmetatable({ _name = name }, mod_mt)
+
+	mods[name] = m
+
+	return m
+end
+
+get_mod = function(name)
+	return mods[name]
+end
+
+-- Mod require paths ("<ModName>/scripts/...") resolve to the mod root, as DMF's require does.
+table.insert(package.loaders, 2, function(path)
+	local first = path:match("^([^/]+)/")
+
+	if first and mods[first] then
+		local file = mod_path(path)
+		local f = io.open(file, "rb")
+
+		if f then
+			f:close()
+
+			return function() return dofile(file) end
+		end
+	end
+end)
+
+local function collect_defaults(widgets, out)
+	for _, w in ipairs(widgets or {}) do
+		if w.setting_id and w.default_value ~= nil then
+			out[w.setting_id] = w.default_value
+		end
+
+		collect_defaults(w.sub_widgets, out)
+	end
+end
+
+-- Settings ----------------------------------------------------------------------------------------
+-- Every config starts from the defaults in Healthbars_data.lua.
+local PER_ENEMY_DISPLAYS = { "show_damage_numbers", "show_dps", "show_info_label" }
+local PER_ENEMY_INDICATORS = { "show_dots", "show_debuffs" }
+
+local function apply_config(s)
+	if CONFIG == "bars" or CONFIG == "debuffs" then
+		-- Only the bars, or the bars with the DoT and debuff indicators.
+		local indicators = CONFIG == "debuffs"
+
+		for name in pairs(breeds) do
+			for _, feature in ipairs(PER_ENEMY_DISPLAYS) do
+				if s[name .. "_" .. feature] ~= nil then
+					s[name .. "_" .. feature] = false
+				end
+			end
+
+			for _, feature in ipairs(PER_ENEMY_INDICATORS) do
+				if s[name .. "_" .. feature] ~= nil then
+					s[name .. "_" .. feature] = indicators
+				end
+			end
+		end
+
+		s.show_damage_numbers = false
+		s.show_dps = false
+		s.show_armour_type = false
+	elseif CONFIG == "full" then
+		-- The defaults: bars, indicators, damage numbers, DPS reports and info labels.
+		return
+	elseif CONFIG == "full_alt" then
+		-- Everything on, with the settings that take the other branches.
+		s.post_kill_display_duration = 2
+		s.dps_report_duration = 1
+		s.dot_numbers_only = true
+		s.brittleness_indicator_display = "time"
+		s.bleed_display = "icon_only"
+		s.show_armour_type_display = "enemy_name"
+
+		for name in pairs(breeds) do
+			if s[name .. "_info_label_content"] ~= nil then
+				s[name .. "_info_label_content"] = "enemy_name"
+			end
+		end
+	else
+		error("unknown config " .. CONFIG)
+	end
+end
+
+-- The HUD -------------------------------------------------------------------------------------------
+local hud_parent = {
+	player = function() return local_player end,
+	player_camera = function() return camera end,
+	is_element_visible = function() return true end,
+}
+
+local ui_renderer = {
+	name = "ui_hud_renderer",
+	gui = { hud_gui = true },
+	gui_retained = { hud_gui = true },
+	ui_scenegraph_queue = {},
+	base_render_pass = nil,
+	scale = 1,
+	inverse_scale = 1,
+}
+local render_settings = {
+	scale = 1,
+	inverse_scale = 1,
+	alpha_multiplier = 1,
+	color_intensity_multiplier = 1,
+	snap_pixel_positions = false,
+}
+local input_service = setmetatable({}, { __index = function() return function() return false end end })
+local elements = {}
+local world_markers
+
+local function create_hud()
+	world_markers = HudElementWorldMarkers:new(hud_parent, 0, 1)
+	world_markers._player_camera = camera
+	elements[#elements + 1] = world_markers
+	Managers._hud = {
+		element = function(_, name)
+			for _, e in ipairs(elements) do
+				if e.__class_name == name then
+					return e
+				end
+			end
+		end,
+	}
+end
+
+local function hud_frame(dt, t)
+	for i = 1, #elements do
+		local e = elements[i]
+
+		e:begin_update(dt, t, ui_renderer, render_settings, input_service)
+		e:update(dt, t, ui_renderer, render_settings, input_service)
+		e:end_update(dt, t, ui_renderer, render_settings, input_service)
+	end
+
+	for i = 1, #elements do
+		elements[i]:draw(dt, t, ui_renderer, render_settings, input_service)
+	end
+end
+
+-- Load the mod --------------------------------------------------------------------------------------
+local mod_object
+
+if WITH_MOD then
+	mod_object = new_mod("Healthbars")
+
+	local data = dofile(mod_path("Healthbars/scripts/mods/Healthbars/Healthbars_data"))
+
+	collect_defaults(data.options and data.options.widgets, mod_settings)
+	apply_config(mod_settings)
+	dofile(mod_path("Healthbars/scripts/mods/Healthbars/Healthbars"))
+
+	if mod_object.on_all_mods_loaded then
+		mod_object.on_all_mods_loaded()
+	end
+end
+
+-- HUD init after the mod, as in a mission: DMF hooks on HudElementWorldMarkers.init are in place.
+create_hud()
+
+-- The fight -----------------------------------------------------------------------------------------
+local SCENARIOS = {
+	light = { elites = 8, horde = 40 },
+	heavy = { elites = 30, horde = 120 },
+	extreme = { elites = 80, horde = 200 },
+}
+local scenario = SCENARIOS[SCENARIO] or error("unknown scenario " .. SCENARIO)
+local RADIUS = 40
+
+local spawn_count = 0
+
+local function random_position()
+	-- A fight in front: three in four enemies within 4-30 m in a 100 degree arc ahead (+y), the rest
+	-- anywhere within 40 m.
+	-- Positions follow low-discrepancy sequences, so even a small fight covers the area evenly.
+	local r, a
+
+	spawn_count = spawn_count + 1
+
+	local k = spawn_count
+	local u1, u2 = (k * 0.6180339887) % 1, (k * 0.4142135624) % 1
+
+	if k % 4 ~= 0 then
+		r = 4 + 26 * u2
+		a = math.pi * 0.5 + (u1 - 0.5) * 1.74
+	else
+		r = RADIUS * math.sqrt(0.01 + 0.99 * u2)
+		a = u1 * math.pi * 2
+	end
+
+	return r * math.cos(a), r * math.sin(a)
+end
+
+local function spawn_random(pool)
+	local x, y = random_position()
+
+	return spawn(pool[1 + math.floor(rand() * #pool)], x, y)
+end
+
+-- Damage events: elites and specials are hit on average every 4 s, horde every 3 s; a hit takes 5-30%.
+local ELITE_HIT_RATE = 0.25
+local HORDE_HIT_RATE = 0.33
+local dying = {}
+local hit_count = 0
+local raycast_rounds = 0
+
+local function kill(u)
+	u.go.damage = u.go.health
+	u.extensions.health_system.is_dead = true
+	HEALTH_ALIVE[u] = nil
+	dying[#dying + 1] = { u = u, t = (N.now or 0) + 2 }
+end
+
+local function hit(u)
+	local damage = u.go.health * rand_range(0.05, 0.3)
+
+	u.go.damage = math.min(u.go.health, u.go.damage + damage)
+
+	local hit_zone, critical = "torso", false
+
+	if FULL then
+		hit_count = hit_count + 1
+		hit_zone = hit_count % 3 == 0 and "head" or "torso"
+		critical = hit_count % 5 == 0
+	end
+
+	u.extensions.health_system:set_last_damaging_unit(player_unit, hit_zone, critical)
+
+	apply_debuffs(u)
+
+	local result = u.go.damage >= u.go.health and "died" or "damaged"
+
+	attack_report_manager:add_attack_result(nil, u, player_unit, N.vec(0, 1, 0), N.vec(u.x, u.y, 1), false, damage, result, "ranged", "full", false)
+
+	if result == "died" then
+		kill(u)
+	end
+end
+
+local function remove_unit(u)
+	ALIVE[u] = nil
+	HEALTH_ALIVE[u] = nil
+	POSITION_LOOKUP[u] = nil
+	u.destroyed = true
+
+	for i = #units, 1, -1 do
+		if units[i] == u then
+			table.remove(units, i)
+			break
+		end
+	end
+end
+
+local alive_elites, alive_horde = 0, 0
+
+local function populate()
+	alive_elites, alive_horde = 0, 0
+
+	for _, u in ipairs(units) do
+		if HEALTH_ALIVE[u] then
+			if is_elite_or_special(u.breed) then
+				alive_elites = alive_elites + 1
+			else
+				alive_horde = alive_horde + 1
+			end
+		end
+	end
+
+	for _ = alive_elites + 1, scenario.elites do
+		spawn_random(elite_pool)
+	end
+
+	for _ = alive_horde + 1, scenario.horde do
+		spawn_random(horde_pool)
+	end
+end
+
+local function world_step(dt, t)
+	N.now = t
+
+	-- The camera sweeps +-40 degrees around +y and pitches a little.
+	camera.rot = N.quat(math.pi * 0.5 + math.sin(t * 0.4) * 0.7, math.sin(t * 0.23) * 0.1)
+
+	for i = 1, #units do
+		local u = units[i]
+
+		if HEALTH_ALIVE[u] then
+			-- Enemies sway around where they spawned (up to 1.5 m), so positions change every frame
+			-- without drifting out of the fight.
+			u.x = u.home_x + math.sin(t * 0.9 + u.go_id) * 1.5
+			u.y = u.home_y + math.cos(t * 0.7 + u.go_id) * 1.5
+
+			local rate = is_elite_or_special(u.breed) and ELITE_HIT_RATE or HORDE_HIT_RATE
+
+			if rand() < rate * dt then
+				hit(u)
+			end
+		end
+	end
+
+	for i = 1, #units do
+		local ext = units[i].extensions.buff_system
+
+		if #ext._buffs > 0 then
+			ext:_expire(t)
+		end
+	end
+
+	for i = #dying, 1, -1 do
+		if dying[i].t <= t then
+			remove_unit(dying[i].u)
+			table.remove(dying, i)
+		end
+	end
+
+	populate()
+
+	-- Line-of-sight raycasts return a frame later. Nothing blocks the view, except in the full
+	-- configs, where a wall stands before every third marker and moves on every 40 rounds.
+	if #raycasts > 0 then
+		local pending = raycasts
+
+		raycasts = {}
+		raycast_rounds = raycast_rounds + 1
+
+		for _, r in ipairs(pending) do
+			local marker = r[2][1]
+			local blocked = FULL and type(marker) == "table" and marker.id and (math.floor(raycast_rounds / 40) + marker.id) % 3 == 0
+
+			r[1](0, r[2], blocked and { { nil, nil, nil, { unit = {} } } } or nil)
+		end
+	end
+
+	for i = 1, #units do
+		local ext = units[i].extensions.health_system
+
+		ext._was_hit_by_critical_hit_this_render_frame = false
+	end
+end
+
+-- Run -------------------------------------------------------------------------------------------------
+local WARMUP = 600
+local t = 0
+
+-- The frame cost measured is the mod's: its update, attack-report hooks, and the HUD element that
+-- draws its bars. The fight simulation runs outside the timed span, apart from the report hooks it calls.
+local hook_ticks = 0
+
+if mod_object then
+	local orig = AttackReportManager.add_attack_result
+
+	AttackReportManager.add_attack_result = function(...)
+		local t0 = now_ticks()
+
+		orig(...)
+		hook_ticks = hook_ticks + (now_ticks() - t0)
+	end
+end
+
+N.counting = false
+
+local frame_ticks = {}
+local total_ticks = 0
+local counted_frames = 0
+local marker_samples, visible_samples = 0, 0
+local truth_on_screen, truth_damaged_on_screen = 0, 0
+local truth_debuffed_on_screen, truth_debuffs_on_screen = 0, 0
+local shown_debuff_bars, shown_debuffs = 0, 0
+
+for frame = 1, WARMUP + FRAMES do
+	t = t + DT
+
+	local measuring = frame > WARMUP
+
+	hook_ticks = 0
+	N.counting = MODE == "count" and measuring
+	world_step(DT, t)
+
+	local t0 = now_ticks()
+
+	if mod_object and mod_object.update then
+		mod_object.update(DT)
+	end
+
+	hud_frame(DT, t)
+
+	local spent = tonumber(now_ticks() - t0 + hook_ticks)
+
+	N.counting = false
+
+	if measuring then
+		counted_frames = counted_frames + 1
+		frame_ticks[counted_frames] = spent
+		total_ticks = total_ticks + spent
+		marker_samples = marker_samples + #world_markers._markers
+
+		local drawn = 0
+
+		for _, m in ipairs(world_markers._markers) do
+			if m.draw then
+				drawn = drawn + 1
+			end
+		end
+
+		visible_samples = visible_samples + drawn
+
+		-- Ground truth: elites and specials alive, within 25 m of the camera and on screen, and how
+		-- many of those are damaged.
+		local on_screen, damaged_on_screen = 0, 0
+
+		for _, u in ipairs(units) do
+			if HEALTH_ALIVE[u] and is_elite_or_special(u.breed) then
+				local p = { u.x, u.y, u.z + u.node_heights[7] + 0.4 }
+				local dx, dy, dz = p[1] - camera.pos[1], p[2] - camera.pos[2], p[3] - camera.pos[3]
+
+				if dx * dx + dy * dy + dz * dz <= 625 then
+					local x, y, depth = N.project(camera, p)
+
+					if depth > 0.1 and x >= 0 and x <= N.screen_w and y >= 0 and y <= N.screen_h then
+						on_screen = on_screen + 1
+
+						if u.go.damage > 0 then
+							damaged_on_screen = damaged_on_screen + 1
+
+							local num_buffs = #u.extensions.buff_system._buffs
+
+							if num_buffs > 0 then
+								truth_debuffed_on_screen = truth_debuffed_on_screen + 1
+								truth_debuffs_on_screen = truth_debuffs_on_screen + num_buffs
+							end
+						end
+					end
+				end
+			end
+		end
+
+		-- What the mod showed: markers drawn with an active indicator, and how many indicators.
+		for _, m in ipairs(world_markers._markers) do
+			local content = m.widget and m.widget.content
+
+			if m.draw and content and content.has_active_debuff then
+				shown_debuff_bars = shown_debuff_bars + 1
+				shown_debuffs = shown_debuffs + (m.debuffs and #m.debuffs or 0)
+			end
+		end
+
+		truth_on_screen = truth_on_screen + on_screen
+		truth_damaged_on_screen = truth_damaged_on_screen + damaged_on_screen
+	end
+end
+
+table.sort(frame_ticks)
+
+local function pct(p)
+	return frame_ticks[math.max(1, math.floor(#frame_ticks * p))] * TICK_US
+end
+
+local result = {
+	mod = WITH_MOD and "Healthbars" or "none",
+	scenario = SCENARIO,
+	config = CONFIG,
+	mode = MODE,
+	frames = counted_frames,
+	mean_us = total_ticks * TICK_US / counted_frames,
+	median_us = pct(0.5),
+	p95_us = pct(0.95),
+	p99_us = pct(0.99),
+	markers = marker_samples / counted_frames,
+	markers_drawn = visible_samples / counted_frames,
+	raycasts = raycast_count,
+	truth_on_screen = truth_on_screen / counted_frames,
+	truth_damaged_on_screen = truth_damaged_on_screen / counted_frames,
+	truth_debuffed_on_screen = truth_debuffed_on_screen / counted_frames,
+	truth_debuffs_on_screen = truth_debuffs_on_screen / counted_frames,
+	shown_debuff_bars = shown_debuff_bars / counted_frames,
+	shown_debuffs = shown_debuffs / counted_frames,
+}
+
+if MODE == "count" then
+	local names = {}
+
+	for k in pairs(N.counts) do
+		names[#names + 1] = k
+	end
+
+	table.sort(names, function(a, b) return N.counts[a] > N.counts[b] end)
+
+	local total = 0
+	local parts = {}
+
+	for _, k in ipairs(names) do
+		total = total + N.counts[k]
+		parts[#parts + 1] = string.format("%s=%.2f", k, N.counts[k] / counted_frames)
+	end
+
+	result.natives_per_frame = total / counted_frames
+	result.natives = table.concat(parts, " ")
+end
+
+local keys = { "mod", "scenario", "config", "mode", "frames", "mean_us", "median_us", "p95_us", "p99_us", "markers", "markers_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "raycasts", "natives_per_frame", "natives" }
+local out = {}
+
+for _, k in ipairs(keys) do
+	local v = result[k]
+
+	if v ~= nil then
+		out[#out + 1] = string.format(type(v) == "number" and math.floor(v) ~= v and "%s=%.3f" or "%s=%s", k, v)
+	end
+end
+
+print(table.concat(out, "\t"))
