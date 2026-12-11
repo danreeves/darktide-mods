@@ -133,6 +133,8 @@ local function reset_entry(e)
 	e.probe_t = 0
 	e.shielded = false
 	e.shield = -1
+	-- The shield's maximum, once read (0 = not yet).
+	e.shield_max = 0
 	e.shield_frac = 0
 	e.watch_offsets = HOST_WATCH
 	e.watch_k = 0
@@ -200,7 +202,8 @@ local function new_entry(st)
 	local e = {
 		state = FREE, gen = 0, seq = 0, unit = false, ext = false, features = false,
 		ci = 0, ri = 0, wi = 0, si = 0, lb_prev = false, lb_next = false,
-		seeded = false, max_health = 0, damage = 0, probe_t = 0, shielded = false, shield = -1, shield_frac = 0,
+		seeded = false, max_health = 0, damage = 0, probe_t = 0, shielded = false, shield = -1, shield_max = 0,
+		shield_frac = 0,
 		watch_offsets = HOST_WATCH, watch_k = 0, watch_t0 = 0, watch_due = 0, read_until = -1, next_probe = 0,
 		died_seen = false, rep_local = false,
 		logic = false, fh = 1, fg = 1, settled = true,
@@ -640,21 +643,34 @@ end
 -- The shield, read as HM reads it [src HM:379-409]. A change against an earlier valid read opens
 -- the window [src HM:2319-2327]. An invalid read hides the shield line but keeps the value for the
 -- next comparison, as HM does.
+--
+-- The maximum is read once: the shield extension writes shield_max_health when it is created and
+-- never again [src minion_shield_extension.lua:38, 152-173], so a valid value is kept on the entry
+-- (an invalid one is read again next time). The current value stays a game-object read on both
+-- peers, as HM's: shield_health is written only when the shield takes damage
+-- [src minion_shield_extension.lua:163], so until then it holds the network config's default,
+-- which the Lua source doesn't show, and MinionShieldExtension:current_health() on the host
+-- [src minion_shield_extension.lua:80-82] might differ from what the marker reads [hypothesis].
 local function read_shield(st, e, t)
 	local session_manager = st.session_manager
 	local unit_spawner = st.unit_spawner
 	local session = session_manager and session_manager:game_session()
 	local game_object_id = unit_spawner and unit_spawner:game_object_id(e.unit)
-	local shield, shield_max
+	local shield, shield_max = nil, 0
 
 	if session and game_object_id then
 		local game_object_field = st.game_object_field
 
 		shield = game_object_field(session, game_object_id, "shield_health")
-		shield_max = game_object_field(session, game_object_id, "shield_max_health")
+		shield_max = e.shield_max
+
+		if shield_max <= 0 then
+			shield_max = game_object_field(session, game_object_id, "shield_max_health") or 0
+			e.shield_max = shield_max
+		end
 	end
 
-	if shield and shield_max and shield_max > 0 then
+	if shield and shield_max > 0 then
 		if e.shield >= 0 and shield ~= e.shield then
 			trigger_shield(st, e, t)
 		end

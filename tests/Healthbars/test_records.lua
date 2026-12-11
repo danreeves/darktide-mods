@@ -889,6 +889,49 @@ test("a shield change promotes, and an invalid shield read hides the shield line
 	t.near(e.window, window - 1 / 60, 1e-12)
 end)
 
+test("a shield's maximum is read once, its current value at every read", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = world(t, { settings = settings(), is_server = is_server })
+		local unit = w:spawn({ shield = { 100, 100 } })
+
+		w:frame()
+		w:set_shield(unit, 60)
+		w:report(unit)
+		w:frame()
+
+		local e = w:entry(unit)
+
+		t.eq(e.state, w.Records.REC)
+		t.eq(e.shield_frac, 0.6)
+
+		-- The host reads a record's shield every frame, a client in lane A and report windows: one
+		-- field each time.
+		w.reads.field = 0
+
+		local reads = 0
+
+		for _ = 1, 30 do
+			local probes = w.st.n_probes
+
+			w:frame()
+			reads = reads + w.st.n_probes - probes
+		end
+
+		t.eq(w.reads.field, reads, where .. ": one field per read")
+		t.ok(reads >= 3, where .. ": the shield was read")
+
+		-- A maximum that could not be read is read again, and the shield line waits for it.
+		local late = w:spawn({ shield = { 100, nil } })
+
+		w:frame()
+		t.eq(w:entry(late).shield_frac, 0, where .. ": no shield line without a maximum")
+		w.env.game_objects[w.game_object_ids[late]].shield_max_health = 200
+		w:run(0.25)
+		t.eq(w:entry(late).shield_frac, 0.5, where)
+	end
+end)
+
 test("line of sight at promotion: settle, a fresh result, an old one, fade, assume clear", function(t)
 	-- settle: hidden until the first result.
 	local w = world(t, { settings = settings() })
