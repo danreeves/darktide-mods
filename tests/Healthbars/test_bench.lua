@@ -255,7 +255,8 @@ return {
 		-- With 4 markers the fake update costs 0.005 + 0.02 + 4 * 0.01 ms and drawing 4 * 0.003 ms.
 		t.near(results.conditions.on.total_us_mean, (0.005 + 0.02 + 0.04 + 0.012) * 1000, 1e-6)
 		t.near(results.conditions.off.total_us_mean, (0.005 + 0.02) * 1000, 1e-6)
-		t.near(results.blocks[1].stats.frame_ms.median, 1 + 0.005 + 0.02 + 0.04 + 0.012, 1e-6)
+		-- Frame time comes from the dt the fake HUD passes (0.016 s).
+		t.near(results.blocks[1].stats.frame_ms.median, 16, 1e-6)
 
 		game.exec({ op = "remove" })
 	end },

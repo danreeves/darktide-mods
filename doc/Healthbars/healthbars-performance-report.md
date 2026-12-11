@@ -240,26 +240,28 @@ Expected effects are [expected] throughout.
 
 ## 7. Results
 
-Nothing below has been measured yet. Columns follow section 2.
+Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4; everything else is still pending. Columns follow section 2.
+
+**How the checkpoint A numbers were taken** [measured]. One session per build, the game restarted between them, minimal load order (DMF, Healthbars, LuaExec; UIThrottle not loaded), the Psykhanium as host with its own enemy loop stopped. 80 passive Ragers on a grid 10-20 m ahead of a fixed camera (in the #352 session five of them stood at 21.5-22 m, because five grid points were off the navmesh); all 80 healthbar markers were in range and drawn. Healthbar-only settings, applied by the harness and restored afterwards. Each scene is 16 blocks in ABBA order, 8 with Healthbars enabled and 8 with it disabled through DMF, 300 recorded frames each after 60 dropped ones. A µs value is the median of the enabled blocks' medians minus the same for the disabled blocks; Mean is the same difference of block means; P95 and P99 are differences of the medians of the per-block percentiles. Allocations are the median per frame of `collectgarbage("count")` deltas inside the world-marker update and draw. The engine-call column comes only from the offline bench (7.8), a different scene.
 
 ### 7.1 Environment (checkpoint A)
 
 | Item | Value |
 |---|---|
-| Game build | Pending |
-| LuaJIT version and JIT status (`jit.version`, `jit.status()`) | Pending |
-| Clock resolution and read overhead | Pending |
+| Game build | `game_version = 1.14.0-b840071` in the console log, engine branch `Patch1.14.x` [runtime-confirmed] |
+| LuaJIT version and JIT status (`jit.version`, `jit.status()`) | `LuaJIT 2.1.1771479498`, JIT off [runtime-confirmed] |
+| Clock resolution and read overhead | `Application.query_performance_counter` and `time_since_query`: about 1 µs resolution; one read 0.04 µs, a mark and a read 0.064 µs [measured]. A handle is a slot that doesn't outlive the frame (a handle kept to a later frame read −1) [runtime-confirmed], so the harness takes frame time from the `dt` the HUD passes |
 | Cost of one engine call (`Vector3`, `Gui2.rect`, `Gui2.slug_text` with `""`) | Pending |
-| Frame rate in the acceptance scene | Pending |
+| Frame rate in the acceptance scene | 26.10.24, all 80 bars forced visible: frame time 13-15 ms with Healthbars enabled and about 7 ms with it disabled (six samples of the main timer's `dt`, not a block statistic) [measured] |
 
 ### 7.2 Acceptance scene and gate R
 
 | Configuration | Median µs | Mean µs | P95 µs | P99 µs | Allocations/frame | Engine calls/frame (offline) |
 |---|---|---|---|---|---|---|
-| 26.10.24 | Pending | Pending | Pending | Pending | Pending | Pending |
-| #352 | Pending | Pending | Pending | Pending | Pending | Pending |
-| #352, world-marker floor (element without `update_function`) | Pending | Pending | Pending | Pending | Pending | Pending |
-| #352, every marker at `max_distance` −1 | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24 | 6,129 | 6,204 | 6,420 | 6,599 | 0 KB | see 7.8 |
+| #352 | 1,928 | 1,952 | 2,109 | 2,169 | 0 KB | see 7.8 |
+| #352, world-marker floor (element without `update_function`) | ≈ 146 | — | — | — | — | — |
+| #352, every marker at `max_distance` −1 | 404 | 427 | 499 | 616 | 0 KB | — |
 | 26.10.24, comparable scene (elites and specials, damaged) | Pending | Pending | Pending | Pending | Pending | Pending |
 | Reference healthbar mod, comparable scene | Pending | Pending | Pending | Pending | Pending | Pending |
 | Checkpoint B build | Pending | Pending | Pending | Pending | Pending | Pending |
@@ -268,7 +270,18 @@ Nothing below has been measured yet. Columns follow section 2.
 | 26.10.24, re-run at D2 | Pending | Pending | Pending | Pending | Pending | Pending |
 | #352, re-run at D2 | Pending | Pending | Pending | Pending | Pending | Pending |
 
-Gate R decision: Pending. Reduction against 26.10.24 and verdict on the targets of section 1: Pending.
+The floor row is derived: a separate run of 4 + 4 blocks with every Healthbars `update_function` wrapped, comparing the markers at `max_distance` −1 with Healthbars enabled; the world-marker time outside `update_function` minus the disabled blocks' world-marker time [measured, derived].
+
+Where the time goes, 80 markers, medians per frame [measured]:
+
+- **26.10.24:** about 590 µs in the world-marker update and 5,560 µs in drawing. Every marker within 25 m is drawn with all of its passes, also while fully transparent.
+- **#352:** about 485 µs in the update and 1,420 µs in drawing. A transparent marker no longer draws its passes, but each one still goes through `_draw_markers`: `_get_fade`, then `UIWidget.draw` with its scenegraph position, resource-context push and pop, and a loop over every pass with visibility off (`scripts/managers/ui/ui_widget.lua:324-450`) [source], about 18 µs per marker.
+- **#352 with every marker asleep:** about 250 µs in Healthbars' `update_function` (about 3.1 µs per marker, timing wrapper included), about 145 µs of world-marker work per live marker (about 1.8 µs each) and about 3 µs of drawing.
+- **Forced visible:** a visible #352 bar costs about 10 µs more to draw than a transparent one, about 28 µs in all.
+
+#352 alone takes 69 % off 26.10.24 in the acceptance scene and 55 % with every bar visible [measured]; 1,928 µs is still far above the 250 µs target for 80 enemies. The floor is 6.6 % of the 26.10.24 cost with `update_function` and about 2.4 % without it, so Path M passes the first half of the gate rule; the forced-visible scene, at 2,681 µs on #352, is the second half (7.4).
+
+Gate R decision: pending, to be decided with the maintainer at checkpoint A. Reduction against 26.10.24 and verdict on the targets of section 1: pending the final build.
 
 ### 7.3 Enemy count (healthbar-only, idle)
 
@@ -294,8 +307,8 @@ Gate R decision: Pending. Reduction against 26.10.24 and verdict on the targets 
 
 | Configuration | Median µs | Mean µs | P95 µs | P99 µs | Allocations/frame | Engine calls/frame (offline) |
 |---|---|---|---|---|---|---|
-| 26.10.24, forced-visible | Pending | Pending | Pending | Pending | Pending | Pending |
-| #352, forced-visible | Pending | Pending | Pending | Pending | Pending | Pending |
+| 26.10.24, forced-visible | 5,936 | 5,939 | 6,246 | 6,443 | 0 KB | — |
+| #352, forced-visible | 2,681 | 2,650 | 2,916 | 3,076 | 0 KB | — |
 | Final, forced-visible | Pending | Pending | Pending | Pending | Pending | Pending |
 | 26.10.24, mixed | Pending | Pending | Pending | Pending | Pending | Pending |
 | #352, mixed | Pending | Pending | Pending | Pending | Pending | Pending |
@@ -352,6 +365,8 @@ These columns are not per-frame CPU times. GC from the all-features scene; reten
 | 26.10.24 | Pending | Pending | Pending | Pending | Pending |
 | #352 | Pending | Pending | Pending | Pending | Pending |
 | Final | Pending | Pending | Pending | Pending | Pending |
+
+Checkpoint A, not yet the scenes of this table [measured]: in the healthbar-only acceptance scene the GC ran about 0.50 ms per frame (`Profiler.lua_stats`) with and without Healthbars, on both builds. On #352, after the bench runs in the Psykhanium, the world-marker element's `_widgets_by_name` held 1,188 widgets: 93 live, 1,071 left by removed Healthbars markers (30 or more passes each) and 24 left by other markers; `collectgarbage("count")` was about 245 MB without a full collection. #352 doesn't change widget registration, so 26.10.24 behaves the same [source].
 
 ### 7.8 Offline bench, first run (heavy fight)
 

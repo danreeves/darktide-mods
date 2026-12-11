@@ -45,7 +45,7 @@ local PROBES = {
 	"atk", -- AttackReportManager.add_attack_result, inclusive
 	"kb", -- Lua memory allocated inside upd and drw (GC steps can make it negative)
 	"gc_ms", -- Profiler.lua_stats() GC time of the frame, if the engine provides it
-	"frame_ms", -- time between consecutive world-marker updates
+	"frame_ms", -- frame time, from the dt the HUD passes to the world-marker update
 }
 
 local acc = B.acc
@@ -231,14 +231,16 @@ local function advance(run, element)
 	end
 end
 
-local function frame_boundary(element)
-	local now = QPC()
-	local previous = B.frame_handle
+-- `dt` is the HUD's frame time, which ends the frame being committed. The engine's
+-- query_performance_counter handles can't time this: they are slots that don't outlive a frame
+-- (a handle kept to a later frame reads 0 or -1).
+local function frame_boundary(element, dt)
+	local seen = B.frame_seen
 
-	B.frame_handle = now
+	B.frame_seen = true
 
-	if previous then
-		acc.frame_ms = SINCE(previous)
+	if seen then
+		acc.frame_ms = (dt or 0) * 1000
 
 		if lua_stats then
 			local _, _, _, _, gc_ms = lua_stats()
@@ -352,7 +354,7 @@ local function install()
 
 	report[#report + 1] = install_swap(WM, "HudElementWorldMarkers", "update", function(original)
 		return function(self, dt, t, ui_renderer, render_settings, input_service)
-			B.impl.frame_boundary(self)
+			B.impl.frame_boundary(self, dt)
 
 			local h = QPC()
 			local kb = collectgarbage("count")
@@ -518,7 +520,7 @@ local function remove()
 
 	report[#report + 1] = "Healthbars update functions unwrapped: " .. unwrap_fn().unwrapped
 	B.fn_wrappers, B.fn_orig_of = {}, {}
-	B.frame_handle = nil
+	B.frame_seen = nil
 
 	return report
 end

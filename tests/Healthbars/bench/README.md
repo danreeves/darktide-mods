@@ -27,7 +27,7 @@ and can't be removed. A replaced function is restored only while it still holds 
 | `atk` | `AttackReportManager.add_attack_result`, timed on the attack-report manager instance: Healthbars registers and switches its own hook on the class at runtime, and DMF finds a hook by the class field's current value |
 | `kb` | Lua memory allocated inside `upd` and `drw` (a GC step inside makes it smaller or negative) |
 | `gc_ms` | The engine's GC time for the frame, from `Profiler.lua_stats()` |
-| `frame_ms` | Time between consecutive world-marker updates |
+| `frame_ms` | Frame time, from the `dt` the HUD passes to the world-marker update |
 | `total_us` | `upd + drw + boss + atk`, the number the comparisons use |
 | `calc_excl_us` | `calc - fn`: the world-marker system's own work, with `wrap_fn` |
 
