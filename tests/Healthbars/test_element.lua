@@ -162,10 +162,40 @@ test("a HUD creates the element: it attaches, scans the live enemies and gets a 
 	t.eq(runtime.sight.enabled, true)
 	t.ok(w.behavior_refreshes >= 1, "the Psykhanium flags were brought up to date")
 
-	-- The next frames read them.
-	w:frames(2)
+	-- The scan read them at once, as the resync's markers read their units when created.
 	t.eq(w:entry(a).seeded, true)
+	t.eq(w:entry(b).seeded, true)
+	t.eq(w.st.n_seed, 0)
+	w:frames(2)
 	w:check_invariants(t)
+end)
+
+test("a hit on a scanned enemy before the HUD's first update opens its window, on the host and a client", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local w = world(t, { is_server = is_server })
+		local hit, other = w:spawn(), w:spawn()
+
+		-- Damage from before the HUD is the baseline.
+		w:hit(other, 300, { no_report = true })
+		w:create_hud()
+		t.eq(w:entry(other).damage, 300)
+
+		-- A teammate's hit, reported, before the element's first update.
+		w:hit(hit, 100)
+		w:frame()
+
+		local where = is_server and "host" or "client"
+
+		t.eq(w:entry(hit).state, w.Records.REC, where)
+		t.ok(w:entry(hit).window > 4.9, where .. ": the window is open")
+		t.eq(w:entry(other).state, w.Records.CAND, where .. ": damage before the HUD is no hit")
+
+		-- An enemy that ensure adds is read at once too.
+		local late = w:spawn({ no_hook = true })
+
+		t.eq(w.runtime.ensure(late), true)
+		t.eq(w:entry(late).seeded, true, where .. ": ensure")
+	end
 end)
 
 test("destroying the HUD detaches: every entry goes, rays still on their way are ignored", function(t)

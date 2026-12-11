@@ -146,6 +146,113 @@ test("a client reads max health once and the host's seeding makes no engine read
 	t.eq(client.reads.max_health, 1, "max health is read once")
 end)
 
+test("an enemy the scan or the resync tracks is read at once, so a hit before the next update shows", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = world(t, { settings = settings(), is_server = is_server })
+
+		-- A new HUD in a running game.
+		w.t = 1000
+		w:detach()
+		w:attach()
+
+		-- Damage from before is the baseline, as a re-created marker takes it in on_enter.
+		local scanned = w:spawn({ seed_now = true, damage = 200 })
+		local e = w:entry(scanned)
+
+		t.eq(e.seeded, true, where .. ": read at once")
+		t.eq(e.damage, 200)
+		t.eq(w.st.n_seed, 0)
+
+		-- A hit before the first update, with its report: the change shows.
+		w:hit(scanned, 100)
+		w:frame()
+		t.eq(e.state, w.Records.REC, where)
+		t.eq(e.damage, 300)
+		t.ok(e.window > 4.9, where .. ": the window is open")
+
+		-- An enemy from the init hook still takes over what it got before its first read.
+		local spawned = w:spawn()
+
+		w:hit(spawned, 100)
+		w:frame()
+		t.eq(w:entry(spawned).state, w.Records.CAND, where .. ": the init hook's enemy")
+
+		-- A client never reads an extension that is not the unit's own.
+		if not is_server then
+			local other = w:spawn({ no_hook = true })
+
+			t.eq(w.Records.spawn(w.st, other, {}, w.features, true), nil)
+			t.eq(w:entry(other), nil)
+		end
+	end
+end)
+
+test("lane B reads at most 32 candidates a frame after a HUD is created and after it was hidden", function(t)
+	local dt = 1 / 60
+	local w = world(t, { settings = settings(), is_server = false })
+
+	-- A new HUD in a running game: the attach scan reads 150 enemies at once.
+	w.t = 1000
+	w:detach()
+	w:attach()
+
+	for _ = 1, 150 do
+		w:spawn({ seed_now = true })
+	end
+
+	t.eq(w.reads.damage_taken, 150)
+
+	local function reads_in_frame()
+		local before = w.reads.damage_taken
+
+		w:frame(dt)
+
+		return w.reads.damage_taken - before
+	end
+
+	-- The first update reads them at the sweep's rate, not all again as overdue.
+	t.ok(reads_in_frame() <= math.ceil(150 * dt / 0.2), "the first frame")
+	w:run(0.5, dt)
+
+	for i = 1, w.st.n_cands do
+		t.ok(w.t - w.st.cands[i].probe_t <= 0.25, "every candidate read within 0.25 s")
+	end
+
+	-- The HUD was hidden for 0.3 s (the tactical overlay): every candidate is overdue, and they are
+	-- read 32 a frame.
+	local hidden_at = w.t
+
+	w.t = w.t + 0.3
+
+	local most = 0
+
+	for _ = 1, 5 do
+		local reads = reads_in_frame()
+
+		most = reads > most and reads or most
+	end
+
+	t.eq(most, 32)
+
+	for i = 1, w.st.n_cands do
+		t.ok(w.st.cands[i].probe_t > hidden_at, "every candidate read within 5 frames")
+	end
+
+	-- Enemies from the init hook before a new HUD's first update: 32 seeds a frame, plus the rate.
+	w:detach()
+	w:attach()
+
+	for _ = 1, 100 do
+		w:spawn()
+	end
+
+	local seeds = w.st.n_seeds
+
+	w:frame(dt)
+	t.ok(w.st.n_seeds - seeds <= 32 + math.ceil(100 * dt / 0.2), "seeds in the first frame: " .. w.st.n_seeds - seeds)
+end)
+
 -- ---------------------------------------------------------------------------
 -- The attack report ring
 -- ---------------------------------------------------------------------------

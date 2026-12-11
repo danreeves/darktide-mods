@@ -212,7 +212,8 @@ function Runtime.new(deps)
 	end
 
 	-- Tracks every unit the health system holds whose health is alive, as the marker resync does
-	-- (Healthbars.lua, visit_live_health_units). Records.spawn keeps the enabled breeds.
+	-- (Healthbars.lua, visit_live_health_units). Records.spawn keeps the enabled breeds and reads
+	-- each at once, as the resync's markers do when they are created.
 	local function scan()
 		local state = Managers.state
 		local extension_manager = state and state.extension
@@ -227,7 +228,7 @@ function Runtime.new(deps)
 		local count = 0
 
 		for unit, extension in pairs(unit_to_extension_map) do
-			if health_alive[unit] and Records_spawn(records, unit, extension, features_of(unit)) then
+			if health_alive[unit] and Records_spawn(records, unit, extension, features_of(unit), true) then
 				count = count + 1
 			end
 		end
@@ -333,7 +334,8 @@ function Runtime.new(deps)
 			return false
 		end
 
-		return Records_spawn(records, unit, extension, features_of(unit)) ~= nil
+		-- Read at once, as the marker the resync would add reads its unit in on_enter.
+		return Records_spawn(records, unit, extension, features_of(unit), true) ~= nil
 	end
 
 	function R.drop(unit)

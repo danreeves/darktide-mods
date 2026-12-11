@@ -9,6 +9,9 @@
 -- expressions in the marker's order, so both give the same floats.
 --
 -- Health is read only where something can change:
+-- - a candidate's first read takes its damage so far as the baseline: at once for a unit found by
+--   the attach scan or the resync, at the next update for one from the health extension's init
+--   hook (Records.spawn);
 -- - a candidate is read when an attack report or a death names it (the watch list), and by a
 --   sweep that reads every candidate at least every 0.2 s plus a frame (lane B), for changes that
 --   come without a report;
@@ -54,9 +57,13 @@ local RING_MAX_PER_FRAME = 256
 -- SWEEP_PERIOD (frame times above SWEEP_MAX_DT count as SWEEP_MAX_DT, so at most a sixth of them per
 -- frame, twice that while boosted or without the ring), and also every candidate whose last read
 -- is SWEEP_PERIOD old. So no candidate goes unread for longer than SWEEP_PERIOD plus one frame:
--- 0.233 s at 30 fps.
+-- 0.233 s at 30 fps. In all it reads at most the rate's count or SWEEP_CAP a frame, whichever is
+-- more: after the HUD was hidden (a menu, the tactical overlay, a hitch) every candidate is overdue
+-- at once, and they are read over the next frames instead of in one. In steady play the overdue
+-- reads are the rate's rounding, a few a frame, so the cap holds the bound above.
 local SWEEP_PERIOD = 0.2
 local SWEEP_MAX_DT = 1 / 30
+local SWEEP_CAP = 32
 -- Lane A on clients: a record is read every PROBE_INTERVAL. An attack report on it reads it every
 -- frame for CLIENT_READ_WINDOW, shortened to CLIENT_READ_AFTER_CHANGE once the change is seen.
 -- [hypothesis] a report reaches the client before or within 0.35 s of the health field; checked
@@ -1012,9 +1019,16 @@ end
 
 -- A unit to track: from the health extension's init hook, the attach scan or the resync. An entry
 -- the unit already has is released first, whatever follows, so a reused unit handle never keeps an
--- entry with another unit's extension. The new candidate is read at the next update (the seed
--- list), as a marker reads its unit at its first update.
-function Records.spawn(st, unit, ext, features)
+-- entry with another unit's extension.
+--
+-- When to read it follows the marker's on_enter [src HM:848-861]. From the init hook (seed_now
+-- false) the candidate is read at the next update (the seed list), as a marker created inside the
+-- extension's init takes over the damage at its first update, so spawn damage (the Karnak twins)
+-- is no hit. From the scan and the resync (seed_now true) the unit already has its extension, and
+-- the candidate is read at once, as such a marker reads it at creation: a hit before the next
+-- update then shows. On a client that is two or three game-object reads per unit, once, as the
+-- marker's on_enter makes.
+function Records.spawn(st, unit, ext, features, seed_now)
 	local old = st.by_unit[unit]
 
 	if old then
@@ -1038,11 +1052,21 @@ function Records.spawn(st, unit, ext, features)
 	e.unit = unit
 	e.ext = ext
 	e.features = features
-	-- Created in the frame after the last update; the seed step reads it in the next one.
+	-- Created after the last update. Before the first update after bind there is no time yet;
+	-- Records.update then counts every candidate as read in its frame.
 	e.probe_t = st.last_t >= 0 and st.last_t or 0
 	st.by_unit[unit] = e
 	push_cand(st, e)
-	push_seed(st, e)
+
+	if not seed_now then
+		push_seed(st, e)
+	elseif not st.is_server and st.has_extension(unit, "health_system") ~= ext then
+		release(st, e)
+
+		return nil
+	else
+		seed_read(st, e, e.probe_t)
+	end
 
 	return e
 end
@@ -1238,7 +1262,8 @@ local function watch_step(st, t, dt)
 end
 
 -- Lane B: reads the least recently read candidates, at the sweep's rate and at least every one
--- whose last read is SWEEP_PERIOD old. A read moves a candidate to the end of the list.
+-- whose last read is SWEEP_PERIOD old, up to SWEEP_CAP a frame beyond the rate. A read moves a
+-- candidate to the end of the list.
 local function sweep_step(st, t, dt)
 	local n = st.n_cands
 
@@ -1262,10 +1287,15 @@ local function sweep_step(st, t, dt)
 	st.sweep_acc = acc
 
 	local read_before = t - SWEEP_PERIOD
+	local limit = count > SWEEP_CAP and count or SWEEP_CAP
 	local probes = 0
 
+	if limit > n then
+		limit = n
+	end
+
 	-- Every path of probe that keeps a candidate reads it and moves it to the list's end.
-	while probes < n do
+	while probes < limit do
 		local e = st.lb_head
 
 		if not e or probes >= count and e.probe_t > read_before then
@@ -1556,7 +1586,16 @@ function Records.update(st, dt, t)
 
 	local last_t = st.last_t
 
-	if last_t >= 0 and t - last_t > GAP_BOOST then
+	if last_t < 0 then
+		-- The first update after bind. The attach scan read its candidates before there was an
+		-- update time, so their reads count as this frame's: lane B goes on at its rate instead of
+		-- finding every one of them overdue at once. Once per HUD.
+		local cands = st.cands
+
+		for i = 1, st.n_cands do
+			cands[i].probe_t = t
+		end
+	elseif t - last_t > GAP_BOOST then
 		boost(st)
 	end
 

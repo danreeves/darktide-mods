@@ -193,7 +193,8 @@ local function make_extension(world, unit, health)
 end
 
 -- Spawns an enemy and runs the health extension's init hook (Records.spawn). Options: max (1000),
--- damage (before the hook), shield = { health, max }, features (a table), no_hook.
+-- damage (before the hook), shield = { health, max }, features (a table), no_hook, seed_now (the
+-- unit is tracked as the attach scan and the resync track it: read at once).
 function World:spawn(options)
 	options = options or {}
 
@@ -228,7 +229,7 @@ function World:spawn(options)
 	end
 
 	if not options.no_hook then
-		self.Records.spawn(self.st, unit, extension, options.features or self.features)
+		self.Records.spawn(self.st, unit, extension, options.features or self.features, options.seed_now == true)
 	end
 
 	return unit
