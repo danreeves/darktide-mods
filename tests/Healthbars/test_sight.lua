@@ -819,6 +819,51 @@ test("records: a new bar stays hidden until its first result, then shows or stay
 	t.eq(f.los, 1)
 end)
 
+test("records: a bar that comes back after a quiet spell waits for a new result, behind a wall or not", function(t)
+	local w = sight_world(t, { settings = SETTINGS })
+	local walled, freed = w:spawn(), w:spawn()
+
+	-- The first starts in clear view, the second behind a wall.
+	w.blocked[freed] = true
+	w:sight_frame()
+	w:hit(walled, 100)
+	w:hit(freed, 100)
+	w:sight_frames(4)
+
+	local a, b = w:entry(walled), w:entry(freed)
+
+	t.eq(a.alpha, 1)
+	t.eq(b.alpha, 0)
+
+	-- Window, fade and the hysteresis second: both are candidates again, with no rays since.
+	w:sight_frames(400)
+	t.eq(a.state, w.Records.CAND)
+	t.eq(b.state, w.Records.CAND)
+
+	-- Meanwhile a wall went up before the first, and the second came out. A teammate hits both.
+	w.blocked[walled] = true
+	w.blocked[freed] = nil
+	w:hit(walled, 100)
+	w:hit(freed, 100)
+
+	local walled_shown, freed_hidden = 0, 0
+
+	for _ = 1, 20 do
+		w:sight_frame()
+
+		if a.alpha > 0 then
+			walled_shown = walled_shown + 1
+		end
+
+		if b.alpha < 1 then
+			freed_hidden = freed_hidden + 1
+		end
+	end
+
+	t.eq(walled_shown, 0, "the bar behind the new wall never shows")
+	t.eq(freed_hidden, 2, "the bar out of cover shows with its result, two frames after the ray")
+end)
+
 test("records: the local player's own hit gets the first ray even behind others", function(t)
 	local w = sight_world(t, { settings = SETTINGS })
 	local units = {}

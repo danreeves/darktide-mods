@@ -14,8 +14,9 @@
 -- - First rays, at most FIRST_RAYS_PER_FRAME per frame: records without a result yet, and records
 --   whose last result is too old to reuse (los_stale, set by HealthbarsRecords). They go in spawn
 --   order, except that the local player's own melee and ranged hits go first. A new record shows
---   nothing until its first result and then snaps to it ("settle"); its own hits get no head start
---   beyond the earlier ray, so a bar behind a wall never flashes.
+--   nothing until its first result and then snaps to it ("settle"), and so does one that comes
+--   back with only an old result; its own hits get no head start beyond the earlier ray, so a bar
+--   behind a wall never flashes.
 -- - Refresh rays for records that have a result: REFRESH_RAYS_MANY per frame while more than
 --   REFRESH_SPLIT records have one, else 1. The record with the most frames in view since its last
 --   result goes first, the nearer one on a tie, as the world-marker element sorts its queue

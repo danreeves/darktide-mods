@@ -893,14 +893,17 @@ test("line of sight at promotion: settle, a fresh result, an old one, fade, assu
 	t.eq(e.los_stale, false)
 	t.near(e.los, 0.25 - 10 / 60, 1e-12)
 
-	-- An old result is held, and asks for a new ray.
+	-- An old result is no better than none: hidden until a new one, which the stale flag asks for.
 	w:run(7)
+	t.eq(e.state, w.Records.CAND)
 	e.los_blocked = false
 	e.los = 1
 	w:hit(unit, 100)
 	w:frame()
 	t.eq(e.los_stale, true)
-	t.eq(e.los, 1)
+	t.eq(e.los_on, false)
+	t.eq(e.los, 0)
+	t.eq(e.alpha, 0)
 
 	-- fade: a new record fades in from 0.
 	local fw = world(t, { settings = settings(), los_policy = "fade" })
@@ -910,6 +913,19 @@ test("line of sight at promotion: settle, a fresh result, an old one, fade, assu
 	fw:hit(fu, 100)
 	fw:frame()
 	t.near(fw:entry(fu).los, 10 / 60, 1e-12)
+
+	-- fade: an old result is held until the new one, as a marker keeps its value.
+	local fe = fw:entry(fu)
+
+	fe.los_t = fw.t
+	fw:run(7)
+	t.eq(fe.state, fw.Records.CAND)
+	t.eq(fe.los, 1)
+	fw:hit(fu, 100)
+	fw:frame()
+	t.eq(fe.los_stale, true)
+	t.eq(fe.los_on, true)
+	t.eq(fe.los, 1)
 
 	-- los_assume_clear: a new record starts at 1.
 	local cw = world(t, { settings = settings() })
@@ -921,6 +937,48 @@ test("line of sight at promotion: settle, a fresh result, an old one, fade, assu
 	cw:frame()
 	t.eq(cw:entry(cu).los, 1)
 	t.eq(cw:entry(cu).alpha, 1)
+end)
+
+test("a quiet record with an old result hides until a new one when its window opens; a fading one does not", function(t)
+	local w = world(t, { settings = settings() })
+	local quiet, fading = w:spawn(), w:spawn()
+
+	w:frame()
+	w:hit(quiet, 100)
+	w:frame()
+
+	local q = w:entry(quiet)
+
+	-- Its first result: clear (HealthbarsSight's job).
+	q.los_on, q.los_blocked, q.los, q.los_t = true, false, 1, w.t
+
+	-- The window and the fade run out; within its hysteresis second it shows nothing.
+	w:run(5.5)
+	t.eq(q.state, w.Records.REC)
+	t.eq(q.vis, 0)
+
+	w:hit(quiet, 100)
+	w:frame()
+	t.eq(q.los_stale, true)
+	t.eq(q.los_on, false, "hidden until the new result")
+	t.eq(q.alpha, 0)
+
+	-- A record fading out was in the ray lists while it showed: it keeps its value.
+	w:hit(fading, 100)
+	w:frame()
+
+	local f = w:entry(fading)
+
+	f.los_on, f.los_blocked, f.los, f.los_t = true, false, 1, w.t
+	w:run(5.1)
+	t.ok(f.fade >= 0 and f.vis > 0, "fading")
+	w:hit(fading, 100)
+	w:frame()
+	t.eq(f.los_stale, true)
+	t.eq(f.los_on, true)
+	t.eq(f.los, 1)
+	-- The hit during the fade-out keeps it fading (Q1), still drawn.
+	t.ok(f.alpha > 0)
 end)
 
 test("a ray without a result for 0.5 s is no longer pending", function(t)

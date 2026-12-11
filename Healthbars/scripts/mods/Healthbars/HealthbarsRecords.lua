@@ -517,11 +517,17 @@ local function promote(st, e, t)
 		layout(st, e, fh, fg)
 	end
 
-	-- Line of sight. A result younger than LOS_FRESH is kept. An older one is held until the next
-	-- result, which the stale flag asks for first, as a marker keeps its last value and result
-	-- until a new one [inferred HM:2677-2688, 2749; hud_element_world_markers.lua:832-859]. Without
-	-- a result: "settle" hides the bar until the first result, "fade" treats the pending ray as
-	-- clear and fades in, as markers do [src HM:2677-2688; hud_element_world_markers.lua:824-826].
+	-- Line of sight. A result younger than LOS_FRESH is kept. Without a result, "settle" hides the
+	-- bar until the first one and then snaps to it; "fade" treats the pending ray as clear and fades
+	-- in, as markers do [src HM:2677-2688; hud_element_world_markers.lua:824-826].
+	--
+	-- An older result is no better than none under "settle": a candidate gets no rays, so the enemy
+	-- may have gone behind a wall, or come out, since. A marker in view keeps casting while its bar
+	-- is transparent [src hud_element_world_markers.lua:345, 485-489; HM:2677-2688], so its value is
+	-- current when the bar comes back; the old value would instead flash the bar through a new wall
+	-- for about 0.1 s, or hide a bar now in clear view as long. So the record hides until its new
+	-- result, which the stale flag asks HealthbarsSight for first. "fade" keeps the old value until
+	-- then, as a marker coming back on screen does [inferred hud_element_world_markers.lua:832-859].
 	local los_t = e.los_t
 
 	if los_t >= 0 and t - los_t < LOS_FRESH then
@@ -530,28 +536,39 @@ local function promote(st, e, t)
 		e.los = 1
 		e.los_on = true
 		e.los_blocked = false
-	elseif los_t >= 0 then
-		e.los_stale = true
 	elseif st.los_policy == "fade" then
-		e.los_on = true
-		e.los_blocked = false
+		if los_t >= 0 then
+			e.los_stale = true
+		else
+			e.los_on = true
+			e.los_blocked = false
+		end
 	else
 		e.los = 0
 		e.los_on = false
 		e.los_blocked = false
+		e.los_stale = los_t >= 0
 	end
 
 	st.n_promotions = st.n_promotions + 1
 end
 
 -- Opens the 5 s window, as HM sets content.visibility_delay [src HM:2323, 2561]. A window that
--- opens on a record whose last ray result is old asks HealthbarsSight for a new one.
+-- opens on a record whose last ray result is old asks HealthbarsSight for a new one. A record that
+-- showed nothing last frame (quiet, in its hysteresis second) got no rays either, so under "settle"
+-- it hides until that result, as at promotion. One that is still fading out keeps its value: it
+-- was in the ray lists while it showed.
 local function open_window(st, e, t)
 	if e.window < 0 then
 		local los_t = e.los_t
 
 		if los_t >= 0 and t - los_t >= LOS_FRESH then
 			e.los_stale = true
+
+			if e.vis == 0 and e.los_on and st.los_policy ~= "fade" and not st.dev.los_assume_clear then
+				e.los = 0
+				e.los_on = false
+			end
 		end
 	end
 
