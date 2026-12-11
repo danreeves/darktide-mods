@@ -62,7 +62,7 @@ comparison numbers without it, and use it only for the split of `calc`.
 
 | `op` | Does |
 |---|---|
-| `probe` | LuaJIT version and JIT state, `jit.profile` availability, clock resolution and cost, `Profiler.lua_stats()`, Lua heap, game mode, host or client, Healthbars and UIThrottle state, markers by type |
+| `probe` | LuaJIT version and JIT state, `jit.profile` availability, clock resolution and cost, `Profiler.lua_stats()`, Lua heap, game mode, host or client, Healthbars and UIThrottle state, markers by type; engine call costs, the 1-px floor and the HUD render pass (see below) |
 | `status` | Installed swaps, Healthbars markers alive, drawn and visible, spawned units, knobs, changed settings, the run's progress |
 | `install`, `remove` | Install or remove the timing wrappers. `remove` also ends a run, restores the knobs, and turns Healthbars back on if the harness turned it off. |
 | `wrap_fn`, `unwrap_fn` | Time every Healthbars marker update |
@@ -74,6 +74,47 @@ comparison numbers without it, and use it only for the split of `calc`.
 | `stop_enemies_loop`, `start_enemies_loop` | Stop or restart the Psykhanium's own respawning enemies |
 | `settings_apply`, `settings_restore` | Set Healthbars settings (`values = { id = value }`) with notification, keeping each first old value; restore them all |
 | `collect_garbage` | Two full collections, with the heap size before and after |
+
+## Engine call costs and the 1-px floor (R-00)
+
+`probe` also measures what single engine calls cost in the running game: the unit costs of a HUD element that draws
+healthbars with `Gui2` itself instead of through world markers (Path R of the modernization plan). The performance
+report keeps them (row R-00 of the regression tests); B0 below is the first in-game run of these calls, recorded there.
+
+`call_costs.us` holds µs per call, net of an empty loop. Each loop makes 2,000 calls inside the one frame of the exec;
+all loops run three times, interleaved, and the median of the three counts. `empty_us` is the empty loop's own cost per
+iteration.
+
+| Name | Call |
+|---|---|
+| `vector3` | `Vector3(1, 2, 3)` |
+| `color_create` | `Color.create(a, r, g, b)` |
+| `rect_on`, `rect_off_alpha0` | `Gui2.rect`, 1 × 1 px in the top left corner at alpha 255; far off screen at alpha 0 |
+| `bitmap_on`, `bitmap_off_alpha0` | `Gui2.bitmap` of the bar's end cap (`content/ui/materials/bars/simple/end`), the same two ways |
+| `world_position_to_elements` | `Unit.world_position` of a minion's head node, then `Vector3.to_elements` |
+| `has_extension` | `ScriptUnit.has_extension`, a Lua function |
+| `game_object_field` | `GameSession.game_object_field(session, id, "damage")`, the read behind a client's health getters [src `scripts/extension_systems/health/husk_health_extension.lua:57-59`] |
+| `world_to_screen`, `world_to_screen_to_elements` | `Camera.world_to_screen` of the minion's head, without and with `to_elements` |
+| `inside_frustum` | `Camera.inside_frustum` of the same position |
+| `rotation_to_elements` | `Quaternion.to_elements(Camera.local_rotation(camera))` |
+| `hhbl_update_idle` | `HudHealthBarLogic:update` with an unchanged value, with the marker template's `bar_settings` |
+
+- `hhbl_update_idle_bytes` is the Lua memory one idle `HudHealthBarLogic:update` allocates, in bytes.
+- The unit calls need a live minion: the harness's own enemies first, then any other. Without a minion, a game object
+  or a camera, the calls that need it are listed in `skipped` with the reason, and `world_to_screen` uses the origin.
+- The `Gui2` loops draw 2,000 one-pixel rects and 2,000 end caps in the top left corner for one frame. With the B0
+  numbers, the probe's frame takes about 13 ms longer [expected]. `call_costs` is left out while a run is in
+  progress, so no recorded frame stalls.
+- `scale_floor` is `Gui.scale_vector3(Vector3(0.3, 0.3, 7), scale)`, the function UIRenderer scales positions and
+  sizes with [src `scripts/managers/ui/ui_renderer.lua:837-838`], at `hud_scale` and at 1. `hud_scale` is
+  `Hud.hud_scale()`, the scale UIHud sets for an element with `use_hud_scale` [src
+  `scripts/managers/ui/ui_hud.lua:317-324, 380, 437`]. B0 found x and y floored to 1 px at both scales and z not scaled [runtime].
+- `hud_render_pass` gives the HUD renderer's `render_pass_flag` and `base_render_pass` as text. B0 found both nil
+  [runtime].
+
+Run it as host in the Psykhanium with enemies about, after `stop_enemies_loop` and `spawn` if the range is empty. Run
+`probe` three times and keep the replies: in B0 the `Gui2` values differed by up to 0.09 µs between runs, the others
+by 0.03 µs or less [measured].
 
 ## Protocol: the acceptance scene
 

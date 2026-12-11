@@ -834,6 +834,305 @@ local function settings_restore()
 end
 
 -- ---------------------------------------------------------------------------------------------
+-- Engine call costs and the 1-px floor (row R-00 of the regression tests): the unit costs of a
+-- HUD element that draws healthbars with Gui2 itself instead of through world markers.
+-- ---------------------------------------------------------------------------------------------
+
+-- Each timed loop makes CALL_COST_CALLS calls inside the exec's one frame. All loops run
+-- CALL_COST_ROUNDS times, interleaved, and the median round counts. The median of an empty
+-- loop of the same length is subtracted, so a value is one call plus its Lua glue, in µs.
+local CALL_COST_CALLS = 2000
+local CALL_COST_ROUNDS = 3
+local CAP_MATERIAL = "content/ui/materials/bars/simple/end"
+local HEALTH_BAR_LOGIC = "scripts/ui/hud/elements/hud_health_bar_logic"
+
+-- A copy of template.bar_settings in Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua.
+local BAR_SETTINGS = {
+	animate_on_health_increase = true,
+	bar_spacing = 2,
+	duration_health_ghost = 0.2,
+	health_animation_threshold = 0.1,
+	alpha_fade_delay = 0.3,
+	duration_health = 0.5,
+	alpha_fade_min_value = 50,
+	alpha_fade_duration = 0.4,
+}
+
+local function median_of(values, n)
+	table.sort(values)
+
+	return values[math.floor((n + 1) / 2)]
+end
+
+local function round_us(value)
+	return math.floor(value * 1000 + 0.5) / 1000
+end
+
+-- Healthbars draws enemies, so the unit calls time a minion: its head node, and the "damage"
+-- field of its game object that a client's health getters read
+-- (scripts/extension_systems/health/husk_health_extension.lua:57-59).
+local function is_probe_minion(unit)
+	if not (ALIVE[unit] and HEALTH_ALIVE[unit]) then
+		return false
+	end
+
+	local unit_data = ScriptUnit.has_extension(unit, "unit_data_system")
+	local breed = unit_data and unit_data:breed()
+
+	return breed ~= nil and breed.breed_type == "minion"
+end
+
+-- The harness's own enemies first, then any live minion.
+local function find_probe_minion()
+	for i = 1, #B.units do
+		if is_probe_minion(B.units[i]) then
+			return B.units[i]
+		end
+	end
+
+	for unit in pairs(HEALTH_ALIVE) do
+		if is_probe_minion(unit) then
+			return unit
+		end
+	end
+end
+
+local function call_costs()
+	if B.run and not B.run.done then
+		return { error = "a run is in progress: the timed loops would stall one of its frames" }
+	end
+
+	local ui_manager = Managers.ui
+	local hud = ui_manager and ui_manager:get_hud()
+	local ui_renderer = hud and hud:ui_renderer()
+	local gui = ui_renderer and ui_renderer.gui
+
+	if not gui then
+		return { error = "no HUD renderer" }
+	end
+
+	local n = CALL_COST_CALLS
+	local names, loops, skipped = {}, {}, {}
+
+	local function add(name, loop)
+		names[#names + 1] = name
+		loops[#loops + 1] = loop
+	end
+
+	local Vector3_new, to_elements = Vector3, Vector3.to_elements
+	local Color_create = Color.create
+	local Gui2_rect, Gui2_bitmap = Gui2.rect, Gui2.bitmap
+
+	-- On screen: a 1-px rect and an end cap in the top left corner at full alpha. Off screen: far
+	-- outside the view at alpha 0. Both option tables have the keys that UIRenderer.draw_rect
+	-- passes (scripts/managers/ui/ui_renderer.lua:832-890).
+	local on_position, off_position, size = Vector3(0, 0, 999), Vector3(-10000, -10000, 0), Vector3(1, 1, 0)
+	local on_options = { color = Color_create(255, 255, 0, 255), snap_pixel_positions = false }
+	local off_options = { color = Color_create(0, 0, 0, 0), snap_pixel_positions = false }
+
+	add("empty", function()
+		for _ = 1, n do
+		end
+	end)
+	add("vector3", function()
+		for _ = 1, n do
+			local _ = Vector3_new(1, 2, 3)
+		end
+	end)
+	add("color_create", function()
+		for _ = 1, n do
+			local _ = Color_create(255, 1, 2, 3)
+		end
+	end)
+	add("rect_on", function()
+		for _ = 1, n do
+			Gui2_rect(gui, on_position, size, on_options)
+		end
+	end)
+	add("rect_off_alpha0", function()
+		for _ = 1, n do
+			Gui2_rect(gui, off_position, size, off_options)
+		end
+	end)
+	add("bitmap_on", function()
+		for _ = 1, n do
+			Gui2_bitmap(gui, CAP_MATERIAL, 0, on_position, size, on_options)
+		end
+	end)
+	add("bitmap_off_alpha0", function()
+		for _ = 1, n do
+			Gui2_bitmap(gui, CAP_MATERIAL, 0, off_position, size, off_options)
+		end
+	end)
+
+	local unit = find_probe_minion()
+	local anchor
+
+	if unit then
+		local world_position, has_extension = Unit.world_position, ScriptUnit.has_extension
+		local node = Unit.has_node(unit, "j_head") and Unit.node(unit, "j_head") or 1
+
+		anchor = world_position(unit, node)
+
+		add("world_position_to_elements", function()
+			for _ = 1, n do
+				local _, _, _ = to_elements(world_position(unit, node))
+			end
+		end)
+		add("has_extension", function()
+			for _ = 1, n do
+				local _ = has_extension(unit, "health_system")
+			end
+		end)
+
+		local unit_spawner = Managers.state.unit_spawner
+		local game_object_id = unit_spawner and unit_spawner:game_object_id(unit)
+		local game_session_manager = Managers.state.game_session
+		local game_session = game_session_manager and game_session_manager:game_session()
+
+		if game_object_id and game_session then
+			local game_object_field = GameSession.game_object_field
+
+			add("game_object_field", function()
+				for _ = 1, n do
+					local _ = game_object_field(game_session, game_object_id, "damage")
+				end
+			end)
+		else
+			skipped.game_object_field = "no game object or game session"
+		end
+	else
+		skipped.world_position_to_elements = "no live minion"
+		skipped.has_extension = "no live minion"
+		skipped.game_object_field = "no live minion"
+	end
+
+	local camera = hud:player_camera()
+
+	if camera then
+		local world_to_screen, inside_frustum = Camera.world_to_screen, Camera.inside_frustum
+		local local_rotation, quaternion_to_elements = Camera.local_rotation, Quaternion.to_elements
+		local position = anchor or Vector3(0, 0, 0)
+
+		add("world_to_screen", function()
+			for _ = 1, n do
+				local _ = world_to_screen(camera, position)
+			end
+		end)
+		add("world_to_screen_to_elements", function()
+			for _ = 1, n do
+				local _, _ = to_elements(world_to_screen(camera, position))
+			end
+		end)
+		add("inside_frustum", function()
+			for _ = 1, n do
+				local _ = inside_frustum(camera, position)
+			end
+		end)
+		add("rotation_to_elements", function()
+			for _ = 1, n do
+				local _, _, _, _ = quaternion_to_elements(local_rotation(camera))
+			end
+		end)
+	else
+		skipped.world_to_screen = "no player camera"
+		skipped.world_to_screen_to_elements = "no player camera"
+		skipped.inside_frustum = "no player camera"
+		skipped.rotation_to_elements = "no player camera"
+	end
+
+	-- The bar logic of a marker whose health doesn't change. The first update skips the
+	-- animations, so the bar is settled (scripts/ui/hud/elements/hud_health_bar_logic.lua:32, 77-88).
+	local logic = require(HEALTH_BAR_LOGIC):new(BAR_SETTINGS)
+	local t = Managers.time:time("gameplay")
+
+	logic:update(0.016, t, 0.5)
+	logic:update(0.016, t, 0.5)
+
+	add("hhbl_update_idle", function()
+		for _ = 1, n do
+			logic:update(0.016, t, 0.5)
+		end
+	end)
+
+	local samples = {}
+
+	for i = 1, #loops do
+		samples[i] = {}
+	end
+
+	-- A loop leaves up to 2,000 temporary vectors or quaternions. They are freed after each loop,
+	-- the way the game frees them inside long loops
+	-- (scripts/extension_systems/cover/utilities/cover_slots.lua:47, 93), so the three rounds
+	-- never hold more than one loop's worth at a time. The setup's vectors come before the mark
+	-- and stay valid.
+	local temp_bytes = Script.temp_byte_count()
+
+	for round = 1, CALL_COST_ROUNDS do
+		for i = 1, #loops do
+			local h = QPC()
+
+			loops[i]()
+
+			samples[i][round] = SINCE(h)
+
+			Script.set_temp_byte_count(temp_bytes)
+		end
+	end
+
+	local empty_ms = median_of(samples[1], CALL_COST_ROUNDS)
+	local us = {}
+
+	for i = 2, #loops do
+		us[names[i]] = round_us((median_of(samples[i], CALL_COST_ROUNDS) - empty_ms) * 1000 / n)
+	end
+
+	local kb = collectgarbage("count")
+
+	for _ = 1, n do
+		logic:update(0.016, t, 0.5)
+	end
+
+	-- Read before the reply table exists, which would count otherwise.
+	kb = collectgarbage("count") - kb
+
+	return {
+		calls = n,
+		rounds = CALL_COST_ROUNDS,
+		empty_us = empty_ms * 1000 / n,
+		us = us,
+		hhbl_update_idle_bytes = kb * 1024 / n,
+		skipped = skipped,
+	}
+end
+
+-- Gui.scale_vector3 is what UIRenderer scales positions and sizes with
+-- (scripts/managers/ui/ui_renderer.lua:837-838). The input has x and y below one pixel at both
+-- scales and a z that shows whether the engine scales the layer.
+local function scale_floor()
+	local hud_scale = require("scripts/utilities/ui/hud").hud_scale()
+
+	local function scaled(scale)
+		local x, y, z = Vector3.to_elements(Gui.scale_vector3(Vector3(0.3, 0.3, 7), scale))
+
+		return { x, y, z }
+	end
+
+	return {
+		input = { 0.3, 0.3, 7 },
+		hud_scale = hud_scale,
+		at_hud_scale = scaled(hud_scale),
+		at_1 = scaled(1),
+	}
+end
+
+local function protected(fn)
+	local ok, value = pcall(fn)
+
+	return ok and value or { error = tostring(value) }
+end
+
+-- ---------------------------------------------------------------------------------------------
 -- Environment probe and status
 -- ---------------------------------------------------------------------------------------------
 
@@ -874,8 +1173,16 @@ local function probe()
 
 	local throttle = get_mod("UIThrottle")
 	local game_session = Managers.state.game_session
+	local hud = Managers.ui and Managers.ui:get_hud()
+	local ui_renderer = hud and hud:ui_renderer()
 
 	return {
+		call_costs = protected(call_costs),
+		scale_floor = protected(scale_floor),
+		hud_render_pass = ui_renderer and {
+			render_pass_flag = tostring(ui_renderer.render_pass_flag),
+			base_render_pass = tostring(ui_renderer.base_render_pass),
+		} or nil,
 		jit_version = jit and jit.version,
 		jit_on = jit and (jit.status()),
 		jit_profile = (pcall(require, "jit.profile")),
