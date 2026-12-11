@@ -81,10 +81,17 @@ function World.new(t, options)
 		reads = { damage_taken = 0, max_health = 0, field = 0 },
 	}, World)
 
+	-- Each entry has room for every field a report writes, as the game's Script.new_map(11) gives it
+	-- (attack_report_manager.lua:38-54), so writing a report allocates nothing here either.
 	local ring = {}
 
 	for i = 1, RING_SIZE do
-		ring[i] = { hit_weakspot = false, damage = 0, attack_type = "melee" }
+		local entry = G.table.new(0, 11)
+
+		entry.hit_weakspot = false
+		entry.damage = 0
+		entry.attack_type = "melee"
+		ring[i] = entry
 	end
 
 	world.ring = ring
