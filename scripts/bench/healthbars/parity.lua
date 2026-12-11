@@ -45,7 +45,7 @@ package.path = SOURCE .. "?.lua;" .. BENCH_DIR .. "/?.lua;" .. package.path
 local N = require("natives")
 
 -- Capture ------------------------------------------------------------------------------------------
--- The draw functions are wrapped before the game's renderer keeps them (ui_renderer.lua:59-63).
+-- The draw functions are wrapped before the game's renderer keeps them (ui_renderer.lua:196-198).
 local format, concat, sort = string.format, table.concat, table.sort
 local capture = false
 

@@ -2,8 +2,9 @@
 
 Offline tools for working on what Healthbars costs per frame and what it draws. Nothing here ships with the mod, and none of them needs the game running.
 
-- `bench.lua` measures the Lua time and the engine calls Healthbars adds to a frame in a seeded fight.
+- `bench.lua` measures the Lua time and the engine calls Healthbars adds to a frame in a seeded fight, drawn by the world markers or by Path R's HUD element.
 - `record.lua` writes every visible draw call of that fight to a file, so two versions of the mod can be compared: the same file means they draw the same.
+- `compare.lua` compares two recordings frame by frame with a tolerance, for drawings that may differ in order and layers: the world markers against Path R.
 - `parity.lua` checks that Path R's draw (`HealthbarsDraw.lua`) makes the same calls as the world-marker element for the same bars, over a grid of render settings.
 
 It is a model, not an in-game measurement. Read "What it is not" before quoting a number.
@@ -15,8 +16,9 @@ It is a model, not an in-game measurement. Read "What it is not" before quoting 
 
 ## What runs
 
-- **Real code:** the mod's own files, unmodified, and the game's own HUD code from your source copy (`HudElementBase`, `HudElementWorldMarkers`, `UIWidget`, `UIPasses`, `UIRenderer`, `UIScenegraph`, `HuskHealthExtension`, `class`).
+- **Real code:** the mod's own files, unmodified, and the game's own HUD code from your source copy (`HudElementBase`, `HudElementWorldMarkers`, `UIWidget`, `UIPasses`, `UIRenderer`, `UIScenegraph`, `HuskHealthExtension`, `HudHealthBarLogic`, `class`).
 - **Stand-ins:** every engine native (`Unit`, `Camera`, `Vector3`, `Gui2`, ...) is a small Lua function in `natives.lua` that can count its calls. DMF, the managers, the camera, the buff extension and the fight are fakes in `bench.lua`.
+- **The HUD:** the world-marker element, then the HUD elements the mod registers, as DMF injects them into a new HUD: each one's validation, then its file (run again for every HUD, as DMF's `require` does), then the class's `new` with the draw layer and the scale. The HUD updates and draws its elements as `UIHud` does, `begin_update` and `end_update` only where an element has them.
 - **Interpreter:** LuaJIT with the JIT off (`-joff`), as the game runs Lua.
 
 ## The fight
@@ -31,6 +33,10 @@ Seeded, so every run and every version of the mod sees the same one. Enemies sta
 
 Every hit can leave debuffs, whether or not the mod shows them: bleed (50%), brittleness (50%), burn (30%), soulblaze (15%), toxin (15%) and electrocution (15%), lasting 4 to 8 s unless applied again.
 
+What the game hands a HUD element is there too: every hit writes an attack report into the attack report manager's ring as the game's `add_attack_result` does, before the mod's attack-report hooks run; a death triggers `unit_died` before `HEALTH_ALIVE` is cleared, as the health system does for a client's enemy; and the health system's map of extensions holds every enemy from its spawn until it is removed.
+
+The session says it is a client (`is_server` is false), so health is read from game objects. By default a hit still records on the enemy's health extension what only the host knows, the attacker, hit zone and critical hit, as the recordings of the world markers have always had it; `peer=client` takes that away (see "Options").
+
 ## The configs
 
 Every config starts from the defaults in `Healthbars_data.lua`.
@@ -42,7 +48,28 @@ Every config starts from the defaults in `Healthbars_data.lua`.
 | `full` | The defaults: bars, indicators, damage numbers, DPS reports and info labels. |
 | `full_alt` | The same with the settings that take the other branches: a 2 s post-kill display, a 1 s DPS report, "numbers only" DoTs, brittleness as time left, bleed as icon only, enemy names as labels. |
 
-In `full` and `full_alt` every third hit is a weakspot hit and every fifth a critical one, and a wall blocks the line of sight of a changing third of the markers. In `bars` and `debuffs` nothing blocks the view.
+In `full` and `full_alt` every third hit is a weakspot hit and every fifth a critical one, and a wall blocks the line of sight of a changing third of the bars: for the world markers every third marker by its id, moving on every 40 rounds of rays; for Path R, which casts fewer rays, every third enemy, moving on every 40 frames. In `bars` and `debuffs` nothing blocks the view.
+
+The render configs are `bars`, drawn with one of the HUD's render settings changed, for both renderers:
+
+| Config | Setting |
+| --- | --- |
+| `hudscale` | HUD scale 1.3333 (the render settings' scale, and the elements' start scale) |
+| `alpha` | Render settings alpha 0.6 |
+| `intensity` | Colour intensity 0.8 |
+| `snap` | Pixel snap on |
+| `renderpass` | The renderer's base render pass and render pass flag set, with hdr: the `_hdr` pass name and the render pass layer in the material flags |
+| `layer7` | Draw layer 7 for the elements, so their start layer is 7 |
+
+## Options
+
+Options are `key=value` arguments anywhere after the Healthbars folder; the other arguments keep their order.
+
+| Option | Values | Meaning |
+| --- | --- | --- |
+| `renderer` | `markers` (default), `r` | Which renderer draws the bars: the world-marker template, or Path R's HUD element (`HudElementHealthbarsOverhead`), through the mod's session flag (`persistent_table("dev").renderer`) set before the mod loads. |
+| `los` | `default`, `assume_clear` | `assume_clear`: new bars start in clear view. Path R's new records start at line of sight 1 (its `los_assume_clear` knob) instead of hiding until their first ray's result ("settle"); a new marker starts as if its first ray had come back clear. By default a marker's line of sight stays at 0 until the world-marker element casts its first ray, which it does only once the marker is in view, and then fades in over 0.1 s. Use it to compare the two renderers' drawing apart from their first line of sight. |
+| `peer` | `default`, `client` | `client`: hits record nothing on the enemy's health extension (only the host sets the last damaging unit), a killing blow's attack report names no unit (the host leaves it out, `attack_report_manager.lua:211-226`), and one in ten other reports names none either, a stand-in for reports that come late or not at all, so that Path R has to find those changes with its sweep. |
 
 ## Measure
 
@@ -52,14 +79,21 @@ From the repository root:
 luajit -joff scripts/bench/healthbars/bench.lua ../Darktide-Source-Code Healthbars heavy debuffs
 ```
 
-Arguments: the game source, the Healthbars folder to measure, then optionally the scenario (`heavy`), the config (`bars`), the number of measured frames (`3600`, after 600 warm-up frames) and the mode (`time` or `count`). The folder `none` measures the empty HUD.
+```sh
+luajit -joff scripts/bench/healthbars/bench.lua ../Darktide-Source-Code Healthbars heavy bars 3600 time renderer=r
+```
+
+Arguments: the game source, the Healthbars folder to measure, then optionally the scenario (`heavy`), the config (`bars`), the number of measured frames (`3600`, after 600 warm-up frames), the mode (`time` or `count`) and the options. The folder `none` measures the empty HUD.
 
 One line comes back:
 
-- `mean_us`, `median_us`, `p95_us`, `p99_us`: Lua microseconds per frame for the mod's attack-report hooks and the update and draw of the world markers element.
-- `markers`, `markers_drawn`: markers alive, and markers the game drew, per frame.
+- `renderer`, and `los` and `peer` when they are not `default`.
+- `mean_us`, `median_us`, `p95_us`, `p99_us`: Lua microseconds per frame for the mod's attack-report hooks and the update and draw of the HUD's elements (the world markers' and Path R's).
+- `markers`, `markers_drawn`: markers alive, and markers the game drew (in view and in reach, also when transparent), per frame.
+- With `renderer=r`: `r_records`, `r_candidates` and `r_bars_drawn`, per frame, from Path R's counters (`dev_snapshot`): enemies with a bar that may show, enemies tracked without one, and bars drawn.
 - `truth_*`: what the fight held per frame (elites and specials on screen within 25 m, how many of them damaged, how many with debuffs, how many debuffs), and `shown_debuff_bars` and `shown_debuffs`: what the mod showed. Compare them before trusting a number: they prove the display was on.
-- With `count`: `natives_per_frame`, and every engine call by name per frame. Draw calls are `Gui2.rect`, `Gui2.bitmap` and `Gui2.slug_text` (text).
+- `raycasts`: line-of-sight rays cast in the whole run.
+- With `count`: `natives_per_frame`, and every engine call by name per frame. Draw calls are `Gui2.rect`, `Gui2.bitmap` and `Gui2.slug_text` (text). `bars_shown` is the bars on screen per frame (end caps drawn with an alpha above 0, either renderer), and `natives_per_bar` is the engine calls per frame for each of them. Both include the world-marker element's own calls, which it makes with no marker at all: subtract `natives_per_frame` of the `none` run (11) from the total before dividing for what the mod's bars cost.
 
 Time a cell three times or more and take the median; close other programs first. The line `[dmf] placeholder hook target HudElementBossHealth` is expected: the bench has no boss bar.
 
@@ -74,11 +108,30 @@ luajit -joff scripts/bench/healthbars/record.lua after.txt ../Darktide-Source-Co
 cmp before.txt after.txt
 ```
 
-`record.lua` takes the output file and then the arguments of `bench.lua` up to the frame count. Each line of the file is one `Gui2.rect`, `Gui2.bitmap`, `Gui2.bitmap_uv` or `Gui2.slug_text` call with all its arguments: position with layer, size, colour, text, font size and options. Calls that cannot show anything are left out (a colour with alpha 0, an empty text) and counted as `left_out`, so a change that only stops drawing invisible things leaves the file as it was.
+`record.lua` takes the output file and then the arguments of `bench.lua` up to the frame count, and the options. Each line of the file is one `Gui2.rect`, `Gui2.bitmap`, `Gui2.bitmap_uv` or `Gui2.slug_text` call with all its arguments: position with layer, size, colour, text, font size and options. Calls that cannot show anything are left out (a colour with alpha 0, an empty text) and counted as `left_out`, so a change that only stops drawing invisible things leaves the file as it was.
 
 Run `full` and `full_alt` as well as `debuffs`: between them they cover the damage numbers, the DPS report, the labels, the post-kill display, blocked sight lines and both DoT layouts. A recording of 1,500 frames is about 35 MB.
 
-## Path R's draw against the world markers
+## The world markers against Path R
+
+The two renderers draw the same bars with different calls in a different order: the world markers draw rects 0 wide or high (`health_max` always, the ghost and background often) and count every marker in view for the layers, Path R does neither. `record.lua --compare` writes a file for `compare.lua`: a header line with the renderer, config and draw layer, a `# frame N` line before each frame's calls, and rects and bitmaps 0 wide or high left out too. Without `--compare` the file is as before, so the recordings above keep comparing with `cmp`.
+
+```sh
+luajit -joff scripts/bench/healthbars/record.lua --compare m.txt ../Darktide-Source-Code Healthbars heavy bars 1500 los=assume_clear
+luajit -joff scripts/bench/healthbars/record.lua --compare r.txt ../Darktide-Source-Code Healthbars heavy bars 1500 renderer=r los=assume_clear
+luajit scripts/bench/healthbars/compare.lua m.txt r.txt --bars-only
+```
+
+`compare.lua <a> <b> [--bars-only] [--tol 1e-3] [--show 10]` compares the files frame by frame. Within a frame the order of the calls does not count, and each rect's and bitmap's layer becomes its pass's place in the bar (`(z - start - 3) % 10` below `start + 303`, `z - start - 303` from there on, with the start layer from the header). Numbers compare within the tolerance. A call with no equal one on the other side is paired with the closest kind of difference: a LOS transition (the same call at the same place, only the alpha differs), size or colour (at the same place), position (the same size and colour within 20 px), or presence (`only_a`, `only_b`). Text compares as whole lines; `--bars-only` keeps only the rects and the bars' end cap. The last line has the counts; the exit code is 1 when there is any difference but LOS transitions, or the frames differ, and the first `--show` differences are printed.
+
+What to expect [measured offline, heavy, 1,500 frames after 600 warm-up]:
+
+- `bars` and every render config, both with `los=assume_clear`: every line equal except one enemy killed by one hit while its bar was not showing. The world markers show its dead bar for two frames, Path R shows nothing (design difference P20).
+- Both at their default line of sight: also the bars that come into view on one side earlier: the world markers fade in a marker that never cast a ray, Path R's new records wait for their first ray ("settle").
+- `peer=client`: also the bars that Path R updates up to 0.1 s later (records) or about 0.2 s later (candidates) when a report names no unit (P8).
+- `debuffs`, `full` and `full_alt` differ by design: in R1 debuffs do not keep a bar visible and Path R draws no text, and the two renderers' walls and line-of-sight schedules differ.
+
+## Path R's draw against the world-marker element
 
 ```sh
 luajit -joff scripts/bench/healthbars/parity.lua ../Darktide-Source-Code Healthbars
@@ -95,9 +148,9 @@ That `HealthbarsRecords.lua` gives each record the same bar the template's updat
 - **Not engine time.** The renderer, text layout, raycasts and every other native cost nothing here. A change that removes engine calls saves more in the game than the Lua time says.
 - **Not a frame rate.** It says how many microseconds of Lua the mod adds to a frame on your PC, not what the game's FPS becomes.
 - **Not the whole mod.** There is no boss bar, so the vanilla boss bar indicators do not run. Nothing staggers, so the stagger indicator never shows. Animation Events is absent.
-- **Not every setting.** One fight shape, one resolution (1920x1080), no HUD scaling, and the four configs above.
+- **Not every setting.** One fight shape, one resolution (1920x1080), and the configs above.
 - **Not proof of what the player sees.** The same draw calls mean the same picture only as far as the stand-ins carry the arguments. Look at a change in the game as well.
 
 ## After a game patch
 
-The bench loads the game's HUD code from your source copy, so a patch that changes that code changes what is measured, and one that adds a new engine call or manager to it can stop the bench with an error that names what is missing. Add the stand-in to `natives.lua` or the fake to `bench.lua`. Last run on Darktide 1.14.1.
+The bench loads the game's HUD code from your source copy, so a patch that changes that code changes what is measured, and one that adds a new engine call or manager to it can stop the bench with an error that names what is missing. Add the stand-in to `natives.lua` or the fake to `bench.lua`. Last run on Darktide 1.14.2.

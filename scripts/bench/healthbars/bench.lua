@@ -2,37 +2,86 @@
 -- Runs the mod's real files inside the game's real HUD code (HudElementBase, HudElementWorldMarkers,
 -- UIWidget, UIPasses, UIRenderer, UIScenegraph, HuskHealthExtension, read from a copy of the game's
 -- Lua source), with engine natives as Lua stand-ins (natives.lua), a fake DMF and a seeded fight.
--- Usage: luajit -joff bench.lua <game source> <Healthbars folder> [scenario] [config] [frames] [mode]
+-- Usage: luajit -joff bench.lua <game source> <Healthbars folder> [scenario] [config] [frames] [mode] [options]
 --   game source: the folder that holds the game's `scripts` folder
 --   Healthbars folder: the mod folder to measure, or `none` for the cost of the empty HUD
 --   scenario: light | heavy (default) | extreme
---   config: bars (default) | debuffs | full | full_alt, see README.md
+--   config: bars (default) | debuffs | full | full_alt, or a render config: hudscale | alpha |
+--     intensity | snap | renderpass | layer7 (the bars config with one HUD render setting changed);
+--     see README.md
 --   mode: time (default) | count
+--   options, as key=value, anywhere after the Healthbars folder:
+--     renderer=markers (default) | r: the world-marker template, or Path R's HUD element
+--     los=default | assume_clear: new bars start in clear view (see README.md)
+--     peer=default | client: client takes away what only a host knows (see README.md)
 -- The fight is the same in every config: enemies carry debuffs whether or not the mod shows them.
-local SOURCE_ROOT, MOD_ROOT, SCENARIO, CONFIG = arg[1], arg[2], arg[3] or "heavy", arg[4] or "bars"
-local FRAMES = tonumber(arg[5] or "3600")
-local MODE = arg[6] or "time"
+local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
+local POSITIONAL, OPTIONS = {}, {}
+
+for i = 3, #arg do
+	local key, value = arg[i]:match("^([%w_]+)=(.*)$")
+
+	if key then
+		OPTIONS[key] = value
+	else
+		POSITIONAL[#POSITIONAL + 1] = arg[i]
+	end
+end
+
+local SCENARIO, CONFIG = POSITIONAL[1] or "heavy", POSITIONAL[2] or "bars"
+local FRAMES = tonumber(POSITIONAL[3] or "3600")
+local MODE = POSITIONAL[4] or "time"
+local RENDERER = OPTIONS.renderer or "markers"
+local LOS = OPTIONS.los or "default"
+local PEER = OPTIONS.peer or "default"
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 
 if not SOURCE_ROOT or not MOD_ROOT then
-	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode]\n")
+	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client]\n")
 	os.exit(1)
 end
 
 local KNOWN_SCENARIOS = { light = true, heavy = true, extreme = true }
+-- The render configs: the bars config, drawn with one HUD render setting changed.
+local RENDER_CONFIGS = { hudscale = true, alpha = true, intensity = true, snap = true, renderpass = true, layer7 = true }
 local KNOWN_CONFIGS = { bars = true, debuffs = true, full = true, full_alt = true }
 
-if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (MODE ~= "time" and MODE ~= "count") then
-	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt; frames: a number; mode: time | count\n")
+for name in pairs(RENDER_CONFIGS) do
+	KNOWN_CONFIGS[name] = true
+end
+
+local KNOWN_OPTIONS = { renderer = true, los = true, peer = true }
+local bad_option
+
+for key in pairs(OPTIONS) do
+	if not KNOWN_OPTIONS[key] then
+		bad_option = key
+	end
+end
+
+if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (MODE ~= "time" and MODE ~= "count")
+	or bad_option or (RENDERER ~= "markers" and RENDERER ~= "r") or (LOS ~= "default" and LOS ~= "assume_clear")
+	or (PEER ~= "default" and PEER ~= "client") then
+	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client\n")
 	os.exit(1)
 end
 
 local SOURCE = SOURCE_ROOT:gsub("[/\\]+$", "") .. "/"
 local WITH_MOD = MOD_ROOT ~= "none"
 -- The configs with every display on also get critical and weakspot hits, and walls that block the
--- line of sight of a changing third of the markers, so that those paths run too.
+-- line of sight of a changing third of the bars, so that those paths run too.
 local FULL = CONFIG == "full" or CONFIG == "full_alt"
+-- A client: hits leave no last damaging unit on the husk, which only the host sets
+-- (husk_health_extension.lua:105-118), and some attack reports name no unit (see hit()). Without
+-- it, the bench's session still says client (is_server false), but a hit records what a host knows,
+-- as the recordings of the world markers have always had it.
+local CLIENT = PEER == "client"
 local DT = 1 / 60
+
+-- The render configs' settings.
+local HUD_SCALE = CONFIG == "hudscale" and 1.3333 or 1
+local DRAW_LAYER = CONFIG == "layer7" and 7 or 0
+local RENDER_PASS = CONFIG == "renderpass"
 
 package.path = SOURCE .. "?.lua;" .. BENCH_DIR .. "/?.lua;" .. package.path
 
@@ -63,6 +112,33 @@ else
 end
 
 local N = require("natives")
+
+-- What record.lua writes in the header of a file for compare.lua.
+N.bench_info = { renderer = RENDERER, config = CONFIG, draw_layer = DRAW_LAYER }
+
+if RENDER_PASS then
+	-- A render pass flag the material flags can show (natives.lua answers 0 for every flag); the
+	-- game's renderer reads it at each call (ui_renderer.lua:37-39).
+	rawset(GuiMaterialFlag, "GUI_RENDER_PASS_LAYER", 64)
+end
+
+-- Bars on screen, for the count mode: one end cap with an alpha above 0 per bar, whichever
+-- renderer draws it. Wrapped before the game's renderer keeps the function (ui_renderer.lua:196-198),
+-- and only in the count mode, so the timing runs pay nothing for it.
+local CAP_MATERIAL = "content/ui/materials/bars/simple/end"
+local caps_shown = 0
+
+if MODE == "count" then
+	local bitmap = Gui2.bitmap
+
+	rawset(Gui2, "bitmap", function(gui, material, flags, position, size, options)
+		if N.counting and material == CAP_MATERIAL and options and options.color and options.color[1] > 0 then
+			caps_shown = caps_shown + 1
+		end
+
+		return bitmap(gui, material, flags, position, size, options)
+	end)
+end
 
 -- Seeded generator --------------------------------------------------------------------------------
 local rng = 12345
@@ -208,6 +284,9 @@ package.preload["scripts/managers/ui/ui_passes_testify"] = function() return nil
 N.units_by_go = {}
 
 local units = {}
+-- The health system's extensions by unit, as ExtensionSystemBase keeps them (_unit_to_extension_map):
+-- Path R scans it when its element is created, and the resync walks it.
+local health_extensions = {}
 local next_go = 0
 local camera = { pos = { 0, 0, 1.7 }, rot = N.quat(math.pi * 0.5, 0) }
 local player_unit = { x = 0, y = 0, z = 0, nodes = { j_head = 7 }, node_heights = { [1] = 0, [7] = 1.7 }, player = true, extensions = {} }
@@ -420,10 +499,12 @@ local function spawn(breed, x, y)
 	BLACKBOARDS[u] = { perception = {}, behavior = {} }
 	units[#units + 1] = u
 
-	-- The game creates the health extension on spawn; the mod hooks its init.
+	-- The game creates the health extension on spawn, after setting HEALTH_ALIVE
+	-- (health_system.lua:47-51); the mod hooks its init.
 	local ext = HuskHealthExtension:new({}, u, { has_health_bar = false }, "session", next_go, 1)
 
 	u.extensions.health_system = ext
+	health_extensions[u] = ext
 
 	return u
 end
@@ -514,7 +595,9 @@ Managers.state = {
 	camera = {},
 }
 
-Managers._systems = {}
+Managers._systems = {
+	health_system = { _unit_to_extension_map = health_extensions },
+}
 
 local local_player = {
 	player_unit = player_unit,
@@ -554,6 +637,48 @@ local AttackReportManager = class("AttackReportManager")
 AttackReportManager.add_attack_result = function() end
 
 local attack_report_manager = AttackReportManager:new()
+
+-- The manager's ring of attack reports, as AttackReportManager.init builds it
+-- (attack_report_manager.lua:23, 38-60). Path R reads the reports from it. hit() writes each
+-- report into it the way add_attack_result does (attack_report_manager.lua:96-145); the bench does
+-- that before it calls add_attack_result, whose own body is empty here, so the mod's
+-- attack-report hooks run after the write, as in the game, and the timed hook calls hold no game
+-- work.
+local RING_SIZE = 2048
+local ring_buffer = {}
+
+for i = 1, RING_SIZE do
+	ring_buffer[i] = {
+		attacked_unit = nil,
+		attacking_unit = nil,
+		hit_weakspot = false,
+		damage = 0,
+		absorbed_damage = 0,
+		attack_result = "died",
+		attack_type = "melee",
+		damage_efficiency = "full",
+	}
+end
+
+attack_report_manager._ring_buffer = ring_buffer
+attack_report_manager._write_index = 1
+Managers.state.attack_report = attack_report_manager
+
+local function write_attack_report(attacked_unit, attacking_unit, hit_weakspot, damage, attack_result, attack_type,
+	damage_efficiency, is_critical_strike)
+	local index = attack_report_manager._write_index
+	local entry = ring_buffer[index]
+
+	entry.attacked_unit = attacked_unit
+	entry.attacking_unit = attacking_unit
+	entry.hit_weakspot = hit_weakspot
+	entry.damage = damage
+	entry.attack_result = attack_result
+	entry.attack_type = attack_type
+	entry.damage_efficiency = damage_efficiency
+	entry.is_critical_strike = is_critical_strike
+	attack_report_manager._write_index = index % RING_SIZE + 1
+end
 
 local UIWidget = require("scripts/managers/ui/ui_widget")
 local UIRenderer = require("scripts/managers/ui/ui_renderer")
@@ -659,9 +784,25 @@ end
 function mod_mt.add_require_path() end
 function mod_mt.command() end
 function mod_mt.register_view() end
--- Path R's HUD element: the benchmark creates no element for it yet, and its validation keeps it out
--- of every HUD while the world markers draw the bars, which the benchmark measures.
-function mod_mt.register_hud_element() return true end
+-- HUD elements, as DMF registers them (custom_hud_elements.lua:170-212): the settings are copied,
+-- and the element is injected into the HUD at once if there is one, else into the next HUD, after
+-- the game's own elements (custom_hud_elements.lua:218-232). Path R's element registers this way;
+-- its validation keeps it out of the HUD unless the renderer is "r".
+local hud_element_settings = {}
+local inject_hud_element
+
+function mod_mt.register_hud_element(self, element_settings)
+	local settings = table.clone(element_settings)
+
+	hud_element_settings[#hud_element_settings + 1] = settings
+
+	if Managers._hud then
+		inject_hud_element(settings)
+	end
+
+	return true
+end
+
 function mod_mt.persistent_table(self, name, default)
 	self._persistent = self._persistent or {}
 	self._persistent[name] = self._persistent[name] or default or {}
@@ -713,7 +854,7 @@ local PER_ENEMY_DISPLAYS = { "show_damage_numbers", "show_dps", "show_info_label
 local PER_ENEMY_INDICATORS = { "show_dots", "show_debuffs" }
 
 local function apply_config(s)
-	if CONFIG == "bars" or CONFIG == "debuffs" then
+	if CONFIG == "bars" or CONFIG == "debuffs" or RENDER_CONFIGS[CONFIG] then
 		-- Only the bars, or the bars with the DoT and debuff indicators.
 		local indicators = CONFIG == "debuffs"
 
@@ -759,32 +900,56 @@ end
 -- The HUD -------------------------------------------------------------------------------------------
 local hud_parent = {
 	player = function() return local_player end,
+	player_unit = function() return player_unit end,
 	player_camera = function() return camera end,
 	is_element_visible = function() return true end,
 }
 
+-- Both elements draw with the HUD scale, as the world markers do in a mission
+-- (hud_elements_player.lua:275-285): the render configs change these for both.
 local ui_renderer = {
 	name = "ui_hud_renderer",
 	gui = { hud_gui = true },
 	gui_retained = { hud_gui = true },
 	ui_scenegraph_queue = {},
-	base_render_pass = nil,
+	base_render_pass = RENDER_PASS and "bench_pass" or nil,
+	render_pass_flag = RENDER_PASS or nil,
 	scale = 1,
 	inverse_scale = 1,
 }
 local render_settings = {
-	scale = 1,
-	inverse_scale = 1,
-	alpha_multiplier = 1,
-	color_intensity_multiplier = 1,
-	snap_pixel_positions = false,
+	scale = HUD_SCALE,
+	inverse_scale = 1 / HUD_SCALE,
+	alpha_multiplier = CONFIG == "alpha" and 0.6 or 1,
+	color_intensity_multiplier = CONFIG == "intensity" and 0.8 or 1,
+	snap_pixel_positions = CONFIG == "snap",
+	hdr = RENDER_PASS or nil,
 }
 local input_service = setmetatable({}, { __index = function() return function() return false end end })
 local elements = {}
 local world_markers
+-- A player HUD's parameters have no renderer name (ui_manager.lua:464-477).
+local hud_params = {}
+
+-- An injected element, as UIHud._add_element creates it (ui_hud.lua:249-268): its validation, then
+-- its file, then class:new with the draw layer and the scale. DMF's require runs a registered
+-- element's file again for every HUD (DMF require.lua:66-70), so the file is loaded with dofile
+-- each time.
+inject_hud_element = function(settings)
+	local validation_function = settings.validation_function
+
+	if validation_function and not validation_function(hud_params) then
+		return
+	end
+
+	local class = dofile(mod_path(settings.filename))
+	local scale = settings.use_hud_scale and HUD_SCALE or RESOLUTION_LOOKUP.scale
+
+	elements[#elements + 1] = class:new(hud_parent, DRAW_LAYER, scale)
+end
 
 local function create_hud()
-	world_markers = HudElementWorldMarkers:new(hud_parent, 0, 1)
+	world_markers = HudElementWorldMarkers:new(hud_parent, DRAW_LAYER, HUD_SCALE)
 	world_markers._player_camera = camera
 	elements[#elements + 1] = world_markers
 	Managers._hud = {
@@ -796,24 +961,44 @@ local function create_hud()
 			end
 		end,
 	}
+
+	for i = 1, #hud_element_settings do
+		inject_hud_element(hud_element_settings[i])
+	end
 end
 
+-- As UIHud updates and draws its elements (ui_hud.lua:339-456): begin_update and end_update only
+-- where the element has them, the render settings' alpha back after each draw and the start
+-- layer after the last.
 local function hud_frame(dt, t)
 	for i = 1, #elements do
 		local e = elements[i]
 
-		e:begin_update(dt, t, ui_renderer, render_settings, input_service)
+		if e.begin_update then
+			e:begin_update(dt, t, ui_renderer, render_settings, input_service)
+		end
+
 		e:update(dt, t, ui_renderer, render_settings, input_service)
-		e:end_update(dt, t, ui_renderer, render_settings, input_service)
+
+		if e.end_update then
+			e:end_update(dt, t, ui_renderer, render_settings, input_service)
+		end
 	end
+
+	local alpha_multiplier = render_settings.alpha_multiplier
+	local start_layer = render_settings.start_layer
 
 	for i = 1, #elements do
 		elements[i]:draw(dt, t, ui_renderer, render_settings, input_service)
+		render_settings.alpha_multiplier = alpha_multiplier
 	end
+
+	render_settings.start_layer = start_layer
 end
 
 -- Load the mod --------------------------------------------------------------------------------------
 local mod_object
+local runtime
 
 if WITH_MOD then
 	mod_object = new_mod("Healthbars")
@@ -822,10 +1007,27 @@ if WITH_MOD then
 
 	collect_defaults(data.options and data.options.widgets, mod_settings)
 	apply_config(mod_settings)
+
+	-- The renderer is a session flag the mod reads at load (Healthbars.lua, mod._renderer).
+	if RENDERER == "r" then
+		mod_object:persistent_table("dev").renderer = "r"
+	end
+
 	dofile(mod_path("Healthbars/scripts/mods/Healthbars/Healthbars"))
 
 	if mod_object.on_all_mods_loaded then
 		mod_object.on_all_mods_loaded()
+	end
+
+	runtime = RENDERER == "r" and mod_object._hb_runtime or nil
+
+	if RENDERER == "r" and not runtime then
+		error("renderer=r: this Healthbars has no Path R runtime (mod._hb_runtime)")
+	end
+
+	-- New records start in clear view (los=assume_clear; for the markers see settle_new_markers).
+	if runtime and LOS == "assume_clear" then
+		runtime.dev.los_assume_clear = true
 	end
 end
 
@@ -878,11 +1080,24 @@ local dying = {}
 local hit_count = 0
 local raycast_rounds = 0
 
+-- A death as the health system sees it on a client's husk (health_system.lua:71-84): unit_died
+-- first, then HEALTH_ALIVE goes. The unit stays two seconds, with its extensions.
 local function kill(u)
 	u.go.damage = u.go.health
-	u.extensions.health_system.is_dead = true
+	Managers.event:trigger("unit_died", u)
 	HEALTH_ALIVE[u] = nil
+	u.extensions.health_system.is_dead = true
 	dying[#dying + 1] = { u = u, t = (N.now or 0) + 2 }
+end
+
+-- Which attack reports name their unit on a client, with a generator of its own, so the fight is
+-- the same either way.
+local report_rng = 13579
+
+local function report_rand()
+	report_rng = report_rng * 16807 % 2147483647
+
+	return report_rng / 2147483647
 end
 
 local function hit(u)
@@ -898,13 +1113,25 @@ local function hit(u)
 		critical = hit_count % 5 == 0
 	end
 
-	u.extensions.health_system:set_last_damaging_unit(player_unit, hit_zone, critical)
+	if not CLIENT then
+		u.extensions.health_system:set_last_damaging_unit(player_unit, hit_zone, critical)
+	end
 
 	apply_debuffs(u)
 
 	local result = u.go.damage >= u.go.health and "died" or "damaged"
+	local report_unit = u
 
-	attack_report_manager:add_attack_result(nil, u, player_unit, N.vec(0, 1, 0), N.vec(u.x, u.y, 1), false, damage, result, "ranged", "full", false)
+	-- A client gets the reports from the host, which leaves out the unit of a killing blow: by then
+	-- the death manager owns it (attack_report_manager.lua:211-226). One in ten other reports names
+	-- no unit either, a stand-in for reports that come late or not at all, so that Path R's sweep
+	-- has something to find.
+	if CLIENT and (result == "died" or report_rand() < 0.1) then
+		report_unit = nil
+	end
+
+	write_attack_report(report_unit, player_unit, false, damage, result, "ranged", "full", false)
+	attack_report_manager:add_attack_result(nil, report_unit, player_unit, N.vec(0, 1, 0), N.vec(u.x, u.y, 1), false, damage, result, "ranged", "full", false)
 
 	if result == "died" then
 		kill(u)
@@ -915,6 +1142,7 @@ local function remove_unit(u)
 	ALIVE[u] = nil
 	HEALTH_ALIVE[u] = nil
 	POSITION_LOOKUP[u] = nil
+	health_extensions[u] = nil
 	u.destroyed = true
 
 	for i = #units, 1, -1 do
@@ -990,7 +1218,10 @@ local function world_step(dt, t)
 	populate()
 
 	-- Line-of-sight raycasts return a frame later. Nothing blocks the view, except in the full
-	-- configs, where a wall stands before every third marker and moves on every 40 rounds.
+	-- configs, where a wall stands before every third marker and moves on every 40 rounds. Path R's
+	-- rays carry its record (with the unit and a generation) instead of a marker: for them the wall
+	-- stands before every third unit and moves on every 40 frames, because Path R casts fewer rays
+	-- and in fewer rounds. Walls are a full-config thing, so the two renderers part there anyway.
 	if #raycasts > 0 then
 		local pending = raycasts
 
@@ -1000,6 +1231,10 @@ local function world_step(dt, t)
 		for _, r in ipairs(pending) do
 			local marker = r[2][1]
 			local blocked = FULL and type(marker) == "table" and marker.id and (math.floor(raycast_rounds / 40) + marker.id) % 3 == 0
+
+			if FULL and not blocked and type(marker) == "table" and marker.gen and marker.unit then
+				blocked = (math.floor(t / (40 * dt)) + marker.unit.go_id) % 3 == 0
+			end
 
 			r[1](0, r[2], blocked and { { nil, nil, nil, { unit = {} } } } or nil)
 		end
@@ -1019,6 +1254,29 @@ local t = 0
 -- The frame cost measured is the mod's: its update, attack-report hooks, and the HUD element that
 -- draws its bars. The fight simulation runs outside the timed span, apart from the report hooks it calls.
 local hook_ticks = 0
+
+-- los=assume_clear for the world markers: a new marker starts as if its first ray had come back
+-- clear (its line of sight at 1 and counting from the results from now on). Without it, a marker's
+-- line of sight stays at 0 until the world-marker element casts its first ray, which it does only
+-- once the marker is in view (hud_element_world_markers.lua:485-491, 820-827), and then fades in
+-- at 10/s: a bar that comes into view with its window already open fades in, where Path R, with
+-- its records in clear view, shows it at once. With both renderers starting clear, the configs
+-- without walls compare without that difference. Runs outside the timed span.
+local settled_markers = setmetatable({}, { __mode = "k" })
+
+local function settle_new_markers()
+	local markers = world_markers._markers
+
+	for i = 1, #markers do
+		local marker = markers[i]
+
+		if not settled_markers[marker] then
+			settled_markers[marker] = true
+			marker.raycast_initialized = true
+			marker.widget.content.line_of_sight_progress = 1
+		end
+	end
+end
 
 if mod_object then
 	local orig = AttackReportManager.add_attack_result
@@ -1040,15 +1298,29 @@ local marker_samples, visible_samples = 0, 0
 local truth_on_screen, truth_damaged_on_screen = 0, 0
 local truth_debuffed_on_screen, truth_debuffs_on_screen = 0, 0
 local shown_debuff_bars, shown_debuffs = 0, 0
+-- Path R's counters, from its runtime's dev_snapshot.
+local snapshot = {}
+local r_records, r_candidates, r_bars_drawn = 0, 0, 0
 
 for frame = 1, WARMUP + FRAMES do
 	t = t + DT
+
+	-- record.lua's frame marks.
+	if N.frame_hook then
+		N.frame_hook(frame)
+	end
 
 	local measuring = frame > WARMUP
 
 	hook_ticks = 0
 	N.counting = MODE == "count" and measuring
 	world_step(DT, t)
+
+	if LOS == "assume_clear" and RENDERER == "markers" then
+		N.counting = false
+		settle_new_markers()
+		N.counting = MODE == "count" and measuring
+	end
 
 	local t0 = now_ticks()
 
@@ -1120,6 +1392,13 @@ for frame = 1, WARMUP + FRAMES do
 
 		truth_on_screen = truth_on_screen + on_screen
 		truth_damaged_on_screen = truth_damaged_on_screen + damaged_on_screen
+
+		if runtime then
+			runtime.dev_snapshot(snapshot)
+			r_records = r_records + snapshot.records
+			r_candidates = r_candidates + snapshot.candidates
+			r_bars_drawn = r_bars_drawn + snapshot.bars_drawn
+		end
 	end
 end
 
@@ -1134,6 +1413,9 @@ local result = {
 	scenario = SCENARIO,
 	config = CONFIG,
 	mode = MODE,
+	renderer = RENDERER,
+	los = LOS ~= "default" and LOS or nil,
+	peer = CLIENT and PEER or nil,
 	frames = counted_frames,
 	mean_us = total_ticks * TICK_US / counted_frames,
 	median_us = pct(0.5),
@@ -1148,6 +1430,9 @@ local result = {
 	truth_debuffs_on_screen = truth_debuffs_on_screen / counted_frames,
 	shown_debuff_bars = shown_debuff_bars / counted_frames,
 	shown_debuffs = shown_debuffs / counted_frames,
+	r_records = runtime and r_records / counted_frames or nil,
+	r_candidates = runtime and r_candidates / counted_frames or nil,
+	r_bars_drawn = runtime and r_bars_drawn / counted_frames or nil,
 }
 
 if MODE == "count" then
@@ -1169,9 +1454,13 @@ if MODE == "count" then
 
 	result.natives_per_frame = total / counted_frames
 	result.natives = table.concat(parts, " ")
+	-- Bars on screen per frame (end caps drawn with an alpha above 0), and the engine calls per frame
+	-- for each.
+	result.bars_shown = caps_shown / counted_frames
+	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "frames", "mean_us", "median_us", "p95_us", "p99_us", "markers", "markers_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "raycasts", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "frames", "mean_us", "median_us", "p95_us", "p99_us", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do

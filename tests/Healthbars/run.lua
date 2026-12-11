@@ -22,6 +22,7 @@ local TEST_FILES = {
 	"test_marker",
 	"test_hooks",
 	"test_bench",
+	"test_compare",
 	"test_records",
 	"test_r_parity",
 	"test_sight",
