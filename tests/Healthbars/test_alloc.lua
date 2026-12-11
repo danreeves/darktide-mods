@@ -37,6 +37,20 @@ local function heap_bytes()
 	return collectgarbage("count") * 1024
 end
 
+-- A full collection also shrinks the Lua stack to what is in use, and a call chain deeper than any
+-- before it grows it again by a few KB, once. That is not an allocation per frame (the game's own
+-- call chains keep the stack large), but a rare path in the measured frames would count it. So the
+-- stack is grown again right after the collection, while the collector is stopped.
+local function grow_stack(depth)
+	local a, b, c, d, e, f, g, h = 1, 2, 3, 4, 5, 6, 7, 8
+
+	if depth > 0 then
+		grow_stack(depth - 1)
+	end
+
+	return a + b + c + d + e + f + g + h
+end
+
 local function measure(t, is_server)
 	local w = world(t, {
 		is_server = is_server,
@@ -71,6 +85,7 @@ local function measure(t, is_server)
 	-- frames after it may allocate them back once, which is not a per-frame cost.
 	collectgarbage("collect")
 	collectgarbage("stop")
+	grow_stack(200)
 	steady_frames(w, units, 10)
 
 	local before = heap_bytes()
@@ -125,6 +140,7 @@ local function measure_element(t, is_server)
 
 	collectgarbage("collect")
 	collectgarbage("stop")
+	grow_stack(200)
 	steady_frames(w, units, 10)
 
 	local before = heap_bytes()

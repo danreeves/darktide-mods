@@ -10,6 +10,21 @@ require("scripts/extension_systems/behavior/nodes/actions/bt_stagger_action")
 local EnemyFeatures = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures")
 local enemy_feature_setting_id = EnemyFeatures.setting_id
 local MarkerTemplate = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarMarker")
+-- Path R: a HUD element that draws the bars without world markers (HealthbarsRuntime.lua). It is in
+-- development and used only after mod.dev_set_renderer("r"); the world markers stay the default.
+local HealthbarsRecords = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsRecords")
+local HealthbarsSight = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsSight")
+local HealthbarsDraw = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsDraw")
+local HealthbarsRuntime = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsRuntime")
+-- HealthbarMarker.lua requires it too, so it is loaded by now.
+local HudHealthBarLogic = require("scripts/ui/hud/elements/hud_health_bar_logic")
+
+-- Which renderer draws the bars: "markers" (the world-marker template) or "r" (Path R). The choice
+-- lives in a persistent table: it outlasts a hot reload, but it is never saved, so a restart always
+-- comes back to the world markers.
+local dev_flags = mod:persistent_table("dev")
+
+mod._renderer = dev_flags.renderer == "r" and "r" or "markers"
 
 -- The packages declared in Healthbars.mod, held once more for the whole session.
 -- The HUD's gui keeps a material for every icon it has drawn by name until the gui itself is
@@ -582,6 +597,54 @@ local function add_custom_healthbar_marker(unit)
 	return true
 end
 
+-- The engine functions Path R calls, read once, when its element is first created: the world-marker
+-- renderer never reads them.
+local function path_r_natives()
+	return {
+		Gui2_rect = Gui2.rect,
+		Gui2_bitmap = Gui2.bitmap,
+		-- The engine's constructor, which Color(...) calls through its metatable (color.lua:5-21).
+		Color_create = Color.create,
+		Vector3 = Vector3,
+		Vector3_to_elements = Vector3.to_elements,
+		Unit_world_position = Unit.world_position,
+		Unit_has_node = Unit.has_node,
+		Unit_node = Unit.node,
+		Camera_local_position = Camera.local_position,
+		Camera_local_rotation = Camera.local_rotation,
+		Quaternion_forward = Quaternion.forward,
+		Camera_inside_frustum = Camera.inside_frustum,
+		Camera_world_to_screen = Camera.world_to_screen,
+		Actor_unit = Actor.unit,
+		has_extension = ScriptUnit.has_extension,
+		game_object_field = GameSession.game_object_field,
+		RENDER_PASS_LAYER = GuiMaterialFlag.GUI_RENDER_PASS_LAYER,
+		bor = bit.bor,
+		resolution = RESOLUTION_LOOKUP,
+		new_array = Script.new_array,
+		new_map = Script.new_map,
+	}
+end
+
+-- Path R's runtime. Its HUD element reads it from mod._hb_runtime.
+local runtime = HealthbarsRuntime.new({
+	mod = mod,
+	Records = HealthbarsRecords,
+	Sight = HealthbarsSight,
+	Draw = HealthbarsDraw,
+	HudHealthBarLogic = HudHealthBarLogic,
+	template = MarkerTemplate,
+	features_of = function(unit)
+		local breed = healthbar_breed(unit)
+
+		return breed and breed_features_by_breed[breed.name] or nil
+	end,
+	refresh_behavior = current_psykhanium_behavior,
+	natives = path_r_natives,
+})
+
+mod._hb_runtime = runtime
+
 -- Calls visitor(unit) for every unit the health system tracks whose health is still alive, and
 -- returns how many calls returned true. A dying unit stays in the map until its extensions are
 -- removed, so HEALTH_ALIVE keeps the resync from giving it a fresh marker.
@@ -606,6 +669,26 @@ end
 
 local function usable_element(element)
 	return element ~= nil and not element.destroyed
+end
+
+local function current_world_markers()
+	local ui_manager = Managers.ui
+	local hud = ui_manager and ui_manager:get_hud()
+	local world_markers = hud and hud:element("HudElementWorldMarkers")
+
+	return usable_element(world_markers) and world_markers or nil
+end
+
+-- Remembers the HUD's world-marker element. Both renderers need it: the markers live in it, and in
+-- the Psykhanium it holds the vanilla bars that Healthbars takes away and gives back.
+local function track_world_markers(world_markers)
+	if not usable_element(world_markers) then
+		return false
+	end
+
+	mod._world_markers = world_markers
+
+	return true
 end
 
 -- Gives a unit the vanilla Psykhanium healthbar back, through that element. The vanilla
@@ -661,6 +744,11 @@ local function remove_custom_healthbar_markers(world_markers, removed_units)
 	return removed
 end
 
+-- Brings the bars in line with the live enemies and the settings: after a HUD was created, a setting
+-- that decides which enemies have a bar changed, the mod was enabled or the renderer switched. Each
+-- renderer gets the same three operations: whether a unit has a bar, give it one, take it away
+-- (markers: its custom marker; Path R: its entry in the runtime). The vanilla half, in the
+-- Psykhanium, is the same for both.
 local function resync_existing_healthbars()
 	if not mod:is_enabled() then
 		return 0
@@ -678,14 +766,32 @@ local function resync_existing_healthbars()
 	end
 
 	local behavior = current_psykhanium_behavior()
+	local path_r = mod._renderer == "r"
+
+	if path_r then
+		-- No template registration tracks the element for Path R.
+		track_world_markers(current_world_markers())
+	end
+
 	local world_markers = mod._world_markers
 
 	if not usable_element(world_markers) then
 		world_markers = nil
 	end
 
-	if mod._inactive_outside_psykhanium then
+	if path_r then
+		-- The snapshot follows the flags just read; an inactive one leaves the runtime no entry.
+		runtime.refresh_cfg()
+
+		if mod._inactive_outside_psykhanium then
+			return 0
+		end
+	elseif mod._inactive_outside_psykhanium then
 		return remove_custom_healthbar_markers(world_markers)
+	end
+
+	if path_r and (not behavior or not world_markers) then
+		return visit_live_health_units(health_system, runtime.ensure)
 	end
 
 	if not behavior or not world_markers then
@@ -718,7 +824,7 @@ local function resync_existing_healthbars()
 	local custom_by_unit = {}
 	local vanilla_by_unit = {}
 
-	if custom_markers then
+	if custom_markers and not path_r then
 		for i = 1, #custom_markers do
 			local marker = custom_markers[i]
 			custom_by_unit[marker.unit] = marker.id
@@ -750,13 +856,20 @@ local function resync_existing_healthbars()
 				vanilla_by_unit[unit] = nil
 			end
 
-			if not custom_by_unit[unit] then
+			if path_r then
+				if not runtime.has(unit) then
+					custom_units_to_add[#custom_units_to_add + 1] = unit
+				end
+			elseif not custom_by_unit[unit] then
 				custom_marker_units[unit] = nil
 				custom_units_to_add[#custom_units_to_add + 1] = unit
 			end
 		else
 			local custom_marker_id = custom_by_unit[unit]
-			if custom_marker_id then
+
+			if path_r then
+				runtime.drop(unit)
+			elseif custom_marker_id then
 				marker_ids_to_remove[#marker_ids_to_remove + 1] = custom_marker_id
 				custom_by_unit[unit] = nil
 				custom_marker_units[unit] = nil
@@ -779,7 +892,13 @@ local function resync_existing_healthbars()
 	local added = 0
 
 	for i = 1, #custom_units_to_add do
-		if add_custom_healthbar_marker(custom_units_to_add[i]) then
+		local unit = custom_units_to_add[i]
+
+		if path_r then
+			if runtime.ensure(unit) then
+				added = added + 1
+			end
+		elseif add_custom_healthbar_marker(unit) then
 			added = added + 1
 		end
 	end
@@ -845,21 +964,10 @@ local function register_world_marker_template(world_markers)
 	return true
 end
 
-local function current_world_markers()
-	local ui_manager = Managers.ui
-	local hud = ui_manager and ui_manager:get_hud()
-	local world_markers = hud and hud:element("HudElementWorldMarkers")
-
-	return usable_element(world_markers) and world_markers or nil
-end
-
--- Removes Healthbars from the HUDs and from animation_events. Used when the mod is disabled and
--- before a mod reload, so the old instance leaves no markers, template, indicators or callbacks
--- behind for the new one (or for a disabled mod).
--- With `restore_vanilla_bars`, Psykhanium enemies that had a Healthbars marker get the vanilla
--- healthbar back, which Healthbars kept them from having. A reload doesn't need that: the new
--- instance takes them over again.
-local function teardown(restore_vanilla_bars)
+-- The world-marker renderer's part of the teardown: the custom markers and the template go from the
+-- HUDs' world-marker elements. With `restore_vanilla_bars`, Psykhanium enemies that had a Healthbars
+-- marker get the vanilla healthbar back.
+local function teardown_markers(restore_vanilla_bars)
 	local own, spectator = hud_elements("HudElementWorldMarkers")
 	local tracked = mod._world_markers
 	local elements = { own, spectator }
@@ -902,6 +1010,63 @@ local function teardown(restore_vanilla_bars)
 			end
 		end
 	end
+end
+
+-- Path R's part. DMF removes its element before it disables or reloads the mod, which detaches the
+-- runtime (custom_hud_elements.lua:40-86; toggling.lua:19-21; dmf_loader.lua:89-92); detaching here
+-- too leaves an element DMF lost track of doing nothing. Path R keeps no world markers to find the
+-- units by, so with `restore_vanilla_bars` every live Psykhanium enemy of a breed Healthbars draws
+-- that has no vanilla bar gets it back, found through the health system.
+local function teardown_r(restore_vanilla_bars)
+	runtime.detach(runtime.attached)
+	runtime.listen_hud(false)
+
+	if not restore_vanilla_bars or not is_psykhanium() then
+		return
+	end
+
+	local world_markers = current_world_markers()
+
+	if not world_markers and usable_element(mod._world_markers) then
+		world_markers = mod._world_markers
+	end
+
+	local extension_manager = Managers.state and Managers.state.extension
+	local health_system = extension_manager and extension_manager:system("health_system")
+
+	if not world_markers or not health_system then
+		return
+	end
+
+	local vanilla_markers = world_markers._markers_by_type and world_markers._markers_by_type.damage_indicator
+	local has_vanilla_marker = {}
+
+	for i = 1, vanilla_markers and #vanilla_markers or 0 do
+		has_vanilla_marker[vanilla_markers[i].unit] = true
+	end
+
+	local behavior = current_psykhanium_behavior()
+
+	visit_live_health_units(health_system, function(unit)
+		if has_vanilla_marker[unit] or not should_enable_marker(unit, behavior) then
+			return false
+		end
+
+		add_vanilla_damage_indicator(world_markers, unit)
+
+		return true
+	end)
+end
+
+-- Removes Healthbars from the HUDs and from animation_events. Used when the mod is disabled and
+-- before a mod reload, so the old instance leaves no markers, template, element, indicators or
+-- callbacks behind for the new one (or for a disabled mod).
+-- With `restore_vanilla_bars`, Psykhanium enemies that had a Healthbars bar get the vanilla
+-- healthbar back, which Healthbars kept them from having. A reload doesn't need that: the new
+-- instance takes them over again.
+local function teardown(restore_vanilla_bars)
+	teardown_markers(restore_vanilla_bars)
+	teardown_r(restore_vanilla_bars and mod._renderer == "r")
 
 	mod._world_markers = nil
 	reset_unit_caches()
@@ -956,8 +1121,13 @@ end
 -- reads both from the health extension (HealthbarMarker's update_function, last_damaging_unit),
 -- and the armour-type info label gains nothing: a client's hit zone is never set
 -- (scripts/extension_systems/health/husk_health_extension.lua:105-118, set only by the server)
--- and the label's default zone is the same "center_mass".
+-- and the label's default zone is the same "center_mass". Path R reads the attack reports from
+-- the manager's own ring (HealthbarsRecords.lua) and needs no hook.
 local function attack_report_hook_needed()
+	if mod._renderer ~= "markers" then
+		return false
+	end
+
 	if mod:get("show_damage_numbers") ~= true then
 		return false
 	end
@@ -1046,6 +1216,10 @@ mod.on_setting_changed = function(setting_id)
 		return
 	end
 
+	if mod._renderer == "r" then
+		runtime.refresh_cfg()
+	end
+
 	sync_optional_hooks()
 
 	if setting_id == "stagger" then
@@ -1087,6 +1261,9 @@ mod.on_unload = function(exit_game)
 	end
 end
 
+-- DMF injects the mod's HUD elements before this (toggling.lua:12-17), so Path R's element is
+-- already attached when it runs. On a reload the world-marker element is tracked in both renderers,
+-- so the resync can reconcile the Psykhanium's vanilla bars.
 mod.on_enabled = function()
 	MarkerTemplate.on_settings_changed()
 	refresh_cached_settings()
@@ -1095,7 +1272,14 @@ mod.on_enabled = function()
 	sync_optional_hooks()
 	sync_animation_events()
 
-	if register_world_marker_template(current_world_markers()) then
+	local world_markers = current_world_markers()
+
+	track_world_markers(world_markers)
+
+	if mod._renderer == "r" then
+		runtime.listen_hud(true)
+		resync_existing_healthbars()
+	elseif register_world_marker_template(world_markers) then
 		current_psykhanium_behavior()
 		resync_existing_healthbars()
 	end
@@ -1106,16 +1290,32 @@ end
 -- cache needs a reset here.
 mod.on_settings_reset = function()
 	MarkerTemplate.on_settings_changed()
+
+	if mod._renderer == "r" then
+		runtime.refresh_cfg()
+	end
 end
 
 -- Settings changed without a notification are picked up at the next game state at the latest.
 mod.on_game_state_changed = function()
 	MarkerTemplate.on_settings_changed()
 	refresh_cached_settings()
+
+	if mod._renderer == "r" then
+		runtime.refresh_cfg()
+	end
 end
 
+-- Runs before Path R's element is created in the same HUD (it is added after the game's elements,
+-- custom_hud_elements.lua:218-232), so Path R's part of the resync finds nothing attached yet; the
+-- element's attach scans the enemies itself.
 mod:hook_safe("HudElementWorldMarkers", "init", function(self)
-	register_world_marker_template(self)
+	track_world_markers(self)
+
+	if mod._renderer == "markers" then
+		register_world_marker_template(self)
+	end
+
 	reset_unit_caches()
 	current_psykhanium_behavior()
 	-- Entering or leaving the Psykhanium changes what its full debug display needs.
@@ -1192,28 +1392,41 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
 	end
 end)
 
+-- A new unit with health, on the host and on clients. The health system has set ALIVE,
+-- HEALTH_ALIVE and the unit data by now (health_system.lua:47-51), and `self` is the extension.
 mod:hook_safe(
 	"HealthExtension",
 	"init",
-	function(_self, _extension_init_context, unit, _extension_init_data, _game_object_data)
-		add_custom_healthbar_marker(unit)
+	function(self, _extension_init_context, unit, _extension_init_data, _game_object_data)
+		if mod._renderer == "markers" then
+			add_custom_healthbar_marker(unit)
+		else
+			runtime.on_health_extension(unit, self)
+		end
 	end
 )
 
 mod:hook_safe(
 	"HuskHealthExtension",
 	"init",
-	function(_self, _extension_init_context, unit, _extension_init_data, _game_session, _game_object_id, _owner_id)
-		add_custom_healthbar_marker(unit)
+	function(self, _extension_init_context, unit, _extension_init_data, _game_session, _game_object_id, _owner_id)
+		if mod._renderer == "markers" then
+			add_custom_healthbar_marker(unit)
+		else
+			runtime.on_health_extension(unit, self)
+		end
 	end
 )
 
 
 mod:hook("HudElementWorldMarkers", "event_add_world_marker_unit", function(func, self, marker_type, unit, callback, data)
-	if marker_type == MarkerTemplate.name and not register_world_marker_template(self) then
-		mod._custom_marker_units[unit] = nil
+	-- Only the world-marker renderer adds Healthbars markers.
+	if marker_type == MarkerTemplate.name then
+		if mod._renderer ~= "markers" or not register_world_marker_template(self) then
+			mod._custom_marker_units[unit] = nil
 
-		return
+			return
+		end
 	end
 
 	if marker_type == "damage_indicator" then
@@ -1226,3 +1439,49 @@ mod:hook("HudElementWorldMarkers", "event_add_world_marker_unit", function(func,
 
 	return func(self, marker_type, unit, callback, data)
 end)
+
+-- Development only: switches the renderer for this session, also mid-fight. Path R is unfinished, so
+-- nothing in the mod calls this; the in-game harness or a console does. Returns whether it switched.
+-- Both renderers keep the same units' vanilla bars away, so none come back in between.
+function mod.dev_set_renderer(name)
+	if name ~= "markers" and name ~= "r" or name == mod._renderer then
+		return false
+	end
+
+	if mod._renderer == "markers" then
+		teardown_markers(false)
+	else
+		runtime.detach(runtime.attached)
+		runtime.listen_hud(false)
+	end
+
+	dev_flags.renderer = name
+	mod._renderer = name
+
+	-- Remove, then inject. DMF marks the element injected for every HUD it was offered to, also when
+	-- its validation said no, and injects only an element that is not marked; removing it resets the
+	-- mark and destroys a live element, which detaches it (custom_hud_elements.lua:40-111, 244-265).
+	local dmf = get_mod("DMF")
+
+	if dmf and type(dmf.remove_injected_hud_elements) == "function" and type(dmf.inject_hud_elements) == "function" then
+		dmf.remove_injected_hud_elements(mod)
+		dmf.inject_hud_elements(mod)
+	else
+		mod:info("Healthbars: the renderer switch takes effect at the next HUD")
+	end
+
+	if name == "markers" then
+		register_world_marker_template(current_world_markers())
+	else
+		runtime.listen_hud(true)
+	end
+
+	sync_optional_hooks()
+	resync_existing_healthbars()
+
+	return true
+end
+
+-- Path R's element, registered whatever the renderer: its validation keeps it out of every HUD while
+-- the world markers draw the bars.
+mod:register_hud_element(runtime.element_settings)

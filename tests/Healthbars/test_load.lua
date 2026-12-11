@@ -216,4 +216,49 @@ return {
 		-- The attack-report and stagger hooks are registered only once a feature needs them
 		-- (test_hooks.lua).
 	end },
+
+	{ "the main file registers Path R's element once, which the world markers keep out of every HUD", function(t)
+		local env = t.Env.new()
+
+		load_main(env)
+
+		local calls = env:calls_of("register_hud_element")
+
+		t.eq(#calls, 1)
+
+		local settings = calls[1].args[1]
+		local fields = {}
+
+		for k, v in pairs(settings) do
+			fields[k] = v
+		end
+
+		t.eq(type(fields.validation_function), "function")
+		fields.validation_function = nil
+		t.same(fields, {
+			class_name = "HudElementHealthbarsOverhead",
+			filename = "Healthbars/scripts/mods/Healthbars/HudElementHealthbarsOverhead",
+			use_hud_scale = true,
+			visibility_groups = { "alive", "communication_wheel", "player_in_danger_zone" },
+		})
+		t.eq(env.mod._renderer, "markers", "the default renderer")
+		t.eq(settings.validation_function({ peer_id = "me", local_player_id = 1 }), false)
+		t.eq(env.mod._hb_runtime.element_settings, settings)
+		t.eq(env.mod._hb_runtime.records, false, "Path R built nothing")
+	end },
+
+	{ "the renderer comes from the session's persistent table, never from the settings", function(t)
+		local env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "r" } } } })
+
+		load_main(env)
+		t.eq(env.mod._renderer, "r")
+
+		env = t.Env.new({ settings = { renderer = "r" } })
+		load_main(env)
+		t.eq(env.mod._renderer, "markers")
+
+		env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "something else" } } } })
+		load_main(env)
+		t.eq(env.mod._renderer, "markers")
+	end },
 }

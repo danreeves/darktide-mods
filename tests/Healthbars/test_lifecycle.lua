@@ -1,9 +1,13 @@
 -- Lifecycle: what Healthbars leaves behind when it is disabled or reloaded, the resync after a
--- HUD rebuild, and the registration with the optional Animation Events mod.
+-- HUD rebuild, the registration with the optional Animation Events mod, and Path R's element
+-- through the same events (its renderer switch, disable and enable, reload).
 --
 -- The fakes follow the game's own code: markers are registered and removed like
 -- scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:106-227 does, and HUD
--- elements are looked up per HUD like UIHud.element (scripts/managers/ui/ui_hud.lua:271).
+-- elements are looked up per HUD like UIHud.element (scripts/managers/ui/ui_hud.lua:271). A HUD
+-- creates, updates, draws and destroys added elements as UIHud does (ui_hud.lua:249-268, 339-498),
+-- and DMF's HUD element registry registers, injects and removes them as
+-- dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:40-111, 177-265 does.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local HB_TYPE = "custom_healthbar"
@@ -128,12 +132,139 @@ local function new_boss_health()
 	return { _widget_groups = { { healthbars_indicators = widget } }, widget = widget }
 end
 
-local function new_hud(elements)
-	return {
-		element = function(_, name)
-			return elements[name]
-		end,
+local function new_hud(game, elements, params)
+	local hud = {
+		_elements = elements,
+		_elements_array = {},
+		_params = params or { peer_id = "me", local_player_id = 1 },
 	}
+
+	function hud:element(name)
+		return self._elements[name]
+	end
+
+	function hud:player_unit()
+		return "player"
+	end
+
+	function hud:player_camera()
+		return game.camera
+	end
+
+	-- UIHud._add_element: validation, then the file (DMF loads it again each time), then the class.
+	function hud:add(definition, env)
+		local validation_function = definition.validation_function
+
+		if not validation_function or validation_function(self._params) then
+			local class = env:load(definition.filename .. ".lua")
+			local element = class:new(self, 0, 1)
+
+			self._elements[definition.class_name] = element
+			self._elements_array[#self._elements_array + 1] = element
+		end
+	end
+
+	function hud:update(dt, t)
+		for _, element in ipairs(self._elements_array) do
+			if element.begin_update then
+				element:begin_update(dt, t, game.ui_renderer, game.render_settings)
+			end
+
+			element:update(dt, t, game.ui_renderer, game.render_settings)
+		end
+	end
+
+	function hud:draw(dt, t)
+		for _, element in ipairs(self._elements_array) do
+			element:draw(dt, t, game.ui_renderer, game.render_settings)
+		end
+	end
+
+	return hud
+end
+
+-- DMF's HUD element registry for one game, shared by every Healthbars instance loaded into it.
+-- `log` lists the calls of inject_hud_elements and remove_injected_hud_elements.
+local function new_dmf(game)
+	local dmf = { elements = {}, log = {}, player_hud = false }
+
+	-- inject_hud_element (custom_hud_elements.lua:90-111).
+	local function inject(name)
+		local data = dmf.elements[name]
+		local hud = dmf.player_hud
+
+		if data.status == "INJECTED" or not data.mod:is_enabled() then
+			return
+		end
+
+		assert(not hud._elements[name], "element_already_exists")
+		hud:add(data.settings, data.env)
+		data.status = "INJECTED"
+	end
+
+	-- DMFMod:register_hud_element (lines 177-212): a new registration replaces one of the same name.
+	function dmf.register(mod, settings, env)
+		dmf.elements[settings.class_name] = { mod = mod, settings = settings, env = env, status = "REGISTERED" }
+
+		if dmf.player_hud then
+			inject(settings.class_name)
+		end
+
+		return true
+	end
+
+	-- The hook on UIHud._setup_elements (lines 218-232).
+	function dmf.setup_elements(hud)
+		dmf.player_hud = hud
+
+		for name in pairs(dmf.elements) do
+			inject(name)
+		end
+	end
+
+	function dmf.inject_hud_elements(mod)
+		dmf.log[#dmf.log + 1] = "inject"
+
+		if dmf.player_hud then
+			for name, data in pairs(dmf.elements) do
+				if data.mod == mod then
+					inject(name)
+				end
+			end
+		end
+	end
+
+	-- remove_injected_hud_elements (lines 40-86); without a mod, every mod's.
+	function dmf.remove_injected_hud_elements(mod)
+		dmf.log[#dmf.log + 1] = "remove"
+
+		local hud = dmf.player_hud
+
+		if not hud then
+			return
+		end
+
+		for name, data in pairs(dmf.elements) do
+			if not mod or data.mod == mod then
+				local element = hud._elements[name]
+
+				if element and data.status == "INJECTED" then
+					for i = #hud._elements_array, 1, -1 do
+						if hud._elements_array[i] == element then
+							table.remove(hud._elements_array, i)
+						end
+					end
+
+					hud._elements[name] = nil
+					element:destroy(game.ui_renderer)
+				end
+
+				data.status = "REGISTERED"
+			end
+		end
+	end
+
+	return dmf
 end
 
 -- A game with one HUD (optionally a spectator HUD too) and some enemies, shared by every
@@ -146,23 +277,43 @@ local function new_game(options)
 		boss_health = new_boss_health(),
 		units = {},
 		mode = options.mode or "coop_complete_objective",
-		settings = { renegade_berzerker_enabled = true, renegade_berzerker_show_healthbar = true },
+		settings = { renegade_berzerker_enabled = true, renegade_berzerker_show_healthbar = true, show_bar = true },
 	}
 
-	game.hud = new_hud({ HudElementWorldMarkers = game.world_markers, HudElementBossHealth = game.boss_health })
+	game.hud = new_hud(game, { HudElementWorldMarkers = game.world_markers, HudElementBossHealth = game.boss_health })
 
 	if options.spectator then
 		game.spectator_world_markers = new_world_markers()
 		game.spectator_boss_health = new_boss_health()
-		game.spectator_hud = new_hud({
+		game.spectator_hud = new_hud(game, {
 			HudElementWorldMarkers = game.spectator_world_markers,
 			HudElementBossHealth = game.spectator_boss_health,
-		})
+		}, { renderer_name = "spectator_hud_ui_renderer", peer_id = "me", local_player_id = 1 })
 	end
 
 	game.health_alive = {}
 	game.alive = {}
 	game.unit_to_extension_map = {}
+	game.damage = {}
+	game.positions = {}
+
+	-- What Path R reads: the camera, the renderer and render settings, AttackReportManager's ring
+	-- (attack_report_manager.lua:23, 29-60), the queued rays, the event listeners and DMF.
+	game.camera = { pos = { 0, 0, 2 } }
+	game.ui_renderer = { gui = "hud gui" }
+	game.render_settings = { scale = 1, inverse_scale = 1 }
+
+	local ring = {}
+
+	for i = 1, 2048 do
+		ring[i] = { attack_type = "melee" }
+	end
+
+	game.attack_report = { _ring_buffer = ring, _write_index = 1 }
+	game.rays = {}
+	game.listeners = {}
+	game.dmf = new_dmf(game)
+	game.t = 0
 
 	return game
 end
@@ -170,33 +321,62 @@ end
 local function add_enemy(game, unit, options)
 	options = options or {}
 	game.alive[unit] = 1
-	game.unit_to_extension_map[unit] = {}
+	game.damage[unit] = options.damage or 0
+	-- In front of the camera, 8 m away.
+	game.n_enemies = (game.n_enemies or 0) + 1
+	game.positions[unit] = { (game.n_enemies - 3) * 0.8, 8, 0 }
 
 	if options.health_alive ~= false then
 		game.health_alive[unit] = true
 	end
 
+	local health_extension = {
+		total_damage_taken = function()
+			return game.damage[unit]
+		end,
+		damage_taken = function()
+			return game.damage[unit]
+		end,
+		max_health = function()
+			return options.max_health or 1500
+		end,
+	}
+
+	-- The health system maps each unit to its extension (extension_system_base.lua:109).
+	game.unit_to_extension_map[unit] = health_extension
 	game.units[unit] = {
 		unit_data_system = {
 			breed = function()
 				return { name = options.breed or "renegade_berzerker", tags = { minion = true, elite = true } }
 			end,
 		},
-		health_system = {
-			total_damage_taken = function()
-				return options.damage or 0
-			end,
-			max_health = function()
-				return options.max_health or 1500
-			end,
-		},
+		health_system = health_extension,
 	}
+end
+
+-- Damage with its attack report, as Attack.execute does on the host (attack.lua:391-396).
+local function hit(game, unit, damage)
+	local manager = game.attack_report
+	local index = manager._write_index
+	local entry = manager._ring_buffer[index]
+
+	game.damage[unit] = game.damage[unit] + damage
+	entry.attacked_unit = unit
+	entry.attacking_unit = "teammate"
+	entry.attack_type = "melee"
+	manager._write_index = index % 2048 + 1
 end
 
 -- Loads one Healthbars instance into the game, the way DMF would at startup or after a reload.
 local function load_healthbars(t, game, persistent, extra, modules)
 	local env = t.Env.new({ settings = game.settings, persistent = persistent, modules = modules })
 	local G = env.G
+
+	env.unit_positions = game.positions
+	env.mods.DMF = game.dmf
+	env.mod.register_hud_element = function(self, settings)
+		return game.dmf.register(self, settings, env)
+	end
 
 	G.ALIVE = game.alive
 	G.HEALTH_ALIVE = game.health_alive
@@ -218,7 +398,28 @@ local function load_healthbars(t, game, persistent, extra, modules)
 		game_mode_name = function()
 			return game.mode
 		end,
+		-- GameModeManager's safe raycasts (game_mode_manager.lua:95-118); game_frame answers them.
+		create_safe_raycast_object = function()
+			return {}
+		end,
+		add_safe_raycast = function(_, _, _, _, _, cb, e, gen)
+			game.rays[#game.rays + 1] = { cb = cb, e = e, gen = gen }
+		end,
 	}
+	G.Managers.state.game_session = {
+		is_server = function()
+			return true
+		end,
+		game_session = function()
+			return "game_session"
+		end,
+	}
+	G.Managers.state.unit_spawner = {
+		game_object_id = function()
+			return nil
+		end,
+	}
+	G.Managers.state.attack_report = game.attack_report
 	G.Managers.state.extension = {
 		system = function(_, name)
 			return name == "health_system" and { _unit_to_extension_map = game.unit_to_extension_map } or nil
@@ -229,26 +430,59 @@ local function load_healthbars(t, game, persistent, extra, modules)
 		G[name] = value
 	end
 
-	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
-	env:load(MOD_DIR .. "Healthbars.lua")
-
 	-- Markers are added through the event manager, which reaches every world-marker element,
-	-- and through Healthbars' hook on event_add_world_marker_unit.
-	local add_hook = find_hook(env, "hook", "HudElementWorldMarkers", "event_add_world_marker_unit")
+	-- and through Healthbars' hook on event_add_world_marker_unit, found once the mod has loaded.
+	-- The event manager is there before: Path R's element registers unit_died when it is created,
+	-- which can happen while the mod loads.
+	local add_hook
+
+	-- One set of listeners for the game, as the game's one EventManager (event_manager.lua:10-76).
+	local listeners = game.listeners
 
 	G.Managers.event = {
-		trigger = function(_, event_name, marker_type, unit)
+		register = function(_, object, event_name, callback_name)
+			listeners[event_name] = listeners[event_name] or {}
+			listeners[event_name][object] = callback_name
+		end,
+		unregister = function(_, object, event_name)
+			if listeners[event_name] then
+				listeners[event_name][object] = nil
+			end
+		end,
+		trigger = function(_, event_name, ...)
 			if event_name == "add_world_marker_unit" then
+				local marker_type, unit = ...
+
+				add_hook = add_hook or find_hook(env, "hook", "HudElementWorldMarkers", "event_add_world_marker_unit")
+
 				for _, element in ipairs({ game.world_markers, game.spectator_world_markers }) do
 					add_hook(function(self, type_, unit_)
 						self:add_marker(type_, unit_)
 					end, element, marker_type, unit)
 				end
 			end
+
+			for object, callback_name in pairs(listeners[event_name] or {}) do
+				object[callback_name](object, ...)
+			end
 		end,
 	}
 
+	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+	env:load(MOD_DIR .. "Healthbars.lua")
+
 	return env
+end
+
+-- How many objects listen to an event.
+local function listener_count(game, event_name)
+	local n = 0
+
+	for _ in pairs(game.listeners[event_name] or {}) do
+		n = n + 1
+	end
+
+	return n
 end
 
 -- The HUD's world-marker element is created: Healthbars' init hook runs for it.
@@ -260,6 +494,52 @@ local function init_hud(env, game)
 	if game.spectator_world_markers then
 		init_hook(game.spectator_world_markers)
 	end
+end
+
+-- The player HUD is created: its world-marker element first, then DMF injects the mods' elements
+-- after the game's own (custom_hud_elements.lua:218-232), then UIManager says so
+-- (ui_manager.lua:464-477).
+local function create_hud(env, game)
+	init_hud(env, game)
+	game.dmf.setup_elements(game.hud)
+	env.G.Managers.event:trigger("event_player_hud_created")
+end
+
+-- Path R's element in the player HUD, if there is one.
+local function r_element(game)
+	return game.hud._elements.HudElementHealthbarsOverhead
+end
+
+-- One frame: the rays queued before it are answered (nothing blocks them), then the HUD updates and
+-- draws.
+local function game_frame(game, dt)
+	dt = dt or 1 / 60
+	game.t = game.t + dt
+
+	local rays = game.rays
+
+	game.rays = {}
+
+	for _, ray in ipairs(rays) do
+		ray.cb(0, { ray.e, ray.gen }, nil)
+	end
+
+	game.hud:update(dt, game.t)
+	game.hud:draw(dt, game.t)
+end
+
+-- A Healthbars instance on Path R, as a hot reload or the renderer switch would leave it.
+local function load_r(t, game, persistent)
+	persistent = persistent or {}
+	persistent.Healthbars = persistent.Healthbars or {}
+	persistent.Healthbars.dev = persistent.Healthbars.dev or {}
+	persistent.Healthbars.dev.renderer = "r"
+
+	local env = load_healthbars(t, game, persistent)
+
+	env.mod.on_enabled()
+
+	return env
 end
 
 return {
@@ -524,5 +804,246 @@ return {
 			t.eq(#animation_events.callbacks, 0)
 			t.eq(#animation_events.packs, 0)
 		end
+	end },
+
+	-- -------------------------------------------------------------------------------------------
+	-- Path R
+	-- -------------------------------------------------------------------------------------------
+
+	{ "Path R: the HUD's element tracks the live enemies and the init hook the new ones; no marker is added", function(t)
+		local game = new_game()
+
+		add_enemy(game, "rager_1")
+		add_enemy(game, "rager_2")
+
+		local env = load_r(t, game)
+
+		create_hud(env, game)
+
+		local runtime = env.mod._hb_runtime
+		local element = r_element(game)
+
+		t.ok(element, "the element was created")
+		t.eq(runtime.attached, element)
+		t.eq(runtime.has("rager_1"), true)
+		t.eq(runtime.has("rager_2"), true)
+		t.eq(game.world_markers:count(), 0)
+		t.eq(game.world_markers._marker_templates[HB_TYPE], nil, "no template")
+		t.eq(env.mod._world_markers, game.world_markers, "the world-marker element is tracked")
+
+		-- A new enemy: the health extension's init hook.
+		add_enemy(game, "rager_3")
+		find_hook(env, "hook_safe", "HealthExtension", "init")(game.units.rager_3.health_system, nil, "rager_3")
+		t.eq(runtime.has("rager_3"), true)
+		t.eq(game.world_markers:count(), 0)
+
+		-- A Healthbars marker that something still asks for is refused.
+		env.G.Managers.event:trigger("add_world_marker_unit", HB_TYPE, "rager_1")
+		t.eq(game.world_markers:count(), 0)
+
+		-- The bars of hit enemies are drawn after their first ray. The first frames read the health the
+		-- enemies start from.
+		game_frame(game)
+		hit(game, "rager_1", 100)
+		hit(game, "rager_2", 100)
+
+		for _ = 1, 4 do
+			game_frame(game)
+		end
+
+		t.eq(runtime.n_drawn, 2)
+		t.ok((env.engine_calls["Gui2.bitmap"] or 0) >= 2, "end caps were drawn")
+	end },
+
+	{ "Path R: the renderer switch, both ways mid-fight, leaves one bar per enemy", function(t)
+		local game = new_game()
+
+		add_enemy(game, "rager_1")
+		add_enemy(game, "rager_2")
+
+		local persistent = {}
+		local env = load_healthbars(t, game, persistent)
+
+		env.mod.on_enabled()
+		create_hud(env, game)
+		hit(game, "rager_1", 100)
+		t.eq(game.world_markers:count(), 2)
+		t.eq(r_element(game), nil, "no element while the markers draw")
+
+		local runtime = env.mod._hb_runtime
+
+		-- To Path R: the markers and their template go, the element is created and takes over.
+		t.eq(env.mod.dev_set_renderer("r"), true)
+		t.same(game.dmf.log, { "remove", "inject" }, "remove, then inject")
+		t.eq(game.world_markers:count(), 0)
+		t.eq(game.world_markers._marker_templates[HB_TYPE], nil)
+		t.ok(r_element(game), "the element was created")
+		t.eq(runtime.attached, r_element(game))
+		t.eq(runtime.has("rager_1"), true)
+		t.eq(runtime.has("rager_2"), true)
+		t.eq(persistent.Healthbars.dev.renderer, "r", "kept for a reload in this session")
+		t.eq(listener_count(game, "event_player_hud_created"), 1)
+		t.eq(env.mod.dev_set_renderer("r"), false, "already on")
+
+		for _ = 1, 3 do
+			game_frame(game)
+		end
+
+		hit(game, "rager_2", 100)
+
+		for _ = 1, 3 do
+			game_frame(game)
+		end
+
+		t.eq(runtime.n_drawn, 1)
+
+		-- Back to the markers: the element goes, the markers come back, once per enemy.
+		t.eq(env.mod.dev_set_renderer("markers"), true)
+		t.same(game.dmf.log, { "remove", "inject", "remove", "inject" })
+		t.eq(r_element(game), nil)
+		t.eq(runtime.attached, false)
+		t.eq(runtime.has("rager_1"), false)
+		t.eq(game.world_markers:count(), 2)
+		t.eq(game.world_markers._marker_templates[HB_TYPE] ~= nil, true)
+		t.eq(listener_count(game, "event_player_hud_created"), 0)
+		t.eq(persistent.Healthbars.dev.renderer, "markers")
+
+		-- And to Path R once more: DMF injects again after the remove.
+		env.mod.dev_set_renderer("r")
+		t.ok(r_element(game), "the element was created again")
+		t.eq(game.world_markers:count(), 0)
+		t.eq(runtime.has("rager_2"), true)
+
+		t.eq(env.mod.dev_set_renderer("something else"), false)
+	end },
+
+	{ "Path R: disabling in the Psykhanium gives the vanilla bars back, enabling takes them again", function(t)
+		local game = new_game({ mode = "shooting_range" })
+
+		add_enemy(game, "rager_1", { damage = 120 })
+		add_enemy(game, "rager_2")
+		add_enemy(game, "gunner", { breed = "renegade_gunner" })
+
+		-- The range gave every enemy its vanilla bar before Healthbars came.
+		for _, unit in ipairs({ "rager_1", "rager_2", "gunner" }) do
+			game.world_markers:add_marker("damage_indicator", unit)
+		end
+
+		local env = load_r(t, game)
+
+		create_hud(env, game)
+
+		local runtime = env.mod._hb_runtime
+
+		t.eq(game.world_markers:count("damage_indicator"), 1, "only the gunner, a breed without Healthbars, keeps it")
+		t.eq(runtime.has("rager_1"), true)
+		t.eq(runtime.has("gunner"), false)
+
+		-- DMF: the hooks go, the element is removed, then on_disabled (toggling.lua:19-21).
+		env.mod._enabled = false
+		game.dmf.remove_injected_hud_elements(env.mod)
+		env.mod.on_disabled()
+
+		t.eq(runtime.attached, false)
+		t.eq(r_element(game), nil)
+		t.eq(game.world_markers:count("damage_indicator"), 3)
+		t.eq(game.world_markers:count(), 0)
+		t.eq(listener_count(game, "event_player_hud_created"), 0)
+
+		local damage = {}
+
+		for _, marker in ipairs(game.world_markers._markers_by_type.damage_indicator) do
+			damage[marker.unit] = marker.widget.content.damage_taken
+		end
+
+		t.eq(damage.rager_1, 120, "at the damage already taken")
+		t.eq(damage.rager_2, 0)
+
+		-- DMF: the hooks come back, the element is injected, then on_enabled (toggling.lua:12-17).
+		env.mod._enabled = true
+		game.dmf.inject_hud_elements(env.mod)
+		env.mod.on_enabled()
+
+		t.eq(runtime.attached, r_element(game))
+		t.eq(game.world_markers:count("damage_indicator"), 1)
+		t.eq(runtime.has("rager_1"), true)
+		t.eq(runtime.has("rager_2"), true)
+		t.eq(listener_count(game, "event_player_hud_created"), 1)
+	end },
+
+	{ "Path R: a reload leaves the old runtime inert and the new one attached, in the Psykhanium too", function(t)
+		local game = new_game({ mode = "shooting_range" })
+		local persistent = {}
+
+		add_enemy(game, "rager_1")
+		add_enemy(game, "rager_2")
+
+		local old = load_r(t, game, persistent)
+
+		create_hud(old, game)
+
+		local old_runtime = old.mod._hb_runtime
+		local old_element = r_element(game)
+
+		game_frame(game)
+		hit(game, "rager_1", 100)
+		game_frame(game)
+		game_frame(game)
+		t.ok(#game.rays > 0, "a ray of the old runtime is on its way")
+
+		-- DMF's reload: every injected element goes, then on_unload (dmf_loader.lua:89-92).
+		game.dmf.remove_injected_hud_elements()
+		old.mod.on_unload(false)
+		t.eq(old_runtime.attached, false)
+		t.eq(game.world_markers:count("damage_indicator"), 0, "no vanilla bar for the time between")
+
+		-- While no Healthbars is loaded, the range hands out a vanilla bar.
+		add_enemy(game, "rager_3")
+		game.world_markers:add_marker("damage_indicator", "rager_3")
+
+		local new = load_healthbars(t, game, persistent)
+
+		new.mod.on_enabled()
+
+		local new_runtime = new.mod._hb_runtime
+		local new_element = r_element(game)
+
+		t.ok(new_runtime ~= old_runtime)
+		t.eq(new.mod._renderer, "r", "the renderer survived the reload")
+		t.ok(new_element and new_element ~= old_element, "a new element")
+		t.eq(new_runtime.attached, new_element)
+		t.eq(new_runtime.has("rager_1"), true)
+		t.eq(new_runtime.has("rager_3"), true)
+		t.eq(#game.hud._elements_array, 1, "one element")
+		t.eq(new.mod._world_markers, game.world_markers, "on_enabled tracked the world-marker element")
+		t.eq(game.world_markers:count("damage_indicator"), 0, "the resync took the vanilla bar back")
+
+		-- The old element and the old rays change nothing.
+		local ignored = old_runtime.sight.n_ignored
+
+		old_element:update(1 / 60, 99)
+		old_element:draw(1 / 60, 99, game.ui_renderer, game.render_settings)
+		game_frame(game)
+		t.ok(old_runtime.sight.n_ignored > ignored, "the old ray's result was ignored")
+		t.eq(old_runtime.records.n_recs + old_runtime.records.n_cands, 0)
+		t.eq(listener_count(game, "event_player_hud_created"), 1, "only the new instance listens")
+	end },
+
+	{ "Path R: the HUD-created check warns when the element is missing, and once", function(t)
+		local game = new_game()
+
+		add_enemy(game, "rager_1")
+
+		local env = load_r(t, game)
+
+		-- DMF forgot the registration after a failed creation.
+		game.dmf.elements.HudElementHealthbarsOverhead = nil
+		create_hud(env, game)
+		t.eq(r_element(game), nil)
+		t.eq(#env:calls_of("warning"), 1)
+
+		env.G.Managers.event:trigger("event_player_hud_created")
+		t.eq(#env:calls_of("warning"), 1)
+		t.eq(#env:calls_of("register_hud_element"), 0, "never registered again")
 	end },
 }

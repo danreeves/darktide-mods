@@ -265,7 +265,13 @@ local function add_engine_globals(env, G)
 		return class_table
 	end
 
-	G.Color = setmetatable({}, {
+	-- Named colours return { alpha, r, g, b } from env.colors; create is the engine's constructor
+	-- that Color(...) forwards to (scripts/foundation/utilities/color.lua:5-21).
+	G.Color = setmetatable({
+		create = function(a, r, g, b)
+			return { a, r, g, b }
+		end,
+	}, {
 		__index = function(_, name)
 			return function(alpha, as_table)
 				local rgb = env.colors[name] or { 255, 255, 255 }
@@ -278,6 +284,9 @@ local function add_engine_globals(env, G)
 	G.Vector3 = setmetatable({
 		zero = function()
 			return { 0, 0, 0 }
+		end,
+		to_elements = function(v)
+			return v[1], v[2], v[3]
 		end,
 	}, {
 		__call = function(_, x, y, z)
@@ -331,9 +340,82 @@ local function add_engine_globals(env, G)
 		end,
 	}
 
+	-- Units stand at env.unit_positions[unit] (their feet; (0, 10, 0) by default), their head node 7
+	-- is 1.6 m up. Engine calls of Path R's draw are counted in env.engine_calls.
+	local function count(name)
+		env.engine_calls[name] = (env.engine_calls[name] or 0) + 1
+	end
+
 	G.Unit = {
 		alive = function(unit)
 			return env.units[unit] ~= nil
+		end,
+		world_position = function(unit, node)
+			count("Unit.world_position")
+
+			local p = env.unit_positions[unit] or { 0, 10, 0 }
+
+			return { p[1], p[2], p[3] + (node == 7 and 1.6 or 0) }
+		end,
+		has_node = function(unit, name)
+			return name == "j_head"
+		end,
+		node = function(unit, name)
+			return 7
+		end,
+	}
+
+	-- A pinhole camera at camera.pos looking along +y, 1920 x 1080, 90 degrees across (as
+	-- test_draw.lua's), for what Path R reads when its element is first created (Healthbars.lua).
+	local function project(camera, p)
+		local dx, dy, dz = p[1] - camera.pos[1], p[2] - camera.pos[2], p[3] - camera.pos[3]
+
+		return 960 + 960 * dx / dy, 540 + 960 * dz / dy, dy
+	end
+
+	G.Camera = {
+		local_position = function(camera)
+			return { camera.pos[1], camera.pos[2], camera.pos[3] }
+		end,
+		local_rotation = function()
+			return "rotation"
+		end,
+		inside_frustum = function(camera, p)
+			local x, y, depth = project(camera, p)
+
+			return (depth > 0.1 and x >= 0 and x <= 1920 and y >= 0 and y <= 1080) and 1 or -1
+		end,
+		world_to_screen = function(camera, p)
+			local x, y = project(camera, p)
+
+			return { x, y, 0 }
+		end,
+	}
+	G.Quaternion = {
+		forward = function()
+			return { 0, 1, 0 }
+		end,
+	}
+	G.Gui2 = {
+		rect = function()
+			count("Gui2.rect")
+		end,
+		bitmap = function()
+			count("Gui2.bitmap")
+		end,
+	}
+	G.Actor = {
+		unit = function(actor)
+			return actor.unit
+		end,
+	}
+	G.GuiMaterialFlag = { GUI_RENDER_PASS_LAYER = 64 }
+	G.Script = {
+		new_array = function(n)
+			return G.table.new(n, 0)
+		end,
+		new_map = function(n)
+			return G.table.new(0, n)
 		end,
 	}
 end
@@ -359,6 +441,8 @@ function Env.new(options)
 		language = options.language or "en",
 		colors = {},
 		units = {},
+		unit_positions = {},
+		engine_calls = {},
 		game_objects = {},
 		calls = {},
 		mods = {},

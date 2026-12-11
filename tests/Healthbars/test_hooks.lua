@@ -4,8 +4,8 @@
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 
-local function load(t, settings, game_mode, is_server)
-	local env = t.Env.new({ settings = settings })
+local function load(t, settings, game_mode, is_server, renderer)
+	local env = t.Env.new({ settings = settings, persistent = { Healthbars = { dev = { renderer = renderer } } } })
 
 	if game_mode then
 		env.G.Managers.state.game_mode = {
@@ -77,6 +77,28 @@ return {
 		env.mod.on_enabled()
 
 		t.eq(count(env, "hook_safe", "AttackReportManager", "add_attack_result"), 0)
+	end },
+
+	{ "Path R reads the attack report ring and never hooks the attack reports", function(t)
+		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, false, "r")
+
+		env.mod.on_enabled()
+
+		t.eq(count(env, "hook_safe", "AttackReportManager", "add_attack_result"), 0)
+	end },
+
+	{ "switching to Path R switches the attack report hook off, and back on with the markers", function(t)
+		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, false)
+
+		env.mod.on_enabled()
+		t.eq(count(env, "hook_safe", "AttackReportManager", "add_attack_result"), 1)
+
+		t.eq(env.mod.dev_set_renderer("r"), true)
+		t.eq(count(env, "hook_disable", "AttackReportManager", "add_attack_result"), 1)
+
+		t.eq(env.mod.dev_set_renderer("markers"), true)
+		t.eq(count(env, "hook_enable", "AttackReportManager", "add_attack_result"), 1)
+		t.eq(count(env, "hook_safe", "AttackReportManager", "add_attack_result"), 1)
 	end },
 
 	{ "the armour-type info label alone doesn't hook the attack reports", function(t)

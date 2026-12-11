@@ -659,6 +659,9 @@ end
 function mod_mt.add_require_path() end
 function mod_mt.command() end
 function mod_mt.register_view() end
+-- Path R's HUD element: the benchmark creates no element for it yet, and its validation keeps it out
+-- of every HUD while the world markers draw the bars, which the benchmark measures.
+function mod_mt.register_hud_element() return true end
 function mod_mt.persistent_table(self, name, default)
 	self._persistent = self._persistent or {}
 	self._persistent[name] = self._persistent[name] or default or {}
