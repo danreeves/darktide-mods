@@ -188,7 +188,7 @@ end
 
 -- Path R's knobs, in the runtime's dev table. They outlast the element's detach and attach, so a
 -- condition sets them once.
-local function set_path_r_knobs(force_visible, sleep, los_assume_clear)
+local function set_path_r_knobs(force_visible, sleep, los_assume_clear, los_clear)
 	local runtime = path_r_runtime()
 	local dev = runtime and runtime.dev
 
@@ -199,7 +199,8 @@ local function set_path_r_knobs(force_visible, sleep, los_assume_clear)
 	dev.force_visible = force_visible
 	dev.sleep = sleep
 	dev.los_assume_clear = los_assume_clear
-	B.path_r_knobs_set = force_visible or sleep or los_assume_clear or nil
+	dev.los_clear = los_clear
+	B.path_r_knobs_set = force_visible or sleep or los_assume_clear or los_clear or nil
 end
 
 local function apply_condition(condition)
@@ -218,7 +219,7 @@ local function apply_condition(condition)
 
 	-- The same conditions for Path R: visible keeps every bar showing (force_visible), sleep
 	-- returns from the draw before any camera work.
-	set_path_r_knobs(B.knob_visible, B.knob_sleep, condition.los_assume_clear == true)
+	set_path_r_knobs(B.knob_visible, B.knob_sleep, condition.los_assume_clear == true, condition.los_clear == true)
 end
 
 -- A condition turns Healthbars off or on through DMF and switches its renderer, and DMF then takes
@@ -681,7 +682,7 @@ local function remove()
 	restore_max_distance()
 
 	if B.path_r_knobs_set then
-		set_path_r_knobs(false, false, false)
+		set_path_r_knobs(false, false, false, false)
 		report[#report + 1] = "Path R knobs: cleared"
 	end
 
@@ -1469,6 +1470,7 @@ local function status()
 				force_visible = dev.force_visible == true,
 				sleep = dev.sleep == true,
 				los_assume_clear = dev.los_assume_clear == true,
+				los_clear = dev.los_clear == true,
 			},
 			-- What UIThrottle made of the element: "exempt" for an element with
 			-- _ui_throttle_exempt (UIThrottle.lua:569-605). Nil without UIThrottle.
@@ -1518,7 +1520,8 @@ end
 -- puts every Healthbars marker out of reach (template.max_distance = -1) and has Path R's draw
 -- return at once (dev.sleep); visible = true keeps every Healthbars bar visible as if it had just
 -- taken damage (Path R: dev.force_visible); los_assume_clear = true starts Path R's new records in
--- clear view.
+-- clear view (a blocked result still fades them out); los_clear = true counts every line-of-sight
+-- result of Path R as clear for the whole block, so every bar in view is drawn.
 local function start(options)
 	if #B.swaps == 0 then
 		return { error = "install first" }
@@ -1593,6 +1596,7 @@ local function start(options)
 			sleep = condition.sleep,
 			visible = condition.visible,
 			los_assume_clear = condition.los_assume_clear,
+			los_clear = condition.los_clear,
 			data = data,
 			r_at_start = r_at_start,
 			r_at_end = r_at_end,

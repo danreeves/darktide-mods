@@ -89,8 +89,12 @@ function Runtime.new(deps)
 		force_visible = false,
 		-- The draw returns before any camera work.
 		sleep = false,
-		-- New records start in clear view instead of waiting for their first ray.
+		-- New records start in clear view instead of waiting for their first ray. Only the start
+		-- value: a blocked result still fades the bar out.
 		los_assume_clear = false,
+		-- Every ray result counts as clear, for as long as it is set. The rays still go out, so a
+		-- measurement keeps their cost while every bar in view is drawn (the R1 gate).
+		los_clear = false,
 	}
 
 	-- Built at the first attach.
@@ -170,6 +174,7 @@ function Runtime.new(deps)
 			Vector3 = natives.Vector3,
 			new_array = natives.new_array,
 			warning = warning,
+			dev = dev,
 		})
 		drawing = Draw.new({
 			template = deps.template,

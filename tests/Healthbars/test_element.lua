@@ -401,6 +401,41 @@ test("force_visible makes every seeded candidate a visible record", function(t)
 	t.eq(w.runtime.n_drawn, 5)
 end)
 
+test("los_clear: bars behind walls are drawn while it is set, and their rays still go out", function(t)
+	local w = world(t)
+	local units = {}
+
+	for i = 1, 4 do
+		units[i] = w:spawn()
+	end
+
+	w.blocked[units[1]] = true
+	w.blocked[units[2]] = true
+	w:create_hud()
+	w.runtime.dev.force_visible = true
+	w:frames(6)
+	t.eq(w.runtime.n_drawn, 2, "the two behind walls are hidden")
+
+	-- los_assume_clear only sets a new record's start value: a record behind a wall still fades out.
+	w.runtime.dev.los_assume_clear = true
+	w:run(1)
+	t.eq(w.runtime.n_drawn, 2)
+
+	-- los_clear: the next result of each counts as clear.
+	local sight = w.runtime.sight
+	local rays = sight.n_first_rays + sight.n_refresh_rays
+
+	w.runtime.dev.los_clear = true
+	w:run(1)
+	t.eq(w.runtime.n_drawn, 4)
+	t.eq(w:entry(units[1]).los, 1)
+	t.ok(sight.n_first_rays + sight.n_refresh_rays - rays >= 30, "the rays go on")
+
+	w.runtime.dev.los_clear = false
+	w:run(1)
+	t.eq(w.runtime.n_drawn, 2, "the walls count again")
+end)
+
 test("an inactive snapshot drops every entry and the frames return at once; ensure brings them back", function(t)
 	local w = world(t)
 	local units = {}

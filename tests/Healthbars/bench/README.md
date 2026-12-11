@@ -55,9 +55,10 @@ Conditions:
 | `{ sleep = true }` | Every Healthbars marker is out of reach (`max_distance = -1`): the world-marker system skips its projection and drawing, but still calls its update. With Path R: its draw returns before any camera work (`dev.sleep`), its update still runs. |
 | `{ visible = true }` | Every Healthbars bar stays visible, as if it had just taken damage. With Path R: every tracked enemy becomes a record whose window stays open (`dev.force_visible`). |
 | `{ renderer = "r" }`, `{ renderer = "markers" }` | Switches the renderer through Healthbars' development switch `dev_set_renderer` while Healthbars is on (a condition that turns it off switches nothing). The renderer stays for the following blocks until another condition names one. |
-| `{ los_assume_clear = true }` | Path R's new records start in clear view instead of hiding until their first ray's result (`dev.los_assume_clear`) |
+| `{ los_assume_clear = true }` | Path R's new records start in clear view instead of hiding until their first ray's result (`dev.los_assume_clear`). Only the start value: a blocked result still fades the bar out within 0.1 s. |
+| `{ los_clear = true }` | Every line-of-sight result of Path R counts as clear for the whole block (`dev.los_clear`), so every bar in view is drawn; the rays still go out and their cost stays in the numbers |
 
-Path R's knobs live in its runtime's `dev` table; every block sets all three from its condition, and the final state after a run is `{ enabled = true }` with the knobs off. A renderer switch, and Path R's line of sight after `visible` turns its enemies into records (at most 8 first rays per frame), need dropped frames: keep `drop` at 30 or more (the default is 60).
+Path R's knobs live in its runtime's `dev` table; every block sets all four from its condition, and the final state after a run is `{ enabled = true }` with the knobs off. A renderer switch, and Path R's line of sight after `visible` turns its enemies into records (at most 8 first rays per frame), need dropped frames: keep `drop` at 30 or more (the default is 60).
 
 `wrap_fn` adds about `qpc_mark_and_read_us` (from `probe`) to `upd` and `calc` per Healthbars marker. Run the
 comparison numbers without it, and use it only for the split of `calc`.
@@ -179,7 +180,9 @@ The same scene as above, with Healthbars' Path R (`HudElementHealthbarsOverhead`
 3. `{ op = "start", repeats = 4, conditions = { vis = { renderer = "r", visible = true }, off = { enabled = false } }, a = "vis" }`.
    Poll `status` until the run is done, then save `{ op = "results" }`. The gate counts only blocks in which Path R drew
    78 or more bars in every frame (`r_drawn_min` of the condition, `stats.r_drawn.min` of a block). If walls or other
-   enemies block the view of some, run it again with `los_assume_clear = true` in `vis`.
+   enemies block the view of some, run it again with `los_clear = true` in `vis`: the bars behind them are then drawn
+   too, and the rays still go out. `los_assume_clear` does not help here: it only sets a new record's start value, and
+   the first blocked result fades the bar out again.
 4. The same with `{ renderer = "r" }` (idle: nothing damaged, nothing drawn) and with
    `{ renderer = "r", visible = true, sleep = true }` (R's floor: everything tracked and updated, nothing drawn), each
    against `off`; and the world markers in the same run for comparison: `{ renderer = "markers", visible = true }`.

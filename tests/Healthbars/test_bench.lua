@@ -51,7 +51,7 @@ local function new_game(t, options)
 
 	if options.path_r then
 		runtime = {
-			dev = { force_visible = false, sleep = false, los_assume_clear = false },
+			dev = { force_visible = false, sleep = false, los_assume_clear = false, los_clear = false },
 			attached = false,
 			n_drawn = 0,
 			n_attaches = 0,
@@ -1138,7 +1138,7 @@ return {
 		t.eq(#game.element._markers_by_type[HB_TYPE], 4, "the markers are back")
 	end },
 
-	{ "sleep and los_assume_clear set Path R's knobs, the next condition clears them, remove too", function(t)
+	{ "sleep, los_assume_clear and los_clear set Path R's knobs, the next condition clears them, remove too", function(t)
 		local game = new_game(t, { path_r = true })
 		local dev = game.runtime.dev
 
@@ -1146,7 +1146,10 @@ return {
 		game.exec({
 			op = "start",
 			pattern = { "sleep", "on" },
-			conditions = { sleep = { renderer = "r", sleep = true, los_assume_clear = true }, on = {} },
+			conditions = {
+				sleep = { renderer = "r", sleep = true, los_assume_clear = true, los_clear = true },
+				on = {},
+			},
 			frames = 3,
 			drop = 1,
 		})
@@ -1155,7 +1158,9 @@ return {
 
 		t.eq(dev.sleep, true)
 		t.eq(dev.los_assume_clear, true)
+		t.eq(dev.los_clear, true)
 		t.eq(dev.force_visible, false)
+		t.eq(game.exec({ op = "status" }).path_r.knobs.los_clear, true)
 
 		-- 1 + 1 dropped frames and 3 recorded ones; the on block's condition comes in the frame after.
 		for _ = 1, 4 do
@@ -1166,6 +1171,7 @@ return {
 		game.frame()
 		t.eq(dev.sleep, false, "the on block clears sleep")
 		t.eq(dev.los_assume_clear, false)
+		t.eq(dev.los_clear, false)
 
 		local results = game.exec({ op = "results" })
 
@@ -1174,9 +1180,11 @@ return {
 
 		-- Knobs a console set are cleared by remove once the harness has set them.
 		dev.force_visible = true
+		dev.los_clear = true
 		game.persistent.healthbars_bench.state.path_r_knobs_set = true
 		game.exec({ op = "remove" })
 		t.eq(dev.force_visible, false)
+		t.eq(dev.los_clear, false)
 	end },
 
 	{ "the attack reports written per frame, across the ring's wrap", function(t)
@@ -1208,7 +1216,7 @@ return {
 		local status = game.exec({ op = "status" })
 
 		t.eq(status.renderer, "r")
-		t.same(status.path_r.knobs, { force_visible = false, sleep = false, los_assume_clear = true })
+		t.same(status.path_r.knobs, { force_visible = false, sleep = false, los_assume_clear = true, los_clear = false })
 		t.eq(status.path_r.ui_throttle_mode, "exempt")
 		t.eq(status.path_r.ui_throttle_reason, "flag")
 		t.eq(status.path_r.counters.attached, true)

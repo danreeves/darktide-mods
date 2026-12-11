@@ -76,6 +76,11 @@ local function on_result(st, ctx, e, gen, hits)
 		end
 	end
 
+	-- The development knob los_clear: every result counts as clear.
+	if blocked and st.dev.los_clear then
+		blocked = false
+	end
+
 	e.los_blocked = blocked
 	e.los_age = 0
 	e.los_pend = false
@@ -97,6 +102,7 @@ end
 --   Vector3     the Vector3 constructor, for ray directions
 --   new_array   Script.new_array
 --   warning     function(text), for one-time warnings
+--   dev         the runtime's development knobs (los_clear), optional
 function Sight.new(deps)
 	local first = deps.new_array(FIRST_RAYS_PER_FRAME)
 	local first_own = deps.new_array(FIRST_RAYS_PER_FRAME)
@@ -110,6 +116,7 @@ function Sight.new(deps)
 		Actor_unit = deps.Actor_unit,
 		Vector3 = deps.Vector3,
 		warning = deps.warning or false,
+		dev = deps.dev or { los_clear = false },
 		-- Attach state.
 		ctx = false,
 		enabled = false,

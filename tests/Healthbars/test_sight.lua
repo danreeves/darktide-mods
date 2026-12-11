@@ -525,6 +525,44 @@ test("settle: the first result sets the line of sight to 0 or 1, later ones leav
 	t.eq(faded.los_blocked, false)
 end)
 
+test("los_clear: every result counts as clear while it is set", function(t)
+	local env = t.Env.new()
+	local Sight = env:load(MOD_DIR .. "HealthbarsSight.lua")
+	local dev = { los_clear = true }
+	local st = Sight.new({
+		Actor_unit = function(actor)
+			return actor.unit
+		end,
+		Vector3 = function(x, y, z)
+			return { x, y, z }
+		end,
+		new_array = function(n)
+			return env.G.table.new(n, 0)
+		end,
+		dev = dev,
+	})
+	local game_mode = fake_game_mode()
+	local wall = { { nil, nil, nil, { unit = "wall" } } }
+	local new, held = entry(1), seen(2, { los_blocked = true, los = 0 })
+
+	Sight.attach(st, game_mode)
+	held.los_stale = true
+	dispatch(Sight, st, { new, held })
+	t.eq(game_mode.n_rays, 2, "the rays go out as without it")
+	game_mode:resolve(1, wall)
+	game_mode:resolve(2, wall)
+	t.eq(new.los_blocked, false)
+	t.eq(new.los, 1, "a new record settles in clear view")
+	t.eq(held.los_blocked, false, "a record with a value fades in from it")
+	t.eq(st.n_results, 2)
+
+	dev.los_clear = false
+	new.los_stale = true
+	dispatch(Sight, st, { new })
+	game_mode:resolve(3, wall)
+	t.eq(new.los_blocked, true, "off again")
+end)
+
 test("a result is ignored after the entry was released, and after the HUD went", function(t)
 	local Sight, st, game_mode = new_sight(t)
 	local released, kept = entry(1), entry(2)
