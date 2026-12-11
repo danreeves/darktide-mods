@@ -252,6 +252,7 @@ function Runtime.new(deps)
 	local function detach_state()
 		Sight.detach(sight)
 		Records.wipe(records)
+		Draw.detach(drawing)
 		R.attached = false
 		R.parent = false
 		R.n_detaches = R.n_detaches + 1

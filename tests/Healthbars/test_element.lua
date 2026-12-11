@@ -198,7 +198,7 @@ test("a hit on a scanned enemy before the HUD's first update opens its window, o
 	end
 end)
 
-test("destroying the HUD detaches: every entry goes, rays still on their way are ignored", function(t)
+test("destroying the HUD detaches: every entry goes, rays still on their way are ignored, no manager is kept", function(t)
 	local w = world(t)
 	local units = {}
 
@@ -219,6 +219,12 @@ test("destroying the HUD detaches: every entry goes, rays still on their way are
 
 	local ctx = w.runtime.sight.ctx
 	local pool_before = w.st.n_pool
+	local drawing = w.runtime.drawing
+
+	t.eq(w.st.session_manager, w.session_manager)
+	t.eq(w.st.unit_spawner, w.unit_spawner)
+	t.eq(drawing.gui, "hud gui")
+	t.ok(drawing.camera_position, "the draw keeps the camera position for the rays")
 
 	w:destroy_hud()
 	t.eq(w.runtime.attached, false)
@@ -229,6 +235,12 @@ test("destroying the HUD detaches: every entry goes, rays still on their way are
 	t.eq(ctx.destroyed, true)
 	t.eq(w.event_manager:count("unit_died"), 0, "HudElementBase.destroy unregistered unit_died")
 
+	-- Nothing of the finished game session or of the HUD's renderer is kept until the next HUD.
+	t.eq(w.st.session_manager, false)
+	t.eq(w.st.unit_spawner, false)
+	t.eq(drawing.gui, false)
+	t.eq(drawing.camera_position, false)
+
 	-- The old rays come back: nothing changes.
 	local ignored = w.runtime.sight.n_ignored
 
@@ -238,6 +250,8 @@ test("destroying the HUD detaches: every entry goes, rays still on their way are
 	-- A new HUD starts again from the scan.
 	w:create_hud()
 	t.eq(w.st.n_cands, 4)
+	t.eq(w.st.session_manager, w.session_manager)
+	t.eq(w.st.unit_spawner, w.unit_spawner)
 	t.eq(w.game_mode.objects, 2, "a new raycast object per HUD")
 	t.eq(w.natives_calls, 1, "the engine functions are read once")
 end)

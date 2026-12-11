@@ -1009,7 +1009,8 @@ function Records.bind(st, is_server, session_manager, unit_spawner, attack_repor
 	bind_ring(st, attack_report)
 end
 
--- Stops tracking: every entry goes back to the pool, which is trimmed to its usual size.
+-- Stops tracking: every entry goes back to the pool, which is trimmed to its usual size, and the
+-- game session's managers are let go, so a finished mission's are not kept until the next bind.
 function Records.wipe(st)
 	local recs = st.recs
 
@@ -1042,6 +1043,8 @@ function Records.wipe(st)
 	end
 
 	st.bound = false
+	st.session_manager = false
+	st.unit_spawner = false
 	st.ring_manager = false
 	st.ring_ok = false
 	st.ring_buffer = false

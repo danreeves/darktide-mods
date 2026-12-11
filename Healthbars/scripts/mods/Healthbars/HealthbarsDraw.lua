@@ -249,6 +249,13 @@ function Draw.begin_frame(st, ui_renderer, render_settings)
 	end
 end
 
+-- The HUD is destroyed: its renderer's gui and the last frame's camera position are let go. The
+-- next draw sets both again (Draw.begin_frame, Draw.draw).
+function Draw.detach(st)
+	st.gui = false
+	st.camera_position = false
+end
+
 -- Pass colour `i` at alpha A: a new Color, or at the frame's own alpha one made once per frame.
 local function color_of(st, i, A)
 	local c = st.colors[i]
