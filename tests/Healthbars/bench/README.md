@@ -25,10 +25,13 @@ and can't be removed. A replaced function is restored only while it still holds 
 | `drw` | `HudElementWorldMarkers._draw_markers` |
 | `boss` | `HudElementBossHealth.update` and `draw` |
 | `atk` | `AttackReportManager.add_attack_result`, timed on the attack-report manager instance: Healthbars registers and switches its own hook on the class at runtime, and DMF finds a hook by the class field's current value |
-| `kb` | Lua memory allocated inside `upd` and `drw` (a GC step inside makes it smaller or negative) |
+| `r_upd`, `r_drw` | Path R's update and draw: the `update` and `draw` of its runtime table, `get_mod("Healthbars")._hb_runtime`. Its HUD element (`HudElementHealthbarsOverhead`) calls them through the table at every call, and the table stays the same across HUDs and renderer switches, so the swaps go there. 0 while the world markers draw the bars |
+| `r_drawn` | Bars Path R drew in the frame (the runtime's `n_drawn`) |
+| `ring` | Attack reports written in the frame: the step of the attack report manager's write index |
+| `kb` | Lua memory allocated inside `upd`, `drw`, `r_upd` and `r_drw` (a GC step inside makes it smaller or negative) |
 | `gc_ms` | The engine's GC time for the frame, from `Profiler.lua_stats()` |
 | `frame_ms` | Frame time, from the `dt` the HUD passes to the world-marker update |
-| `total_us` | `upd + drw + boss + atk`, the number the comparisons use |
+| `total_us` | `upd + drw + boss + atk + r_upd + r_drw`, the number the comparisons use |
 | `calc_excl_us` | `calc - fn`: the world-marker system's own work, with `wrap_fn` |
 
 All timing goes through `Application.query_performance_counter` and `Application.time_since_query`. Frames are
@@ -41,8 +44,12 @@ Conditions:
 |---|---|
 | `{ enabled = true }` | Healthbars on |
 | `{ enabled = false }` | Healthbars off, through DMF. This removes its markers; turning it back on recreates them in the dropped frames. |
-| `{ sleep = true }` | Every Healthbars marker is out of reach (`max_distance = -1`): the world-marker system skips its projection and drawing, but still calls its update. |
-| `{ visible = true }` | Every Healthbars bar stays visible, as if it had just taken damage |
+| `{ sleep = true }` | Every Healthbars marker is out of reach (`max_distance = -1`): the world-marker system skips its projection and drawing, but still calls its update. With Path R: its draw returns before any camera work (`dev.sleep`), its update still runs. |
+| `{ visible = true }` | Every Healthbars bar stays visible, as if it had just taken damage. With Path R: every tracked enemy becomes a record whose window stays open (`dev.force_visible`). |
+| `{ renderer = "r" }`, `{ renderer = "markers" }` | Switches the renderer through Healthbars' development switch `dev_set_renderer` while Healthbars is on (a condition that turns it off switches nothing). The renderer stays for the following blocks until another condition names one. |
+| `{ los_assume_clear = true }` | Path R's new records start in clear view instead of hiding until their first ray's result (`dev.los_assume_clear`) |
+
+Path R's knobs live in its runtime's `dev` table; every block sets all three from its condition, and the final state after a run is `{ enabled = true }` with the knobs off. A renderer switch, and Path R's line of sight after `visible` turns its enemies into records (at most 8 first rays per frame), need dropped frames: keep `drop` at 30 or more (the default is 60).
 
 `wrap_fn` adds about `qpc_mark_and_read_us` (from `probe`) to `upd` and `calc` per Healthbars marker. Run the
 comparison numbers without it, and use it only for the split of `calc`.
@@ -56,18 +63,19 @@ comparison numbers without it, and use it only for the split of `calc`.
   world markers. Run one extra set with UIThrottle on if real-world numbers are wanted.
 - Turn frame generation off and keep the resolution fixed.
 - The harness counts frames in the world-marker element's update. A second HUD, such as a spectator HUD, would count
-  twice; the Psykhanium has one.
+  twice; the Psykhanium has one. Path R's element has the world-marker element's visibility groups, so it updates and
+  draws in exactly those frames.
 
 ## Commands
 
 | `op` | Does |
 |---|---|
-| `probe` | LuaJIT version and JIT state, `jit.profile` availability, clock resolution and cost, `Profiler.lua_stats()`, Lua heap, game mode, host or client, Healthbars and UIThrottle state, markers by type; engine call costs, the 1-px floor and the HUD render pass (see below) |
-| `status` | Installed swaps, Healthbars markers alive, drawn and visible, spawned units, knobs, changed settings, the run's progress |
-| `install`, `remove` | Install or remove the timing wrappers. `remove` also ends a run, restores the knobs, and turns Healthbars back on if the harness turned it off. |
+| `probe` | LuaJIT version and JIT state, `jit.profile` availability, clock resolution and cost, `Profiler.lua_stats()`, Lua heap, game mode, host or client, Healthbars and UIThrottle state, Healthbars' renderer and whether it has Path R, markers by type; engine call costs, the 1-px floor and the HUD render pass (see below) |
+| `status` | Installed swaps, Healthbars' renderer, Healthbars markers alive, drawn and visible, Path R's knobs, the mode UIThrottle gave its element (`exempt` expected) and its counters (`dev_snapshot`), spawned units, knobs, changed settings, the run's progress |
+| `install`, `remove` | Install or remove the timing wrappers (Path R's two only with a Healthbars that has it). `remove` also ends a run, restores the knobs (Path R's too, once the harness set them), turns Healthbars back on if the harness turned it off, and switches back to the renderer from before the harness's first switch. |
 | `wrap_fn`, `unwrap_fn` | Time every Healthbars marker update |
 | `start` | Start a run: `pattern` (condition names in order) or `a`, `b` and `repeats` for ABBA, plus `conditions`, `frames` (300) and `drop` (60) |
-| `results`, `raw`, `clear` | Per-block summaries (mean, median, P95, P99, max) and per-condition means with standard errors; one block's raw series (`block = n`); forget the results |
+| `results`, `raw`, `clear` | Per-block summaries (mean, median, P95, P99, min, max; with Path R also its counters when the block's recording started and ended, `r_at_start` and `r_at_end`, and `r_us_per_drawn_bar`) and per-condition means with standard errors, with Path R's bars drawn (`r_drawn_mean`, and `r_drawn_min`, the fewest in any frame); one block's raw series (`block = n`); forget the results |
 | `spawn` | Queue `count` enemies of `breed`, passive with perception off, on a grid `min_distance` to `max_distance` m (10-20) ahead of the camera, `spacing` m apart (1.5) |
 | `despawn`, `despawn_all` | Despawn the harness's enemies, or every minion |
 | `show_boss_bars`, `hide_boss_bars` | Start or end a boss health bar for each spawned enemy that has one. The boss HUD ignores encounters in the Psykhanium, so the harness hides the game mode from that check during the call only. |
@@ -153,10 +161,30 @@ by 0.03 µs or less [measured].
 
 Result files stay outside the repository; the performance report records the summaries.
 
+## Protocol: Path R (R1 gate)
+
+The same scene as above, with Healthbars' Path R (`HudElementHealthbarsOverhead`):
+
+1. Steps 1-5 above (80 Ragers, healthbar only).
+2. `{ op = "collect_garbage" }`, `{ op = "install" }`; check that the reply has `Path R runtime.update: installed` and
+   `Path R runtime.draw: installed`.
+3. `{ op = "start", repeats = 4, conditions = { vis = { renderer = "r", visible = true }, off = { enabled = false } }, a = "vis" }`.
+   Poll `status` until the run is done, then save `{ op = "results" }`. The gate counts only blocks in which Path R drew
+   78 or more bars in every frame (`r_drawn_min` of the condition, `stats.r_drawn.min` of a block). If walls or other
+   enemies block the view of some, run it again with `los_assume_clear = true` in `vis`.
+4. The same with `{ renderer = "r" }` (idle: nothing damaged, nothing drawn) and with
+   `{ renderer = "r", visible = true, sleep = true }` (R's floor: everything tracked and updated, nothing drawn), each
+   against `off`; and the world markers in the same run for comparison: `{ renderer = "markers", visible = true }`.
+5. Repeat with 8 and 30 enemies where the comparison needs them.
+6. `status` shows UIThrottle's mode for the element; with UIThrottle on it must be `exempt`.
+7. Clean up as above; `remove` also switches back to the renderer from before the run.
+
 ## Reading the numbers
 
 - **Healthbars' cost:** `conditions.on.total_us_median_of_medians - conditions.off.total_us_median_of_medians`, the median metric of the performance report; the same difference of `total_us_mean`, with both `total_us_stderr`, shows how stable the run was.
 - **Forced-visible cost:** the same with `vis`.
+- **Path R per bar:** `r_us_per_drawn_bar` of a block, Path R's update and draw (block means) over the bars it drew.
+  `total_us` already holds `r_upd` and `r_drw`, so `on - off` compares the two renderers the same way.
 - **World-marker floor** (gate R in the modernization plan): the cost of keeping the markers in the world-marker
   system once their own update returns at once.
 

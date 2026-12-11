@@ -1,12 +1,17 @@
 -- Drives the in-game benchmark harness (bench/hb_bench.lua) through simulated frames, with a
 -- fake clock, a fake world-marker element and a fake Healthbars that adds and removes its
 -- markers when DMF toggles it. Checks the install/remove identity rules, the block logic, and the
--- probe's engine call costs against engine stand-ins that spend known times.
+-- probe's engine call costs against engine stand-ins that spend known times. With
+-- options.path_r the fake Healthbars has Path R too: a runtime table whose update and draw the
+-- frame calls through the table, as the element does, a dev table of knobs, dev_snapshot, and a
+-- dev_set_renderer that moves the bars between the renderers.
 
 local HB_TYPE = "custom_healthbar"
 
-local function new_game(t)
-	local game = { now = 0, persistent = {}, toggles = 0 }
+local function new_game(t, options)
+	options = options or {}
+
+	local game = { now = 0, persistent = {}, toggles = 0, switches = 0 }
 
 	local function spend(ms)
 		game.now = game.now + ms
@@ -33,12 +38,70 @@ local function new_game(t)
 
 	game.element, game.master = element, master
 
-	local healthbars = { enabled = true }
+	local healthbars = { enabled = true, _renderer = "markers" }
 
 	function healthbars:is_enabled()
 		return self.enabled
 	end
 
+	-- Path R: the runtime that HudElementHealthbarsOverhead forwards to. Its update costs 4 µs; its
+	-- draw costs 0.2 µs with nothing to show and 1 + 0.5 per bar µs otherwise, and draws a bar per
+	-- unit while force_visible is on and sleep is off.
+	local runtime
+
+	if options.path_r then
+		runtime = {
+			dev = { force_visible = false, sleep = false, los_assume_clear = false },
+			attached = false,
+			n_drawn = 0,
+			n_attaches = 0,
+		}
+
+		function runtime.update(r_element, dt, t)
+			if r_element ~= runtime.attached then
+				return
+			end
+
+			spend(0.004)
+		end
+
+		function runtime.draw(r_element, dt, t, ui_renderer, render_settings)
+			if r_element ~= runtime.attached then
+				return
+			end
+
+			local dev = runtime.dev
+
+			if dev.sleep or not dev.force_visible then
+				runtime.n_drawn = 0
+				spend(0.0002)
+
+				return
+			end
+
+			local n = game.unit_count or 4
+
+			runtime.n_drawn = n
+			spend(0.001 + 0.0005 * n)
+		end
+
+		function runtime.dev_snapshot(out)
+			out = out or {}
+			out.attached = runtime.attached ~= false
+			out.attaches = runtime.n_attaches
+			out.records = runtime.attached and runtime.dev.force_visible and (game.unit_count or 4) or 0
+			out.bars_drawn = runtime.n_drawn
+
+			return out
+		end
+
+		healthbars._hb_runtime = runtime
+		game.runtime = runtime
+		game.r_element = { _ui_throttle_mode = "exempt", _ui_throttle_reason = "flag" }
+	end
+
+	-- The bars of the renderer in use: markers in the world-marker element, or Path R's element
+	-- attached to the runtime.
 	local function sync_markers()
 		local markers = element._markers_by_type[HB_TYPE]
 
@@ -46,14 +109,40 @@ local function new_game(t)
 			markers[i] = nil
 		end
 
-		if healthbars.enabled then
+		if healthbars.enabled and healthbars._renderer == "markers" then
 			for _ = 1, game.unit_count or 4 do
 				markers[#markers + 1] = new_marker(master)
+			end
+		end
+
+		if runtime then
+			local attach = healthbars.enabled and healthbars._renderer == "r"
+
+			if attach and not runtime.attached then
+				runtime.attached = game.r_element
+				runtime.n_attaches = runtime.n_attaches + 1
+			elseif not attach then
+				runtime.attached = false
+				runtime.n_drawn = 0
 			end
 		end
 	end
 
 	game.sync_markers = sync_markers
+
+	if runtime then
+		function healthbars.dev_set_renderer(name)
+			if name ~= "markers" and name ~= "r" or name == healthbars._renderer then
+				return false
+			end
+
+			healthbars._renderer = name
+			game.switches = game.switches + 1
+			sync_markers()
+
+			return true
+		end
+	end
 
 	local WM = {}
 
@@ -92,7 +181,8 @@ local function new_game(t)
 	end
 
 	game.Attack = Attack
-	game.attack_report = setmetatable({}, { __index = Attack })
+	-- The attack report manager's write index runs from 1 to 2048 (attack_report_manager.lua:58, 143).
+	game.attack_report = setmetatable({ _write_index = 1 }, { __index = Attack })
 
 	local cjson = {
 		encode = function(value)
@@ -164,10 +254,25 @@ local function new_game(t)
 		return chunk(command)
 	end
 
-	-- One game frame: the HUD updates, then draws.
+	-- One game frame: attack reports arrive (game.reports_per_frame), then the HUD updates and
+	-- draws its elements in order, Path R's after the world markers'. Path R's element reads the
+	-- runtime's functions at every call.
 	function game.frame()
+		local reports = game.reports_per_frame or 0
+
+		game.attack_report._write_index = (game.attack_report._write_index - 1 + reports) % 2048 + 1
 		element:update(0.016, 0, nil, nil, nil)
+
+		if runtime and runtime.attached then
+			runtime.update(runtime.attached, 0.016, 0)
+		end
+
 		element:_draw_markers(0.016, 0, nil, nil, nil)
+
+		if runtime and runtime.attached then
+			runtime.draw(runtime.attached, 0.016, 0, nil, {})
+		end
+
 		spend(1)
 	end
 
@@ -455,7 +560,9 @@ return {
 
 		local report = game.exec({ op = "install" })
 
-		t.eq(#report, 6)
+		-- Six swaps, and a line for the Path R runtime this Healthbars doesn't have.
+		t.eq(#report, 7)
+		t.eq(report[7], "Path R runtime: not found")
 		t.ok(game.WM.update ~= original_update, "update is wrapped")
 		t.eq(#game.exec({ op = "status" }).swaps, 6)
 
@@ -796,5 +903,214 @@ return {
 			at_1 = { 1, 1, 7 },
 		})
 		t.same(reply.hud_render_pass, { render_pass_flag = "nil", base_render_pass = "nil" })
+	end },
+
+	{ "install also swaps Path R's update and draw on its runtime table, and remove restores them", function(t)
+		local game = new_game(t, { path_r = true })
+		local runtime = game.runtime
+		local update, draw = runtime.update, runtime.draw
+		local report = game.exec({ op = "install" })
+
+		t.eq(#report, 8)
+		t.eq(report[7], "Path R runtime.update: installed")
+		t.eq(report[8], "Path R runtime.draw: installed")
+		t.ok(runtime.update ~= update and runtime.draw ~= draw, "both are wrapped")
+		t.eq(#game.exec({ op = "status" }).swaps, 8)
+
+		game.exec({ op = "remove" })
+
+		t.eq(runtime.update, update)
+		t.eq(runtime.draw, draw)
+	end },
+
+	{ "an ABBA run of Path R forced visible against off: renderer switch, knobs, times, bars and counters", function(t)
+		local game = new_game(t, { path_r = true })
+		local runtime = game.runtime
+
+		game.exec({ op = "install" })
+
+		local started = game.exec({
+			op = "start",
+			conditions = { vis = { renderer = "r", visible = true }, off = { enabled = false } },
+			a = "vis",
+			repeats = 1,
+			frames = 5,
+			drop = 2,
+		})
+
+		t.eq(started.started, 4)
+
+		-- Every field of the counters exists before a game frame fills them.
+		local plan = game.persistent.healthbars_bench.state.run.plan
+
+		t.eq(plan[1].r_at_start.attached, false)
+		t.eq(plan[1].r_at_end.bars_drawn, 0)
+
+		game.frame()
+		t.eq(game.healthbars._renderer, "r", "the first block switched the renderer")
+		t.eq(runtime.dev.force_visible, true)
+		t.eq(#game.element._markers_by_type[HB_TYPE], 0, "no markers with Path R")
+
+		for _ = 1, 40 do
+			game.frame()
+		end
+
+		local results = game.exec({ op = "results" })
+		local vis, off = results.blocks[1], results.blocks[2]
+
+		t.eq(results.run.done, true)
+		t.eq(results.run.error, nil)
+		t.eq(vis.label, "vis")
+		t.eq(off.label, "off")
+		-- One switch: the other vis blocks find the renderer already "r". Healthbars went off for
+		-- the two off blocks in the middle and on again for the last vis block.
+		t.eq(game.switches, 1)
+		t.eq(game.toggles, 2)
+
+		-- Path R's update costs 4 µs and its draw 1 + 0.5 per bar for 4 bars; the world-marker
+		-- element without markers costs 25 µs.
+		t.near(vis.stats.r_upd.mean, 4, 1e-6)
+		t.near(vis.stats.r_drw.mean, 3, 1e-6)
+		t.eq(vis.stats.r_drawn.median, 4)
+		t.eq(vis.stats.r_drawn.min, 4)
+		t.near(vis.r_us_per_drawn_bar, 7 / 4, 1e-6)
+		t.near(results.conditions.vis.total_us_mean, 25 + 4 + 3, 1e-6)
+		t.near(results.conditions.off.total_us_mean, 25, 1e-6)
+		t.eq(results.conditions.vis.r_drawn_mean, 4)
+		t.eq(results.conditions.vis.r_drawn_min, 4)
+		t.eq(results.conditions.off.r_drawn_mean, 0)
+		t.eq(off.r_us_per_drawn_bar, nil)
+
+		-- The counters when the block's recording started and ended.
+		t.eq(vis.r_at_start.attached, true)
+		t.eq(vis.r_at_start.records, 4)
+		t.eq(vis.r_at_end.bars_drawn, 4)
+		t.eq(off.r_at_end.attached, false)
+
+		-- The final condition turns Healthbars on and the knobs off; the renderer stays.
+		t.eq(game.healthbars.enabled, true)
+		t.eq(runtime.dev.force_visible, false)
+		t.eq(game.healthbars._renderer, "r")
+
+		local report = game.exec({ op = "remove" })
+		local back = false
+
+		for i = 1, #report do
+			if report[i] == "Healthbars renderer: back to markers" then
+				back = true
+			end
+		end
+
+		t.ok(back, "remove reports the renderer back")
+		t.eq(game.healthbars._renderer, "markers")
+		t.eq(game.switches, 2)
+		t.eq(#game.element._markers_by_type[HB_TYPE], 4, "the markers are back")
+	end },
+
+	{ "sleep and los_assume_clear set Path R's knobs, the next condition clears them, remove too", function(t)
+		local game = new_game(t, { path_r = true })
+		local dev = game.runtime.dev
+
+		game.exec({ op = "install" })
+		game.exec({
+			op = "start",
+			pattern = { "sleep", "on" },
+			conditions = { sleep = { renderer = "r", sleep = true, los_assume_clear = true }, on = {} },
+			frames = 3,
+			drop = 1,
+		})
+		game.frame()
+
+		t.eq(dev.sleep, true)
+		t.eq(dev.los_assume_clear, true)
+		t.eq(dev.force_visible, false)
+
+		for _ = 1, 4 do
+			game.frame()
+		end
+
+		t.eq(dev.sleep, false, "the on block clears sleep")
+		t.eq(dev.los_assume_clear, false)
+
+		local results = game.exec({ op = "results" })
+
+		t.near(results.blocks[1].stats.r_drw.mean, 0.2, 1e-6, "the sleeping draw returns at once")
+		t.eq(results.blocks[1].stats.r_drawn.max, 0)
+
+		-- Knobs a console set are cleared by remove once the harness has set them.
+		dev.force_visible = true
+		game.persistent.healthbars_bench.state.path_r_knobs_set = true
+		game.exec({ op = "remove" })
+		t.eq(dev.force_visible, false)
+	end },
+
+	{ "the attack reports written per frame, across the ring's wrap", function(t)
+		local game = new_game(t, { path_r = true })
+
+		game.attack_report._write_index = 2040
+		game.reports_per_frame = 3
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "on" }, conditions = { on = {} }, frames = 6, drop = 1 })
+
+		for _ = 1, 12 do
+			game.frame()
+		end
+
+		local stats = game.exec({ op = "results" }).blocks[1].stats
+
+		t.eq(stats.ring.min, 3)
+		t.eq(stats.ring.max, 3)
+		t.ok(game.attack_report._write_index < 2040, "the index wrapped")
+		game.exec({ op = "remove" })
+	end },
+
+	{ "status and probe show the renderer and Path R: knobs, UIThrottle mode and counters", function(t)
+		local game = new_game(t, { path_r = true })
+
+		game.healthbars.dev_set_renderer("r")
+		game.runtime.dev.los_assume_clear = true
+
+		local status = game.exec({ op = "status" })
+
+		t.eq(status.renderer, "r")
+		t.same(status.path_r.knobs, { force_visible = false, sleep = false, los_assume_clear = true })
+		t.eq(status.path_r.ui_throttle_mode, "exempt")
+		t.eq(status.path_r.ui_throttle_reason, "flag")
+		t.eq(status.path_r.counters.attached, true)
+		t.eq(status.path_r.counters.attaches, 1)
+
+		add_engine(game, {})
+
+		local reply = game.exec({ op = "probe" })
+
+		t.eq(reply.path_r, true)
+		t.eq(reply.healthbars_renderer, "r")
+
+		-- Without Path R.
+		game = new_game(t)
+		t.eq(game.exec({ op = "status" }).path_r, nil)
+	end },
+
+	{ "a renderer other than markers or r is refused, and Healthbars off switches nothing", function(t)
+		local game = new_game(t, { path_r = true })
+
+		game.exec({ op = "install" })
+
+		local reply = game.exec({ op = "start", conditions = { x = { renderer = "R" } }, pattern = { "x" } })
+
+		t.ok(reply.error and reply.error:find("renderer must be", 1, true), tostring(reply.error))
+
+		-- A condition that turns Healthbars off leaves the renderer alone.
+		game.exec({
+			op = "start",
+			pattern = { "off" },
+			conditions = { off = { enabled = false, renderer = "r" } },
+			frames = 2,
+			drop = 1,
+		})
+		game.frame()
+		t.eq(game.healthbars._renderer, "markers")
+		t.eq(game.switches, 0)
+		game.exec({ op = "remove" })
 	end },
 }

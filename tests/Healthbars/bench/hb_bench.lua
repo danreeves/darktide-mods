@@ -10,6 +10,11 @@
 -- The harness swaps class fields directly instead of using DMF hooks, which allocate on every
 -- call and can't be removed. A swapped field is restored only while it still holds the
 -- harness's own wrapper. Run { op = "remove" } before any mod reload.
+--
+-- Path R (the HUD element HudElementHealthbarsOverhead) is measured through its runtime table,
+-- get_mod("Healthbars")._hb_runtime: its update and draw are swapped there (the element reads them
+-- at every call), its knobs are the runtime's dev table, its counters come from dev_snapshot, and a
+-- condition switches the renderer through Healthbars' dev_set_renderer.
 
 local cmd = ... or {}
 local op = cmd.op or "status"
@@ -43,9 +48,13 @@ local PROBES = {
 	"drw", -- HudElementWorldMarkers._draw_markers, inclusive
 	"boss", -- HudElementBossHealth.update + draw, inclusive
 	"atk", -- AttackReportManager.add_attack_result, inclusive
-	"kb", -- Lua memory allocated inside upd and drw (GC steps can make it negative)
+	"kb", -- Lua memory allocated inside upd, drw, r_upd and r_drw (GC steps can make it negative)
 	"gc_ms", -- Profiler.lua_stats() GC time of the frame, if the engine provides it
 	"frame_ms", -- frame time, from the dt the HUD passes to the world-marker update
+	"r_upd", -- Path R's update (the runtime's update), inclusive
+	"r_drw", -- Path R's draw (the runtime's draw), inclusive
+	"r_drawn", -- bars Path R drew in the frame
+	"ring", -- attack reports written in the frame (the attack report manager's write index)
 }
 
 local acc = B.acc
@@ -69,6 +78,24 @@ local function healthbar_markers(element)
 	local by_type = element and element._markers_by_type
 
 	return by_type and by_type[HB_TYPE]
+end
+
+-- Path R's runtime, or nil for a Healthbars without it.
+local function path_r_runtime()
+	local healthbars = get_mod("Healthbars")
+
+	return healthbars and rawget(healthbars, "_hb_runtime") or nil
+end
+
+-- AttackReportManager's ring has 2048 entries; its write index runs from 1 to 2048
+-- (scripts/managers/attack_report/attack_report_manager.lua:23, 58, 143).
+local RING_SIZE = 2048
+
+local function ring_write_index()
+	local manager = Managers.state and Managers.state.attack_report
+	local index = type(manager) == "table" and rawget(manager, "_write_index")
+
+	return type(index) == "number" and index or nil
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -126,8 +153,59 @@ local function set_healthbars_enabled(enabled)
 	end
 end
 
+-- Switches the renderer through Healthbars' development switch, which needs the mod on; the
+-- renderer from before the harness's first switch comes back on remove. Returns whether the
+-- renderer is `name` now.
+local function set_renderer(name)
+	local healthbars = get_mod("Healthbars")
+
+	if not name or not healthbars then
+		return false
+	end
+
+	local current = rawget(healthbars, "_renderer")
+
+	if current == name then
+		return true
+	end
+
+	if not healthbars:is_enabled() then
+		return false
+	end
+
+	if type(healthbars.dev_set_renderer) ~= "function" then
+		error("this Healthbars has no dev_set_renderer")
+	end
+
+	if B.renderer_before == nil then
+		B.renderer_before = current or "markers"
+	end
+
+	return healthbars.dev_set_renderer(name) == true
+end
+
+-- Path R's knobs, in the runtime's dev table. They outlast the element's detach and attach, so a
+-- condition sets them once.
+local function set_path_r_knobs(force_visible, sleep, los_assume_clear)
+	local runtime = path_r_runtime()
+	local dev = runtime and runtime.dev
+
+	if not dev then
+		return
+	end
+
+	dev.force_visible = force_visible
+	dev.sleep = sleep
+	dev.los_assume_clear = los_assume_clear
+	B.path_r_knobs_set = force_visible or sleep or los_assume_clear or nil
+end
+
 local function apply_condition(condition)
 	set_healthbars_enabled(condition.enabled ~= false)
+
+	if condition.enabled ~= false then
+		set_renderer(condition.renderer)
+	end
 
 	B.knob_sleep = condition.sleep == true
 	B.knob_visible = condition.visible == true
@@ -135,6 +213,10 @@ local function apply_condition(condition)
 	if not B.knob_sleep then
 		restore_max_distance()
 	end
+
+	-- The same conditions for Path R: visible keeps every bar showing (force_visible), sleep
+	-- returns from the draw before any camera work.
+	set_path_r_knobs(B.knob_visible, B.knob_sleep, condition.los_assume_clear == true)
 end
 
 local function apply_knobs(element)
@@ -167,6 +249,16 @@ local function apply_knobs(element)
 				content.visibility_delay = 1
 			end
 		end
+	end
+end
+
+-- Path R's counters into a table of the block's, which the run's start already gave every field,
+-- so a game frame allocates nothing.
+local function snapshot_path_r(out)
+	local runtime = path_r_runtime()
+
+	if runtime and out and type(runtime.dev_snapshot) == "function" then
+		runtime.dev_snapshot(out)
 	end
 end
 
@@ -207,6 +299,7 @@ local function advance(run, element)
 			local alive = marker_counts(element)
 
 			run.current.markers_at_start = alive
+			snapshot_path_r(run.current.r_at_start)
 			run.phase = "record"
 			run.index = 1
 		end
@@ -214,6 +307,7 @@ local function advance(run, element)
 		local current = run.current
 		local alive, drawn, visible = marker_counts(element)
 
+		snapshot_path_r(current.r_at_end)
 		current.markers_at_end, current.drawn_at_end, current.visible_at_end = alive, drawn, visible
 		B.results[#B.results + 1] = current
 		run.current = nil
@@ -239,6 +333,12 @@ local function frame_boundary(element, dt)
 
 	B.frame_seen = true
 
+	-- Attack reports written since the last boundary: the frame being committed.
+	local write_index = ring_write_index()
+	local last_index = B.ring_index
+
+	B.ring_index = write_index
+
 	if seen then
 		acc.frame_ms = (dt or 0) * 1000
 
@@ -246,6 +346,10 @@ local function frame_boundary(element, dt)
 			local _, _, _, _, gc_ms = lua_stats()
 
 			acc.gc_ms = gc_ms or 0
+		end
+
+		if write_index and last_index then
+			acc.ring = (write_index - last_index) % RING_SIZE
 		end
 
 		local run = B.run
@@ -439,6 +543,46 @@ local function install()
 		report[#report + 1] = "AttackReportManager instance.add_attack_result: installed"
 	end
 
+	-- Path R: its element calls the runtime's update and draw through the runtime table at every
+	-- call (Healthbars/scripts/mods/Healthbars/HudElementHealthbarsOverhead.lua), and the table
+	-- stays the same across HUDs and renderer switches, so the swaps go there. The draw sets
+	-- n_drawn, the bars it drew.
+	local runtime = path_r_runtime()
+
+	if not runtime then
+		report[#report + 1] = "Path R runtime: not found"
+	else
+		report[#report + 1] = install_swap(runtime, "Path R runtime", "update", function(original)
+			return function(element, dt, t)
+				local h = QPC()
+				local kb = collectgarbage("count")
+
+				original(element, dt, t)
+
+				kb = collectgarbage("count") - kb
+				acc.r_upd = acc.r_upd + SINCE(h)
+				acc.kb = acc.kb + kb
+			end
+		end)
+
+		report[#report + 1] = install_swap(runtime, "Path R runtime", "draw", function(original)
+			return function(element, dt, t, ui_renderer, render_settings)
+				local h = QPC()
+				local kb = collectgarbage("count")
+
+				original(element, dt, t, ui_renderer, render_settings)
+
+				kb = collectgarbage("count") - kb
+				acc.r_drw = acc.r_drw + SINCE(h)
+				acc.kb = acc.kb + kb
+
+				if element == runtime.attached then
+					acc.r_drawn = runtime.n_drawn or 0
+				end
+			end
+		end)
+	end
+
 	return report
 end
 
@@ -493,6 +637,11 @@ local function remove()
 	B.knob_sleep, B.knob_visible = false, false
 	restore_max_distance()
 
+	if B.path_r_knobs_set then
+		set_path_r_knobs(false, false, false)
+		report[#report + 1] = "Path R knobs: cleared"
+	end
+
 	-- The swaps go first: turning Healthbars back on syncs its hooks, which DMF finds by the
 	-- swapped fields' values.
 	for i = #B.swaps, 1, -1 do
@@ -518,9 +667,23 @@ local function remove()
 		set_healthbars_enabled(true)
 	end
 
+	if B.renderer_before then
+		local ok, switched = pcall(set_renderer, B.renderer_before)
+
+		if ok and switched then
+			report[#report + 1] = "Healthbars renderer: back to " .. B.renderer_before
+		else
+			report[#report + 1] = "Healthbars renderer: NOT back to " .. B.renderer_before .. ", " ..
+				(ok and "Healthbars is off" or tostring(switched))
+		end
+
+		B.renderer_before = nil
+	end
+
 	report[#report + 1] = "Healthbars update functions unwrapped: " .. unwrap_fn().unwrapped
 	B.fn_wrappers, B.fn_orig_of = {}, {}
 	B.frame_seen = nil
+	B.ring_index = nil
 
 	return report
 end
@@ -530,13 +693,17 @@ end
 -- ---------------------------------------------------------------------------------------------
 
 local function summarize(series, n, scale)
-	local sorted, sum, max = {}, 0, -math.huge
+	local sorted, sum, min, max = {}, 0, math.huge, -math.huge
 
 	for i = 1, n do
 		local v = series[i] * scale
 
 		sorted[i] = v
 		sum = sum + v
+
+		if v < min then
+			min = v
+		end
 
 		if v > max then
 			max = v
@@ -554,14 +721,20 @@ local function summarize(series, n, scale)
 		median = pct(0.5),
 		p95 = pct(0.95),
 		p99 = pct(0.99),
+		min = min,
 		max = max,
 	}
 end
 
 local SCALE = {
-	upd = 1000, calc = 1000, fn = 1000, drw = 1000, boss = 1000, atk = 1000, -- ms to µs
-	fn_calls = 1, kb = 1, gc_ms = 1, frame_ms = 1,
+	upd = 1000, calc = 1000, fn = 1000, drw = 1000, boss = 1000, atk = 1000, r_upd = 1000, r_drw = 1000, -- ms to µs
+	fn_calls = 1, kb = 1, gc_ms = 1, frame_ms = 1, r_drawn = 1, ring = 1,
 }
+
+-- A table with something in it, or nil.
+local function filled(t)
+	return t and next(t) ~= nil and t or nil
+end
 
 local function block_summary(block)
 	local n = #block.data[1]
@@ -574,7 +747,8 @@ local function block_summary(block)
 	local total, calc_excl = {}, {}
 
 	for i = 1, n do
-		total[i] = by_name.upd[i] + by_name.drw[i] + by_name.boss[i] + by_name.atk[i]
+		total[i] = by_name.upd[i] + by_name.drw[i] + by_name.boss[i] + by_name.atk[i] + by_name.r_upd[i] +
+			by_name.r_drw[i]
 		calc_excl[i] = by_name.calc[i] - by_name.fn[i]
 	end
 
@@ -589,6 +763,9 @@ local function block_summary(block)
 		stats[name] = summarize(by_name[name], n, SCALE[name])
 	end
 
+	-- Path R's time per bar it drew: its update and draw over its bars, both as means of the block.
+	local drawn = stats.r_drawn.mean
+
 	return {
 		label = block.label,
 		frames = n,
@@ -596,6 +773,9 @@ local function block_summary(block)
 		markers_at_end = block.markers_at_end,
 		drawn_at_end = block.drawn_at_end,
 		visible_at_end = block.visible_at_end,
+		r_at_start = filled(block.r_at_start),
+		r_at_end = filled(block.r_at_end),
+		r_us_per_drawn_bar = drawn > 0 and (stats.r_upd.mean + stats.r_drw.mean) / drawn or nil,
 		stats = stats,
 	}
 end
@@ -612,6 +792,8 @@ local function results()
 
 		by_label[summary.label] = list
 		list[#list + 1] = summary.stats.total_us
+		list.r_drawn = list.r_drawn or {}
+		list.r_drawn[#list.r_drawn + 1] = summary.stats.r_drawn
 	end
 
 	-- Mean and standard error of the block means and medians, per label.
@@ -632,11 +814,27 @@ local function results()
 			var = var + (list[i].mean - mean) ^ 2
 		end
 
+		-- Path R's bars drawn: the mean of the block means, and the fewest in any frame (the R1
+		-- gate keeps only blocks with enough bars drawn in every frame).
+		local drawn_sum, drawn_min = 0, math.huge
+
+		for i = 1, n do
+			local drawn = list.r_drawn[i]
+
+			drawn_sum = drawn_sum + drawn.mean
+
+			if drawn.min < drawn_min then
+				drawn_min = drawn.min
+			end
+		end
+
 		conditions[label] = {
 			blocks = n,
 			total_us_mean = mean,
 			total_us_median_of_medians = sum_median / n,
 			total_us_stderr = n > 1 and math.sqrt(var / (n - 1) / n) or nil,
+			r_drawn_mean = drawn_sum / n,
+			r_drawn_min = drawn_min,
 		}
 	end
 
@@ -1195,6 +1393,8 @@ local function probe()
 		game_mode = game_mode and game_mode:game_mode_name(),
 		is_server = game_session and game_session:is_server() or false,
 		healthbars_enabled = get_mod("Healthbars") and get_mod("Healthbars"):is_enabled(),
+		healthbars_renderer = get_mod("Healthbars") and rawget(get_mod("Healthbars"), "_renderer") or nil,
+		path_r = path_r_runtime() ~= nil,
 		uithrottle_loaded = throttle ~= nil,
 		uithrottle_enabled = throttle ~= nil and throttle:is_enabled(),
 		markers_by_type = by_type,
@@ -1213,10 +1413,33 @@ local function status()
 
 	local alive, drawn, visible = marker_counts(world_markers())
 	local run = B.run
+	local healthbars = get_mod("Healthbars")
+	local runtime = path_r_runtime()
+	local path_r
+
+	if runtime then
+		local element = runtime.attached
+		local dev = runtime.dev or {}
+
+		path_r = {
+			knobs = {
+				force_visible = dev.force_visible == true,
+				sleep = dev.sleep == true,
+				los_assume_clear = dev.los_assume_clear == true,
+			},
+			-- What UIThrottle made of the element: "exempt" for an element with
+			-- _ui_throttle_exempt (UIThrottle.lua:569-605). Nil without UIThrottle.
+			ui_throttle_mode = element and rawget(element, "_ui_throttle_mode") or nil,
+			ui_throttle_reason = element and rawget(element, "_ui_throttle_reason") or nil,
+			counters = type(runtime.dev_snapshot) == "function" and runtime.dev_snapshot({}) or nil,
+		}
+	end
 
 	return {
 		swaps = swaps,
+		renderer = healthbars and rawget(healthbars, "_renderer") or nil,
 		healthbar_markers = { alive = alive, drawn = drawn, visible = visible },
+		path_r = path_r,
 		units = #B.units,
 		knobs = { sleep = B.knob_sleep == true, visible = B.knob_visible == true },
 		settings_changed = (function()
@@ -1247,9 +1470,12 @@ end
 
 -- A measurement plan: blocks of `frames` recorded frames, each after `drop` frames that are
 -- discarded. `pattern` lists condition names in order; `abba` repeats ABBA `repeats` times.
--- Conditions: { enabled = false } turns Healthbars off through DMF; sleep = true puts every
--- Healthbars marker out of reach (template.max_distance = -1); visible = true keeps every
--- Healthbars bar visible as if it had just taken damage.
+-- Conditions: { enabled = false } turns Healthbars off through DMF; renderer = "markers" or "r"
+-- switches the renderer through Healthbars' dev_set_renderer (while Healthbars is on); sleep = true
+-- puts every Healthbars marker out of reach (template.max_distance = -1) and has Path R's draw
+-- return at once (dev.sleep); visible = true keeps every Healthbars bar visible as if it had just
+-- taken damage (Path R: dev.force_visible); los_assume_clear = true starts Path R's new records in
+-- clear view.
 local function start(options)
 	if #B.swaps == 0 then
 		return { error = "install first" }
@@ -1289,6 +1515,10 @@ local function start(options)
 			return { error = "unknown condition " .. tostring(name) }
 		end
 
+		if condition.renderer ~= nil and condition.renderer ~= "markers" and condition.renderer ~= "r" then
+			return { error = "condition " .. tostring(name) .. ": renderer must be \"markers\" or \"r\"" }
+		end
+
 		-- Preallocated here, so that recording allocates nothing in game frames.
 		local data = {}
 
@@ -1302,12 +1532,23 @@ local function start(options)
 			data[p] = series
 		end
 
+		-- Path R's counters at the block's start and end, given every field now (an empty table
+		-- without Path R).
+		local r_at_start, r_at_end = {}, {}
+
+		snapshot_path_r(r_at_start)
+		snapshot_path_r(r_at_end)
+
 		plan[i] = {
 			label = name,
 			enabled = condition.enabled,
+			renderer = condition.renderer,
 			sleep = condition.sleep,
 			visible = condition.visible,
+			los_assume_clear = condition.los_assume_clear,
 			data = data,
+			r_at_start = r_at_start,
+			r_at_end = r_at_end,
 		}
 	end
 

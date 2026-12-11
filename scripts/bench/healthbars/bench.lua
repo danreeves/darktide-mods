@@ -640,7 +640,7 @@ local attack_report_manager = AttackReportManager:new()
 
 -- The manager's ring of attack reports, as AttackReportManager.init builds it
 -- (attack_report_manager.lua:23, 38-60). Path R reads the reports from it. hit() writes each
--- report into it the way add_attack_result does (attack_report_manager.lua:96-145); the bench does
+-- report into it the way add_attack_result does (attack_report_manager.lua:101-145); the bench does
 -- that before it calls add_attack_result, whose own body is empty here, so the mod's
 -- attack-report hooks run after the write, as in the game, and the timed hook calls hold no game
 -- work.
