@@ -19,7 +19,7 @@ scripts exit with code 1 on a failure. The game runs Lua with the JIT compiler o
 | `check_globals.lua` | Compiles every mod file and lists the globals it reads and writes, from the bytecode (`GGET`/`GSET`, as `luajit -bl` shows them). A read of a name outside the allowlist is most likely a typo or a missing `local`; any write is a leak. `--list` prints everything. |
 | `test_load.lua` | Every mod file loads; the `.mod` file, the hooks registered at load and the marker widget's passes are what the current version has. |
 | `test_settings.lua` | Setting ids are unique, every setting and dropdown option has an English text, and every setting of 26.10.24 keeps its id, type, default, dropdown values and range. |
-| `test_packages.lua` | The #252 package references: one `"Healthbars"` reference per icon package, adoption after a reload, invalid ids replaced, unknown packages skipped, the `reference_count` fallback. |
+| `test_packages.lua` | The #252 package references of PR #361: one `"Healthbars"` reference per package the `.mod` file declares, none taken or released by a reload, unknown packages skipped. |
 | `test_lifecycle.lua` | Teardown on disable and on a reload (not at game exit), the Psykhanium's vanilla bars handed back on disable, the resync, destroyed HUD elements, the boss definitions hook, husk health extensions and the Animation Events registration. |
 | `test_marker.lua` | One marker driven through its real `on_enter` and update function (`support/marker_driver.lua`): kill damage from the unit's own max health, read once; the DPS clock from first damage to death; enemies damaged before the marker was created or first updated. |
 | `test_bench.lua` | Drives the in-game benchmark harness through simulated frames: install and remove rules, block recording, the knobs, boss encounters and the per-marker probe. |
@@ -29,6 +29,8 @@ scripts exit with code 1 on a failure. The game runs Lua with the JIT compiler o
 | `support/files.lua` | The mod's Lua files, for `check_globals.lua`. Add new files here. |
 | `fixtures/` | Game data the tests need (breeds, buff settings), each with the game file and line it was copied from, and `settings_26_10_24.lua`, the settings of the last release. |
 | `tools/dump_settings.lua` | Writes a settings fixture like `fixtures/settings_26_10_24.lua` for a released version. |
+
+The offline benchmark and draw-call recorder are PR #360's, in `scripts/bench/healthbars/`.
 
 ## Writing a test
 

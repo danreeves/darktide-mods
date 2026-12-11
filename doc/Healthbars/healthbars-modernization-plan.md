@@ -70,9 +70,9 @@ These parts serve both renderer options below.
 5. **Testability.** New modules take their dependencies through an `init` function and don't `require` game scripts at file scope, so the unit tests can load them. Settings migration and package handling move into testable functions. At startup, the mod checks the private game fields it relies on and turns off only the affected feature, with one log line, if a patch removed one.
 6. **Lifecycle.** One teardown path for unloading and disabling. Boss bar widgets are tracked and hidden on the player's own and the spectator HUD. The resync after a reload walks the health system's units, skips dying ones, and starts from their current damage, so a reload doesn't show fake kills or DPS. Dead code goes, Animation Events callbacks register once, and localized texts are read when used.
 7. **Health correctness** (its own commit and changelog line). A kill counts the unit's own max health, read once, instead of the breed's base value; both health extensions already cap the damage total at the unit's health (`scripts/extension_systems/health/health_extension.lua:98-100`, `husk_health_extension.lua:75-79`) [source]. The DPS report spans first damage to death in main time, so it also counts time in which the HUD hides the world markers, and only damage dealt while the marker existed.
-8. **#252 package ownership.**
-   - `Healthbars.mod` declares no packages. `Healthbars.lua` loads each icon package itself with the reference name `"Healthbars"` and keeps the load ids in `mod:persistent_table`.
-   - A reloaded instance adopts the ids after checking each still belongs to that package and reference, so the packages stay loaded across reloads and are never released mid-session.
+8. **#252 package ownership** (adopted from PR #361 by Vansinnet).
+   - `Healthbars.mod` keeps declaring the icon packages. `Healthbars.lua` takes one more reference to each, with the reference name `"Healthbars"`, and keeps the load ids in `mod:persistent_table`.
+   - A reloaded instance finds the ids and takes no new ones, so DMF's own references can come and go on a reload while every package stays loaded; nothing is released mid-session.
    - Icons are not held back until the packages report loaded: after a reload the packages are already loaded and adopted, and at game start they finish loading long before the first enemy appears [expected].
    - The first reload after updating from 26.10.24 still runs the old release once; a game restart after updating avoids it.
    - Radar and DMF are not changed; a proposal for them goes into the compatibility report.
@@ -113,8 +113,8 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | # | Increment | Content | Checked at | Status |
 |---|---|---|---|---|
 | 0 | Baseline documents | This plan, the three companion documents, the unit-test runner and checks | — | Done |
-| 1 | Bench tooling | In-game measurement harness (done); offline bench and draw-call recorder (pending) | A | In progress |
-| 2 | #252 package ownership | Shared core item 8, with tests | B | Done, not yet tested in game |
+| 1 | Bench tooling | In-game measurement harness; offline bench and draw-call recorder adopted from PR #360 (`scripts/bench/healthbars/`) | A | Done; in-game harness not yet run |
+| 2 | #252 package ownership | PR #361 (shared core item 8), with tests | B | Done, not yet tested in game |
 | 3 | Lifecycle | Shared core item 6 | B | Done, not yet tested in game |
 | 4 | Health and DPS correctness | Shared core item 7 (behaviour change) | B | Done, not yet tested in game |
 | 5 | Settings and hook policy | Shared core items 1 and 9 | B | Done, not yet tested in game |
@@ -136,7 +136,7 @@ Behaviour changes get their own commits and changelog lines. Every commit runs t
 ## Testing
 
 - **Unit tests** in [`tests/Healthbars/`](../../tests/Healthbars/README.md) run outside the game with LuaJIT: loading, settings preservation, package adoption, lifecycle, health and DPS, and the benchmark harness; as the modules arrive, also status, layout, timers and migrations.
-- **Offline bench and draw-call recorder.** The mod runs with the game's real HUD code and counted stand-ins for engine calls. A commit meant to change nothing visible must produce the same recorded draw calls as its parent. PR #352's author used such a bench; it is used here if it can be shared, and an equivalent is built otherwise.
+- **Offline bench and draw-call recorder** from PR #360 by Vansinnet (`scripts/bench/healthbars/`). The mod runs with the game's real HUD code and counted stand-ins for engine calls in seeded fights. A commit meant to change nothing visible must produce the same recorded draw calls as its parent. It has no boss bar and no stagger, so those still need the game.
 - **In-game test sessions.** A dev build is driven through [LuaExec](https://www.nexusmods.com/warhammer40kdarktide/mods/1016)'s `dt-cli`. Host scenarios run in the Psykhanium, client scenarios in private Mission Board missions.
 
   | Session | After | Covers |
@@ -153,7 +153,7 @@ Behaviour changes get their own commits and changelog lines. Every commit runs t
 
 Collected per increment; the release-preparation commit writes them into `Healthbars/CHANGELOG.md`, with credits.
 
-- Fixed a crash when reloading mods while Healthbars icons are on screen. After updating, restart the game once before reloading mods. (increment 2, #252)
+- Fixed a crash when reloading mods while Healthbars icons are on screen. After updating, restart the game once before reloading mods. (increment 2, PR #361, #252)
 - Fixed duplicate healthbars after reloading mods. (increment 3)
 - Fixed a huge damage number, and an inflated DPS report, on enemies whose healthbar came back after respawning, spectating or a HUD rebuild. (increment 3)
 - Fixed Psykhanium enemies having no healthbar at all after Healthbars was switched off. (increment 3)

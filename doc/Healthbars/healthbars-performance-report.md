@@ -75,7 +75,7 @@ The asterisk is part of the published figure. For Healthbars this is about 18-22
 - On the host, health reads are Lua fields (`scripts/extension_systems/health/health_extension.lua:65-73`). On a client each health query makes two `GameSession.game_object_field` calls (`scripts/extension_systems/health/husk_health_extension.lua:6-11, 47-55, 75-79`) [source]. The Psykhanium scene therefore underestimates the client cost [expected], which the client capture covers.
 - Disabling a mod only clears the active flag of its hooks; the dispatchers stay installed and keep running (`dmf/scripts/mods/dmf/modules/core/toggling.lua:18-21`; `dmf/scripts/mods/dmf/modules/core/hooks.lua:409-420`) [source]. The enabled-minus-disabled difference leaves that residual out.
 
-**Offline bench and draw-call recorder.** For commits that must not change what is drawn: the mod files plus the game's real `HudElementWorldMarkers`, `UIWidget`, `UIPasses` and `UIRenderer` on LuaJIT with the JIT off, engine functions replaced by counted stand-ins, in seeded fights. #352's bench and recorder are used if they are shared; otherwise an equivalent goes into `tests/Healthbars/offline/`. Every "no visible change" commit must record draw calls byte-identical to its parent's, and every performance commit reports Lua µs and engine-call counts. The bench sees Lua time only, so in-game numbers decide acceptance.
+**Offline bench and draw-call recorder.** For commits that must not change what is drawn: the mod files plus the game's real `HudElementWorldMarkers`, `UIWidget`, `UIPasses` and `UIRenderer` on LuaJIT with the JIT off, engine functions replaced by counted stand-ins, in seeded fights. These are the bench and recorder of PR #360 (`scripts/bench/healthbars/`), the tools behind #352's numbers. Every "no visible change" commit must record draw calls byte-identical to its parent's, and every performance commit reports Lua µs and engine-call counts. The bench sees Lua time only, so in-game numbers decide acceptance.
 
 **Reporting.** Improvements are stated against 26.10.24, with #352's share shown separately.
 
@@ -220,7 +220,7 @@ Expected effects are [expected] throughout.
 | # | Increment | Expected effect on cost | Checked at |
 |---|---|---|---|
 | 0 | Baseline documents and test runner | none | — |
-| 1 | Bench tooling: offline bench, recorder, in-game harness | none on the mod; the tooling stays outside it | A |
+| 1 | Bench tooling: in-game harness; offline bench and recorder from PR #360 | none on the mod; the tooling stays outside it | A |
 | 2 | #252 package ownership | none per frame; load time only | B |
 | 3 | Lifecycle, renderer-neutral | none in steady state; no duplicate markers after a hot reload, which would double the per-marker cost | B |
 | 4 | Health and DPS correctness | small: max health cached per unit instead of looked up every frame | B |
@@ -353,7 +353,20 @@ These columns are not per-frame CPU times. GC from the all-features scene; reten
 | #352 | Pending | Pending | Pending | Pending | Pending |
 | Final | Pending | Pending | Pending | Pending | Pending |
 
-### 7.8 Offline bench per commit (extreme fight, 80, bars only)
+### 7.8 Offline bench, first run (heavy fight)
+
+PR #360's bench, heavy fight (30 elites and specials, 120 horde enemies), 3,600 measured frames, median of three runs on one PC [measured, offline]. Lua time only: the engine's own cost of the calls in the last column is not in the µs. The branch head was run with one stand-in added to the bench, `is_server()` on its fake game session, which increment 5 calls.
+
+| Config | 26.10.24 µs | #352 µs | Branch head µs | Engine calls/frame (26.10.24 / #352 / head) |
+|---|---:|---:|---:|---|
+| `bars` | 626 | 257 | 256 | 2,419 / 1,097 / 1,007 |
+| `debuffs` | 736 | 378 | 360 | 2,532 / 1,371 / 1,281 |
+| `full` | 890 | 399 | 404 | 2,793 / 1,347 / 1,257 |
+
+- The branch adds no Lua time to #352 and makes about 90 engine calls fewer per frame, the health reads of increment 4's follow-up [measured, offline].
+- Draw-call recordings of 1,500 frames, #352 against the branch head: `debuffs` identical (194,628 calls); `full` and `full_alt` differ only in number texts, the kill numbers and DPS reports increment 4 corrects (the bench's enemies have more health than their breed's base value), and `full_alt` shows 698 kill numbers more that #352 dropped [measured, offline].
+
+### 7.9 Offline bench per commit (extreme fight, 80, bars only)
 
 The last column records whether the draw-call recording is byte-identical to the parent commit's.
 
