@@ -96,6 +96,21 @@ local function new_globals(env)
 	G.math.ease_out_quad = function(t)
 		return -1 * t * (t - 2)
 	end
+	-- math.lua:45-66, for the game files the tests run (hud_health_bar_logic.lua).
+	G.math.clamp01 = function(value)
+		if value > 1 then
+			return 1
+		elseif value < 0 then
+			return 0
+		end
+
+		return value
+	end
+	G.math.ilerp = function(from, to, value)
+		value = G.math.clamp(value, math.min(from, to), math.max(from, to))
+
+		return (value - from) / (to - from)
+	end
 
 	-- scripts/foundation/utilities/table.lua; table.clear and table.new are LuaJIT's.
 	G.table = copy(table)
@@ -206,6 +221,50 @@ local function add_engine_globals(env, G)
 		return env.localize[key] or ("<unlocalized " .. tostring(key) .. ">")
 	end
 
+	-- scripts/foundation/utilities/class.lua:58-104, for the game files the tests run: a class
+	-- table is its instances' metatable, `new` creates an instance and calls `init`, and a
+	-- subclass gets copies of its base class's methods. The guard against using a deleted object
+	-- is left out.
+	local CLASS_SPECIAL = { __class_name = true, __index = true, __interfaces = true, delete = true, new = true,
+		super = true }
+
+	G.CLASSES = {}
+	G.class = function(class_name, super_name)
+		local classes = G.CLASSES
+		local class_table = classes[class_name]
+		local super = super_name and classes[super_name]
+
+		if not class_table then
+			class_table = { super = super, __class_name = class_name, __interfaces = {} }
+			class_table.__index = class_table
+			class_table.new = function(_, ...)
+				local object = setmetatable({}, class_table)
+
+				if object.init then
+					return object, object:init(...)
+				end
+
+				return object
+			end
+			class_table.delete = function(self, ...)
+				if self.destroy then
+					self:destroy(...)
+				end
+			end
+			classes[class_name] = class_table
+		end
+
+		if super then
+			for k, v in pairs(super) do
+				if not CLASS_SPECIAL[k] then
+					class_table[k] = v
+				end
+			end
+		end
+
+		return class_table
+	end
+
 	G.Color = setmetatable({}, {
 		__index = function(_, name)
 			return function(alpha, as_table)
@@ -286,6 +345,8 @@ end
 --   persistent = table                   -- mod:persistent_table store, to simulate a reload
 --   package_manager = table              -- Managers.package; a fresh FakePackageManager by default
 --   missing_resources = { name = true }  -- what Application.can_get_resource reports missing
+--   game_modules = { path, ... }         -- require these from the game's own files (Env.game_source)
+--                                           instead of their stand-ins
 function Env.new(options)
 	options = options or {}
 
@@ -325,6 +386,12 @@ function Env.new(options)
 		end
 	end
 
+	for _, path in ipairs(options.game_modules or {}) do
+		env.modules[path] = function()
+			return env:load_game(path)
+		end
+	end
+
 	G.require = function(path)
 		local loaded = env.loaded[path]
 
@@ -358,6 +425,55 @@ function Env.new(options)
 	env.mods.Healthbars = env.mod
 
 	return env
+end
+
+-- Where the game's own Lua files are, for the tests that run them instead of a stand-in: the folder
+-- that holds the game's `scripts` folder, named by the HB_GAME_SOURCE environment variable, or else
+-- the ../Darktide-Source-Code checkout next to this repository that .luarc.json and the offline
+-- bench mention. No file of the game is in this repository. Returns nil without a copy; the tests
+-- that need one are then skipped (t.need_game_source).
+local PROBE_FILE = "scripts/ui/hud/elements/hud_health_bar_logic.lua"
+
+function Env.game_source()
+	if Env._game_source == nil then
+		local named = os.getenv("HB_GAME_SOURCE")
+		local folder = named and named ~= "" and named or Env.root .. "../Darktide-Source-Code"
+
+		folder = folder:gsub("[/\\]+$", "") .. "/"
+
+		local file = io.open(folder .. PROBE_FILE, "rb")
+
+		if file then
+			file:close()
+		elseif named and named ~= "" then
+			error("tests: HB_GAME_SOURCE does not hold " .. PROBE_FILE, 2)
+		else
+			folder = false
+		end
+
+		Env._game_source = folder
+	end
+
+	return Env._game_source or nil
+end
+
+-- Runs one of the game's own files (a require path) in this environment and returns its result.
+function Env:load_game(path)
+	local source = Env.game_source()
+
+	if not source then
+		error("tests: no copy of the game's source for " .. path .. " (set HB_GAME_SOURCE)", 2)
+	end
+
+	local chunk, err = loadfile(source .. path .. ".lua")
+
+	if not chunk then
+		error(err, 2)
+	end
+
+	setfenv(chunk, self.G)
+
+	return chunk()
 end
 
 -- Registers another mod (for example an optional dependency) and returns it.

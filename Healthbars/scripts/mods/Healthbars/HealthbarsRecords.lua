@@ -1,0 +1,1587 @@
+-- The enemies that Path R's healthbar HUD element tracks. Each one has a pooled entry, which is a
+-- candidate (tracked, nothing to show) or a record (a bar that may be visible). A candidate becomes
+-- a record when its health or shield changes, and goes back after a second with nothing to show.
+--
+-- The rules a record follows are a port of the world-marker template's update function
+-- (HealthbarMarker.lua, template.update_function): when health is read, the 5 s visibility window
+-- and its 0.35 s fade, the line-of-sight fade, the death and post-kill timers and the removal. Each
+-- record's bar runs the game's own HudHealthBarLogic, and the bar geometry uses the marker's
+-- expressions in the marker's order, so both give the same floats.
+--
+-- Health is read only where something can change:
+-- - a candidate is read when an attack report or a death names it (the watch list), and by a
+--   sweep that reads every candidate at least every 0.2 s plus a frame (lane B), for changes that
+--   come without a report;
+-- - a record is read every frame on the host, where a read is a Lua field. On a client, where every
+--   read is a game-session field, it is read every 0.1 s (lane A) and in a short window after each
+--   attack report.
+--
+-- Nothing here requires a file or reads an engine global at load. Records.new gets the game's
+-- functions through `deps`, and ALIVE and HEALTH_ALIVE are read on every call, because the game
+-- creates a new ALIVE table for each game session [src position_lookup_manager.lua:40, 44].
+--
+-- Labels in comments: [src F:n] confirmed in the source, [inferred] follows from the cited code
+-- but was not observed, [hypothesis] still to be checked in the game. HM = HealthbarMarker.lua.
+
+local Records = {}
+
+local math_clamp = math.clamp
+local math_floor = math.floor
+local math_max = math.max
+local math_min = math.min
+local rawget = rawget
+local type = type
+
+-- Entry states.
+local FREE = 0
+local CAND = 1
+local REC = 2
+
+Records.FREE = FREE
+Records.CAND = CAND
+Records.REC = REC
+
+-- Pool size kept after a detach; it grows only while more enemies are tracked at once.
+local POOL_KEEP = 64
+-- Work caps per frame.
+local SEEDS_PER_FRAME = 32
+local WATCH_PER_FRAME = 32
+-- AttackReportManager's ring [src attack_report_manager.lua:23]. More new entries than the cap in
+-- one frame (a long hidden HUD, a burst) are skipped, and the sweep runs at double rate instead.
+local RING_SIZE = 2048
+local RING_MAX_PER_FRAME = 256
+-- Lane B reads the candidates in the order they were last read, at a rate of all of them per
+-- SWEEP_PERIOD (frame times above SWEEP_MAX_DT count as SWEEP_MAX_DT, so at most a sixth of them per
+-- frame, twice that while boosted or without the ring), and also every candidate whose last read
+-- is SWEEP_PERIOD old. So no candidate goes unread for longer than SWEEP_PERIOD plus one frame:
+-- 0.233 s at 30 fps.
+local SWEEP_PERIOD = 0.2
+local SWEEP_MAX_DT = 1 / 30
+-- Lane A on clients: a record is read every PROBE_INTERVAL. An attack report on it reads it every
+-- frame for CLIENT_READ_WINDOW, shortened to CLIENT_READ_AFTER_CHANGE once the change is seen.
+-- [hypothesis] a report reaches the client before or within 0.35 s of the health field; checked
+-- in game (checkpoint B, R-04).
+local PROBE_INTERVAL = 0.1
+local CLIENT_READ_WINDOW = 0.35
+local CLIENT_READ_AFTER_CHANGE = 0.1
+-- Watch checkpoints after a report on a candidate, seconds after the report. The host applies the
+-- damage before it writes the report [src attack.lua:391-396], so one read is enough there.
+local HOST_WATCH = { 0 }
+local CLIENT_WATCH = { 0, 0.1, 0.3 }
+local DEATH_WATCH = { 0 }
+-- A record with nothing to show goes back to the candidates after this long.
+local HYSTERESIS = 1
+-- A gap this long between two updates (the HUD was hidden) may have lapped the ring.
+local GAP_BOOST = 0.5
+-- Line of sight: the marker's fade speed [src HM:2681]; a ray result younger than LOS_FRESH is
+-- reused when a candidate becomes a record again; a ray without a result after LOS_PENDING_TIMEOUT
+-- counts as lost.
+local LOS_SPEED = 10
+local LOS_FRESH = 1
+local LOS_PENDING_TIMEOUT = 0.5
+-- The marker's defaults for unset settings [src HM:164-170, 236-246].
+local DEFAULT_POST_KILL = 1
+local DEFAULT_DPS_REPORT = 3
+local MAX_DURATION = 10
+-- Attack types that count as the local player's own hit [src attack_settings.lua:21].
+local OWN_HIT_TYPES = {
+	melee = true,
+	ranged = true,
+}
+
+-- The engine's unit lookups, read at every entry point (see the file comment).
+local alive_lookup, health_alive_lookup
+
+local function refresh_lookups()
+	alive_lookup = ALIVE
+	health_alive_lookup = HEALTH_ALIVE
+
+	return alive_lookup ~= nil and health_alive_lookup ~= nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Entries
+-- ---------------------------------------------------------------------------
+
+-- Writes every field except `gen`, so a reused entry has the same shape as a new one and references
+-- nothing. -1 stands for the marker's nil in the timers.
+local function reset_entry(e)
+	e.state = FREE
+	e.seq = 0
+	e.unit = false
+	e.ext = false
+	e.features = false
+	-- Index in cands / recs / watch / seed, 0 = absent.
+	e.ci = 0
+	e.ri = 0
+	e.wi = 0
+	e.si = 0
+	-- Lane B's list of candidates.
+	e.lb_prev = false
+	e.lb_next = false
+	-- Health: the unit's own max health, read once, and the damage at the last read, capped at it.
+	e.seeded = false
+	e.max_health = 0
+	e.damage = 0
+	e.probe_t = 0
+	e.shielded = false
+	e.shield = -1
+	e.shield_frac = 0
+	e.watch_offsets = HOST_WATCH
+	e.watch_k = 0
+	e.watch_t0 = 0
+	e.watch_due = 0
+	e.read_until = -1
+	e.next_probe = 0
+	e.died_seen = false
+	-- An attack report of the local player's own melee or ranged hit, for HealthbarsSight.
+	e.rep_local = false
+	-- The bar: its HudHealthBarLogic (from the first promotion on), the last fractions it gave and
+	-- HM's geometry, in UI units.
+	e.logic = false
+	e.fh = 1
+	e.fg = 1
+	e.settled = true
+	e.w_h = 0
+	e.w_g = 0
+	e.off_g = 0
+	e.w_b = 0
+	e.off_b = 0
+	e.off_cap = 0
+	e.w_s = 0
+	-- Visibility: window = content.visibility_delay, fade = content.fade_delay.
+	e.window = -1
+	e.fade = -1
+	e.vis = 0
+	e.alpha = 0
+	e.bar_on = false
+	e.damage_started = false
+	e.damage_started_t = 0
+	e.dying = false
+	e.death_init = false
+	e.remove_t = 0
+	e.pk_t = -1
+	e.dps_t = -1
+	e.pk_visible = true
+	e.remove = false
+	e.quiet_t = 0
+	-- Line of sight, written by HealthbarsSight; los_t = time of the last result, -1 = none.
+	e.los = 0
+	e.los_on = false
+	e.los_blocked = false
+	e.los_age = 0
+	e.los_pend = false
+	e.los_pend_t = 0
+	e.los_t = -1
+	e.los_stale = false
+	-- Projection cache, written by HealthbarsDraw.
+	e.node = 0
+	e.in_view = false
+	e.ax = 0
+	e.ay = 0
+	e.az = 0
+	e.d2 = 0
+	-- The last attack report on the unit, for R2's damage numbers.
+	e.hit_ws = false
+	e.hit_crit = false
+	e.hit_t = -1
+end
+
+-- The constructor lists every field that reset_entry writes, so the table gets its shape at
+-- creation.
+local function new_entry(st)
+	local e = {
+		state = FREE, gen = 0, seq = 0, unit = false, ext = false, features = false,
+		ci = 0, ri = 0, wi = 0, si = 0, lb_prev = false, lb_next = false,
+		seeded = false, max_health = 0, damage = 0, probe_t = 0, shielded = false, shield = -1, shield_frac = 0,
+		watch_offsets = HOST_WATCH, watch_k = 0, watch_t0 = 0, watch_due = 0, read_until = -1, next_probe = 0,
+		died_seen = false, rep_local = false,
+		logic = false, fh = 1, fg = 1, settled = true,
+		w_h = 0, w_g = 0, off_g = 0, w_b = 0, off_b = 0, off_cap = 0, w_s = 0,
+		window = -1, fade = -1, vis = 0, alpha = 0, bar_on = false, damage_started = false, damage_started_t = 0,
+		dying = false, death_init = false, remove_t = 0, pk_t = -1, dps_t = -1, pk_visible = true, remove = false,
+		quiet_t = 0,
+		los = 0, los_on = false, los_blocked = false, los_age = 0, los_pend = false, los_pend_t = 0, los_t = -1,
+		los_stale = false,
+		node = 0, in_view = false, ax = 0, ay = 0, az = 0, d2 = 0,
+		hit_ws = false, hit_crit = false, hit_t = -1,
+	}
+
+	st.n_created = st.n_created + 1
+
+	return e
+end
+
+Records.reset_entry = reset_entry
+
+-- ---------------------------------------------------------------------------
+-- Containers. cands, watch and seed are dense with swap-remove; recs is dense and sorted by seq.
+-- ---------------------------------------------------------------------------
+
+-- Candidates are in `cands` (dense, swap-remove) and in a list from the least recently read
+-- (lb_head) to the most recently read (lb_tail), which lane B reads from the head.
+local function lb_push(st, e)
+	local tail = st.lb_tail
+
+	e.lb_prev = tail
+	e.lb_next = false
+
+	if tail then
+		tail.lb_next = e
+	else
+		st.lb_head = e
+	end
+
+	st.lb_tail = e
+end
+
+local function lb_unlink(st, e)
+	local prev, next_e = e.lb_prev, e.lb_next
+
+	if prev then
+		prev.lb_next = next_e
+	else
+		st.lb_head = next_e
+	end
+
+	if next_e then
+		next_e.lb_prev = prev
+	else
+		st.lb_tail = prev
+	end
+
+	e.lb_prev = false
+	e.lb_next = false
+end
+
+-- A candidate was read: to the end of lane B's list.
+local function lb_touch(st, e)
+	if e.ci > 0 and st.lb_tail ~= e then
+		lb_unlink(st, e)
+		lb_push(st, e)
+	end
+end
+
+local function push_cand(st, e)
+	local n = st.n_cands + 1
+
+	st.cands[n] = e
+	st.n_cands = n
+	e.ci = n
+	lb_push(st, e)
+end
+
+local function remove_cand(st, e)
+	local cands = st.cands
+	local i = e.ci
+	local n = st.n_cands
+
+	if i ~= n then
+		local moved = cands[n]
+
+		cands[i] = moved
+		moved.ci = i
+	end
+
+	cands[n] = nil
+	st.n_cands = n - 1
+	e.ci = 0
+	lb_unlink(st, e)
+end
+
+local function remove_watch(st, e)
+	local watch = st.watch
+	local i = e.wi
+	local n = st.n_watch
+
+	if i ~= n then
+		local moved = watch[n]
+
+		watch[i] = moved
+		moved.wi = i
+	end
+
+	watch[n] = nil
+	st.n_watch = n - 1
+	e.wi = 0
+end
+
+-- The seed list is a stack: the top (index n_seed) is seeded first.
+local function push_seed(st, e)
+	local n = st.n_seed + 1
+
+	st.seed[n] = e
+	st.n_seed = n
+	e.si = n
+end
+
+local function remove_seed(st, e)
+	local seed = st.seed
+	local i = e.si
+	local n = st.n_seed
+
+	if i ~= n then
+		local moved = seed[n]
+
+		seed[i] = moved
+		moved.si = i
+	end
+
+	seed[n] = nil
+	st.n_seed = n - 1
+	e.si = 0
+end
+
+-- Moves an unseeded entry to the top of the seed list, so a reported unit is seeded next.
+local function seed_to_top(st, e)
+	local seed = st.seed
+	local i = e.si
+	local n = st.n_seed
+
+	if i ~= n then
+		local top = seed[n]
+
+		seed[i] = top
+		top.si = i
+		seed[n] = e
+		e.si = n
+	end
+end
+
+-- Inserts a record in seq order: bars overlap in spawn order, as markers overlap in their
+-- insertion order [src hud_element_world_markers.lua:543-548]. O(records), at event rate.
+local function insert_rec(st, e)
+	local recs = st.recs
+	local seq = e.seq
+	local i = st.n_recs
+
+	while i > 0 do
+		local other = recs[i]
+
+		if other.seq < seq then
+			break
+		end
+
+		recs[i + 1] = other
+		other.ri = i + 1
+		i = i - 1
+	end
+
+	recs[i + 1] = e
+	e.ri = i + 1
+	st.n_recs = st.n_recs + 1
+end
+
+-- Removes a record and keeps the order. Inside the records pass the pass drops it instead.
+local function remove_rec(st, e)
+	if st.in_pass then
+		e.ri = 0
+
+		return
+	end
+
+	local recs = st.recs
+	local n = st.n_recs
+
+	for i = e.ri, n - 1 do
+		local moved = recs[i + 1]
+
+		recs[i] = moved
+		moved.ri = i
+	end
+
+	recs[n] = nil
+	st.n_recs = n - 1
+	e.ri = 0
+end
+
+-- Releases an entry: out of every container, generation + 1 (HealthbarsSight ignores a ray result
+-- of an older generation), every reference cleared, back into the pool.
+local function release(st, e)
+	if e.ri > 0 then
+		remove_rec(st, e)
+	end
+
+	if e.ci > 0 then
+		remove_cand(st, e)
+	end
+
+	if e.wi > 0 then
+		remove_watch(st, e)
+	end
+
+	if e.si > 0 then
+		remove_seed(st, e)
+	end
+
+	st.by_unit[e.unit] = nil
+	e.gen = e.gen + 1
+	reset_entry(e)
+
+	local n = st.n_pool + 1
+
+	st.pool[n] = e
+	st.n_pool = n
+	st.n_releases = st.n_releases + 1
+end
+
+local function take_entry(st)
+	local n = st.n_pool
+
+	if n > 0 then
+		local e = st.pool[n]
+
+		st.pool[n] = nil
+		st.n_pool = n - 1
+
+		return e
+	end
+
+	return new_entry(st)
+end
+
+-- ---------------------------------------------------------------------------
+-- Bar
+-- ---------------------------------------------------------------------------
+
+-- HM's bar geometry from HudHealthBarLogic's fractions, with HM's expressions in HM's order, so the
+-- floats match [src HM:2632-2655]. health_max is left out: HM passes no max progress, so its width
+-- is always 0 [src HM:2628; hud_health_bar_logic.lua:42, 57].
+local function layout(st, e, fh, fg)
+	local W = st.W
+	local w_h = W * fh
+	local w_g = math_max(W * fg - w_h, 0)
+	local w_b = math_max(W - w_g - w_h, 0)
+
+	w_b = math_max(w_b - st.spacing, 0)
+
+	e.fh = fh
+	e.fg = fg
+	e.w_h = w_h
+	e.w_g = w_g
+	e.off_g = st.neg_half_w + w_h
+	e.w_b = w_b
+	e.off_b = st.neg_half_w + W - w_b
+	e.off_cap = -(W - W * fh) + st.half_cap + st.half_w
+end
+
+-- The marker's health percentage [src HM:2307].
+local function health_fraction(e)
+	local max_health = e.max_health
+
+	return max_health > 0 and math_max(0, 1 - e.damage / max_health) or 0
+end
+
+-- ---------------------------------------------------------------------------
+-- Triggers, promotion, demotion
+-- ---------------------------------------------------------------------------
+
+-- A candidate becomes a record. Its bar starts settled at the health before this change: a new
+-- HudHealthBarLogic skips the animation of its first update [src hud_health_bar_logic.lua:32,
+-- 81-87, 214-215]. The same frame's records pass then gives it the new health, so the bar animates
+-- as a marker's bar that has lived since spawn [inferred hud_health_bar_logic.lua:41-75].
+--
+-- The logic is created at the first promotion, at event rate, and kept until the entry is
+-- released. A record that comes back continues with it, settled where it stopped, as the marker's
+-- logic would be; this also keeps a ghost that stuck above the health (a small hit during the
+-- ghost's animation) [src hud_health_bar_logic.lua:58-71]. Initialising it again would not reset
+-- it: init() keeps _bar_progress [src hud_health_bar_logic.lua:14-33].
+local function promote(st, e, t)
+	remove_cand(st, e)
+
+	if e.wi > 0 then
+		remove_watch(st, e)
+	end
+
+	insert_rec(st, e)
+	e.state = REC
+	e.quiet_t = 0
+	-- Lane A's first read, spread over 0.1 s by seq.
+	e.next_probe = t + PROBE_INTERVAL * (e.seq % 10 + 1) * 0.1
+
+	if not e.logic then
+		local logic = st.HudHealthBarLogic:new(st.bar_settings)
+
+		e.logic = logic
+		logic:update(0, t, health_fraction(e))
+
+		local fh, fg = logic:animated_health_fractions()
+
+		layout(st, e, fh, fg)
+	end
+
+	-- Line of sight. A result younger than LOS_FRESH is kept. An older one is held until the next
+	-- result, which the stale flag asks for first, as a marker keeps its last value and result
+	-- until a new one [inferred HM:2677-2688, 2749; hud_element_world_markers.lua:832-859]. Without
+	-- a result: "settle" hides the bar until the first result, "fade" treats the pending ray as
+	-- clear and fades in, as markers do [src HM:2677-2688; hud_element_world_markers.lua:824-826].
+	local los_t = e.los_t
+
+	if los_t >= 0 and t - los_t < LOS_FRESH then
+		e.los_stale = false
+	elseif st.dev.los_assume_clear then
+		e.los = 1
+		e.los_on = true
+		e.los_blocked = false
+	elseif los_t >= 0 then
+		e.los_stale = true
+	elseif st.los_policy == "fade" then
+		e.los_on = true
+		e.los_blocked = false
+	else
+		e.los = 0
+		e.los_on = false
+		e.los_blocked = false
+	end
+
+	st.n_promotions = st.n_promotions + 1
+end
+
+-- Opens the 5 s window, as HM sets content.visibility_delay [src HM:2323, 2561]. A window that
+-- opens on a record whose last ray result is old asks HealthbarsSight for a new one.
+local function open_window(st, e, t)
+	if e.window < 0 then
+		local los_t = e.los_t
+
+		if los_t >= 0 and t - los_t >= LOS_FRESH then
+			e.los_stale = true
+		end
+	end
+
+	e.window = st.window_duration
+	e.quiet_t = 0
+end
+
+local function trigger_damage(st, e, damage, t, dt)
+	if e.state == CAND then
+		promote(st, e, t)
+	end
+
+	open_window(st, e, t)
+	e.damage = damage
+
+	-- The DPS report spans first damage to death [src HM:2608-2613].
+	if not e.damage_started then
+		e.damage_started = true
+		e.damage_started_t = t - dt
+	end
+end
+
+local function trigger_shield(st, e, t)
+	if e.state == CAND then
+		promote(st, e, t)
+	end
+
+	open_window(st, e, t)
+end
+
+-- A record goes back to the candidates (inside the records pass, which drops it from recs). It
+-- keeps its damage, shield, bar logic and geometry, head node, and line of sight with its age.
+local function demote(st, e)
+	e.ri = 0
+	e.state = CAND
+	e.vis = 0
+	e.alpha = 0
+	e.bar_on = false
+	e.quiet_t = 0
+	push_cand(st, e)
+	st.n_demotions = st.n_demotions + 1
+end
+
+-- ---------------------------------------------------------------------------
+-- Reads
+-- ---------------------------------------------------------------------------
+
+local function entry_show_dps(st, e)
+	local cfg = st.cfg
+
+	return cfg.full_debug or e.features.show_dps == true and cfg.show_dps
+end
+
+-- The shield, read as HM reads it [src HM:379-409]. A change against an earlier valid read opens
+-- the window [src HM:2319-2327]. An invalid read hides the shield line but keeps the value for the
+-- next comparison, as HM does.
+local function read_shield(st, e, t)
+	local session_manager = st.session_manager
+	local unit_spawner = st.unit_spawner
+	local session = session_manager and session_manager:game_session()
+	local game_object_id = unit_spawner and unit_spawner:game_object_id(e.unit)
+	local shield, shield_max
+
+	if session and game_object_id then
+		local game_object_field = st.game_object_field
+
+		shield = game_object_field(session, game_object_id, "shield_health")
+		shield_max = game_object_field(session, game_object_id, "shield_max_health")
+	end
+
+	if shield and shield_max and shield_max > 0 then
+		if e.shield >= 0 and shield ~= e.shield then
+			trigger_shield(st, e, t)
+		end
+
+		e.shield = shield
+		e.shield_frac = shield / shield_max
+	else
+		e.shield_frac = 0
+	end
+end
+
+-- The baseline: the unit's own max health, read once (HM:368-377), the damage so far and the
+-- shield. Damage the unit took before this read is not shown as a hit, as a marker's first update
+-- takes it over [src HM:2310-2317].
+local function seed_read(st, e, t)
+	if e.si > 0 then
+		remove_seed(st, e)
+	end
+
+	local ext = e.ext
+	local max_health = ext:max_health()
+	local damage = ext:damage_taken()
+
+	if max_health < damage then
+		damage = max_health
+	end
+
+	e.max_health = max_health
+	e.damage = damage
+	e.seeded = true
+	e.probe_t = t
+	e.shielded = st.has_extension(e.unit, "shield_system") ~= nil
+
+	if e.shielded then
+		read_shield(st, e, t)
+	end
+
+	lb_touch(st, e)
+	st.n_seeds = st.n_seeds + 1
+end
+
+-- HEALTH_ALIVE is nil: the unit died, or its health extension went away. It is a death when
+-- unit_died named the unit, the extension is still the one tracked (the host keeps it after
+-- kill [src health_extension.lua:232-246], a client until the unit goes [src health_system.lua:
+-- 53-61, 71-84]), or the death manager owns the unit (a client whose unit lost the extension
+-- before the is_dead field arrived [src minion_death_manager.lua:192;
+-- unit_spawner_manager.lua:888-900]). Anything else left without a death (despawn_on_death, a
+-- deleted unit) and is released at once. No health getter runs here.
+local function health_gone(st, e, t, dt)
+	local unit = e.unit
+	local has_extension = st.has_extension
+	local died = e.died_seen or has_extension(unit, "health_system") == e.ext
+
+	if not died then
+		local unit_data = has_extension(unit, "unit_data_system")
+
+		died = unit_data and unit_data:is_owned_by_death_manager() or false
+	end
+
+	if not died or not e.seeded then
+		release(st, e)
+
+		return
+	end
+
+	-- A candidate that would show nothing is not promoted: post-kill 0 and no DPS report. For
+	-- candidates, this leaves out the two frames in which a marker still shows such a dead bar.
+	if e.state == CAND and st.cfg.post_kill <= 0 and not (entry_show_dps(st, e) and st.cfg.dps_dur > 0) then
+		release(st, e)
+
+		return
+	end
+
+	e.dying = true
+
+	-- The marker reads max health as damage once the unit is dead, which fires its damage trigger
+	-- on the death frame [src HM:2299-2307, 2560].
+	local max_health = e.max_health
+
+	if e.damage ~= max_health then
+		trigger_damage(st, e, max_health, t, dt)
+	elseif e.state == CAND then
+		-- No change to show: the marker would open no window either.
+		release(st, e)
+	end
+end
+
+-- Reads the health of a live entry and fires the triggers.
+local function probe(st, e, t, dt)
+	local unit = e.unit
+
+	if not alive_lookup[unit] then
+		release(st, e)
+
+		return
+	end
+
+	if not health_alive_lookup[unit] then
+		health_gone(st, e, t, dt)
+
+		return
+	end
+
+	local ext = e.ext
+
+	-- On a client every getter reads the unit's game object, so the extension must still be the
+	-- tracked one. On the host HEALTH_ALIVE and the release in Records.spawn cover it.
+	if not st.is_server and st.has_extension(unit, "health_system") ~= ext then
+		release(st, e)
+
+		return
+	end
+
+	if not e.seeded then
+		seed_read(st, e, t)
+
+		return
+	end
+
+	e.probe_t = t
+	st.n_probes = st.n_probes + 1
+
+	local damage = ext:damage_taken()
+	local max_health = e.max_health
+
+	if max_health < damage then
+		damage = max_health
+	end
+
+	if damage ~= e.damage then
+		if not st.is_server and e.state == REC and t <= e.read_until then
+			local read_until = t + CLIENT_READ_AFTER_CHANGE
+
+			if read_until < e.read_until then
+				e.read_until = read_until
+			end
+		end
+
+		trigger_damage(st, e, damage, t, dt)
+	end
+
+	if e.shielded and e.state ~= FREE then
+		read_shield(st, e, t)
+	end
+
+	if e.state == CAND then
+		lb_touch(st, e)
+	end
+end
+
+local function arm_watch(st, e, t, offsets)
+	e.watch_offsets = offsets
+	e.watch_k = 1
+	e.watch_t0 = t
+	e.watch_due = t + offsets[1]
+
+	if e.wi == 0 then
+		local n = st.n_watch + 1
+
+		st.watch[n] = e
+		st.n_watch = n
+		e.wi = n
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Intake
+-- ---------------------------------------------------------------------------
+
+-- One attack report on a tracked unit. Every result counts, a 0-damage shield block too.
+local function on_report(st, e, t, own_hit, weakspot, critical)
+	if own_hit then
+		e.rep_local = true
+	end
+
+	e.hit_ws = weakspot
+	e.hit_crit = critical
+	e.hit_t = t
+
+	if e.state == REC then
+		local read_until = st.is_server and t or t + CLIENT_READ_WINDOW
+
+		if e.read_until < read_until then
+			e.read_until = read_until
+		end
+	elseif e.state == CAND then
+		if not e.seeded and e.si > 0 then
+			seed_to_top(st, e)
+		end
+
+		arm_watch(st, e, t, st.watch_offsets)
+	end
+
+	st.n_reports = st.n_reports + 1
+end
+
+local function boost(st)
+	st.boost_left = st.n_cands
+	st.n_boosts = st.n_boosts + 1
+end
+
+-- Reads from the manager's write index on, after checking the fields the poll reads
+-- [src attack_report_manager.lua:29-60]. Without them the ring is not read, the sweep runs at
+-- double rate, and one warning is logged.
+local function bind_ring(st, manager)
+	st.ring_manager = manager or false
+
+	local ring = type(manager) == "table" and rawget(manager, "_ring_buffer")
+	local write_index = type(manager) == "table" and rawget(manager, "_write_index")
+
+	if type(ring) == "table" and type(write_index) == "number" and ring[RING_SIZE] ~= nil and
+		ring[RING_SIZE + 1] == nil then
+		st.ring_ok = true
+		st.ring_buffer = ring
+		st.ring_idx = write_index
+	else
+		st.ring_ok = false
+		st.ring_buffer = false
+
+		local warning = st.warning
+
+		if not st.ring_warned and warning then
+			st.ring_warned = true
+			warning("Healthbars: the attack report ring is not as expected; health changes are found by the sweep only")
+		end
+	end
+end
+
+-- Settings the records read, from the mod and its settings. Healthbars calls it when a setting
+-- or the game state changes, never per frame.
+function Records.read_settings(cfg, mod)
+	local full_debug = mod._psykhanium_full_debug_display == true
+
+	-- HM removes every marker while these are set [src HM:2258-2268].
+	cfg.active = not mod._inactive_outside_psykhanium and not mod._psykhanium_vanilla_only
+	cfg.full_debug = full_debug
+	-- _feature_enabled("show_bar") and _feature_enabled("show_dps") [src HM:171-173, 2278, 2660].
+	cfg.show_bar = full_debug or mod:get("show_bar") == true
+	cfg.show_dps = full_debug or mod:get("show_dps") == true
+	cfg.post_kill = math_clamp(mod:get("post_kill_display_duration") or DEFAULT_POST_KILL, 0, MAX_DURATION)
+	cfg.dps_dur = math_clamp(mod:get("dps_report_duration") or DEFAULT_DPS_REPORT, 0, MAX_DURATION)
+end
+
+-- deps:
+--   HudHealthBarLogic  the game's class (scripts/ui/hud/elements/hud_health_bar_logic)
+--   template           HealthbarMarker.lua's template: bar_style, bar_settings, damage_number_settings,
+--                      remove_on_death_duration
+--   cfg                the settings snapshot (Records.read_settings); shared with the runtime
+--   dev                development knobs: force_visible, los_assume_clear; shared with the runtime
+--   has_extension      ScriptUnit.has_extension
+--   game_object_field  GameSession.game_object_field
+--   new_array, new_map Script.new_array and Script.new_map
+--   warning            function(text), for one-time warnings
+--   los_policy         "settle" (default) or "fade" (the markers' pending ray counts as clear)
+function Records.new(deps)
+	local template = deps.template
+	local style = template.bar_style
+	local dns = template.damage_number_settings
+	local new_array = deps.new_array
+	local new_map = deps.new_map
+	local W = style.width
+	local st = {
+		HudHealthBarLogic = deps.HudHealthBarLogic,
+		bar_settings = template.bar_settings,
+		cfg = deps.cfg,
+		dev = deps.dev,
+		has_extension = deps.has_extension,
+		game_object_field = deps.game_object_field,
+		warning = deps.warning or false,
+		los_policy = deps.los_policy or "settle",
+		-- HM's constants: the bar width, the gap next to the fill, half the end cap, the window, its
+		-- fade and the removal delay of a dead bar that never took damage [src HM:83-158, 2632-2655].
+		W = W,
+		neg_half_w = -W * 0.5,
+		half_w = math.abs(-W * 0.5),
+		half_cap = style.cap_size[1] * 0.5,
+		spacing = template.bar_settings.bar_spacing,
+		window_duration = dns.visibility_delay,
+		fade_duration = dns.fade_delay,
+		remove_on_death = template.remove_on_death_duration,
+		-- Containers.
+		pool = new_array(POOL_KEEP),
+		n_pool = 0,
+		by_unit = new_map(256),
+		cands = new_array(256),
+		n_cands = 0,
+		lb_head = false,
+		lb_tail = false,
+		recs = new_array(128),
+		n_recs = 0,
+		watch = new_array(64),
+		n_watch = 0,
+		watch_cursor = 1,
+		due = new_array(WATCH_PER_FRAME),
+		seed = new_array(256),
+		n_seed = 0,
+		seq = 0,
+		in_pass = false,
+		-- Attach state.
+		bound = false,
+		is_server = true,
+		session_manager = false,
+		unit_spawner = false,
+		watch_offsets = HOST_WATCH,
+		last_t = -1,
+		sweep_acc = 0,
+		boost_left = 0,
+		ring_manager = false,
+		ring_ok = false,
+		ring_buffer = false,
+		ring_idx = 1,
+		ring_warned = false,
+		-- Counters, for the harness and the tests.
+		n_want = 0,
+		n_created = 0,
+		n_seeds = 0,
+		n_probes = 0,
+		n_reports = 0,
+		n_ring_skips = 0,
+		n_boosts = 0,
+		n_promotions = 0,
+		n_demotions = 0,
+		n_releases = 0,
+	}
+
+	for i = 1, WATCH_PER_FRAME do
+		st.due[i] = false
+	end
+
+	for i = 1, POOL_KEEP do
+		st.pool[i] = new_entry(st)
+	end
+
+	st.n_pool = POOL_KEEP
+
+	return st
+end
+
+-- Starts tracking for one HUD: the game session's managers (game_session, unit_spawner,
+-- attack_report) and whether this peer is the host. A second bind drops what the first tracked.
+function Records.bind(st, is_server, session_manager, unit_spawner, attack_report)
+	if st.bound then
+		Records.wipe(st)
+	end
+
+	st.bound = true
+	st.is_server = is_server == true
+	st.session_manager = session_manager or false
+	st.unit_spawner = unit_spawner or false
+	st.watch_offsets = st.is_server and HOST_WATCH or CLIENT_WATCH
+	st.last_t = -1
+	st.sweep_acc = 0
+	st.boost_left = 0
+	bind_ring(st, attack_report)
+end
+
+-- Stops tracking: every entry goes back to the pool, which is trimmed to its usual size.
+function Records.wipe(st)
+	local recs = st.recs
+
+	for i = st.n_recs, 1, -1 do
+		local e = recs[i]
+
+		recs[i] = nil
+		e.ri = 0
+		release(st, e)
+	end
+
+	st.n_recs = 0
+
+	local cands = st.cands
+
+	while st.n_cands > 0 do
+		release(st, cands[st.n_cands])
+	end
+
+	st.watch_cursor = 1
+
+	local pool = st.pool
+
+	for i = st.n_pool, POOL_KEEP + 1, -1 do
+		pool[i] = nil
+	end
+
+	if st.n_pool > POOL_KEEP then
+		st.n_pool = POOL_KEEP
+	end
+
+	st.bound = false
+	st.ring_manager = false
+	st.ring_ok = false
+	st.ring_buffer = false
+end
+
+-- A unit to track: from the health extension's init hook, the attach scan or the resync. An entry
+-- the unit already has is released first, whatever follows, so a reused unit handle never keeps an
+-- entry with another unit's extension. The new candidate is read at the next update (the seed
+-- list), as a marker reads its unit at its first update.
+function Records.spawn(st, unit, ext, features)
+	local old = st.by_unit[unit]
+
+	if old then
+		release(st, old)
+	end
+
+	if not st.bound or not st.cfg.active or not features or features.enabled ~= true then
+		return nil
+	end
+
+	if not refresh_lookups() or not alive_lookup[unit] or not health_alive_lookup[unit] then
+		return nil
+	end
+
+	local e = take_entry(st)
+	local seq = st.seq + 1
+
+	st.seq = seq
+	e.seq = seq
+	e.state = CAND
+	e.unit = unit
+	e.ext = ext
+	e.features = features
+	-- Created in the frame after the last update; the seed step reads it in the next one.
+	e.probe_t = st.last_t >= 0 and st.last_t or 0
+	st.by_unit[unit] = e
+	push_cand(st, e)
+	push_seed(st, e)
+
+	return e
+end
+
+function Records.drop(st, unit)
+	local e = st.by_unit[unit]
+
+	if e then
+		release(st, e)
+	end
+end
+
+function Records.has(st, unit)
+	return st.by_unit[unit] ~= nil
+end
+
+function Records.entry(st, unit)
+	return st.by_unit[unit]
+end
+
+-- The unit_died event. HEALTH_ALIVE is cleared right after it [src health_extension.lua:240-242;
+-- health_system.lua:78-80], so a candidate gets one read at once.
+function Records.on_unit_died(st, unit, t)
+	local e = st.by_unit[unit]
+
+	if e then
+		e.died_seen = true
+
+		if e.state == CAND then
+			arm_watch(st, e, t, DEATH_WATCH)
+		end
+	end
+end
+
+-- One attack report, for a caller that has it outside the ring.
+function Records.report(st, unit, t, own_hit, weakspot, critical)
+	local e = st.by_unit[unit]
+
+	if e then
+		on_report(st, e, t, own_hit == true, weakspot == true, critical == true)
+	end
+end
+
+-- Reads the attack reports written since the last call [src attack_report_manager.lua:96-145]. The
+-- host writes them right after the damage [src attack.lua:391-396], a client when the RPC arrives
+-- [src attack_report_manager.lua:147-158]. A client's killing blow often names no unit
+-- [src attack_report_manager.lua:211-226]; unit_died and the sweep cover those. A new manager (a new
+-- game session under the same HUD) is read from its write index on.
+function Records.poll_ring(st, manager, t, parent)
+	if not st.bound then
+		return
+	end
+
+	if (manager or false) ~= st.ring_manager then
+		bind_ring(st, manager)
+
+		return
+	end
+
+	if not st.ring_ok then
+		return
+	end
+
+	local write_index = rawget(manager, "_write_index")
+	local idx = st.ring_idx
+
+	if idx == write_index then
+		return
+	end
+
+	local count = (write_index - idx) % RING_SIZE
+
+	if count > RING_MAX_PER_FRAME then
+		st.ring_idx = write_index
+		st.n_ring_skips = st.n_ring_skips + 1
+		boost(st)
+
+		return
+	end
+
+	local ring = st.ring_buffer
+	local by_unit = st.by_unit
+	local player_unit = parent and parent:player_unit()
+
+	for _ = 1, count do
+		local entry = ring[idx]
+		local unit = entry.attacked_unit
+		local e = unit and by_unit[unit]
+
+		if e then
+			local own_hit = player_unit ~= nil and entry.attacking_unit == player_unit and
+				OWN_HIT_TYPES[entry.attack_type] == true
+
+			on_report(st, e, t, own_hit, entry.hit_weakspot == true, entry.is_critical_strike == true)
+		end
+
+		idx = idx % RING_SIZE + 1
+	end
+
+	st.ring_idx = write_index
+end
+
+-- ---------------------------------------------------------------------------
+-- Per frame
+-- ---------------------------------------------------------------------------
+
+-- Seeds up to SEEDS_PER_FRAME new candidates.
+local function seed_step(st, t, dt)
+	local seed = st.seed
+	local count = st.n_seed
+
+	if count > SEEDS_PER_FRAME then
+		count = SEEDS_PER_FRAME
+	end
+
+	for _ = 1, count do
+		local e = seed[st.n_seed]
+
+		remove_seed(st, e)
+
+		local unit = e.unit
+
+		if not alive_lookup[unit] or not health_alive_lookup[unit] or e.features.enabled ~= true then
+			-- Gone, or dying before its first read: there is no baseline to show a bar from.
+			release(st, e)
+		elseif not st.is_server and st.has_extension(unit, "health_system") ~= e.ext then
+			release(st, e)
+		else
+			seed_read(st, e, t)
+		end
+	end
+end
+
+-- Reads up to WATCH_PER_FRAME due watch entries, starting where the last frame stopped.
+local function watch_step(st, t, dt)
+	local n = st.n_watch
+
+	if n == 0 then
+		return
+	end
+
+	local watch = st.watch
+	local due = st.due
+	local cursor = st.watch_cursor
+	local k = 0
+
+	if cursor > n then
+		cursor = 1
+	end
+
+	for _ = 1, n do
+		local e = watch[cursor]
+
+		cursor = cursor % n + 1
+
+		if e.watch_due <= t then
+			k = k + 1
+			due[k] = e
+
+			if k == WATCH_PER_FRAME then
+				break
+			end
+		end
+	end
+
+	st.watch_cursor = cursor
+
+	for i = 1, k do
+		local e = due[i]
+
+		due[i] = false
+
+		if e.wi > 0 then
+			local gen = e.gen
+
+			probe(st, e, t, dt)
+
+			-- Still a candidate on the list: the next checkpoint, or off the list after the last.
+			if e.gen == gen and e.wi > 0 then
+				local offsets = e.watch_offsets
+				local next_k = e.watch_k + 1
+				local offset = offsets[next_k]
+
+				if offset then
+					e.watch_k = next_k
+					e.watch_due = e.watch_t0 + offset
+				else
+					remove_watch(st, e)
+				end
+			end
+		end
+	end
+end
+
+-- Lane B: reads the least recently read candidates, at the sweep's rate and at least every one
+-- whose last read is SWEEP_PERIOD old. A read moves a candidate to the end of the list.
+local function sweep_step(st, t, dt)
+	local n = st.n_cands
+
+	if n == 0 then
+		st.sweep_acc = 0
+
+		return
+	end
+
+	local rate = (st.ring_ok and 1 or 2) * (st.boost_left > 0 and 2 or 1)
+	local acc = st.sweep_acc + n * (dt < SWEEP_MAX_DT and dt or SWEEP_MAX_DT) / SWEEP_PERIOD * rate
+	local count = math_floor(acc)
+
+	if count > n then
+		count = n
+		acc = 0
+	else
+		acc = acc - count
+	end
+
+	st.sweep_acc = acc
+
+	local read_before = t - SWEEP_PERIOD
+	local probes = 0
+
+	-- Every path of probe that keeps a candidate reads it and moves it to the list's end.
+	while probes < n do
+		local e = st.lb_head
+
+		if not e or probes >= count and e.probe_t > read_before then
+			break
+		end
+
+		probes = probes + 1
+
+		if st.boost_left > 0 then
+			st.boost_left = st.boost_left - 1
+		end
+
+		if e.features.enabled ~= true then
+			release(st, e)
+		else
+			probe(st, e, t, dt)
+		end
+	end
+end
+
+local function hide_post_kill(e)
+	-- HM's _hide_post_kill_ui for the bar [src HM:325-346]: the bar passes and the window's fade go.
+	-- R2 clears its numbers and R3 its status slots here.
+	e.pk_visible = false
+	e.fade = -1
+end
+
+-- The death timers, a port of HM:2690-2741. The first dying frame starts the post-kill and DPS
+-- timers (or the 0.5 s removal delay of a bar that never took damage); later frames count down.
+-- The bar is removed once the timers ran out and the bar is empty; it is drawn in that frame once
+-- more, as a removed marker is [src hud_element_world_markers.lua:277; HM:2738].
+local function death_step(st, e, dt, show_dps)
+	if not e.death_init then
+		e.death_init = true
+
+		if e.damage_started then
+			local cfg = st.cfg
+			local post_kill = cfg.post_kill
+			local dps = show_dps and cfg.dps_dur or 0
+			local remove_t = math_max(post_kill, dps)
+
+			e.pk_t = post_kill
+			e.dps_t = dps
+			e.remove_t = remove_t
+
+			local window = e.window
+
+			e.window = math_max(window >= 0 and window or 0, remove_t)
+
+			if post_kill <= 0 and dps > 0 then
+				hide_post_kill(e)
+			end
+		else
+			e.remove_t = st.remove_on_death
+		end
+
+		return
+	end
+
+	local post_kill = e.pk_t
+
+	if post_kill >= 0 then
+		post_kill = math_max(post_kill - dt, 0)
+		e.pk_t = post_kill
+
+		local dps = e.dps_t
+
+		if show_dps and dps > 0 then
+			dps = math_max(dps - dt, 0)
+		else
+			dps = 0
+		end
+
+		e.dps_t = dps
+		e.remove_t = math_max(post_kill, dps)
+
+		if post_kill <= 0 and dps > 0 and e.pk_visible then
+			hide_post_kill(e)
+		end
+	else
+		e.remove_t = e.remove_t - dt
+	end
+
+	if e.remove_t <= 0 and e.fh == 0 then
+		e.remove = true
+	end
+end
+
+-- One frame of every record, in seq order, compacting recs in place.
+local function records_pass(st, dt, t)
+	local recs = st.recs
+	local n = st.n_recs
+	local cfg = st.cfg
+	local full_debug = cfg.full_debug
+	local show_bar = cfg.show_bar
+	local is_server = st.is_server
+	local force_visible = st.dev.force_visible
+	local W = st.W
+	local fade_duration = st.fade_duration
+	local alive = alive_lookup
+	local health_alive = health_alive_lookup
+	local kept = 0
+	local want = 0
+
+	st.in_pass = true
+
+	for i = 1, n do
+		local e = recs[i]
+		local unit = e.unit
+		local features = e.features
+
+		if e.remove or not alive[unit] or features.enabled ~= true then
+			e.ri = 0
+			release(st, e)
+		else
+			if not e.dying and not health_alive[unit] then
+				health_gone(st, e, t, dt)
+			end
+
+			-- Reads. The host reads every record every frame, as the marker does; its read is a Lua
+			-- field [src health_extension.lua:75-77], and HEALTH_ALIVE, checked above, keeps the
+			-- extension the tracked one. A client reads in lane A and in report windows.
+			if e.state == REC and is_server then
+				if not e.dying then
+					local damage = e.ext:damage_taken()
+					local max_health = e.max_health
+
+					if max_health < damage then
+						damage = max_health
+					end
+
+					e.probe_t = t
+					st.n_probes = st.n_probes + 1
+
+					if damage ~= e.damage then
+						trigger_damage(st, e, damage, t, dt)
+					end
+				end
+
+				if e.shielded then
+					read_shield(st, e, t)
+				end
+			elseif e.state == REC and (t <= e.read_until or t >= e.next_probe) then
+				if e.dying then
+					if e.shielded then
+						read_shield(st, e, t)
+					end
+				else
+					probe(st, e, t, dt)
+				end
+
+				if e.state == REC then
+					e.next_probe = t + PROBE_INTERVAL
+				end
+			end
+		end
+
+		if e.state == REC then
+			-- The bar: the logic gets the health every frame, as the marker's does [src HM:2627-2630];
+			-- without new fractions the last geometry stays, as the marker's style keeps it.
+			local logic = e.logic
+			local health = 0
+
+			if not e.dying then
+				local max_health = e.max_health
+
+				health = max_health > 0 and math_max(0, 1 - e.damage / max_health) or 0
+			end
+
+			logic:update(dt, t, health)
+
+			local fh, fg = logic:animated_health_fractions()
+
+			if fh and fg then
+				layout(st, e, fh, fg)
+				e.settled = false
+			else
+				e.settled = true
+			end
+
+			-- Line of sight [src HM:2677-2688]; a ray without a result for too long counts as lost.
+			if e.los_on then
+				if e.los_blocked then
+					e.los = math_max(e.los - dt * LOS_SPEED, 0)
+				else
+					e.los = math_min(e.los + dt * LOS_SPEED, 1)
+				end
+			end
+
+			if e.los_pend and t - e.los_pend_t > LOS_PENDING_TIMEOUT then
+				e.los_pend = false
+			end
+
+			if e.dying then
+				death_step(st, e, dt, full_debug or features.show_dps == true and cfg.show_dps)
+			end
+
+			-- What the bar shows, after the death step, so a post-kill hide applies this frame
+			-- [src HM:2660-2672, 2700-2708].
+			local bar_on = e.pk_visible and (full_debug or features.show_healthbar == true) and show_bar or false
+			local shield_frac = e.shield_frac
+
+			e.bar_on = bar_on
+			e.w_s = bar_on and shield_frac > 0 and W * math_clamp(shield_frac, 0, 1) or 0
+
+			-- Window and fade, a port of HM:2748-2794 without the debuff branch (R3).
+			if force_visible and e.window < 1 then
+				e.window = 1
+			end
+
+			local vis
+
+			if e.pk_t > 0 or e.dps_t > 0 then
+				e.fade = -1
+				vis = 1
+			else
+				local window = e.window
+				local had_window = window >= 0
+
+				if had_window then
+					window = window - dt
+
+					if window >= 0 then
+						e.window = window
+					else
+						e.window = -1
+						e.fade = fade_duration
+					end
+				end
+
+				local fade = e.fade
+
+				if fade >= 0 then
+					fade = fade - dt
+					e.fade = fade >= 0 and fade or -1
+					vis = math_clamp(fade / fade_duration, 0, 1)
+				elseif had_window then
+					vis = 1
+				else
+					vis = 0
+				end
+			end
+
+			e.vis = vis
+			e.alpha = e.los * vis
+
+			if vis > 0 and bar_on then
+				want = want + 1
+			end
+
+			-- Hysteresis: a second with nothing to show and nothing running, then back to the
+			-- candidates, in a frame that read it (on a client, lane A's next read), so the sweep
+			-- can count it as visited.
+			if e.window < 0 and e.fade < 0 and not e.dying and e.settled and t >= e.read_until then
+				local quiet = e.quiet_t + dt
+
+				if quiet >= HYSTERESIS and e.probe_t == t then
+					demote(st, e)
+				else
+					e.quiet_t = quiet
+				end
+			else
+				e.quiet_t = 0
+			end
+		end
+
+		if e.state == REC then
+			kept = kept + 1
+			recs[kept] = e
+			e.ri = kept
+		end
+	end
+
+	for i = kept + 1, n do
+		recs[i] = nil
+	end
+
+	st.n_recs = kept
+	st.n_want = want
+	st.in_pass = false
+end
+
+-- One frame: seeds, the watch list, the sweep, then every record. Call Records.poll_ring first.
+function Records.update(st, dt, t)
+	if not st.bound or not st.cfg.active or not refresh_lookups() then
+		return
+	end
+
+	local last_t = st.last_t
+
+	if last_t >= 0 and t - last_t > GAP_BOOST then
+		boost(st)
+	end
+
+	st.last_t = t
+
+	seed_step(st, t, dt)
+
+	if st.dev.force_visible then
+		local cands = st.cands
+		local i = 1
+
+		while i <= st.n_cands do
+			local e = cands[i]
+
+			if e.seeded then
+				promote(st, e, t)
+			else
+				i = i + 1
+			end
+		end
+	end
+
+	watch_step(st, t, dt)
+	sweep_step(st, t, dt)
+	records_pass(st, dt, t)
+end
+
+return Records

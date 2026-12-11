@@ -12,6 +12,9 @@ local BREED = {
 	hit_zone_weakspot_types = {},
 }
 
+-- The unit's game object, for its shield fields.
+local GAME_OBJECT_ID = 7
+
 local DEFAULT_FEATURES = {
 	enabled = true,
 	show_healthbar = true,
@@ -29,11 +32,15 @@ local DEFAULT_FEATURES = {
 --   max_health    = number                      -- the unit's own max health (default 1500)
 --   breed_health  = number                      -- the difficulty manager's base value (default 1000)
 --   damage        = number                      -- damage taken before the marker exists
+--   shield        = { health, max }             -- the unit has a shield, read from its game object
+--   game_modules  = { path, ... }               -- game files to run instead of their stand-ins
+--                                                  (Env.new's game_modules), e.g. the real
+--                                                  HudHealthBarLogic
 function Driver.new(t, options)
 	options = options or {}
 
 	local Env = t.Env
-	local env = Env.new({ settings = options.settings or {} })
+	local env = Env.new({ settings = options.settings or {}, game_modules = options.game_modules })
 	local G = env.G
 
 	env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
@@ -121,6 +128,26 @@ function Driver.new(t, options)
 	G.ALIVE[unit] = 1
 	G.HEALTH_ALIVE[unit] = true
 
+	-- A shield is read from the unit's game object, as get_minion_shield_health in
+	-- HealthbarMarker.lua does.
+	if options.shield then
+		env.units[unit].shield_system = {}
+		env.game_objects[GAME_OBJECT_ID] = {
+			shield_health = options.shield[1],
+			shield_max_health = options.shield[2],
+		}
+		G.Managers.state.game_session = {
+			game_session = function()
+				return "game_session"
+			end,
+		}
+		G.Managers.state.unit_spawner = {
+			game_object_id = function(_, some_unit)
+				return some_unit == unit and GAME_OBJECT_ID or nil
+			end,
+		}
+	end
+
 	local definition = template.create_widget_defintion(template, "pivot")
 	local widget = {
 		visible = true,
@@ -141,6 +168,7 @@ function Driver.new(t, options)
 		marker = marker,
 		health = health,
 		health_extension = health_extension,
+		features = features,
 		unit = unit,
 		t = 0,
 	}, Driver)
@@ -178,6 +206,16 @@ end
 
 function Driver:damage(amount)
 	self.health.damage = self.health.damage + amount
+end
+
+-- Health comes back (Havoc heals, the daemonhost mutator); damage does not go below 0.
+function Driver:heal(amount)
+	self.health.damage = math.max(0, self.health.damage - amount)
+end
+
+-- The shield's current health; nil makes the read invalid (no game object field).
+function Driver:set_shield(health)
+	self.env.game_objects[GAME_OBJECT_ID].shield_health = health
 end
 
 -- The enemy dies: its health reaches 0 and it leaves HEALTH_ALIVE.

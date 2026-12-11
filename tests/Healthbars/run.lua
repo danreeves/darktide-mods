@@ -22,6 +22,9 @@ local TEST_FILES = {
 	"test_marker",
 	"test_hooks",
 	"test_bench",
+	"test_records",
+	"test_r_parity",
+	"test_alloc",
 }
 
 local Env = dofile(ROOT .. "tests/Healthbars/support/env.lua")
@@ -32,7 +35,17 @@ t.Env = Env
 t.root = ROOT
 
 local filter = arg and arg[1]
-local passed, failed = 0, 0
+local passed, failed, skipped = 0, 0, 0
+
+-- A skipped test (t.skip) ends with the SKIP marker, which keeps its reason; anything else gets
+-- the traceback.
+local function on_error(err)
+	if getmetatable(err) == t.SKIP then
+		return err
+	end
+
+	return debug.traceback(err)
+end
 
 for _, file_name in ipairs(TEST_FILES) do
 	if not filter or file_name:find(filter, 1, true) then
@@ -42,11 +55,14 @@ for _, file_name in ipairs(TEST_FILES) do
 			local name, fn = tests[i][1], tests[i][2]
 			local ok, err = xpcall(function()
 				fn(t)
-			end, debug.traceback)
+			end, on_error)
 
 			if ok then
 				passed = passed + 1
 				print("ok   " .. file_name .. ": " .. name)
+			elseif getmetatable(err) == t.SKIP then
+				skipped = skipped + 1
+				print("skip " .. file_name .. ": " .. name .. " (" .. tostring(err.reason) .. ")")
 			else
 				failed = failed + 1
 				print("FAIL " .. file_name .. ": " .. name)
@@ -56,5 +72,9 @@ for _, file_name in ipairs(TEST_FILES) do
 	end
 end
 
-print(string.format("%d passed, %d failed", passed, failed))
+if skipped > 0 then
+	print(string.format("%d passed, %d failed, %d skipped", passed, failed, skipped))
+else
+	print(string.format("%d passed, %d failed", passed, failed))
+end
 os.exit(failed == 0 and 0 or 1)

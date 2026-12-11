@@ -84,6 +84,22 @@ function t.same(actual, expected, message)
 	end
 end
 
+-- Ends the test as skipped; the runner counts it apart from passes and failures.
+local SKIP = {}
+
+t.SKIP = SKIP
+
+function t.skip(reason)
+	error(setmetatable({ reason = reason }, SKIP), 0)
+end
+
+-- Skips the test when there is no copy of the game's source (support/env.lua, Env.game_source).
+function t.need_game_source()
+	if not t.Env.game_source() then
+		t.skip("no copy of the game's source; set HB_GAME_SOURCE to the folder that holds its `scripts` folder")
+	end
+end
+
 -- Calls `fn` and expects it to raise an error whose message contains `pattern` (plain text).
 function t.raises(fn, pattern, message)
 	local ok, err = pcall(fn)
