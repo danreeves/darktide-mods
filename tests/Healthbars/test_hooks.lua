@@ -141,6 +141,28 @@ return {
 		t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 1)
 	end },
 
+	{ "Path R draws no stagger state: Stagger hooks nothing while it draws the bars, the switch switches them", function(t)
+		local env = load(t, { stagger = true }, nil, nil, "r")
+
+		env.mod.on_enabled()
+		t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 0)
+		t.eq(count(env, "hook_safe", "BtStaggerAction", "leave"), 0)
+
+		-- Back to the markers: hooked now; to Path R again: switched off.
+		t.eq(env.mod.dev_set_renderer("markers"), true)
+		t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 1)
+		t.eq(count(env, "hook_safe", "BtStaggerAction", "leave"), 1)
+
+		t.eq(env.mod.dev_set_renderer("r"), true)
+		t.eq(count(env, "hook_disable", "BtStaggerAction", "enter"), 1)
+		t.eq(count(env, "hook_disable", "BtStaggerAction", "leave"), 1)
+
+		-- The setting changes nothing while Path R draws.
+		env.mod:set("stagger", false, true)
+		env.mod:set("stagger", true, true)
+		t.eq(count(env, "hook_enable", "BtStaggerAction", "enter"), 0)
+	end },
+
 	{ "re-enabling the mod switches off the hooks whose feature is off", function(t)
 		local env = load(t, { stagger = true })
 

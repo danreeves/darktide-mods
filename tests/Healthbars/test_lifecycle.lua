@@ -806,6 +806,39 @@ return {
 		end
 	end },
 
+	{ "the stagger estimates leave Animation Events while Path R draws, and come back with the markers", function(t)
+		local game = new_game()
+
+		game.settings.stagger = true
+
+		local animation_events = { packs = {}, events = {}, callbacks = {}, all_events = {} }
+
+		function animation_events:register_callback(event_name, callback)
+			self.callbacks[#self.callbacks + 1] = { event_name = event_name, callback = callback }
+		end
+
+		function animation_events:clear_indices() end
+
+		animation_events.minion_handle_event = function() end
+		animation_events.handle_callbacks = function() end
+
+		local env = load_healthbars(t, game, {})
+
+		env.mods.animation_events = animation_events
+		env.mod.on_enabled()
+		t.eq(#animation_events.packs, 1, "registered with the markers")
+		t.ok(#animation_events.callbacks > 0)
+
+		env.mod._stagger_end_times.some_unit = 12
+		t.eq(env.mod.dev_set_renderer("r"), true)
+		t.eq(#animation_events.packs, 0, "gone while Path R draws")
+		t.eq(#animation_events.callbacks, 0)
+		t.eq(env.mod._stagger_end_times.some_unit, nil, "what the hooks recorded goes")
+
+		t.eq(env.mod.dev_set_renderer("markers"), true)
+		t.eq(#animation_events.packs, 1, "back with the markers")
+	end },
+
 	-- -------------------------------------------------------------------------------------------
 	-- Path R
 	-- -------------------------------------------------------------------------------------------

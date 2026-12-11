@@ -117,8 +117,11 @@ end
 
 refresh_cached_settings()
 
+-- Only the world-marker template shows the stagger state; Path R draws no status before R3. So
+-- while Path R draws the bars, the stagger hooks and the Animation Events registration stay off and
+-- a stagger costs nothing.
 local function stagger_feature_enabled()
-	return stagger_setting_enabled
+	return stagger_setting_enabled and mod._renderer == "markers"
 end
 
 local STAGGER_ANIMATION_EVENT_PACK = "healthbars_stagger"
@@ -1476,7 +1479,13 @@ function mod.dev_set_renderer(name)
 		runtime.listen_hud(true)
 	end
 
+	-- The stagger hooks and Animation Events follow the renderer (stagger_feature_enabled); what
+	-- they recorded before the switch goes, as when the setting changes.
 	sync_optional_hooks()
+	mod._stagger_end_times = new_marker_cache()
+	mod._estimated_stagger_start_times = new_marker_cache()
+	mod._estimated_stagger_states = new_marker_cache()
+	sync_animation_events()
 	resync_existing_healthbars()
 
 	return true
