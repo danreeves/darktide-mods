@@ -93,6 +93,7 @@ One line comes back:
 - `markers`, `markers_drawn`: markers alive, and markers the game drew (in view and in reach, also when transparent), per frame.
 - With `renderer=r`: `r_records`, `r_candidates` and `r_bars_drawn`, per frame, from Path R's counters (`dev_snapshot`): enemies with a bar that may show, enemies tracked without one, and bars drawn.
 - `truth_*`: what the fight held per frame (elites and specials on screen within 25 m, how many of them damaged, how many with debuffs, how many debuffs), and `shown_debuff_bars` and `shown_debuffs`: what the mod showed. Compare them before trusting a number: they prove the display was on.
+- `status_polls`, `status_buffs`: the status engine's polls and the buffs they read, per measured frame, from its counters (`HealthbarsStatus.lua`, through the marker template's `get_status`); left out for a tree without the engine.
 - `raycasts`: line-of-sight rays cast in the whole run.
 - With `count`: `natives_per_frame`, and every engine call by name per frame. Draw calls are `Gui2.rect`, `Gui2.bitmap` and `Gui2.slug_text` (text). `bars_shown` is the bars on screen per frame (end caps drawn with an alpha above 0, either renderer), and `natives_per_bar` is the engine calls per frame for each of them. Both include the world-marker element's own calls, which it makes with no marker at all: subtract `natives_per_frame` of the `none` run (11) from the total before dividing for what the mod's bars cost.
 

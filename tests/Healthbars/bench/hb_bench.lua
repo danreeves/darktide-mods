@@ -303,6 +303,46 @@ local function snapshot_path_r(out)
 	end
 end
 
+-- The status engine of the DoT and debuff indicators (HealthbarsStatus.lua), through the function
+-- the marker template hands it out by (template.get_status): the registered template, or else a
+-- live marker's copy. Nil for a Healthbars without the engine, or while no Healthbars marker
+-- template is registered (Path R draws the bars, or Healthbars is off; boss bars poll it then too,
+-- uncounted here).
+local function status_engine()
+	local element = world_markers()
+	local templates = element and element._marker_templates
+	local template = templates and templates[HB_TYPE]
+
+	if not template then
+		local markers = healthbar_markers(element)
+
+		template = markers and markers[1] and markers[1].template
+	end
+
+	local get_status = template and template.get_status
+
+	return type(get_status) == "function" and (get_status()) or nil
+end
+
+-- The engine's counters (HealthbarsStatus.lua: polls, buffs read, reads through a getter, settings
+-- resolutions, percent formats).
+local STATUS_COUNTERS = { "polls", "buffs_scanned", "fallbacks", "resolves", "percent_formats" }
+
+-- The engine's counters into a table of the block's, which the run's start already gave every
+-- field, so a game frame allocates nothing.
+local function snapshot_status(out)
+	local status = status_engine()
+	local counters = status and status.counters
+
+	if out and type(counters) == "table" then
+		for i = 1, #STATUS_COUNTERS do
+			local name = STATUS_COUNTERS[i]
+
+			out[name] = counters[name]
+		end
+	end
+end
+
 local function record_frame(run)
 	local block = run.current
 	local index = run.index
@@ -334,6 +374,7 @@ local function advance(run, element)
 
 			run.current.markers_at_start = alive
 			snapshot_path_r(run.current.r_at_start)
+			snapshot_status(run.current.status_at_start)
 			run.phase = "record"
 			run.index = 1
 		end
@@ -342,6 +383,7 @@ local function advance(run, element)
 		local alive, drawn, visible = marker_counts(element)
 
 		snapshot_path_r(current.r_at_end)
+		snapshot_status(current.status_at_end)
 		current.markers_at_end, current.drawn_at_end, current.visible_at_end = alive, drawn, visible
 		B.results[#B.results + 1] = current
 		run.current = nil
@@ -782,6 +824,20 @@ local function filled(t)
 	return t and next(t) ~= nil and t or nil
 end
 
+-- The status engine's polls, buffs read and reads through a getter per recorded frame, from its
+-- counters at the block's start and end; nil without the engine.
+local function status_per_frame(at_start, at_end, frames)
+	if not (at_start and at_end and at_start.polls and at_end.polls) or frames <= 0 then
+		return nil
+	end
+
+	return {
+		polls = (at_end.polls - at_start.polls) / frames,
+		buffs_scanned = (at_end.buffs_scanned - at_start.buffs_scanned) / frames,
+		fallbacks = (at_end.fallbacks - at_start.fallbacks) / frames,
+	}
+end
+
 local function block_summary(block)
 	local n = #block.data[1]
 	local by_name = {}
@@ -821,6 +877,9 @@ local function block_summary(block)
 		visible_at_end = block.visible_at_end,
 		r_at_start = filled(block.r_at_start),
 		r_at_end = filled(block.r_at_end),
+		status_at_start = filled(block.status_at_start),
+		status_at_end = filled(block.status_at_end),
+		status_per_frame = status_per_frame(block.status_at_start, block.status_at_end, n),
 		r_us_per_drawn_bar = drawn > 0 and (stats.r_upd.mean + stats.r_drw.mean) / drawn or nil,
 		stats = stats,
 	}
@@ -1447,6 +1506,24 @@ local function probe()
 	}
 end
 
+-- The status engine's poll schedule and counters, or nil (see status_engine).
+local function status_info()
+	local engine = status_engine()
+
+	if not engine then
+		return nil
+	end
+
+	local counters = {}
+
+	snapshot_status(counters)
+
+	return {
+		schedule = type(engine.get_schedule) == "function" and engine.get_schedule() or nil,
+		counters = counters,
+	}
+end
+
 local function status()
 	local swaps = {}
 
@@ -1488,6 +1565,7 @@ local function status()
 		renderer = healthbars and rawget(healthbars, "_renderer") or nil,
 		healthbar_markers = { alive = alive, drawn = drawn, visible = visible },
 		path_r = path_r,
+		status_engine = status_info(),
 		units = #B.units,
 		knobs = { sleep = B.knob_sleep == true, visible = B.knob_visible == true },
 		settings_changed = (function()
@@ -1595,6 +1673,12 @@ local function start(options)
 		snapshot_path_r(r_at_start)
 		snapshot_path_r(r_at_end)
 
+		-- The status engine's counters at the block's start and end, likewise.
+		local status_at_start, status_at_end = {}, {}
+
+		snapshot_status(status_at_start)
+		snapshot_status(status_at_end)
+
 		plan[i] = {
 			label = name,
 			enabled = condition.enabled,
@@ -1607,6 +1691,8 @@ local function start(options)
 			data = data,
 			r_at_start = r_at_start,
 			r_at_end = r_at_end,
+			status_at_start = status_at_start,
+			status_at_end = status_at_end,
 		}
 	end
 

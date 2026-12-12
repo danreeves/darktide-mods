@@ -223,7 +223,8 @@ return {
 		t.eq(Status.counters.resolves, 0)
 
 		for _, name in ipairs({ "init", "refresh", "new_state", "reset_state", "poll", "step", "clear", "present",
-			"mark_shown", "set_schedule", "get_schedule", "next_phase", "wrap_timer", "tracked_templates", "same_percent" }) do
+			"mark_shown", "set_schedule", "get_schedule", "next_phase", "wrap_timer", "tracked_templates", "same_percent",
+			"field_check" }) do
 			t.eq(type(Status[name]), "function", name)
 		end
 
@@ -737,6 +738,12 @@ return {
 		engine:poll(st, fake)
 		t.eq(reads, #real + 1, "each buff once and the end of the list")
 		t.same(fake.calls, {}, "no getter")
+		-- The counters, added once per poll.
+		local counters = engine.Status.counters
+
+		t.eq(counters.polls, 1)
+		t.eq(counters.buffs_scanned, #real)
+		t.eq(counters.fallbacks, 0)
 		t.same(engine:active(st), { "bleed", "brittleness", "damage_taken", "electrocuted", "weapon_malfunction" })
 
 		-- Time (s): duration_progress is the method (a proc buff overrides it), for timed sources only.
@@ -758,6 +765,11 @@ return {
 		engine:poll(engine:state(engine.BREEDS.gunner), methods)
 		t.eq(methods.calls["buff:template_name"], #methods._buffs, "one per buff")
 		t.eq(methods.calls["buff:stack_count"], 3, "bleed, rending_debuff and increase_damage_taken")
+		-- Every getter read in place of a raw field is a fallback.
+		t.eq(counters.polls, 3)
+		t.eq(counters.buffs_scanned, 2 * #real + #methods._buffs)
+		t.eq(counters.fallbacks, methods.calls["buff:template_name"] + methods.calls["buff:template"] +
+			methods.calls["buff:stack_count"])
 	end },
 
 	{ "raw fields only, getters only and hidden extension fields give the same states (UT-11)", function(t)
@@ -893,6 +905,173 @@ return {
 		collectgarbage("collect")
 		t.eq(kept.n, 3)
 		t.eq(next(weak), nil, "a buff or the extension survived")
+	end },
+
+	{ "the field check: a raw field missing is read through its getter, with one log line per field (UT-16)", function(t)
+		local settings = { chordclaw_bleed_display = "time", stagger = true }
+		local engine, reference = new_engine(t, { settings = settings }), new_engine(t, { settings = settings })
+		local hidden = engine:fake({ hide_fields = true, variant = "methods_only" })
+		local fake = reference:fake()
+		local st, reference_st = engine:state(engine.BREEDS.gunner), reference:state(engine.BREEDS.gunner)
+
+		for _, name in ipairs({ "bleed", "bleed_long", "rending_debuff", "shock_effect", "minion_weapon_malfunction" }) do
+			hidden:add(name, 0, 2)
+			fake:add(name, 0, 2)
+		end
+
+		for k = 1, 30 do
+			hidden:update(k / 10)
+			fake:update(k / 10)
+			engine.stagger_active, reference.stagger_active = k % 3 == 0, k % 3 == 0
+			engine:poll(st, hidden)
+			reference:poll(reference_st, fake)
+			-- Each engine stamps its states with its own version.
+			reference_st.version = st.version
+			t.eq(states_differ(st, reference_st), nil, "poll " .. k)
+		end
+
+		t.ok(st.n >= 4, "indicators shown: " .. st.n)
+		t.same(engine.logs, {
+			"Healthbars: the buff extension has no _buffs field; the status indicators call buffs() instead",
+			"Healthbars: the buff extension has no _keywords field; the status indicators call has_any_keyword() instead",
+			"Healthbars: the buff has no _template_name field; the status indicators call template_name() instead",
+			"Healthbars: the buff has no _template field; the status indicators call template() instead",
+			"Healthbars: the buff has no _template_context.stack_count field; the status indicators call stack_count() " ..
+				"instead",
+		})
+		t.same(reference.logs, {})
+		t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = false,
+			keywords_off = false })
+
+		-- The counters, added once per poll: the getter reads are counted as fallbacks.
+		t.eq(engine.Status.counters.polls, 30)
+		t.eq(reference.Status.counters.polls, 30)
+		t.ok(engine.Status.counters.buffs_scanned > 30, "buffs scanned: " .. engine.Status.counters.buffs_scanned)
+		t.eq(engine.Status.counters.buffs_scanned, reference.Status.counters.buffs_scanned)
+
+		t.ok(engine.Status.counters.fallbacks >= 30 * 8, "fallbacks: " .. engine.Status.counters.fallbacks)
+		t.eq(reference.Status.counters.fallbacks, 0)
+	end },
+
+	{ "the field check: a field missing with its getter turns off only what reads it, and the poll commits (UT-16)", function(t)
+		local function setup(settings)
+			local engine = new_engine(t, { settings = settings or { stagger = true } })
+
+			return engine, engine:fake(), engine:state(engine.BREEDS.gunner)
+		end
+
+		local function break_buff(buff, field, getter)
+			buff[field], buff[getter] = nil, false
+		end
+
+		-- A buff without its name: every buff indicator is off with one log line. Stagger, shown
+		-- before, stays right through the failed check, and goes when it ends in that same poll.
+		local engine, fake, st = setup()
+
+		engine.stagger_active = true
+		engine:poll(st, fake)
+		t.same(engine:active(st), { "stagger" })
+		fake:add("bleed", 0, 3)
+		fake:add("shock_effect", 0)
+		fake:update(0.1)
+		break_buff(fake._buffs[1], "_template_name", "template_name")
+		t.eq(engine:poll(st, fake), true)
+		t.same(engine:active(st), { "stagger", "electrocuted" }, "the keywords still work")
+		t.same(engine.logs, { "Healthbars: the buff has neither _template_name nor template_name(); the DoT and debuff " ..
+			"indicators that read buffs are off" })
+		t.eq(engine.Status.field_check().buffs_off, true)
+		t.eq(engine.Status.field_check().keywords_off, false)
+		t.eq(engine.Status.ANY[2], false, "no DoT left to show")
+		engine.stagger_active = false
+		fake:remove("shock_effect")
+		engine:poll(st, fake)
+		t.eq(st.n, 0, "nothing stays shown")
+		t.eq(#engine.logs, 1, "one line")
+
+		-- The same with the check failing in the poll that ends Stagger.
+		engine, fake, st = setup()
+		engine.stagger_active = true
+		engine:poll(st, fake)
+		engine.stagger_active = false
+		fake:add("bleed", 0, 3)
+		fake:update(0.1)
+		break_buff(fake._buffs[1], "_template", "template")
+		t.eq(engine:poll(st, fake), true)
+		t.eq(st.n, 0)
+		t.eq(engine.Status.field_check().buffs_off, true)
+
+		-- A buff without its stack count.
+		engine, fake, st = setup()
+		fake:add("bleed", 0, 3)
+		fake._buffs[1]._template_context = nil
+		fake._buffs[1].stack_count = false
+		engine:poll(st, fake)
+		t.eq(st.n, 0)
+		t.eq(engine.Status.field_check().buffs_off, true)
+		t.eq(#engine.logs, 1)
+
+		-- An extension without a buff list: the buff indicators are off, the keywords still work.
+		engine, fake, st = setup()
+		fake:add("bleed", 0, 3)
+		fake:add("shock_effect", 0)
+		fake:update(0.1)
+		fake._buffs, fake.buffs = nil, false
+		engine:poll(st, fake)
+		t.same(engine:active(st), { "electrocuted" })
+		t.same(engine.logs, { "Healthbars: the buff extension has neither _buffs nor buffs(); the DoT and debuff " ..
+			"indicators that read buffs are off" })
+
+		-- An extension without keywords, at a first poll without buffs: no error, the keyword
+		-- indicators are off and the buff indicators stay.
+		engine, fake, st = setup()
+		fake._keywords, fake.has_any_keyword = nil, false
+		engine:poll(st, fake)
+		t.same(engine.logs, { "Healthbars: the buff extension has neither _keywords nor has_any_keyword(); the keyword " ..
+			"indicators (Electrocuted, Weapon Malfunction) are off" })
+		fake:add("bleed", 0, 3)
+		fake:add("shock_effect", 0)
+		fake:update(0.1)
+		engine:poll(st, fake)
+		t.same(engine:active(st), { "bleed" })
+		t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = false,
+			keywords_off = true })
+
+		-- Without the _keywords field only, at a first poll without buffs: the getter, nothing off.
+		engine, fake, st = setup()
+		fake._keywords = nil
+		engine:poll(st, fake)
+		fake:add("bleed", 0, 3)
+		fake:add("shock_effect", 0)
+		fake:update(0.1)
+		engine:poll(st, fake)
+		t.same(engine:active(st), { "bleed", "electrocuted" })
+		t.eq(#engine.logs, 1)
+		t.eq(engine.Status.field_check().keywords_off, false)
+
+		-- A buff without duration progress: Time (s) of buff sources shows nothing, the stacks stay,
+		-- and Stagger's time (not a buff) too.
+		engine, fake, st = setup({ stagger = true, chordclaw_bleed_display = "time", skullcrusher_display = "time" })
+		engine.stagger_active, engine.stagger_left = true, 1.5
+		fake:add("bleed_long", 0, 4)
+		fake:add("increase_damage_received_while_staggered", 0, 2)
+		fake:update(1)
+		break_buff(fake._buffs[1], "_duration_progress", "duration_progress")
+		engine:poll(st, fake)
+		t.same(engine:active(st), { "chordclaw_bleed", "stagger", "skullcrusher" })
+		t.eq(engine:present(st, "chordclaw_bleed").text, "")
+		t.eq(engine:present(st, "skullcrusher").text, "")
+		t.eq(engine:present(st, "stagger").text, "2")
+		t.eq(st.stacks[engine.index.chordclaw_bleed], 4)
+		t.same(engine.logs, { "Healthbars: the buff has neither duration_progress() nor _duration_progress; Time (s) of " ..
+			"the DoT and debuff indicators that read buffs shows nothing" })
+		t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = true,
+			keywords_off = false })
+
+		-- The check runs once per load: a later extension is not checked again.
+		local calls = engine.Status.counters.resolves
+
+		engine:poll(st, engine:fake())
+		t.eq(engine.Status.counters.resolves, calls)
 	end },
 
 	{ "the shown baseline: unchanged polls leave the slots, a countdown changes them once a second (UT-11)", function(t)

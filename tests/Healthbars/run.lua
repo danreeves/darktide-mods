@@ -32,6 +32,7 @@ local TEST_FILES = {
 	"test_layout",
 	"test_status",
 	"test_status_parity",
+	"test_audit",
 }
 
 local Env = dofile(ROOT .. "tests/Healthbars/support/env.lua")

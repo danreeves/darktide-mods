@@ -4,7 +4,8 @@
 -- probe's engine call costs against engine stand-ins that spend known times. With
 -- options.path_r the fake Healthbars has Path R too: a runtime table whose update and draw the
 -- frame calls through the table, as the element does, a dev table of knobs, dev_snapshot, and a
--- dev_set_renderer that moves the bars between the renderers.
+-- dev_set_renderer that moves the bars between the renderers. With options.status the marker
+-- template hands out a status engine (get_status) whose counters each marker update raises.
 
 local HB_TYPE = "custom_healthbar"
 
@@ -33,6 +34,28 @@ local function new_game(t, options)
 			spend(0.01)
 		end,
 	}
+
+	-- The status engine of HealthbarsStatus.lua, handed out by a function field of the template as
+	-- HealthbarMarker.lua does: each marker update is one poll that reads three buffs.
+	if options.status then
+		local status = { counters = { polls = 0, buffs_scanned = 0, fallbacks = 0, resolves = 1, percent_formats = 0 } }
+		local update = master.update_function
+
+		function status.get_schedule()
+			return "staggered"
+		end
+
+		master.get_status = function()
+			return status, {}
+		end
+		master.update_function = function(parent, ui_renderer, widget, marker, template, dt, t)
+			status.counters.polls = status.counters.polls + 1
+			status.counters.buffs_scanned = status.counters.buffs_scanned + 3
+
+			return update(parent, ui_renderer, widget, marker, template, dt, t)
+		end
+		game.status = status
+	end
 
 	local element = { _markers_by_type = { [HB_TYPE] = {} }, _marker_templates = { [HB_TYPE] = master } }
 
@@ -769,6 +792,45 @@ return {
 		t.near(results.blocks[1].stats.frame_ms.median, 16, 1e-6)
 
 		game.exec({ op = "remove" })
+	end },
+
+	{ "status and the block results show the status engine's schedule and counters", function(t)
+		local game = new_game(t, { status = true })
+
+		t.same(game.exec({ op = "status" }).status_engine, { schedule = "staggered", counters = { polls = 0,
+			buffs_scanned = 0, fallbacks = 0, resolves = 1, percent_formats = 0 } })
+		game.exec({ op = "install" })
+		game.exec({ op = "start", repeats = 1, frames = 5, drop = 2 })
+
+		for _ = 1, 40 do
+			game.frame()
+		end
+
+		local results = game.exec({ op = "results" })
+		local on, off = results.blocks[1], results.blocks[2]
+
+		-- 4 markers, one poll of 3 buffs each per frame, while Healthbars is on.
+		t.eq(on.label, "on")
+		t.same(on.status_per_frame, { polls = 4, buffs_scanned = 12, fallbacks = 0 })
+		t.eq(on.status_at_end.polls - on.status_at_start.polls, 20)
+		t.same(off.status_per_frame, { polls = 0, buffs_scanned = 0, fallbacks = 0 })
+		game.exec({ op = "remove" })
+
+		-- A Healthbars without the engine: none of it.
+		local plain = new_game(t)
+
+		t.eq(plain.exec({ op = "status" }).status_engine, nil)
+		plain.exec({ op = "install" })
+		plain.exec({ op = "start", repeats = 1, frames = 5, drop = 2 })
+
+		for _ = 1, 40 do
+			plain.frame()
+		end
+
+		results = plain.exec({ op = "results" })
+		t.eq(results.blocks[1].status_per_frame, nil)
+		t.eq(results.blocks[1].status_at_start, nil)
+		plain.exec({ op = "remove" })
 	end },
 
 	{ "the sleep knob puts markers out of reach and the next condition restores them", function(t)

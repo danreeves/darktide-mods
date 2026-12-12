@@ -94,10 +94,16 @@ local ANY = { [0] = false, false, false, false }
 
 Status.ANY = ANY
 
--- Counters for the benchmark harness and the tests: `resolves` counts settings resolutions
--- (refresh with a new key); `percent_formats` counts the two-number formats of the signature's
--- percent guard (same_percent), which happen only when a percent changed by float noise.
-local counters = { resolves = 0, percent_formats = 0 }
+-- Counters for the benchmark harnesses (the in-game one reads them through the marker template's
+-- get_status) and the tests, over the life of this load:
+--   polls            Status.poll calls
+--   buffs_scanned    buffs read by those polls
+--   fallbacks        reads that went through a getter because a raw field was missing
+--   resolves         settings resolutions (refresh with a new key, or after the field check)
+--   percent_formats  the two-number formats of the signature's percent guard (same_percent),
+--                    which happen only when a percent changed by float noise
+-- A poll adds to the first three once, at its end.
+local counters = { polls = 0, buffs_scanned = 0, fallbacks = 0, resolves = 0, percent_formats = 0 }
 
 Status.counters = counters
 
@@ -324,6 +330,13 @@ local S_WANT_PROGRESS = {}
 local LIST, LIST_N, ROUTE, ROUTE_NEXT, WANT_NAMES = {}, {}, {}, {}, {}
 local ROUTE_TAIL = {}
 local DOT_FONT, DEBUFF_FONT, NUMBERS_ONLY = DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE, false
+
+-- The field check (check_extension, check_buff): whether it has looked at a buff extension and at
+-- a buff in this load, and what it turned off because a field and its getter were both missing:
+-- every buff rule (no buff list, buff name, template or stack count), the buff sources' Time (s)
+-- (no duration progress) or the keyword rules (no keywords).
+local EXT_CHECKED, BUFF_CHECKED = false, false
+local BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF = false, false, false
 
 -- String caches: each value's text is made once. Stacks reach about 124, seconds 20, percents
 -- 4,103 and Brittleness's decimal stacks are multiples of 0.2 up to 40.
@@ -741,7 +754,8 @@ end
 --   buff_settings                 the game's BuffSettings (keywords, group_keywords,
 --                                 group_to_keywords)
 --   providers = { stagger = fn }  fn(unit) -> active, seconds_left or nil (the provider rule)
---   log(message)                  where a disabled registry entry is reported (once per entry)
+--   log(message)                  where a disabled registry entry is reported (once per entry), and
+--                                 what the field check finds (once per field)
 --   strict                        tests: a registry entry that fails validation raises instead
 --   registry                      tests: another registry
 function Status.init(deps)
@@ -753,6 +767,8 @@ function Status.init(deps)
 	MOD = deps.mod
 	LOG = deps.log
 	STRICT = deps.strict == true
+	EXT_CHECKED, BUFF_CHECKED = false, false
+	BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF = false, false, false
 	compile(deps.registry or REGISTRY, deps.providers or {}, deps.buff_settings)
 
 	return Status
@@ -784,7 +800,11 @@ function Status.refresh(revision, full_debug)
 	local setting = SETTING
 
 	for i = 1, COUNT do
-		ENABLED[i] = VALID[i] and (full_debug or setting(E_TOGGLE[i]) == true)
+		local rule = E_RULE[i]
+
+		-- An entry whose reads the field check turned off stays off.
+		ENABLED[i] = VALID[i] and not (BUFFS_OFF and rule < R_KEYWORD or KEYWORDS_OFF and rule == R_KEYWORD) and
+			(full_debug or setting(E_TOGGLE[i]) == true)
 
 		local mode = false
 		local mode_setting = E_MODE_SETTING[i]
@@ -799,8 +819,9 @@ function Status.refresh(revision, full_debug)
 		local kind = mode and text[mode] or text._
 
 		TEXT_KIND[i] = kind
-		-- 26.10.24 computed the time left only while the mode was "time" at the poll.
-		WANT_TIME[i] = kind == K_TIME
+		-- 26.10.24 computed the time left only while the mode was "time" at the poll. Without duration
+		-- progress (the field check) a buff entry's time is unknown, so its Time (s) shows nothing.
+		WANT_TIME[i] = kind == K_TIME and not (PROGRESS_OFF and rule < R_KEYWORD and not E_TIME_PER_STACK[i])
 
 		local layout_setting = E_LAYOUT_SETTING[i]
 		local layout_mode = false
@@ -1070,7 +1091,7 @@ local function color_of(st, i)
 end
 
 -- ---------------------------------------------------------------------------
--- Poll
+-- Rules and change detection
 -- ---------------------------------------------------------------------------
 
 local function learn_mask(buff, name)
@@ -1422,19 +1443,149 @@ local function commit(st, n)
 	return changed
 end
 
+-- ---------------------------------------------------------------------------
+-- Field check
+-- ---------------------------------------------------------------------------
+--
+-- The poll reads private fields of the game's buff extension and buffs, each with its getter as
+-- the fallback (scripts/extension_systems/buff/buff_extension_base.lua:74, 82, 958-994;
+-- buffs/buff.lua:105-118, 448-453, 637-674). A game patch could rename or remove one. The first
+-- poll of a load checks the extension's fields, and the first poll that finds a buff checks that
+-- buff's (all buffs share the Buff class):
+-- * a raw field missing with its getter there: one log line; the poll reads through the getter
+--   from then on (per access, counted in counters.fallbacks);
+-- * a field missing together with its getter: one log line, and what reads it is turned off: the
+--   buff rules without the buff list, a buff's name, template or stack count; the buff sources'
+--   Time (s) without duration progress (duration_progress() first, as proc buffs override it, then
+--   _duration_progress); the keyword rules without the keywords. The settings are resolved again
+--   at once, and the poll goes on to its commit, so what the state shows stays right (Stagger, and
+--   whatever was not turned off). Nothing else is turned off.
+
+local BUFFS_OFF_TEXT = "the DoT and debuff indicators that read buffs are off"
+local KEYWORDS_OFF_TEXT = "the keyword indicators (Electrocuted, Weapon Malfunction) are off"
+
+local function report(message)
+	if LOG then
+		LOG(message)
+	end
+end
+
+-- Whether a value can be read from the raw field `field` (its value) or else from the getter
+-- (`method`); reports a missing field once (this runs once per load). False when both are missing.
+local function readable(value, method, owner, field, getter, consequence)
+	if value ~= nil then
+		return true
+	elseif type(method) == "function" then
+		report(string_format("Healthbars: the %s has no %s field; the status indicators call %s instead", owner, field,
+			getter))
+
+		return true
+	end
+
+	report(string_format("Healthbars: the %s has neither %s nor %s; %s", owner, field, getter, consequence))
+
+	return false
+end
+
+-- A key no refresh has, so the next one resolves.
+local RESOLVE_AGAIN = {}
+
+-- The settings resolved again with the same key, after the field check turned something off.
+local function resolve_again()
+	local revision, full_debug = resolved_revision, resolved_full_debug
+
+	resolved_revision = RESOLVE_AGAIN
+	Status.refresh(revision, full_debug)
+end
+
+local function check_extension(ext)
+	EXT_CHECKED = true
+
+	local buffs_ok = readable(ext._buffs, ext.buffs, "buff extension", "_buffs", "buffs()", BUFFS_OFF_TEXT)
+	local keywords_ok = readable(ext._keywords, ext.has_any_keyword, "buff extension", "_keywords",
+		"has_any_keyword()", KEYWORDS_OFF_TEXT)
+
+	if not buffs_ok then
+		BUFFS_OFF = true
+	end
+
+	if not keywords_ok then
+		KEYWORDS_OFF = true
+	end
+
+	if not buffs_ok or not keywords_ok then
+		resolve_again()
+	end
+end
+
+local function check_buff(buff)
+	BUFF_CHECKED = true
+
+	local context = buff._template_context
+	local name_ok = readable(buff._template_name, buff.template_name, "buff", "_template_name", "template_name()",
+		BUFFS_OFF_TEXT)
+	local template_ok = readable(buff._template, buff.template, "buff", "_template", "template()", BUFFS_OFF_TEXT)
+	local stacks_ok = readable(context ~= nil and context.stack_count or nil, buff.stack_count, "buff",
+		"_template_context.stack_count", "stack_count()", BUFFS_OFF_TEXT)
+	local progress_ok = true
+
+	if type(buff.duration_progress) ~= "function" then
+		if buff._duration_progress ~= nil then
+			report("Healthbars: the buff has no duration_progress(); the status indicators read _duration_progress " ..
+				"instead")
+		else
+			progress_ok = false
+			report("Healthbars: the buff has neither duration_progress() nor _duration_progress; Time (s) of the DoT " ..
+				"and debuff indicators that read buffs shows nothing")
+		end
+	end
+
+	if not (name_ok and template_ok and stacks_ok) then
+		BUFFS_OFF = true
+	end
+
+	if not progress_ok then
+		PROGRESS_OFF = true
+	end
+
+	if BUFFS_OFF or PROGRESS_OFF then
+		resolve_again()
+	end
+end
+
+-- What the field check found, for the tests: whether it looked at an extension and at a buff, and
+-- what it turned off. Allocates.
+function Status.field_check()
+	return {
+		extension = EXT_CHECKED,
+		buff = BUFF_CHECKED,
+		buffs_off = BUFFS_OFF,
+		progress_off = PROGRESS_OFF,
+		keywords_off = KEYWORDS_OFF,
+	}
+end
+
+-- ---------------------------------------------------------------------------
+-- Poll
+-- ---------------------------------------------------------------------------
+
 -- One poll of a target with buff extension `ext` and unit `unit`, for the categories of `combo`
--- (1 to 3, see Status.ANY; Status.step handles 0); refresh must have run. One pass over the buff list: each buff costs one route
--- lookup by template name, and only tracked buffs are read further. Then each enabled entry of the
--- combo that applies to the breed combines its sources (registry order is placement order).
--- Returns true when the visibility signature changed.
+-- (1 to 3, see Status.ANY; Status.step handles 0); refresh must have run. One pass over the buff
+-- list: each buff costs one route lookup by template name, and only tracked buffs are read further.
+-- Then each enabled entry of the combo that applies to the breed combines its sources (registry
+-- order is placement order). Returns true when the visibility signature changed.
 --
 -- Raw fields first (_buffs, _template_name, _template, _template_context.stack_count, _keywords),
 -- with the getter for a missing one; duration_progress is always the method, which proc buffs
--- override.
+-- override. The first poll of a load checks the fields (see the field check above).
 local function poll(st, ext, unit, combo)
 	local gen = GEN + 1
 
 	GEN = gen
+
+	if not EXT_CHECKED then
+		check_extension(ext)
+	end
 
 	local g_name = G_NAME
 
@@ -1442,87 +1593,107 @@ local function poll(st, ext, unit, combo)
 		g_name[g] = false
 	end
 
-	local buffs = ext._buffs
+	-- Added to the counters once, at the end.
+	local scanned, fallbacks = 0, 0
 
-	if buffs == nil then
-		buffs = ext:buffs()
-	end
+	if not BUFFS_OFF then
+		local buffs = ext._buffs
 
-	local buff = buffs[1]
+		if buffs == nil then
+			buffs = ext:buffs()
+			fallbacks = fallbacks + 1
+		end
 
-	if buff ~= nil then
-		local route, route_next = ROUTE[combo], ROUTE_NEXT[combo]
-		local s_gen, s_stacks, s_progress, s_want, s_entry, e_hit = S_GEN, S_STACKS, S_PROGRESS, S_WANT_PROGRESS,
-			S_ENTRY, E_HIT
-		local names_left = WANT_NAMES[combo] and NUM_GROUPS or 0
+		local buff = buffs[1]
 
-		for b = 2, MAX_BUFFS + 1 do
-			local name = buff._template_name
+		if buff ~= nil and not BUFF_CHECKED then
+			check_buff(buff)
 
-			if name == nil then
-				name = buff:template_name()
+			if BUFFS_OFF then
+				buff = nil
 			end
+		end
 
-			local s = route[name]
+		if buff ~= nil then
+			local route, route_next = ROUTE[combo], ROUTE_NEXT[combo]
+			local s_gen, s_stacks, s_progress, s_want, s_entry, e_hit = S_GEN, S_STACKS, S_PROGRESS,
+				S_WANT_PROGRESS, S_ENTRY, E_HIT
+			local names_left = WANT_NAMES[combo] and NUM_GROUPS or 0
 
-			if s then
-				local template = buff._template
+			for b = 2, MAX_BUFFS + 1 do
+				scanned = scanned + 1
 
-				if template == nil then
-					template = buff:template()
+				local name = buff._template_name
+
+				if name == nil then
+					name = buff:template_name()
+					fallbacks = fallbacks + 1
 				end
 
-				local stacks = 0
+				local s = route[name]
 
-				if template.max_stacks then
-					local context = buff._template_context
+				if s then
+					local template = buff._template
 
-					stacks = context ~= nil and context.stack_count or nil
-
-					if stacks == nil then
-						stacks = buff:stack_count() or 0
+					if template == nil then
+						template = buff:template()
+						fallbacks = fallbacks + 1
 					end
-				end
 
-				repeat
-					s_gen[s], s_stacks[s] = gen, stacks
+					local stacks = 0
 
-					if s_want[s] then
-						local method = buff.duration_progress
+					if template.max_stacks then
+						local context = buff._template_context
 
-						if method ~= nil then
-							s_progress[s] = method(buff)
-						else
-							s_progress[s] = buff._duration_progress
+						stacks = context ~= nil and context.stack_count or nil
+
+						if stacks == nil then
+							stacks = buff:stack_count() or 0
+							fallbacks = fallbacks + 1
 						end
 					end
 
-					e_hit[s_entry[s]] = gen
-					s = route_next[s]
-				until not s
-			end
+					repeat
+						s_gen[s], s_stacks[s] = gen, stacks
 
-			if names_left > 0 then
-				local mask = KW_MASK[name]
+						if s_want[s] then
+							local method = buff.duration_progress
 
-				if mask == nil then
-					mask = learn_mask(buff, name)
+							if method ~= nil then
+								s_progress[s] = method(buff)
+							else
+								s_progress[s] = buff._duration_progress
+								fallbacks = fallbacks + 1
+							end
+						end
+
+						e_hit[s_entry[s]] = gen
+						s = route_next[s]
+					until not s
 				end
 
-				if mask ~= 0 then
-					for g = 1, NUM_GROUPS do
-						if g_name[g] == false and bit_band(mask, GROUP_BIT[g]) ~= 0 then
-							g_name[g] = name
-							names_left = names_left - 1
+				if names_left > 0 then
+					local mask = KW_MASK[name]
+
+					if mask == nil then
+						mask = learn_mask(buff, name)
+					end
+
+					if mask ~= 0 then
+						for g = 1, NUM_GROUPS do
+							if g_name[g] == false and bit_band(mask, GROUP_BIT[g]) ~= 0 then
+								g_name[g] = name
+								names_left = names_left - 1
+							end
 						end
 					end
 				end
-			end
 
-			buff = buffs[b]
+				buff = buffs[b]
 
-			if buff == nil then
-				break
+				if buff == nil then
+					break
+				end
 			end
 		end
 	end
@@ -1554,6 +1725,7 @@ local function poll(st, ext, unit, combo)
 					end
 				else
 					on = ext:has_any_keyword(keyword_list) and true or false
+					fallbacks = fallbacks + 1
 				end
 
 				if on then
@@ -1576,6 +1748,12 @@ local function poll(st, ext, unit, combo)
 			end
 		end
 	end
+
+	local c = counters
+
+	c.polls = c.polls + 1
+	c.buffs_scanned = c.buffs_scanned + scanned
+	c.fallbacks = c.fallbacks + fallbacks
 
 	return commit(st, n)
 end

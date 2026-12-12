@@ -64,6 +64,16 @@ Path R's knobs live in its runtime's `dev` table; every block sets all four from
 `wrap_fn` adds about `qpc_mark_and_read_us` (from `probe`) to `upd` and `calc` per Healthbars marker. Run the
 comparison numbers without it, and use it only for the split of `calc`.
 
+The status engine of the DoT and debuff indicators (`HealthbarsStatus.lua`) is read through the function the marker
+template hands it out by, `template.get_status()`: the template registered in the world-marker element, or a live
+marker's copy. Its counters run over the life of the mod's load: `polls` (status polls), `buffs_scanned` (buffs those
+polls read), `fallbacks` (reads that went through a getter because a raw field was missing; 0 expected),
+`resolves` (settings resolutions) and `percent_formats`. `status_per_frame` gives the polls, buffs read and fallbacks per
+recorded frame of a block. They are there only while the world markers draw the bars and Healthbars is on (with Path
+R, or Healthbars off, no marker template is registered, so they are left out, although the boss bars still poll).
+`status_engine.schedule` is the poll schedule, `staggered` unless the session flag
+`persistent_table("dev").status_schedule` was `legacy` at the mod's load.
+
 ## Rules
 
 - Run `{ op = "remove" }` before any mod reload. A swapped field left in place during a reload confuses DMF's hook
@@ -81,11 +91,11 @@ comparison numbers without it, and use it only for the split of `calc`.
 | `op` | Does |
 |---|---|
 | `probe` | LuaJIT version and JIT state, `jit.profile` availability, clock resolution and cost, `Profiler.lua_stats()`, Lua heap, game mode, host or client, Healthbars and UIThrottle state, Healthbars' renderer and whether it has Path R, markers by type; engine call costs, the 1-px floor and the HUD render pass (see below) |
-| `status` | Installed swaps, Healthbars' renderer, Healthbars markers alive, drawn and visible, Path R's knobs, the mode UIThrottle gave its element (`exempt` expected) and its counters (`dev_snapshot`), spawned units, knobs, changed settings, the run's progress |
+| `status` | Installed swaps, Healthbars' renderer, Healthbars markers alive, drawn and visible, Path R's knobs, the mode UIThrottle gave its element (`exempt` expected) and its counters (`dev_snapshot`), the status engine's poll schedule and counters (`status_engine`, below), spawned units, knobs, changed settings, the run's progress |
 | `install`, `remove` | Install or remove the timing wrappers (Path R's two only with a Healthbars that has it) and the `UIManager.update` swap that applies the conditions; `start` refuses to run without that swap. `remove` also ends a run, drops a condition not yet applied, restores the knobs (Path R's too, once the harness set them), turns Healthbars back on if the harness turned it off, and switches back to the renderer from before the harness's first switch. |
 | `wrap_fn`, `unwrap_fn` | Time every Healthbars marker update |
 | `start` | Start a run: `pattern` (condition names in order) or `a`, `b` and `repeats` for ABBA, plus `conditions`, `frames` (300) and `drop` (60) |
-| `results`, `raw`, `clear` | Per-block summaries (mean, median, P95, P99, min, max; with Path R also its counters when the block's recording started and ended, `r_at_start` and `r_at_end`, and `r_us_per_drawn_bar`) and per-condition means with standard errors, with Path R's bars drawn (`r_drawn_mean`, and `r_drawn_min`, the fewest in any frame); one block's raw series (`block = n`); forget the results |
+| `results`, `raw`, `clear` | Per-block summaries (mean, median, P95, P99, min, max; with Path R also its counters when the block's recording started and ended, `r_at_start` and `r_at_end`, and `r_us_per_drawn_bar`; the status engine's counters at the same two points, `status_at_start` and `status_at_end`, and `status_per_frame`) and per-condition means with standard errors, with Path R's bars drawn (`r_drawn_mean`, and `r_drawn_min`, the fewest in any frame); one block's raw series (`block = n`); forget the results |
 | `spawn` | Queue `count` enemies of `breed`, passive with perception off, on a grid `min_distance` to `max_distance` m (10-20) ahead of the camera, `spacing` m apart (1.5) |
 | `despawn`, `despawn_all` | Despawn the harness's enemies, or every minion |
 | `show_boss_bars`, `hide_boss_bars` | Start or end a boss health bar for each spawned enemy that has one. The boss HUD ignores encounters in the Psykhanium, so the harness hides the game mode from that check during the call only. |

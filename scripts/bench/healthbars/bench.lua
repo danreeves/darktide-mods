@@ -1312,6 +1312,24 @@ local marker_samples, visible_samples = 0, 0
 local truth_on_screen, truth_damaged_on_screen = 0, 0
 local truth_debuffed_on_screen, truth_debuffs_on_screen = 0, 0
 local shown_debuff_bars, shown_debuffs = 0, 0
+-- The status engine's counters (HealthbarsStatus.lua) when measuring starts, through the marker
+-- template's get_status; nil for a tree without the engine.
+local status_at_start
+
+local function status_counters()
+	for _, m in ipairs(world_markers and world_markers._markers or {}) do
+		local get_status = m.template and m.template.get_status
+
+		if type(get_status) == "function" then
+			local status = get_status()
+			local counters = status and status.counters
+
+			return counters and { polls = counters.polls, buffs_scanned = counters.buffs_scanned } or nil
+		end
+	end
+
+	return nil
+end
 -- Path R's counters, from its runtime's dev_snapshot.
 local snapshot = {}
 local r_records, r_candidates, r_bars_drawn = 0, 0, 0
@@ -1325,6 +1343,10 @@ for frame = 1, WARMUP + FRAMES do
 	end
 
 	local measuring = frame > WARMUP
+
+	if frame == WARMUP + 1 then
+		status_at_start = status_counters()
+	end
 
 	hook_ticks = 0
 	N.counting = MODE == "count" and measuring
@@ -1425,6 +1447,8 @@ local function pct(p)
 	return frame_ticks[math.max(1, math.floor(#frame_ticks * p))] * TICK_US
 end
 
+local status_at_end = status_at_start and status_counters()
+
 local result = {
 	mod = WITH_MOD and "Healthbars" or "none",
 	scenario = SCENARIO,
@@ -1448,6 +1472,9 @@ local result = {
 	truth_debuffs_on_screen = truth_debuffs_on_screen / counted_frames,
 	shown_debuff_bars = shown_debuff_bars / counted_frames,
 	shown_debuffs = shown_debuffs / counted_frames,
+	status_polls = status_at_end and status_at_end.polls and (status_at_end.polls - status_at_start.polls) / counted_frames or nil,
+	status_buffs = status_at_end and status_at_end.buffs_scanned and
+		(status_at_end.buffs_scanned - status_at_start.buffs_scanned) / counted_frames or nil,
 	r_records = runtime and r_records / counted_frames or nil,
 	r_candidates = runtime and r_candidates / counted_frames or nil,
 	r_bars_drawn = runtime and r_bars_drawn / counted_frames or nil,
@@ -1478,7 +1505,7 @@ if MODE == "count" then
 	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "schedule", "frames", "mean_us", "median_us", "p95_us", "p99_us", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "schedule", "frames", "mean_us", "median_us", "p95_us", "p99_us", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do
