@@ -1,19 +1,25 @@
 local mod = get_mod("Tertium4Or5")
+local Archetypes = require("scripts/settings/archetype/archetypes")
 
+mod.max_bots = table.size(Archetypes)
+
+-- Placeholders until fetch_all_profiles lists the operatives; DMF needs at least two options.
+-- localize = false, because DMF localizes options in place and every dropdown shares this table.
 mod.character_options = {
+	localize = false,
 	{
-		text = "None",
+		text = mod:localize("none_option"),
 		value = "none",
 	},
 	{
-		text = "None",
+		text = mod:localize("none_option"),
 		value = "none2",
 	},
 }
 
 local sub_widgets = {}
 
-for i = 1, 4 do
+for i = 1, mod.max_bots do
 	sub_widgets[#sub_widgets + 1] = {
 		setting_id = "character_" .. i,
 		type = "dropdown",
@@ -29,9 +35,10 @@ return {
 	options = {
 		widgets = {
 			{
-				setting_id = "four_bots",
-				type = "checkbox",
-				default_value = false,
+				setting_id = "num_bots",
+				type = "numeric",
+				default_value = 3,
+				range = { 3, mod.max_bots },
 			},
 			{
 				setting_id = "bots",
