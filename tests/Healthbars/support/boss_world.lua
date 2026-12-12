@@ -9,8 +9,11 @@
 -- What the element finds here are stand-ins, each for what the element or the mod calls on it
 -- (found by running the element, each citing the game line that calls it):
 --   * HudElementBase: the repository's stand-in (support/game_modules.lua) plus _create_widget
---     (hud_element_base.lua:46-54), draw through _draw_widgets (:216-235), as the boss element's own
---     draw reaches its groups through them (hud_element_boss_health.lua:76-84, 388-407).
+--     (hud_element_base.lua:46-54), draw through _draw_widgets (:229-248), as the boss element's own
+--     draw reaches its groups through them (hud_element_boss_health.lua:76-84, 388-407), and an
+--     update that records nothing (:211-223). Like the shared stand-in, these are a few lines of
+--     trivial behaviour written for the world, not the game's file, whose init and draw would need
+--     stand-ins of the renderer, the scenegraph and the sequence animator instead.
 --   * UIWidget: the game's file, with a draw that records the widget instead of drawing it
 --     (ui_widget.lua:712-749), and stand-ins for what only its draw and its passes read (UIPasses,
 --     whose init keeps no data, UIScenegraph, UIAnimation, InputDevice).
@@ -187,13 +190,19 @@ local function install_ui_stand_ins(world, env)
 			return widget
 		end
 
-		-- hud_element_base.lua:216-224 (the renderer's begin and end pass left out).
+		-- hud_element_base.lua:211-223 updates the element's animations and scenegraph, which the world
+		-- does not run. Unlike the shared stand-in it records no call: a record would keep the element,
+		-- and with it its widgets, for the rest of the test.
+		HudElementBase.update = function(self, dt, t, ui_renderer, render_settings, input_service)
+		end
+
+		-- hud_element_base.lua:229-237 (the renderer's begin and end pass left out).
 		HudElementBase.draw = function(self, dt, t, ui_renderer, render_settings, input_service)
 			render_settings.start_layer = self._draw_layer
 			self:_draw_widgets(dt, t, input_service, ui_renderer, render_settings)
 		end
 
-		-- hud_element_base.lua:226-235.
+		-- hud_element_base.lua:239-248.
 		HudElementBase._draw_widgets = function(self, dt, t, input_service, ui_renderer, render_settings)
 			local widgets = self._widgets
 
@@ -202,7 +211,7 @@ local function install_ui_stand_ins(world, env)
 			end
 		end
 
-		-- hud_element_base.lua:247-260 (no widget of the base list to destroy).
+		-- hud_element_base.lua:262-277 (no widget of the base list to destroy).
 		HudElementBase.destroy = function(self, ui_renderer)
 			self:_unregister_events()
 			self.destroyed = true

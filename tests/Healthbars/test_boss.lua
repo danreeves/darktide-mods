@@ -242,6 +242,28 @@ local function writes_over(t, world, count, label)
 	return total, bars
 end
 
+-- An element and its indicator widgets in a table of weak values (by "element" and "group N"), and
+-- how many of the widgets hold a write. A function of its own, so that no register of the caller
+-- keeps one of them.
+local function held_weakly(element)
+	local held = setmetatable({ element = element }, { __mode = "v" })
+	local written = 0
+
+	for index, group in pairs(element._widget_groups) do
+		local widget = group.healthbars_indicators
+
+		if widget then
+			held["group " .. index] = widget
+
+			if widget.content.healthbars_indicator_active == true then
+				written = written + 1
+			end
+		end
+	end
+
+	return held, written
+end
+
 return {
 	{ "one boss shows in group 1; two in groups 2 and 3, and group 1 is not drawn", function(t)
 		local world = world_of(t)
@@ -422,19 +444,32 @@ return {
 			"the old load's state is replaced")
 	end },
 
-	{ "a HUD rebuild: a new element, the encounters started again", function(t)
+	{ "a HUD rebuild: a new element, the encounters started again; the old element's widgets go", function(t)
 		local world = world_of(t)
 		local u = bosses(world, 3)
 
 		run(t, world)
 
-		local old = world.element
+		-- The old element and its indicator widgets, held weakly from here on. The writer's record of
+		-- the widgets it wrote (HealthbarsLayout.lua's BOSS_WRITTEN) has weak keys and Healthbars keeps
+		-- no other reference, so they go with the element; strong keys would keep every boss element's
+		-- indicator widgets for the rest of the load.
+		local old, written = held_weakly(world.element)
+
+		t.eq(written, 2, "indicator widgets written: groups 2 and 3")
 
 		world:rebuild()
-		t.ok(old.destroyed)
+		t.ok(old.element.destroyed)
 		run(t, world)
 		t.same(shown_units(world), u)
 		t.eq(world.mod._boss_health_element, world.element)
+
+		collectgarbage("collect")
+		collectgarbage("collect")
+
+		for name in pairs(old) do
+			t.ok(false, "the old " .. name .. " is still referenced")
+		end
 	end },
 
 	{ "the spectator HUD's element: its own bars; destroying it forgets it", function(t)
@@ -601,6 +636,55 @@ return {
 		world:rebuild()
 		expect_writes(t, world, { 1, 2 }, "a new element")
 		expect_quiet(t, world, 12, "a new element")
+	end },
+
+	{ "shown again after a hide that changed no setting: each hidden bar once, by the hide's mark", function(t)
+		local world = world_of(t)
+		local element = world.element
+		local u = { steady_boss(world, 1), steady_boss(world, 2) }
+		local Status = world:status()
+
+		run(t, world)
+		expect_quiet(t, world, 12, "two bosses")
+
+		-- Nothing below resolves the settings: the key stays, no state changes, so the only trigger is
+		-- the mark Layout.hide_boss leaves on the widget.
+		local resolves = Status.counters.resolves
+
+		-- The Psykhanium flags as current_psykhanium_behavior() sets them without a settings revision
+		-- (Healthbars.lua:531-545, called from the world-marker init, the resync and the marker checks):
+		-- both bars hidden, then each written once.
+		for _, flag in ipairs({ "_psykhanium_vanilla_only", "_inactive_outside_psykhanium" }) do
+			world.mod[flag] = true
+			expect_writes(t, world, {}, flag .. " on")
+			expect_quiet(t, world, 6, flag .. " on")
+			world.mod[flag] = false
+			expect_writes(t, world, { 1, 2 }, flag .. " off")
+			expect_quiet(t, world, 12, flag .. " off")
+		end
+
+		-- One bar's own gate: the second boss's buff extension is gone (ScriptUnit.has_extension nil;
+		-- the element keeps the one it took at the start, hud_element_boss_health.lua:179), then back:
+		-- that bar alone is hidden, then written once.
+		local extensions = world.units[u[2]].extensions
+		local buff_extension = extensions.buff_system
+		local widget = element._widget_groups[3].healthbars_indicators
+
+		extensions.buff_system = nil
+
+		for f = 1, 6 do
+			local writes, written = counted_frame(world)
+
+			t.eq(writes, 0, "no buff extension, frame " .. f)
+			t.same(written, {}, "no buff extension, frame " .. f)
+			t.eq(widget.visible, false, "no buff extension, frame " .. f)
+			t.eq(#BossWorld.drawn_passes(widget), 0, "no buff extension, frame " .. f)
+		end
+
+		extensions.buff_system = buff_extension
+		expect_writes(t, world, { 2 }, "the buff extension back")
+		expect_quiet(t, world, 12, "the buff extension back")
+		t.eq(Status.counters.resolves, resolves, "the settings resolved")
 	end },
 
 	{ "the field check's resolution inside a poll writes every other bar once", function(t)
