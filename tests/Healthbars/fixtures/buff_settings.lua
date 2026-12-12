@@ -41,6 +41,16 @@ return function(env)
 			[group_keywords.chain_lightning_targeting] = electrocuted,
 			[group_keywords.arc_lightning_targeting] = electrocuted,
 		},
-		stat_buff_types = {},
+		-- The types of the stats the status indicators read (lines 707-1088; at 799, 800, 822, 881,
+		-- 906, 1009, 1079).
+		stat_buff_types = {
+			damage_taken_modifier = "additive_multiplier",
+			damage_taken_multiplier = "multiplicative_multiplier",
+			damage_vs_staggered = "additive_multiplier",
+			impact_modifier = "additive_multiplier",
+			melee_damage_taken_modifier = "additive_multiplier",
+			rending_multiplier = "additive_multiplier",
+			warp_damage_taken_multiplier = "multiplicative_multiplier",
+		},
 	}
 end

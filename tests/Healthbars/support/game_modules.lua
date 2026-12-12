@@ -35,6 +35,11 @@ return {
 		return dofile(env.root .. "tests/Healthbars/fixtures/buff_settings.lua")(env)
 	end,
 
+	-- BuffTemplates: the templates of the fixture (a plain table, as the game's settings() returns).
+	["scripts/settings/buff/buff_templates"] = function(env)
+		return dofile(env.root .. "tests/Healthbars/fixtures/buff_templates.lua").templates
+	end,
+
 	["scripts/extension_systems/health/health_extension_base"] = function()
 		return true
 	end,

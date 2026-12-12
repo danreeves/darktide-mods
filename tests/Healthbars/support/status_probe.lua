@@ -93,7 +93,9 @@ end
 function Probe.new(t, options)
 	local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
 	local Mutants = dofile(t.root .. "tests/Healthbars/support/status_mutants.lua")
-	local oracle_text = Mutants.apply(Mutants.text(t, Parity.LEGACY_PATH), { STAGGER_PATCH })
+	local Corrections = dofile(t.root .. "tests/Healthbars/support/oracle_corrections.lua")
+	-- The oracle with the intended corrections, as the pair runs it.
+	local oracle_text = Mutants.apply(Corrections.text(t), { STAGGER_PATCH })
 	local pair = Parity.new(t, merge(options, { single = true, legacy_sources = { [Parity.LEGACY_PATH] = oracle_text } }))
 	local driver = pair.legacy
 	local env = driver.env

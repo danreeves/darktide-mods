@@ -301,6 +301,111 @@ return {
 		t.eq(proc._buffs[1]._duration_progress, 1, "the raw field is not what a proc buff's method returns")
 	end },
 
+	{ "the fake buff extension's template data and context: the raw fields, the getters, set_context", function(t)
+		local banner = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier"
+		local fake = new_fake(t)
+
+		fake:add("bleed", 0, 3)
+		fake:add(banner, 0)
+
+		local bleed, buff = fake:instance("bleed"), fake:instance(banner)
+
+		-- One context and one data table per instance: the raw fields are what the getters return.
+		t.ok(buff._template_context == buff:template_context())
+		t.ok(buff._template_data == buff:template_data())
+		t.ok(buff._template_context ~= bleed._template_context and buff._template_data ~= bleed._template_data)
+		t.eq(fake.calls["buff:template_context"], 1)
+		t.eq(fake.calls["buff:template_data"], 1)
+		t.eq(bleed._template_context.stack_count, 3)
+		fake:remove("bleed")
+		t.eq(bleed:template_context().stack_count, 2, "the stack count is in the context")
+
+		-- set_context writes a key of every instance's context, which the banner's switch reads.
+		local switch = buff._template.conditional_switch_stat_buffs_func
+
+		t.eq(switch(buff._template_data, buff._template_context), 1)
+		fake:set_context(banner, "source_unit", "banner_near")
+		t.eq(buff._template_context.source_unit, "banner_near")
+		t.eq(bleed._template_context.source_unit, nil, "another template's context")
+		t.eq(switch(buff:template_data(), buff:template_context()), 2)
+		fake:set_context(banner, "source_unit", "banner_far")
+		t.eq(switch(buff._template_data, buff._template_context), 1)
+		fake:update(1)
+		t.eq(buff._template_context.source_unit, "banner_far", "an update keeps the context")
+		t.eq(buff._template_context.stack_count, 1)
+
+		-- Without the raw fields, the getters still answer, and set_context reaches them.
+		local methods = new_fake(t, { variant = "methods_only" })
+
+		methods:add(banner, 0)
+		buff = methods._buffs[1]
+		t.eq(rawget(buff, "_template_context"), nil)
+		t.eq(rawget(buff, "_template_data"), nil)
+		methods:set_context(banner, "source_unit", "banner_near")
+		t.eq(buff:template_context().source_unit, "banner_near")
+		t.same(buff:template_data(), {})
+
+		local raw = new_fake(t, { variant = "raw_only" })
+
+		raw:add(banner, 0)
+		raw:set_context(banner, "source_unit", "banner_near")
+		t.eq(raw._buffs[1].template_context, nil)
+		t.eq(raw._buffs[1]._template_context.source_unit, "banner_near")
+		t.same(raw._buffs[1]._template_data, {})
+	end },
+
+	{ "the pair's context event sets a key of a buff's template context", function(t)
+		local Parity = support(t, "status_parity")
+		local banner = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier"
+		local pair = Parity.new(t, { fake = { expire = false } })
+
+		t.eq(pair:step(1 / 60, { { "add", banner }, { "add", "ogryn_recieve_damage_taken_increase_debuff" } }), nil)
+		t.eq(pair:step(1 / 60, { { "context", banner, "source_unit", "banner_near" } }), nil)
+		t.eq(pair.fake:instance(banner)._template_context.source_unit, "banner_near")
+		t.eq(pair:step(1 / 60, { { "context", banner, "source_unit", false } }), nil)
+		t.eq(pair.fake:instance(banner)._template_context.source_unit, false)
+
+		for _ = 1, 20 do
+			t.eq(pair:step(1 / 60), nil)
+		end
+
+		t.ok(pair:replay():find('{ "context", "' .. banner .. '", "source_unit", false }', 1, true), pair:replay())
+	end },
+
+	{ "the oracle's intended corrections apply in order, each exactly once, and one can be left out", function(t)
+		local Corrections = support(t, "oracle_corrections")
+		local Mutants = support(t, "status_mutants")
+		local oracle = Mutants.text(t, ORACLE_PATH)
+
+		t.eq(Corrections.LEGACY_PATH, ORACLE_PATH)
+		t.ok(Corrections.text(t) == Corrections.apply(t, oracle, Corrections.LIST), "Corrections.text")
+
+		for _, correction in ipairs(Corrections.LIST) do
+			t.eq(type(correction.name), "string")
+			t.eq(type(correction.commit), "string", correction.name)
+			t.eq(type(correction.scenarios), "string", correction.name)
+			t.ok(type(correction.edits) == "table" and #correction.edits > 0, correction.name)
+		end
+
+		-- A list of two: in order (the second edits the first's text), one left out by name.
+		local list = {
+			{ name = "first", commit = "x", scenarios = "B", edits = { { "local DEBUFF_DEFS = {\n", "local DEBUFF_DEFS = {\n-- one\n" } } },
+			{ name = "second", commit = "x", scenarios = "B", edits = { { "-- one\n", "-- one\n-- two\n" } } },
+		}
+
+		t.ok(Corrections.apply(t, oracle, list):find("local DEBUFF_DEFS = {\n-- one\n-- two\n", 1, true))
+		t.ok(Corrections.apply(t, oracle, list, "second") == Corrections.apply(t, oracle, { list[1] }))
+		t.raises(function()
+			Corrections.apply(t, oracle, list, "first")
+		end, "oracle correction second")
+		t.raises(function()
+			Corrections.apply(t, oracle, list, "third")
+		end, "no oracle correction third")
+		t.raises(function()
+			Corrections.apply(t, oracle, { { name = "twice", edits = { { "local ", "local  " } } } })
+		end, "oracle correction twice")
+	end },
+
 	{ "the test env: ScriptUnit.extension returns nil, and sources replace a file", function(t)
 		local env = t.Env.new({ sources = { ["Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures.lua"] =
 			"return 'replaced'" } })

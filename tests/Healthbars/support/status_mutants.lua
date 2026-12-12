@@ -16,6 +16,11 @@
 
 local Mutants = {}
 
+local LEGACY = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
+local LIVE = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+local STATUS = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
+local LAYOUT = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
+
 -- The file's text with LF line ends (the checkout may have CRLF).
 function Mutants.text(t, path)
 	local file = assert(io.open(t.root .. path, "rb"))
@@ -59,9 +64,19 @@ function Mutants.apply(text, edits)
 	return text
 end
 
--- Env.new's `sources` for the mutant.
+-- Env.new's `sources` for the mutant. A mutant of the oracle changes the oracle as the parity pair
+-- runs it, with the intended corrections (support/oracle_corrections.lua), so no correction can
+-- catch it.
 function Mutants.sources(t, mutant)
-	return { [mutant.path] = Mutants.apply(Mutants.text(t, mutant.path), mutant.edits) }
+	local text
+
+	if mutant.path == LEGACY then
+		text = dofile(t.root .. "tests/Healthbars/support/oracle_corrections.lua").text(t)
+	else
+		text = Mutants.text(t, mutant.path)
+	end
+
+	return { [mutant.path] = Mutants.apply(text, mutant.edits) }
 end
 
 -- Runs the mutant's scenarios with the mutant as the current side (and `options` over theirs) until
@@ -88,11 +103,6 @@ function Mutants.run(t, Parity, Scenarios, mutant, options)
 
 	return nil
 end
-
-local LEGACY = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
-local LIVE = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
-local STATUS = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
-local LAYOUT = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
 
 local function named(prefix)
 	return function(t, Scenarios)
@@ -405,7 +415,7 @@ Mutants.BOSS = {
 	},
 }
 
--- Runs an engine mutant through the probe-- Runs an engine mutant through the probe (support/status_probe.lua) on its scenarios, or its
+-- Runs an engine mutant through the probe (support/status_probe.lua) on its scenarios, or its
 -- check. Returns the first failure, or nil if the mutant survived.
 function Mutants.probe(t, Probe, Scenarios, mutant)
 	local sources = Mutants.sources(t, mutant)

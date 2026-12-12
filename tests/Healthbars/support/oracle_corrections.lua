@@ -1,0 +1,66 @@
+-- The intended differences from the status indicators' oracle (fixtures/legacy/HealthbarMarker_ddf28d8.lua):
+-- each correction a later increment makes on purpose, written as edits to the oracle's text. The
+-- parity pair (support/status_parity.lua), the probe (support/status_probe.lua) and the oracle's
+-- mutants (support/status_mutants.lua) run the oracle with every correction applied in memory; the
+-- file on disk stays ddf28d8's (test_status_parity.lua pins its hash). So the parity still demands
+-- full equality: a difference that no correction makes fails as before, and test_status_parity.lua
+-- shows each correction is needed (the scenarios fail without it).
+--
+-- A correction is { name, commit = the commit that makes the change, scenarios = the prefix of the
+-- scenario names that show it, edits = { { find, replace }, ... } }. Each `find` is plain text (LF
+-- line ends) that must occur exactly once in the oracle's text as the corrections before it left it,
+-- so a correction whose anchor moved fails loudly.
+
+local Corrections = {}
+
+Corrections.LEGACY_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
+
+-- In the order they apply.
+Corrections.LIST = {}
+
+-- support/status_mutants.lua, loaded on first use: it loads this file in turn.
+local Mutants
+
+local function mutants(t)
+	if not Mutants then
+		Mutants = dofile(t.root .. "tests/Healthbars/support/status_mutants.lua")
+	end
+
+	return Mutants
+end
+
+-- `text` with every correction of `list` applied in order but the one named `skip` (nil: none);
+-- an unknown `skip` or an edit that does not apply exactly once is an error.
+function Corrections.apply(t, text, list, skip)
+	local apply = mutants(t).apply
+	local skipped = skip == nil
+
+	for i = 1, #list do
+		local correction = list[i]
+
+		if correction.name == skip then
+			skipped = true
+		else
+			local ok, result = pcall(apply, text, correction.edits)
+
+			if not ok then
+				error("oracle correction " .. tostring(correction.name) .. ": " .. tostring(result), 2)
+			end
+
+			text = result
+		end
+	end
+
+	if not skipped then
+		error("no oracle correction " .. tostring(skip), 2)
+	end
+
+	return text
+end
+
+-- The oracle's text (LF line ends) with every correction but `skip`.
+function Corrections.text(t, skip)
+	return Corrections.apply(t, mutants(t).text(t, Corrections.LEGACY_PATH), Corrections.LIST, skip)
+end
+
+return Corrections

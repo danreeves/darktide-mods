@@ -17,17 +17,22 @@
 --   buff_extension_base.lua:380-404; buff.lua:869-902).
 -- * The getters: buffs, keywords, current_stacks, buff_duration_progress, has_keyword,
 --   has_any_keyword (buff_extension_base.lua:659-675, 954-994) and the buff's template_name,
---   template, stack_count, duration_progress, start_time (buff.lua:448-453, 637-674). A proc buff
---   overrides duration_progress (proc_buff.lua:107-118): its stand-in returns the real progress
---   while its raw _duration_progress stays 1.
+--   template, stack_count, duration_progress, start_time, template_data, template_context
+--   (buff.lua:448-453, 637-674, 915-921). A proc buff overrides duration_progress
+--   (proc_buff.lua:107-118): its stand-in returns the real progress while its raw _duration_progress
+--   stays 1.
+-- * A buff's template data and context (buff.lua:82-118): one table each per instance, the raw
+--   _template_data and _template_context and what template_data() and template_context() return.
+--   The context holds the stack count (stack_count) and whatever the test sets with set_context,
+--   such as the source_unit a conditional switch reads (fixtures/buff_templates.lua's banner).
 --
 -- Every getter call is counted in ext.calls[name] ("buffs", "buff:stack_count", ...).
 --
 -- Options of Fake.new:
 --   templates      = the `templates` map of fixtures/buff_templates.lua (required)
 --   variant        = nil (raw fields and methods, as in the game) | "methods_only" (buffs without
---                    the raw fields _template, _template_name, _template_context, _duration_progress,
---                    _start_time) | "raw_only" (buffs without methods)
+--                    the raw fields _template, _template_name, _template_context, _template_data,
+--                    _duration_progress, _start_time) | "raw_only" (buffs without methods)
 --   hide_fields    = true: the extension has no _buffs, _stacking_buffs or _keywords fields (only
 --                    the methods reach them)
 --   delay_keywords = true: an added buff's keywords appear one update late, as for a buff added
@@ -35,8 +40,8 @@
 --   expire         = false: a buff whose duration ran out stays, at progress 0, until the test
 --                    removes it (scripted scenarios step through progress values this way)
 --
--- The test drives it with add, remove, set_stacks, set_progress, set_condition, clear and
--- update(t). They are not game methods.
+-- The test drives it with add, remove, set_stacks, set_progress, set_condition, set_context, clear
+-- and update(t). They are not game methods.
 
 local Fake = {}
 
@@ -48,9 +53,10 @@ local function count(calls, name)
 	calls[name] = (calls[name] or 0) + 1
 end
 
--- Buffs keep their state in buff.__d ({ template, stacks, start, progress, condition, ext }); the
--- raw fields are copies of it, written after every change (sync), so a test may remove a raw field
--- and the methods still answer.
+-- Buffs keep their state in buff.__d ({ template, stacks, start, progress, condition, data,
+-- context, calls }); the raw fields are copies of it, written after every change (sync), except
+-- _template_data and _template_context, which are d.data and d.context themselves (sync writes the
+-- stack count into d.context). So a test may remove a raw field and the methods still answer.
 local Buff = {}
 
 Buff.__index = Buff
@@ -95,6 +101,22 @@ function Buff:start_time()
 	return d.start
 end
 
+function Buff:template_data()
+	local d = self.__d
+
+	count(d.calls, "buff:template_data")
+
+	return d.data
+end
+
+function Buff:template_context()
+	local d = self.__d
+
+	count(d.calls, "buff:template_context")
+
+	return d.context
+end
+
 function Buff:max_stacks()
 	return self.__d.template.max_stacks
 end
@@ -115,6 +137,8 @@ local function new_buff(ext, template, t)
 		start = t,
 		progress = 1,
 		condition = false,
+		data = {},
+		context = { stack_count = 1 },
 		calls = ext.calls,
 	}
 	local buff = setmetatable({ __d = d }, ext._variant == "raw_only" and RAW_ONLY or CLASS_OF[template.class_name] or Buff)
@@ -122,7 +146,8 @@ local function new_buff(ext, template, t)
 	if ext._variant ~= "methods_only" then
 		buff._template = template
 		buff._template_name = template.name
-		buff._template_context = { stack_count = 1 }
+		buff._template_context = d.context
+		buff._template_data = d.data
 		buff._duration_progress = 1
 		buff._start_time = t
 	end
@@ -137,11 +162,8 @@ CLASS_OF.proc_buff = ProcBuff
 
 local function sync(buff)
 	local d = buff.__d
-	local context = buff._template_context
 
-	if context then
-		context.stack_count = d.stacks
-	end
+	d.context.stack_count = d.stacks
 
 	if rawget(buff, "_duration_progress") ~= nil then
 		-- A proc buff's raw progress is not what its method returns.
@@ -433,6 +455,22 @@ function Ext:clear()
 	end
 
 	self:rebuild_keywords()
+end
+
+-- Sets `key` of the template context of every instance of `name` (the raw _template_context and
+-- what template_context() returns), as the game's BuffArgs fill it from an add's arguments
+-- (buff_args.lua:31-35, 66-80), for example the source_unit of a banner's buff.
+function Ext:set_context(name, key, value)
+	local template = self:_template_of(name)
+	local buffs = self.__buffs
+
+	for i = 1, #buffs do
+		local d = buffs[i].__d
+
+		if d.template == template then
+			d.context[key] = value
+		end
+	end
 end
 
 -- The minion's update at time t.

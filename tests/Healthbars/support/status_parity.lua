@@ -1,7 +1,8 @@
 -- The status indicator parity pair: the marker file of ddf28d8 (fixtures/legacy/, the oracle) and the
 -- current one, each in its own environment (support/marker_driver.lua), on one shared buff
 -- extension (support/fake_buff_extension.lua), driven by the same events and compared after every
--- frame.
+-- frame. The oracle runs with the intended corrections of support/oracle_corrections.lua applied to
+-- its text in memory (the file on disk is ddf28d8's).
 --
 -- A frame (Pair:step):
 --   1. the time advances and the events apply to the shared buff extension and to both sides;
@@ -46,6 +47,8 @@
 --   new_path     = the current side's marker file (default the mod's)
 --   new_sources  = text that runs instead of a file on the current side (mutants)
 --   legacy_sources = the same for the oracle's side (support/status_probe.lua)
+--   skip_correction = the name of an oracle correction (support/oracle_corrections.lua) to leave
+--                  out, to show that the current side needs it
 --   single       = true: the oracle's side only, without boss widgets (support/status_probe.lua
 --                  runs it next to a standalone status engine); Pair:apply works, Pair:step does not
 --   schedule     = "auto" (default) | "free" | "forced"
@@ -466,10 +469,11 @@ function Parity.new(t, options)
 	end
 
 	local Mutants = dofile(t.root .. "tests/Healthbars/support/status_mutants.lua")
+	local Corrections = dofile(t.root .. "tests/Healthbars/support/oracle_corrections.lua")
 	local legacy_sources = merge(options.legacy_sources or {}, {})
 
 	legacy_sources[Parity.LEGACY_PATH] = Mutants.apply(legacy_sources[Parity.LEGACY_PATH] or
-		Mutants.text(t, Parity.LEGACY_PATH), { DRY_POLL_PATCH })
+		Corrections.text(t, options.skip_correction), { DRY_POLL_PATCH })
 
 	local legacy = side(Parity.LEGACY_PATH, legacy_sources)
 	local new = not options.single and side(options.new_path or Parity.LIVE_PATH, options.new_sources) or nil
@@ -540,6 +544,9 @@ function Pair:apply(event)
 		fake:set_progress(event[2], event[3], t)
 	elseif kind == "condition" then
 		fake:set_condition(event[2], event[3])
+	elseif kind == "context" then
+		-- { "context", template name, key, value }: a key of its instances' template context.
+		fake:set_context(event[2], event[3], event[4])
 	elseif kind == "clear" then
 		fake:clear()
 	elseif kind == "set" then
