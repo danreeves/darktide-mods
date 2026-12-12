@@ -26,6 +26,12 @@ local dev_flags = mod:persistent_table("dev")
 
 mod._renderer = dev_flags.renderer == "r" and "r" or "markers"
 
+-- The DoT and debuff indicators' poll schedule (HealthbarsStatus.lua): "staggered" spreads the
+-- markers' polls over frames. A session flag of "legacy" brings back the cadence from before the
+-- status engine, for comparisons only (the offline bench's schedule=legacy, an in-game A/B). It is
+-- read at load, so a change takes effect at the next reload.
+MarkerTemplate.get_status().set_schedule(dev_flags.status_schedule == "legacy" and "legacy" or "staggered")
+
 -- The packages declared in Healthbars.mod, held once more for the whole session.
 -- The HUD's gui keeps a material for every icon it has drawn by name until the gui itself is
 -- destroyed, and the HUD lives through a DMF hot reload. DMF releases the declared packages on a

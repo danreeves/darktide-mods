@@ -14,6 +14,8 @@
 --     renderer=markers (default) | r: the world-marker template, or Path R's HUD element
 --     los=default | assume_clear: new bars start in clear view (see README.md)
 --     peer=default | client: client takes away what only a host knows (see README.md)
+--     schedule=staggered (default) | legacy: the DoT and debuff indicators' poll schedule, through the
+--       mod's session flag (see README.md); a tree without the flag ignores it
 -- The fight is the same in every config: enemies carry debuffs whether or not the mod shows them.
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
 local POSITIONAL, OPTIONS = {}, {}
@@ -34,10 +36,11 @@ local MODE = POSITIONAL[4] or "time"
 local RENDERER = OPTIONS.renderer or "markers"
 local LOS = OPTIONS.los or "default"
 local PEER = OPTIONS.peer or "default"
+local SCHEDULE = OPTIONS.schedule or "staggered"
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 
 if not SOURCE_ROOT or not MOD_ROOT then
-	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client]\n")
+	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy]\n")
 	os.exit(1)
 end
 
@@ -50,7 +53,7 @@ for name in pairs(RENDER_CONFIGS) do
 	KNOWN_CONFIGS[name] = true
 end
 
-local KNOWN_OPTIONS = { renderer = true, los = true, peer = true }
+local KNOWN_OPTIONS = { renderer = true, los = true, peer = true, schedule = true }
 local bad_option
 
 for key in pairs(OPTIONS) do
@@ -61,8 +64,8 @@ end
 
 if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (MODE ~= "time" and MODE ~= "count")
 	or bad_option or (RENDERER ~= "markers" and RENDERER ~= "r") or (LOS ~= "default" and LOS ~= "assume_clear")
-	or (PEER ~= "default" and PEER ~= "client") then
-	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client\n")
+	or (PEER ~= "default" and PEER ~= "client") or (SCHEDULE ~= "staggered" and SCHEDULE ~= "legacy") then
+	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy\n")
 	os.exit(1)
 end
 
@@ -1019,6 +1022,11 @@ if WITH_MOD then
 		mod_object:persistent_table("dev").renderer = "r"
 	end
 
+	-- So is the indicators' poll schedule (Healthbars.lua, status_schedule); older trees ignore it.
+	if SCHEDULE == "legacy" then
+		mod_object:persistent_table("dev").status_schedule = "legacy"
+	end
+
 	dofile(mod_path("Healthbars/scripts/mods/Healthbars/Healthbars"))
 
 	if mod_object.on_all_mods_loaded then
@@ -1425,6 +1433,7 @@ local result = {
 	renderer = RENDERER,
 	los = LOS ~= "default" and LOS or nil,
 	peer = CLIENT and PEER or nil,
+	schedule = OPTIONS.schedule,
 	frames = counted_frames,
 	mean_us = total_ticks * TICK_US / counted_frames,
 	median_us = pct(0.5),
@@ -1469,7 +1478,7 @@ if MODE == "count" then
 	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "frames", "mean_us", "median_us", "p95_us", "p99_us", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "schedule", "frames", "mean_us", "median_us", "p95_us", "p99_us", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do

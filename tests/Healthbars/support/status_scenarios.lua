@@ -965,6 +965,8 @@ function Scenarios.fuzz(t, count, frames, first)
 				features = { show_info_label = seed % 2 == 1, show_dps = seed % 5 == 0 },
 				fake = { delay_keywords = seed % 4 == 0, variant = seed % 5 == 0 and "methods_only" or nil },
 				bosses = seed % 2 == 0 and { { 305, 0 } } or nil,
+				-- The marker's poll phase: one of the first 29 of the staggered schedule.
+				phases = seed * 13 % 29,
 			},
 			frames = frames,
 			dt = function(f)

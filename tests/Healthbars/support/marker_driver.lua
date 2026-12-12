@@ -4,7 +4,8 @@
 --
 -- The status indicator tests (support/status_parity.lua) also give it a buff extension, change
 -- settings, per-enemy features and the Psykhanium's full-debug flag the way Healthbars.lua does,
--- drive the Stagger sources, and run the template's boss bar indicators.
+-- drive the Stagger sources, and run the template's boss bar indicators; the poll schedule tests
+-- add more markers of the same template (add_marker).
 
 local Driver = {}
 Driver.__index = Driver
@@ -232,6 +233,44 @@ function Driver:frames(count, dt)
 	for _ = 1, count do
 		self:update(dt)
 	end
+end
+
+-- Another marker of the same template in this environment, for a unit `unit` of the same breed
+-- with the same health and buff extension, as the world-marker element adds one (a copy of the
+-- template, a widget from its definition, on_enter). Driver:update runs only the first marker;
+-- Driver:update_marker runs this one.
+function Driver:add_marker(unit)
+	local env, G, module = self.env, self.G, self.module
+	local first = env.units[self.unit]
+	local definition = module.create_widget_defintion(module, "pivot")
+	local widget = {
+		visible = true,
+		alpha_multiplier = 0,
+		content = env.deep_clone(definition.content),
+		style = env.deep_clone(definition.style),
+		passes = definition.passes,
+	}
+	local marker_template = env.deep_clone(module)
+	local marker = { id = unit, type = module.name, unit = unit, widget = widget, template = marker_template, draw = true,
+		update = true }
+
+	env.units[unit] = {
+		unit_data_system = first.unit_data_system,
+		buff_system = first.buff_system,
+		health_system = self.health_extension,
+	}
+	G.ALIVE[unit] = 1
+	G.HEALTH_ALIVE[unit] = true
+	marker_template.on_enter(widget, marker, marker_template)
+
+	return marker
+end
+
+-- One update of a marker from add_marker, at the time of the last Driver:update.
+function Driver:update_marker(marker, dt)
+	local ui_renderer = { dt = dt, scale = 1, inverse_scale = 1 }
+
+	marker.template.update_function(nil, ui_renderer, marker.widget, marker, marker.template, dt, self.t)
 end
 
 -- Time passes without updates, as while the HUD hides the world markers.

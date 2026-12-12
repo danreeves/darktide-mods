@@ -26,8 +26,10 @@
 --   "auto"   -- free until the current marker file shows a status engine (template.get_status) or
 --               a marker gets a healthbars_status, forced from then on (the default).
 -- The forced schedule proves that both show the same for any poll schedule, the staggered one
--- included: content parity, not timing parity. A boss state polls in its first update on both
--- sides, since the oracle's state does not exist before it.
+-- included: content parity, not timing parity. The current side runs the status engine's default
+-- schedule, the staggered one, whose phases (options.phases) and kept overshoot make it poll in
+-- other frames than the oracle would. A boss state polls in its first update on both sides, since
+-- the oracle's state does not exist before it.
 --
 -- The forcing cannot see a marker whose poll timer stops when it should run: the oracle is then
 -- not polled either. So in every frame in which the current marker's timer stood still (no state,
@@ -47,6 +49,9 @@
 --   single       = true: the oracle's side only, without boss widgets (support/status_probe.lua
 --                  runs it next to a standalone status engine); Pair:apply works, Pair:step does not
 --   schedule     = "auto" (default) | "free" | "forced"
+--   phases       = n: the current side's status engine hands out n poll phases before the
+--                  marker's state takes one, so the state starts at the (n + 1)-th phase of the
+--                  staggered schedule instead of 0 (Status.next_phase)
 --   fake         = options of the buff extension (variant, delay_keywords)
 --   before       = function(fake) that adds buffs before the markers exist
 --   no_buffs     = true: the unit starts without a buff extension
@@ -478,6 +483,15 @@ function Parity.new(t, options)
 		shown_frames = 0,
 		boss_shown_frames = 0,
 	}, Pair)
+
+	-- A later poll phase for the current marker's state, which takes the next one when it is made.
+	if new and options.phases and type(new.module.get_status) == "function" then
+		local Status = new.module.get_status()
+
+		for _ = 1, options.phases do
+			Status.next_phase()
+		end
+	end
 
 	for i, target_breed in ipairs(options.boss_targets or { Parity.BREEDS.plague_ogryn }) do
 		pair.targets.legacy[i] = { unit = legacy.unit, breed = target_breed }

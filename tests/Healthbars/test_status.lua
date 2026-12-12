@@ -1249,16 +1249,201 @@ return {
 		t.same(engine:present(st, "warpfire").color, WHITE)
 	end },
 
-	{ "the poll schedule: only the legacy one so far", function(t)
+	{ "the poll schedule: staggered phases by default, the legacy cadence on request", function(t)
 		local Status = new_engine(t).Status
+		local phases = {}
 
-		t.eq(Status.get_schedule(), "legacy")
-		t.eq(Status.set_schedule("staggered"), false)
-		t.eq(Status.get_schedule(), "legacy")
-		t.eq(Status.set_schedule("legacy"), true)
-		t.eq(Status.next_phase(), 0)
+		t.eq(Status.get_schedule(), "staggered")
+		t.eq(Status.set_schedule("lockstep"), false)
+		t.eq(Status.get_schedule(), "staggered")
+
+		-- The k-th state of a load starts at (k x the golden ratio) mod 1 of the interval, the first
+		-- at 0; every load hands out the same phases.
+		for k = 0, 99 do
+			local phase = Status.next_phase()
+
+			t.eq(phase, k * 0.6180339887498949 % 1 * 0.1)
+			t.ok(phase >= 0 and phase < Status.POLL_INTERVAL, "phase " .. k)
+			phases[k + 1] = phase
+		end
+
+		local again = new_engine(t).Status
+
+		for k = 1, 100 do
+			t.eq(again.next_phase(), phases[k])
+		end
+
+		-- A due tick keeps the overshoot; past twice the interval (a hitch), the overshoot modulo the
+		-- interval, so a state polls once in that frame and keeps its phase.
 		t.eq(Status.wrap_timer(0.1), 0)
+		t.eq(Status.wrap_timer(0.13), 0.13 - 0.1)
+		t.eq(Status.wrap_timer(0.199), 0.199 - 0.1)
+		t.eq(Status.wrap_timer(0.37), (0.37 - 0.1) % 0.1)
+
+		-- The legacy cadence: every state at 0, every due tick back to 0. The staggered phases go on
+		-- where they stopped.
+		t.eq(Status.set_schedule("legacy"), true)
+		t.eq(Status.get_schedule(), "legacy")
+		t.eq(Status.next_phase(), 0)
+		t.eq(Status.next_phase(), 0)
+		t.eq(Status.wrap_timer(0.13), 0)
 		t.eq(Status.wrap_timer(0.37), 0)
+		t.eq(Status.set_schedule("staggered"), true)
+		t.eq(Status.next_phase(), 100 * 0.6180339887498949 % 1 * 0.1)
+	end },
+
+	{ "the poll schedule through the marker file: 30 markers made in one frame poll apart", function(t)
+		local Driver = support(t, "marker_driver")
+		local rnd = scenarios_of(t).lcg(4242)
+		local COUNT = 30
+
+		-- 30 markers with an indicator on, made in one frame; `dts` the frame times. Returns the most
+		-- markers that polled in one frame of less than the interval, each marker's polls, and the
+		-- frame of each marker's first poll with the time before that frame.
+		local function run(schedule, dts)
+			local d = Driver.new(t, { settings = { bleed = true }, features = { show_dots = true } })
+			local Status = d.module.get_status()
+			local markers = { d.marker }
+
+			Status.set_schedule(schedule)
+
+			for k = 2, COUNT do
+				markers[k] = d:add_marker("enemy_" .. k)
+			end
+
+			local before, polls, first = {}, {}, {}
+			local busiest = 0
+
+			for k = 1, COUNT do
+				before[k], polls[k] = 0, 0
+			end
+
+			for f = 1, #dts do
+				local dt, time_before = dts[f], d.t
+
+				d:update(dt)
+
+				for k = 2, COUNT do
+					d:update_marker(markers[k], dt)
+				end
+
+				local polled = 0
+
+				for k = 1, COUNT do
+					local status = markers[k].healthbars_status
+					local count = status and status.polls or 0
+
+					t.ok(count - before[k] <= 1, "a marker polls at most once a frame")
+
+					if count > before[k] then
+						polled = polled + 1
+
+						if not first[k] then
+							first[k] = { frame = f, time_before = time_before }
+						end
+					end
+
+					before[k], polls[k] = count, count
+				end
+
+				if dt < Status.POLL_INTERVAL and polled > busiest then
+					busiest = polled
+				end
+			end
+
+			return busiest, polls, first
+		end
+
+		local function frames(n, dt_of)
+			local dts = {}
+
+			for f = 1, n do
+				dts[f] = dt_of(f)
+			end
+
+			return dts
+		end
+
+		local steady = frames(1200, function()
+			return 1 / 60
+		end)
+
+		-- 60 fps: 5 markers a frame on average, never more than 6. Every marker polls 10 times a
+		-- second (200 in 20 s), within 0.1 s of the frame it was made in, and no later than the legacy
+		-- cadence's first poll (the 7th frame).
+		local busiest, polls, first = run("staggered", steady)
+
+		t.ok(busiest <= 6, "busiest frame at 60 fps: " .. busiest)
+
+		for k = 1, COUNT do
+			t.ok(polls[k] >= 199 and polls[k] <= 200, "polls in 20 s: " .. polls[k])
+			t.ok(first[k].time_before < 0.1 and first[k].frame <= 7, "first poll of marker " .. k)
+		end
+
+		-- The legacy cadence polls all 30 in the same frame, every 7th frame.
+		busiest, polls, first = run("legacy", steady)
+		t.eq(busiest, COUNT)
+		t.eq(polls[1], math.floor(1200 / 7))
+		t.eq(first[COUNT].frame, 7)
+
+		-- 60 fps with 10 % jitter: at most 7 (a frame of 1.1 / 60 s holds at most 7 of the 30 phases).
+		busiest = run("staggered", frames(1200, function()
+			return 1 / 60 * (0.9 + rnd(1001) / 5000)
+		end))
+		t.ok(busiest <= 7, "busiest frame at 60 fps with 10 % jitter: " .. busiest)
+
+		-- 165 to 30 fps with UIThrottle-like 1/30 s steps and 0.25-0.35 s hitches, in which every
+		-- marker polls once: at most 12 in any other frame (a 1/30 s frame holds at most 12 of the 30
+		-- phases), and the hitches do not bring them back into step.
+		local hitches = 0
+
+		busiest, polls = run("staggered", frames(1200, function()
+			local r = rnd(100)
+
+			if r < 2 then
+				hitches = hitches + 1
+
+				return 0.25 + rnd(101) / 1000
+			elseif r < 25 then
+				return 1 / 30
+			end
+
+			return 1 / 165 + rnd(1000) / 1000 * (1 / 30 - 1 / 165)
+		end))
+		t.ok(hitches >= 5, "hitches: " .. hitches)
+		t.ok(busiest <= 12, "busiest frame with jitter and hitches: " .. busiest)
+	end },
+
+	{ "the poll schedule: a boss state polls in its first update, then every 0.1 s", function(t)
+		local Driver = support(t, "marker_driver")
+		local Parity = support(t, "status_parity")
+
+		for _, schedule in ipairs({ "staggered", "legacy" }) do
+			local d = Driver.new(t, { settings = { bleed = true, show_vanilla_boss_bar_indicators = true },
+				buff_extension = support(t, "fake_buff_extension").new({ templates = dofile(t.root ..
+					"tests/Healthbars/fixtures/buff_templates.lua").templates }) })
+			local target = { unit = d.unit, breed = Parity.BREEDS.plague_ogryn }
+			local widget = d:boss_widget(305, 0)
+			local frame_of = {}
+
+			d.module.get_status().set_schedule(schedule)
+
+			for f = 1, 71 do
+				d:update_boss(widget, target, 1 / 60)
+
+				local state = target.healthbars_vanilla_boss_indicator_state
+
+				if not frame_of[state.polls] then
+					frame_of[state.polls] = f
+				end
+			end
+
+			t.eq(frame_of[1], 1, schedule .. ": the first update polls")
+			-- Then every 0.1 s: every 6th frame at 60 fps when the overshoot is kept, every 7th frame
+			-- on the legacy cadence.
+			t.eq(frame_of[2], schedule == "staggered" and 7 or 8, schedule)
+			t.eq(frame_of[11], schedule == "staggered" and 61 or 71, schedule)
+		end
 	end },
 
 	{ "the marker template hands out the engine through functions only (template clone)", function(t)

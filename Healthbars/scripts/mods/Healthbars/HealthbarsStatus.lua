@@ -1700,11 +1700,28 @@ end
 -- Poll schedule
 -- ---------------------------------------------------------------------------
 
--- Helpers for callers that tick a timer per state; the engine itself is schedule-agnostic. Only
--- "legacy" exists so far: every state starts at 0 and a due tick resets its timer to 0, the
--- cadence of 26.10.24.
-local SCHEDULES = { legacy = true }
-local schedule = "legacy"
+-- Helpers for callers that tick a timer per state; the engine itself is schedule-agnostic. A
+-- caller adds the frame's dt to st.timer and has a due tick when it reaches POLL_INTERVAL; the
+-- schedule decides where a new state's timer starts (next_phase) and where a due tick leaves it
+-- (wrap_timer).
+--
+-- "staggered" (the default): the k-th overhead state of this load starts at the golden-ratio phase
+--   (k x 0.618...) mod 1 x POLL_INTERVAL, the first at 0, so markers created in the same frame
+--   poll in different frames, at most 0.1 s after they are created. A due tick keeps the timer's
+--   overshoot, so every state polls exactly every 0.1 s and the phases stay apart whatever the
+--   frame times: a timer reset to 0 would fall back into step with the others under ordinary
+--   frame-time jitter. After a frame of 0.2 s or more the overshoot is taken modulo the interval,
+--   so a state polls at most once a frame and keeps its phase.
+-- "legacy": every state starts at 0 and a due tick resets its timer to 0, the cadence of 26.10.24
+--   (a poll every 7th frame at 60 fps, where 6 x 1/60 falls just short of 0.1). A development
+--   switch for comparisons (Healthbars.lua's dev flag status_schedule, the offline bench's
+--   schedule=legacy).
+-- Boss states start at POLL_INTERVAL, so they poll in their first update with either schedule.
+local PHASE_STEP = 0.6180339887498949
+local SCHEDULES = { legacy = true, staggered = true }
+local schedule = "staggered"
+-- Phases handed out by next_phase in this load (the staggered schedule only).
+local phases_given = 0
 
 -- A development switch, never saved. Returns false for an unknown schedule, which is ignored.
 function Status.set_schedule(name)
@@ -1724,12 +1741,30 @@ end
 
 -- The timer of a new overhead state.
 function Status.next_phase()
-	return 0
+	if schedule == "legacy" then
+		return 0
+	end
+
+	local k = phases_given
+
+	phases_given = k + 1
+
+	return k * PHASE_STEP % 1 * POLL_INTERVAL
 end
 
 -- The timer after a due tick (the timer has reached POLL_INTERVAL).
-function Status.wrap_timer(_)
-	return 0
+function Status.wrap_timer(timer)
+	if schedule == "legacy" then
+		return 0
+	end
+
+	timer = timer - POLL_INTERVAL
+
+	if timer >= POLL_INTERVAL then
+		timer = timer % POLL_INTERVAL
+	end
+
+	return timer
 end
 
 -- ---------------------------------------------------------------------------

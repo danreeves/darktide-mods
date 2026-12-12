@@ -70,6 +70,7 @@ Options are `key=value` arguments anywhere after the Healthbars folder; the othe
 | `renderer` | `markers` (default), `r` | Which renderer draws the bars: the world-marker template, or Path R's HUD element (`HudElementHealthbarsOverhead`), through the mod's session flag (`persistent_table("dev").renderer`) set before the mod loads. |
 | `los` | `default`, `assume_clear` | `assume_clear`: new bars start in clear view. Path R's new records start at line of sight 1 (its `los_assume_clear` knob) instead of hiding until their first ray's result ("settle"); a new marker starts as if its first ray had come back clear. By default a marker's line of sight stays at 0 until the world-marker element casts its first ray, which it does only once the marker is in view, and then fades in over 0.1 s. Use it to compare the two renderers' drawing apart from their first line of sight. |
 | `peer` | `default`, `client` | `client`: hits record nothing on the enemy's health extension (only the host sets the last damaging unit), a killing blow's attack report names no unit (the host leaves it out, `attack_report_manager.lua:211-226`), and one in ten other reports names none either, a stand-in for reports that come late or not at all, so that Path R has to find those changes with its sweep. |
+| `schedule` | `staggered` (default), `legacy` | The DoT and debuff indicators' poll schedule, through the mod's session flag (`persistent_table("dev").status_schedule`) set before the mod loads. `staggered` gives each marker its own poll phase and polls every 0.1 s exactly; `legacy` is the cadence from before the status engine: every marker's timer starts at 0 and goes back to 0 at each poll, so a marker polls in the first frame that ends 0.1 s or more after its last poll, which is every 7th frame at 60 fps, and markers made in the same frame poll together. With `legacy` the status engine records the same `debuffs`, `full` and `full_alt` draw calls as the code before it, so the default schedule changes only the frames in which the indicators update. A tree without the flag ignores it. |
 
 ## Measure
 
@@ -87,7 +88,7 @@ Arguments: the game source, the Healthbars folder to measure, then optionally th
 
 One line comes back:
 
-- `renderer`, and `los` and `peer` when they are not `default`.
+- `renderer`, `los` and `peer` when they are not `default`, and `schedule` when it is given.
 - `mean_us`, `median_us`, `p95_us`, `p99_us`: Lua microseconds per frame for the mod's attack-report hooks and the update and draw of the HUD's elements (the world markers' and Path R's).
 - `markers`, `markers_drawn`: markers alive, and markers the game drew (in view and in reach, also when transparent), per frame.
 - With `renderer=r`: `r_records`, `r_candidates` and `r_bars_drawn`, per frame, from Path R's counters (`dev_snapshot`): enemies with a bar that may show, enemies tracked without one, and bars drawn.
