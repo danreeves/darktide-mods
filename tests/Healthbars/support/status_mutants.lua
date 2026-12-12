@@ -321,6 +321,13 @@ Mutants.ENGINE = {
 		scenarios = named("B damage taken values, icon_text"),
 	},
 	{
+		name = "engine: Remote Detonation's shock is not counted",
+		path = STATUS,
+		engine = true,
+		edits = { { '\t\t\t{ "adamant_whistle_electrocution" },\n', "" } },
+		scenarios = named("B damage taken values, icon_text"),
+	},
+	{
 		name = "engine: Chordclaw Bleed reads a display setting and keeps its icon with DoT numbers only",
 		path = STATUS,
 		engine = true,

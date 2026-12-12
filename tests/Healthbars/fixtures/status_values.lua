@@ -13,7 +13,7 @@
 -- base: the base of a power (product's pow, compound); value: a multiplier (product's mul); cap:
 -- the stacks counted at most; duration: seconds, or false. Increment 7 changed how some of them
 -- count, not their values: the three Enfeeble templates are each a mul (26.10.24 counted x1.10 once
--- while any was there).
+-- while any was there). The sources increment 7 added carry their templates' values.
 
 return {
 	-- DoTs: only Chordclaw Bleed's and Phosphor Burn's durations show (in Time (s)).
@@ -69,6 +69,9 @@ return {
 		rule = "product", op = "mul", value = 1.10, cap = 1, duration = false, off = false },
 	{ id = "damage_taken", name = "psyker_heavy_swings_shock_improved", rule = "product", op = "mul", value = 1.10,
 		cap = 1, duration = 2, off = false },
+	-- Increment 7: Remote Detonation's shock.
+	{ id = "damage_taken", name = "adamant_whistle_electrocution", rule = "product", op = "mul", value = 1.1, cap = 1,
+		duration = 2, off = false },
 
 	-- Melee damage taken, Skullcrusher, Thunderstrike, Empyric Shock.
 	{ id = "melee_damage_taken", name = "ogryn_staggering_damage_taken_increase", rule = "sources", per = 15.0, cap = 1,

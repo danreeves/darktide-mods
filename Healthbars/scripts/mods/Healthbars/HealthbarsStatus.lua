@@ -14,8 +14,8 @@
 -- when Status.init runs, combined per stat type as Buff._calculate_stat_buffs does (see
 -- derive_source); a template or stat a game patch removes turns off only that source, with one log
 -- line. Every rule keeps the 26.10.24 code's arithmetic and its order (Increased damage taken also
--- counts each Enfeeble template, as the game does), and on 1.14.2 every value read is the double
--- 26.10.24 wrote as a literal.
+-- counts each Enfeeble template, as the game does, and after them the sources increment 7 added),
+-- and on 1.14.2 every value read is the double 26.10.24 wrote as a literal.
 --
 -- Use:
 --   Status.init(deps)                     once, before anything else below
@@ -202,6 +202,8 @@ local REGISTRY = {
 			{ "psyker_protectorate_spread_chain_lightning_interval_improved" },
 			{ "psyker_protectorate_spread_charged_chain_lightning_interval_improved" },
 			{ "psyker_heavy_swings_shock_improved" },
+			-- Remote Detonation's shock, a clone of Enfeeble's (x1.10, 2 s).
+			{ "adamant_whistle_electrocution" },
 		},
 		mode = { "damage_taken_display", "icon_text" },
 		text = { icon_text = "percent", icon_only = "none", _ = "none" },
@@ -343,7 +345,7 @@ local EXT_CHECKED, BUFF_CHECKED = false, false
 local BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF = false, false, false
 
 -- String caches: each value's text is made once. Stacks reach about 124, seconds 20, percents
--- 4,985 and Brittleness's decimal stacks are multiples of 0.2 up to 40.
+-- 5,494 and Brittleness's decimal stacks are multiples of 0.2 up to 40.
 local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 
 -- ---------------------------------------------------------------------------
@@ -1494,7 +1496,7 @@ end
 -- Whether two signature percents print alike, as 26.10.24's signature compared tostring(percent):
 -- equal for every reachable value pair (the tests check all Increased damage taken compositions).
 -- Different values only print alike within 1e-9 of each other (%.14g resolves 1e-10 below 1e4,
--- and the percents stay below 4,985), so only float noise from equal-valued sources is formatted.
+-- and the percents stay below 5,494), so only float noise from equal-valued sources is formatted.
 local function same_percent(a, b)
 	if a == b then
 		return true

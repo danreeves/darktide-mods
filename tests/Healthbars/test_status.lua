@@ -33,7 +33,8 @@ local IDS = { "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "warpfire", "
 	"weapon_malfunction" }
 
 -- Every template the indicators read, and which indicator reads it: the oracle's, without the two
--- stat names it also listed (damage_vs_staggered, impact_modifier), which no template has.
+-- stat names it also listed (damage_vs_staggered, impact_modifier), which no template has, and with
+-- the sources increment 7 added (the oracle reads them through its corrections).
 local TRACKED = {
 	bleed = { "bleed" },
 	bleed_long = { "chordclaw_bleed" },
@@ -65,6 +66,7 @@ local TRACKED = {
 	psyker_protectorate_spread_chain_lightning_interval_improved = { "damage_taken" },
 	psyker_protectorate_spread_charged_chain_lightning_interval_improved = { "damage_taken" },
 	psyker_heavy_swings_shock_improved = { "damage_taken" },
+	adamant_whistle_electrocution = { "damage_taken" },
 	ogryn_staggering_damage_taken_increase = { "melee_damage_taken" },
 	adamant_staggering_enemies_take_more_damage = { "melee_damage_taken" },
 	increase_damage_received_while_staggered = { "skullcrusher" },
@@ -131,8 +133,9 @@ end
 
 -- Every Increased damage taken percent the engine can show, computed as it does (additions from 0
 -- in its list order with their caps, 1 + that, the five multipliers, Focus Target's power, then
--- the three Enfeeble templates, each x1.10), without the values below 0.01 %. The Enfeeble
--- templates are adjacent and equal, so k of them multiply the same doubles whichever they are.
+-- the three Enfeeble templates and Remote Detonation's shock, each x1.10), without the values
+-- below 0.01 %. Those four are adjacent and equal, so k of them multiply the same doubles whichever
+-- they are.
 local function damage_taken_values()
 	local adds = { { 0.15, 1 }, { 0.10, 8 }, { 0.10, 1 }, { 2.00, 6 }, { 0.15, 1 } }
 	local multipliers = { 1.20, 1.15, 1.10, 1.15, 1.15 }
@@ -152,8 +155,8 @@ local function damage_taken_values()
 				for tag = 0, 6 do
 					local value = tag > 0 and total * math.pow(1 + 0.05, tag) or total
 
-					for enfeeble = 0, 3 do
-						if enfeeble > 0 then
+					for shocks = 0, 4 do
+						if shocks > 0 then
 							value = value * 1.10
 						end
 
@@ -479,6 +482,8 @@ return {
 		local Status = engine.Status
 		local templates = engine.fixture.templates
 		local oracle = support(t, "status_mutants").text(t, ORACLE_PATH)
+		-- The oracle as the parity runs it, with increment 7's corrections: it reads the new sources too.
+		local corrected = support(t, "oracle_corrections").text(t)
 
 		t.same(Status.IDS, IDS)
 		t.eq(Status.COUNT, #IDS)
@@ -511,7 +516,7 @@ return {
 
 				s = s + 1
 				t.eq(values[s].name, name)
-				t.ok(oracle:find('"' .. name .. '"', 1, true), name .. " is not in the oracle")
+				t.ok(corrected:find('"' .. name .. '"', 1, true), name .. " is not in the oracle")
 				t.ok(template, name .. " is not in the fixture")
 				t.ok(template.max_stacks, name .. ": every source stacks, so current_stacks reads it")
 				t.eq(values[s].cap, template.max_stacks, name .. "'s cap")
@@ -891,6 +896,19 @@ return {
 		engine:poll(st, fake)
 		t.eq(string.format("%.17g", percent_of("damage_taken")), "10.000000000000009")
 		t.eq(engine:present(st, "damage_taken").text, "10%")
+
+		-- Remote Detonation's shock: x1.10, after Enfeeble.
+		show({ { "adamant_whistle_electrocution", 1 } })
+		t.eq(string.format("%.17g", percent_of("damage_taken")), "10.000000000000009")
+		t.same(engine:present(st, "damage_taken").color, WHITE)
+		show({ { strike, 1 }, { "adamant_whistle_electrocution", 1 } })
+		t.eq(string.format("%.17g", percent_of("damage_taken")), "21.000000000000018")
+		t.eq(engine:present(st, "damage_taken").text, "21%")
+		show({ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { "ogryn_taunt_increased_damage_taken_buff", 1 },
+			{ "adamant_whistle_electrocution", 1 } })
+		t.eq(string.format("%.17g", percent_of("damage_taken")), "51.800000000000004")
+		t.eq(engine:present(st, "damage_taken").text, "52%")
+		t.same(engine:present(st, "damage_taken").color, RED)
 
 		-- Focus Target: 1.05 to the power of its stacks, at most 6.
 		show({ { "veteran_improved_tag_debuff", 8 } })
@@ -1645,7 +1663,7 @@ return {
 
 		t.eq(text("chordclaw_bleed", "time", false), "")
 
-		for k = 0, 4985 * 8 do
+		for k = 0, 5494 * 8 do
 			local v = k / 8
 
 			t.eq(text("damage_taken", "percent", v), string.format("%d%%", math.floor(v + 0.5)))
@@ -1665,20 +1683,20 @@ return {
 		local Status = engine.Status
 		local values = damage_taken_values()
 
-		t.eq(#values, 451583)
+		t.eq(#values, 564479)
 		table.sort(values)
 
 		local mismatches, formatted, outside = 0, 0, 0
 
 		-- The guard's argument needs the percents below 1e4; the string caches' comment names the bound.
 		for i = 1, #values do
-			if not (values[i] == values[i] and values[i] < 4985) then
+			if not (values[i] == values[i] and values[i] < 5494) then
 				outside = outside + 1
 			end
 		end
 
-		t.eq(outside, 0, "values not finite or not below 4,985 %")
-		t.ok(values[#values] > 4984, "the highest value: " .. values[#values])
+		t.eq(outside, 0, "values not finite or not below 5,494 %")
+		t.ok(values[#values] > 5493, "the highest value: " .. values[#values])
 
 		for i = 2, #values do
 			for j = math.max(1, i - 3), i - 1 do
@@ -1744,7 +1762,8 @@ return {
 			end
 
 			for _, name in ipairs({ "psyker_protectorate_spread_chain_lightning_interval_improved",
-				"psyker_protectorate_spread_charged_chain_lightning_interval_improved", "psyker_heavy_swings_shock_improved" }) do
+				"psyker_protectorate_spread_charged_chain_lightning_interval_improved", "psyker_heavy_swings_shock_improved",
+				"adamant_whistle_electrocution" }) do
 				if rnd(2) == 1 then
 					fake:add(name, 0)
 					total = total * 1.10

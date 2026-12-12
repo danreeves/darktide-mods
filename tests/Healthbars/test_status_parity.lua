@@ -33,6 +33,9 @@ local TRACKED = {
 	"psyker_force_staff_quick_attack_debuff",
 }
 local STAT_NAMES = { "damage_vs_staggered", "impact_modifier" }
+-- The templates increment 7 added to the indicators, which the oracle reads only through its
+-- intended corrections (support/oracle_corrections.lua).
+local NEW_7 = { "adamant_whistle_electrocution" }
 
 local function support(t, name)
 	return dofile(t.root .. "tests/Healthbars/support/" .. name .. ".lua")
@@ -134,6 +137,16 @@ return {
 		end
 
 		t.eq(count, 35)
+
+		local corrected = support(t, "oracle_corrections").text(t)
+
+		for _, name in ipairs(NEW_7) do
+			local template = templates[name]
+
+			t.eq(oracle:find('"' .. name .. '"', 1, true), nil, name .. " is in ddf28d8's oracle")
+			t.ok(corrected:find('"' .. name .. '"', 1, true), name .. " is not in the corrected oracle")
+			t.ok(template and template.name == name and template.max_stacks and not template.synthetic, name)
+		end
 
 		for _, name in ipairs(STAT_NAMES) do
 			t.ok(oracle:find('"' .. name .. '"', 1, true), name .. " is not in the oracle")

@@ -34,6 +34,21 @@ Corrections.LIST = {
 				"\tend\n",
 		} },
 	},
+	-- Increment 7: the Arbitrator's Remote Detonation shock (adamant_whistle_electrocution, x1.10),
+	-- after Enfeeble.
+	{
+		name = "remote_detonation",
+		commit = "7e",
+		scenarios = "B damage taken values, icon_text",
+		edits = { {
+			"\n\tlocal percent = (total_multiplier - 1) * 100\n",
+			"\n\t-- increment 7: Remote Detonation's shock\n" ..
+				"\tif (buff_extension:current_stacks(\"adamant_whistle_electrocution\") or 0) > 0 then\n" ..
+				"\t\ttotal_multiplier = total_multiplier * 1.10\n" ..
+				"\tend\n\n" ..
+				"\tlocal percent = (total_multiplier - 1) * 100\n",
+		} },
+	},
 }
 
 -- support/status_mutants.lua, loaded on first use: it loads this file in turn.

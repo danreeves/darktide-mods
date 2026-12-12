@@ -115,8 +115,8 @@ return {
 
 		t.ok(files > 100, "files: " .. files)
 		t.ok(count(templates) > 2000, "templates: " .. count(templates))
-		-- The registry's 35 templates.
-		t.eq(count(tracked), 35)
+		-- The registry's 36 templates.
+		t.eq(count(tracked), 36)
 
 		for name in pairs(tracked) do
 			t.eq(by_name[name], nil, name .. " is tracked and listed")
@@ -142,7 +142,6 @@ return {
 			broker_passive_ranged_apply_brittleness_stack = "rending",
 			broker_passive_melee_apply_brittleness_stack = "rending",
 			dauntless_ability_banner_vs_monsters_damage_taken_multiplier = "damage_taken",
-			adamant_whistle_electrocution = "damage_taken",
 			hordes_buff_increase_next_hit_damage = "damage_taken",
 		}) do
 			t.ok(by_name[name] and by_name[name][category], name .. " is not listed as " .. category)
@@ -166,7 +165,7 @@ return {
 		pipe:close()
 		t.ok(output:find("EXIT_OK", 1, true), output)
 		t.ok(output:find("\ndot\tholy\tscripts/settings/buff/weapon_buff_templates.lua:%d+\tkeyword burning\n"), output)
-		t.ok(output:find("\naudit: files=%d+ templates=%d+ tracked=35 candidates=%d+ dot=%d+ damage_taken=%d+ rending=%d+"),
+		t.ok(output:find("\naudit: files=%d+ templates=%d+ tracked=36 candidates=%d+ dot=%d+ damage_taken=%d+ rending=%d+"),
 			output)
 	end },
 }
