@@ -13,9 +13,10 @@
 -- and its colour. Each source's value, stack cap and duration come from the game's BuffTemplates
 -- when Status.init runs, combined per stat type as Buff._calculate_stat_buffs does (see
 -- derive_source); a template or stat a game patch removes turns off only that source, with one log
--- line. Every rule keeps the 26.10.24 code's arithmetic and its order (Increased damage taken also
--- counts each Enfeeble template, as the game does, and after them the sources increment 7 added),
--- and on 1.14.2 every value read is the double 26.10.24 wrote as a literal.
+-- line. Every rule keeps the 26.10.24 code's arithmetic and its order: Increased damage taken
+-- counts each Enfeeble template, as the game does, and the sources increment 7 added come after the
+-- older ones of their kind (an addition after the additions, a multiplier after the multipliers).
+-- On 1.14.2 every value read is the double 26.10.24 wrote as a literal.
 --
 -- Use:
 --   Status.init(deps)                     once, before anything else below
@@ -195,6 +196,8 @@ local REGISTRY = {
 			{ "ogryn_recieve_damage_taken_increase_debuff" }, { "increase_damage_taken" },
 			{ "broker_passive_toxin_infected_enemies_take_increased_damage_debuff" },
 			{ "hordes_buff_broker_flash_grenade_increase_damage_taken_effect" }, { "cryptic_servo_skull_debuff" },
+			-- Mortis: +250 % until the enemy's next hit that isn't buff damage.
+			{ "hordes_buff_increase_next_hit_damage" },
 			{ "ogryn_taunt_increased_damage_taken_buff" }, { "adamant_drone_enemy_debuff" },
 			{ "psyker_discharge_damage_debuff" }, { "zealot_bled_enemies_take_more_damage_effect" },
 			{ "cryptic_overload_keystone_increase_damage_taken_debuff" }, { "veteran_improved_tag_debuff" },
@@ -345,7 +348,7 @@ local EXT_CHECKED, BUFF_CHECKED = false, false
 local BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF = false, false, false
 
 -- String caches: each value's text is made once. Stacks reach about 124, seconds 20, percents
--- 5,494 and Brittleness's decimal stacks are multiples of 0.2 up to 40.
+-- 6,478 and Brittleness's decimal stacks are multiples of 0.2 up to 40.
 local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 
 -- ---------------------------------------------------------------------------
@@ -1496,7 +1499,7 @@ end
 -- Whether two signature percents print alike, as 26.10.24's signature compared tostring(percent):
 -- equal for every reachable value pair (the tests check all Increased damage taken compositions).
 -- Different values only print alike within 1e-9 of each other (%.14g resolves 1e-10 below 1e4,
--- and the percents stay below 5,494), so only float noise from equal-valued sources is formatted.
+-- and the percents stay below 6,478), so only float noise from equal-valued sources is formatted.
 local function same_percent(a, b)
 	if a == b then
 		return true

@@ -51,6 +51,9 @@ return {
 		op = "add", per = 2.00, cap = 6, duration = 30, off = false },
 	{ id = "damage_taken", name = "cryptic_servo_skull_debuff", rule = "product", op = "add", per = 0.15, cap = 1,
 		duration = 5, off = false },
+	-- Increment 7: the Mortis next-hit debuff.
+	{ id = "damage_taken", name = "hordes_buff_increase_next_hit_damage", rule = "product", op = "add", per = 2.5,
+		cap = 1, duration = false, off = false },
 	{ id = "damage_taken", name = "ogryn_taunt_increased_damage_taken_buff", rule = "product", op = "mul", value = 1.20,
 		cap = 1, duration = 15, off = false },
 	{ id = "damage_taken", name = "adamant_drone_enemy_debuff", rule = "product", op = "mul", value = 1.15, cap = 1,

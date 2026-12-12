@@ -221,6 +221,7 @@ Collected per increment; the release-preparation commit writes them into `Health
 - Improved performance of the DoT and debuff indicators, especially with many enemies. (increment 6)
 - Fixed `Increased damage taken` counting Enfeeble only once when an enemy had two or three of its effects: two now show +21 %, as in the game. (increment 7)
 - `Increased damage taken` now includes the shock of the Arbitrator's Remote Detonation (×1.1). (increment 7)
+- `Increased damage taken` now includes the Mortis Trials debuff that makes an enemy's next hit after a Zealot's stun grenade deal +250 %. (increment 7)
 
 ## Conventions for new settings
 

@@ -57,6 +57,7 @@ local TRACKED = {
 	broker_passive_toxin_infected_enemies_take_increased_damage_debuff = { "damage_taken" },
 	hordes_buff_broker_flash_grenade_increase_damage_taken_effect = { "damage_taken" },
 	cryptic_servo_skull_debuff = { "damage_taken" },
+	hordes_buff_increase_next_hit_damage = { "damage_taken" },
 	ogryn_taunt_increased_damage_taken_buff = { "damage_taken" },
 	adamant_drone_enemy_debuff = { "damage_taken" },
 	psyker_discharge_damage_debuff = { "damage_taken" },
@@ -132,12 +133,12 @@ local function allocated(fn)
 end
 
 -- Every Increased damage taken percent the engine can show, computed as it does (additions from 0
--- in its list order with their caps, 1 + that, the five multipliers, Focus Target's power, then
+-- in its list order with their caps, the Mortis next hit last, 1 + that, the five multipliers, Focus Target's power, then
 -- the three Enfeeble templates and Remote Detonation's shock, each x1.10), without the values
 -- below 0.01 %. Those four are adjacent and equal, so k of them multiply the same doubles whichever
 -- they are.
 local function damage_taken_values()
-	local adds = { { 0.15, 1 }, { 0.10, 8 }, { 0.10, 1 }, { 2.00, 6 }, { 0.15, 1 } }
+	local adds = { { 0.15, 1 }, { 0.10, 8 }, { 0.10, 1 }, { 2.00, 6 }, { 0.15, 1 }, { 2.50, 1 } }
 	local multipliers = { 1.20, 1.15, 1.10, 1.15, 1.15 }
 	local values = {}
 
@@ -910,6 +911,16 @@ return {
 		t.eq(engine:present(st, "damage_taken").text, "52%")
 		t.same(engine:present(st, "damage_taken").color, RED)
 
+		-- The Mortis next hit: +2.5 after the other additions.
+		show({ { "hordes_buff_increase_next_hit_damage", 1 } })
+		t.eq(percent_of("damage_taken"), 250)
+		-- Four characters: the centred text's smaller size.
+		t.same(engine:present(st, "damage_taken"), { text = "250%", color = MAGENTA,
+			icon = engine.mod.textures.damage_taken, font_size = 9, centered = true, text_color = YELLOW })
+		show({ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { "hordes_buff_increase_next_hit_damage", 1 } })
+		t.eq(percent_of("damage_taken"), 265)
+		t.eq(engine:present(st, "damage_taken").text, "265%")
+
 		-- Focus Target: 1.05 to the power of its stacks, at most 6.
 		show({ { "veteran_improved_tag_debuff", 8 } })
 		t.eq(percent_of("damage_taken"), (math.pow(1.05, 6) - 1) * 100)
@@ -1663,7 +1674,7 @@ return {
 
 		t.eq(text("chordclaw_bleed", "time", false), "")
 
-		for k = 0, 5494 * 8 do
+		for k = 0, 6478 * 8 do
 			local v = k / 8
 
 			t.eq(text("damage_taken", "percent", v), string.format("%d%%", math.floor(v + 0.5)))
@@ -1683,20 +1694,20 @@ return {
 		local Status = engine.Status
 		local values = damage_taken_values()
 
-		t.eq(#values, 564479)
+		t.eq(#values, 1128959)
 		table.sort(values)
 
 		local mismatches, formatted, outside = 0, 0, 0
 
 		-- The guard's argument needs the percents below 1e4; the string caches' comment names the bound.
 		for i = 1, #values do
-			if not (values[i] == values[i] and values[i] < 5494) then
+			if not (values[i] == values[i] and values[i] < 6478) then
 				outside = outside + 1
 			end
 		end
 
-		t.eq(outside, 0, "values not finite or not below 5,494 %")
-		t.ok(values[#values] > 5493, "the highest value: " .. values[#values])
+		t.eq(outside, 0, "values not finite or not below 6,478 %")
+		t.ok(values[#values] > 6477, "the highest value: " .. values[#values])
 
 		for i = 2, #values do
 			for j = math.max(1, i - 3), i - 1 do
@@ -1724,8 +1735,9 @@ return {
 		local rnd = scenarios_of(t).lcg(77)
 		local adds = { "ogryn_recieve_damage_taken_increase_debuff", "increase_damage_taken",
 			"broker_passive_toxin_infected_enemies_take_increased_damage_debuff",
-			"hordes_buff_broker_flash_grenade_increase_damage_taken_effect", "cryptic_servo_skull_debuff" }
-		local caps = { 1, 8, 1, 6, 1 }
+			"hordes_buff_broker_flash_grenade_increase_damage_taken_effect", "cryptic_servo_skull_debuff",
+			"hordes_buff_increase_next_hit_damage" }
+		local caps = { 1, 8, 1, 6, 1, 1 }
 		local multipliers = { "ogryn_taunt_increased_damage_taken_buff", "adamant_drone_enemy_debuff",
 			"psyker_discharge_damage_debuff", "zealot_bled_enemies_take_more_damage_effect",
 			"cryptic_overload_keystone_increase_damage_taken_debuff" }
@@ -1736,12 +1748,12 @@ return {
 
 			local add, total = 0, nil
 
-			for k = 1, 5 do
+			for k = 1, 6 do
 				local stacks = rnd(caps[k] + 1)
 
 				if stacks > 0 then
 					fake:add(adds[k], 0, stacks)
-					add = add + stacks * ({ 0.15, 0.10, 0.10, 2.00, 0.15 })[k]
+					add = add + stacks * ({ 0.15, 0.10, 0.10, 2.00, 0.15, 2.50 })[k]
 				end
 			end
 

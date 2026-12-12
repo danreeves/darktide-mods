@@ -328,6 +328,13 @@ Mutants.ENGINE = {
 		scenarios = named("B damage taken values, icon_text"),
 	},
 	{
+		name = "engine: the Mortis next hit is not counted",
+		path = STATUS,
+		engine = true,
+		edits = { { '\t\t\t{ "hordes_buff_increase_next_hit_damage" },\n', "" } },
+		scenarios = named("B damage taken values, icon_text"),
+	},
+	{
 		name = "engine: Chordclaw Bleed reads a display setting and keeps its icon with DoT numbers only",
 		path = STATUS,
 		engine = true,

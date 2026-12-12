@@ -49,6 +49,20 @@ Corrections.LIST = {
 				"\tlocal percent = (total_multiplier - 1) * 100\n",
 		} },
 	},
+	-- Increment 7: the Mortis Zealot's next-hit debuff (hordes_buff_increase_next_hit_damage,
+	-- damage_taken_modifier +2.5), after the other additions.
+	{
+		name = "next_hit",
+		commit = "7f",
+		scenarios = "B damage taken values, icon_text",
+		edits = { {
+			"per_stack = 0.15, cap = 1 }, -- Servo-Skull attack\n}\n",
+			"per_stack = 0.15, cap = 1 }, -- Servo-Skull attack\n" ..
+				"\t{ name = \"hordes_buff_increase_next_hit_damage\", per_stack = 2.50, cap = 1 }, " ..
+				"-- increment 7: Mortis next hit\n" ..
+				"}\n",
+		} },
+	},
 }
 
 -- support/status_mutants.lua, loaded on first use: it loads this file in turn.

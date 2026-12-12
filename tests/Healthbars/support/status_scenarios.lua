@@ -70,7 +70,7 @@ local INDICATORS = {
 		templates = { "ogryn_recieve_damage_taken_increase_debuff", "increase_damage_taken",
 			"broker_passive_toxin_infected_enemies_take_increased_damage_debuff",
 			"hordes_buff_broker_flash_grenade_increase_damage_taken_effect", "cryptic_servo_skull_debuff",
-			"ogryn_taunt_increased_damage_taken_buff", "adamant_drone_enemy_debuff", "psyker_discharge_damage_debuff",
+			"hordes_buff_increase_next_hit_damage", "ogryn_taunt_increased_damage_taken_buff", "adamant_drone_enemy_debuff", "psyker_discharge_damage_debuff",
 			"zealot_bled_enemies_take_more_damage_effect", "cryptic_overload_keystone_increase_damage_taken_debuff",
 			"veteran_improved_tag_debuff", "psyker_protectorate_spread_chain_lightning_interval_improved",
 			"psyker_protectorate_spread_charged_chain_lightning_interval_improved",
@@ -469,6 +469,8 @@ function Scenarios.group_b(t)
 			{ { "psyker_heavy_swings_shock_improved", 1 }, { "adamant_whistle_electrocution", 1 } }, -- 21
 			{ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { "ogryn_taunt_increased_damage_taken_buff", 1 },
 				{ "adamant_whistle_electrocution", 1 } },                                  -- 51.800000000000004
+			{ { "hordes_buff_increase_next_hit_damage", 1 } },                              -- Mortis next hit 250
+			{ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { "hordes_buff_increase_next_hit_damage", 1 } }, -- 265
 			{ { "hordes_buff_broker_flash_grenade_increase_damage_taken_effect", 8 }, { "increase_damage_taken", 10 } },
 			-- (1 + (0.2 + 0.15)) * 1.1: 48.500000000000028 % shows "49%", where (1 + 0.2 + 0.15) * 1.1
 			-- would show "48%".
