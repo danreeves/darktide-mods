@@ -60,7 +60,7 @@
 --   boss_targets = { breed, ... } the boss targets (default one Plague Ogryn); widget i shows
 --                  target i at first (Pair:apply's "boss_target" moves them)
 --   exclude      = { content_key = true } content keys left out of the comparison, each with a
---                  reason where it is set
+--                  reason where it is set; always with LEGACY_ONLY_CONTENT
 --   setup        = function(pair) called once the pair exists, before its first frame
 --
 -- pair:step(dt, events) returns nil, or a description of the first difference with the frame,
@@ -84,6 +84,14 @@ local DRY_POLL_PATCH = {
 	"template.update_vanilla_boss_indicator = function(widget, target, dt)\n",
 }
 Parity.LIVE_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+-- The marker content keys only the oracle writes, left out of every comparison: its on_enter sets
+-- brittleness_show_icon, brittleness_show_text and brittleness_text (and brittleness_icon to nil),
+-- which no pass, visibility function or update reads; increment 6 removed them.
+local LEGACY_ONLY_CONTENT = { brittleness_show_icon = true, brittleness_show_text = true, brittleness_icon = true,
+	brittleness_text = true }
+
+Parity.LEGACY_ONLY_CONTENT = LEGACY_ONLY_CONTENT
+
 -- A setting value that leaves the setting unset (mod:get returns nil). A string, so every copy of
 -- this file (each dofile) agrees on it.
 Parity.UNSET = "<unset>"
@@ -475,7 +483,7 @@ function Parity.new(t, options)
 		sides = new and { legacy, new } or { legacy },
 		schedule = options.schedule or "auto",
 		forced = options.schedule == "forced",
-		exclude = options.exclude,
+		exclude = merge(LEGACY_ONLY_CONTENT, options.exclude),
 		log = {},
 		bosses = {},
 		targets = { legacy = {}, new = {} },

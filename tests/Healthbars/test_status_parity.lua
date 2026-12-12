@@ -352,6 +352,23 @@ return {
 		t.eq(d.env.mod._stagger_end_times[d.unit], nil)
 	end },
 
+	{ "the pair leaves out only the dead content keys the oracle still writes", function(t)
+		local Parity = support(t, "status_parity")
+		local pair = Parity.new(t)
+
+		t.same(Parity.LEGACY_ONLY_CONTENT, { brittleness_show_icon = true, brittleness_show_text = true,
+			brittleness_icon = true, brittleness_text = true })
+		t.same(pair.exclude, Parity.LEGACY_ONLY_CONTENT)
+		t.eq(pair.legacy.content.brittleness_text, "")
+		t.eq(pair.legacy.content.brittleness_show_icon, false)
+
+		for key in pairs(Parity.LEGACY_ONLY_CONTENT) do
+			t.eq(pair.new.content[key], nil, key)
+		end
+
+		t.eq(pair:step(1 / 60), nil)
+	end },
+
 	{ "group A: every indicator in every display mode", function(t)
 		all_shown(t, run_all(t, scenarios_of(t).group_a(t)))
 	end },

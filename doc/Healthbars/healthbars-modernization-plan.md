@@ -49,7 +49,7 @@ These parts serve both renderer options below.
 1. **Settings.** PR #352's settings cache stays the single cache. It is extended to the boss indicators and to the hot paths in `Healthbars.lua`, and also cleared when settings are reset, when the mod is enabled, and when the game state changes (the Psykhanium flags depend on it).
 2. **Status engine** (`HealthbarsStatus.lua`). A data-driven registry replaces the per-indicator poll functions:
    - Each indicator lists its buff templates or keywords explicitly, so Sanctification (`holy`) is never counted as Burn although both carry the `burning` keyword (`scripts/settings/buff/weapon_buff_templates.lua:3135`) [source].
-   - Values come from the game's buff templates where they are static, combined by stat type like the game does.
+   - Values come from the game's buff templates where they are static, combined by stat type like the game does. Increment 6 keeps 26.10.24's values as literals in the registry, so its output stays comparable with 26.10.24's; reading them from the templates moves to increment 7 with the corrections.
    - One pass over an enemy's buffs per poll, with no buff or extension objects kept between polls.
    - Per-enemy state is preallocated, and change detection is allocation-free, so slots are rebuilt only when something changed.
    - Polls are spread over frames instead of running in lockstep.
@@ -67,7 +67,7 @@ These parts serve both renderer options below.
    | Effects without a duration | hidden | hidden |
 
    A timer is never shown as 0 while stacks remain; it is hidden when the remaining time is unknown.
-5. **Testability.** New modules take their dependencies through an `init` function and don't `require` game scripts at file scope, so the unit tests can load them. Settings migration and package handling move into testable functions. At startup, the mod checks the private game fields it relies on and turns off only the affected feature, with one log line, if a patch removed one.
+5. **Testability.** New modules take their dependencies through an `init` function and don't `require` game scripts at file scope, so the unit tests can load them. Settings migration and package handling move into testable functions. The mod checks the private game fields it relies on and turns off only the affected feature, with one log line, if a patch removed one. For the buff fields the status engine reads, the check runs at its first poll and at the first buff it reads, as there is no buff extension to look at before (increment 6); the other private fields are not checked yet (compatibility report 9.3).
 6. **Lifecycle.** One teardown path for unloading and disabling. Boss bar widgets are tracked and hidden on the player's own and the spectator HUD. The resync after a reload walks the health system's units, skips dying ones, and starts from their current damage, so a reload doesn't show fake kills or DPS. Dead code goes, Animation Events callbacks register once, and localized texts are read when used.
 7. **Health correctness** (its own commit and changelog line). A kill counts the unit's own max health, read once, instead of the breed's base value; both health extensions already cap the damage total at the unit's health (`scripts/extension_systems/health/health_extension.lua:98-100`, `husk_health_extension.lua:75-79`) [source]. The DPS report spans first damage to death in main time, so it also counts time in which the HUD hides the world markers, and only damage dealt while the marker existed.
 8. **#252 package ownership** (adopted from PR #361 by Vansinnet).
@@ -140,6 +140,27 @@ R1 (bars, records and line of sight) is on the branch, up to `3ef23e3`. Nothing 
   - one element and one attach after a hot reload (R-10).
 - **A lever for B,** if the gate misses: skipping `HudHealthBarLogic:update` for a settled record whose health has not changed gives the same bars and saves about 14 µs per frame at 80 bars. R1 calls it every frame, as its design says; the change needs the maintainer's agreement.
 
+### Increment 6 status: built, checked offline, not tested in game
+
+Increment 6 is on the branch in eight commits, from `523149b` (the test harness) to the commit that adds this section. Nothing of it has run in the game.
+
+- **Files**, in `Healthbars/scripts/mods/Healthbars/`:
+  - `HealthbarsStatus.lua`, the status engine: the 15 indicators as data (their buff templates or keywords, a combining rule, a text per display mode, font, alignment and colour), the settings resolved once per change, one pass over an enemy's buff list per poll, change detection without strings, and what each indicator shows, from cached texts;
+  - `HealthbarsLayout.lua`: the slots' ids, positions and packing, and the writers that put a status into a marker's or a boss bar's slots.
+
+  `HealthbarMarker.lua` lost its own indicator code and went from 2,819 to 1,487 lines.
+- **What players see** stays the same: the same indicators with the same values, texts, colours, fonts and places, on the healthbars and on the boss bars [measured, offline: the checks below]. The only intended change is when: each marker now polls at its own phase and exactly every 0.1 s, so enemies spawned together no longer poll in the same frame, and an indicator can appear, change or go up to 0.1 s earlier or later than before. Two smaller timing details belong to the same change: a marker's poll timer starts when it first has an indicator to look for, and stops while it has none [source].
+- **The development flag** `mod:persistent_table("dev").status_schedule`: `"legacy"` brings back the old cadence after a reload, for comparisons; never saved. The offline bench sets it with `schedule=legacy`.
+- **Field check and audit.** The engine checks the buff fields it reads at its first poll and turns off only the indicators that need a field missing with its getter, with one log line per field. `tests/Healthbars/tools/audit_buffs.lua` lists the game's DoT, damage-taken and rending buff templates the indicators do not track, for review after each patch (regression test UT-17); its first run on 1.14.2 finds every missing source the compatibility report names (section 6).
+- **For R3.** Path R reaches the one engine the marker file loaded through `template.get_status()` (the engine and the layout) and `template.get_settings_revision()`; it must not load `HealthbarsStatus.lua` again, which would make a second engine. A status state is a plain table its owner keeps (`Status.reset_state` reuses a pooled one), `Status.step` is the due-poll action, and `Layout.pack_overhead`, `Status.present` and `Status.mark_shown` give a renderer without widgets everything the slot writer writes (a test checks this).
+- **Checked offline:**
+  - ddf28d8's marker file runs as an oracle next to the new one on one stand-in buff extension, forced to poll in the same frames, and both are compared after every frame (content, styles, visibility and what every pass would draw) over every indicator in every display mode, combinations, settings changes, lifecycle, breeds, Stagger, boss bars and 600 seeded random fights;
+  - the draw-call recorder gives byte-identical recordings to ddf28d8's for every commit at the legacy schedule, and for the healthbar-only config at either schedule;
+  - planted defects in the oracle, the engine, the layout and the marker file are all caught;
+  - polls allocate nothing; 30 markers made in one frame poll at most 6 to a frame at 60 fps [measured, offline].
+- **Cost, offline:** a poll of an enemy with 12 buffs went from about 24 to 5 µs and from 5.3 KB to nothing allocated; the heavy fight with indicators takes 5-9 % less Lua time per frame than `ddf28d8` (median), most of the frame being the world markers' own work; the staggered schedule polls 17 % more often at 60 fps (performance report 7.11) [measured, offline].
+- **Checkpoint C** runs the ST rows, PF-07, PF-10, PF-13 and MEM-06; checks that markers of enemies without indicators show no placeholder icon; diffs a dt-cli dump of every marker's and boss bar's 16 slots in a scripted Psykhanium scene between ddf28d8 and this build; and uses the flag as PF-10's A/B.
+
 ## Increments
 
 One commit each; nothing is pushed until the work is reviewed. "Checked at" names the in-game test session that verifies the increment.
@@ -152,7 +173,7 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | 3 | Lifecycle | Shared core item 6 | B | Done, not yet tested in game |
 | 4 | Health and DPS correctness | Shared core item 7 (behaviour change) | B | Done, not yet tested in game |
 | 5 | Settings and hook policy | Shared core items 1 and 9 | B | Done, not yet tested in game |
-| 6 | Status engine and layout | Shared core items 2, 3 and 5, wired into the current renderer with identical draw output | C | Planned |
+| 6 | Status engine and layout | Shared core items 2, 3 and 5, wired into the current renderer with identical draw output at the legacy poll schedule; the poll schedule is staggered (up to 0.1 s earlier or later), the one intended timing change | C | Done, not yet tested in game |
 | 7 | 1.14 status corrections | Missing damage-taken sources and dead fallbacks (behaviour change) | C | Planned |
 | 8 | Boss bars | Change-driven indicator updates, bars 3-6, rows clear of the 1.14 boss name | C | Planned |
 | 9-12 | Renderer | Path R (decided at checkpoint A): R1 bars, records and line of sight, behind a development flag; R2 numbers, DPS report and info label; R3 status grid, after increment 6; R4 switches it on and removes the world-marker template | B, C | R1 done behind the flag, not yet tested in game; R2-R4 planned |
@@ -169,7 +190,7 @@ Behaviour changes get their own commits and changelog lines. Every commit runs t
 
 ## Testing
 
-- **Unit tests** in [`tests/Healthbars/`](../../tests/Healthbars/README.md) run outside the game with LuaJIT: loading, settings preservation, package adoption, lifecycle, health and DPS, the benchmark harness, and Path R's records, line of sight, draw, element and allocations; as the modules arrive, also status, layout, timers and migrations. Tests that run game files (`HudHealthBarLogic`, the world-marker element) need a copy of the game's Lua source and are skipped without one.
+- **Unit tests** in [`tests/Healthbars/`](../../tests/Healthbars/README.md) run outside the game with LuaJIT: loading, settings preservation, package adoption, lifecycle, health and DPS, the benchmark harness, Path R's records, line of sight, draw, element and allocations, and the status engine, layout and buff audit of increment 6 against the marker file before it; as the modules arrive, also timers and migrations. Tests that run game files (`HudHealthBarLogic`, the world-marker element) need a copy of the game's Lua source and are skipped without one.
 - **Offline bench and draw-call recorder** from PR #360 by Vansinnet (`scripts/bench/healthbars/`). The mod runs with the game's real HUD code and counted stand-ins for engine calls in seeded fights. A commit meant to change nothing visible must produce the same recorded draw calls as its parent. It has no boss bar and no stagger, so those still need the game. Since R1 it also runs Path R's element (`renderer=r`): `compare.lua` compares the two renderers' recordings frame by frame, and `parity.lua` checks Path R's draw against the game's world-marker element over a grid of render settings.
 - **In-game test sessions.** A dev build is driven through [LuaExec](https://www.nexusmods.com/warhammer40kdarktide/mods/1016)'s `dt-cli`. Host scenarios run in the Psykhanium, client scenarios in private Mission Board missions.
 
@@ -197,6 +218,7 @@ Collected per increment; the release-preparation commit writes them into `Health
 - Fixed a huge damage number on enemies that spawn already damaged, such as the Karnak twins in their final fight. (increment 4)
 - Improved performance when damage numbers or the `Stagger` indicator are off. (increment 5)
 - Improved performance in online missions: each healthbar reads its enemy's health once per frame instead of four times. (increment 4 follow-up)
+- Improved performance of the DoT and debuff indicators, especially with many enemies. (increment 6)
 
 ## Conventions for new settings
 

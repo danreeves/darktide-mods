@@ -840,11 +840,6 @@ template.on_enter = function(widget, marker, template)
 	content.enemy_name_text = _localized_breed_name(breed)
 	content.weakspots = breed.hit_zone_weakspot_types
 
-	content.brittleness_show_icon = false
-	content.brittleness_show_text = false
-	content.brittleness_icon = nil
-	content.brittleness_text = ""
-
 	-- The marker's status state (marker.healthbars_status) is made by its first update that has an
 	-- indicator to look for, so a marker without any never holds one. Its slots start empty: the
 	-- game gives a texture pass without a value its placeholder material (ui_widget.lua:203-224,

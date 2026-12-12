@@ -1,6 +1,6 @@
 # Healthbars performance report
 
-**Status: baseline of 2026-12-09, updated for checkpoint A and for R1 of Path R.** This report states the goal and the method, models the cost of Healthbars 26.10.24 from the source, records what PR #352 changed and measured, and ranks what is left. Checkpoint A (2026-12-11) filled parts of section 7 and chose Path R. R1 of Path R is built behind a development flag and has not run in the game yet: section 6 models its cost from engine call costs measured in the game (7.1) and Lua times measured offline, and 7.9 compares it offline with the world markers. Every result cell that has not been measured reads Pending.
+**Status: baseline of 2026-12-09, updated for checkpoint A, for R1 of Path R and for increment 6.** This report states the goal and the method, models the cost of Healthbars 26.10.24 from the source, records what PR #352 changed and measured, and ranks what is left. Checkpoint A (2026-12-11) filled parts of section 7 and chose Path R. R1 of Path R is built behind a development flag and has not run in the game yet: section 6 models its cost from engine call costs measured in the game (7.1) and Lua times measured offline, and 7.9 compares it offline with the world markers. Increment 6 (the status engine) is built and measured offline (7.11), not in the game. Every result cell that has not been measured reads Pending.
 
 ## Claim labels
 
@@ -23,6 +23,7 @@ Plans, method descriptions and revision metadata carry no label. Citations: game
 | Game source | decompiled mirror Aussiemon/Darktide-Source-Code at `53cc427` (1.14.1) |
 | Game source of the offline runs for R1 | the same mirror at `eed37a4` (1.14.2), which changes no game file this report cites |
 | Healthbars R1 (Path R, behind a development flag) | branch `healthbars-modernization` at `3ef23e3` |
+| Healthbars increment 6 (status engine and layout) | branch `healthbars-modernization` at `90bf9c7`; the commit that adds 7.11 only drops four dead content fields from `on_enter` |
 | DMF | the current Nexus release (mod 8), with `.mod`-declared packages |
 
 ## 1. Goal and targets
@@ -135,6 +136,8 @@ Only for enemies with DoT or debuff indicators on (`Healthbars/scripts/mods/Heal
 - A poll walks all 15 status definitions with at least one `mod:get` for each definition of an enabled category (`:1395-1787, 1860-1883`). With every status on that is up to 32 `current_stacks` lookups by template name (`:957-978, 1040-1042, 1172, 1256-1258, 1422-1535`), each a hash lookup and a method call (`scripts/extension_systems/buff/buff_extension_base.lua:659-663`). Add walks of the buff list for named and keyword effects, a record table per active effect (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:1872-1879`), and a parts table for the change signature, built even when nothing is active (`:294-304, 2199`).
 - While an indicator shows, every frame: a placement table per indicator (`:2268, 2276, 2284`), up to 3 `mod:get` per indicator (`:2303, 2309` and the effect's text function) and a colour table for Brittleness (`:1581-1585`).
 
+Increment 6 replaces all of this with the status engine (`Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua`): one pass over the buff list per poll with one table lookup per buff, no strings or tables per poll, slots written only when what they show changed, and staggered poll phases (6, 7.11).
+
 ### 3.5 Damage numbers, DPS report and info label
 
 Per drawn marker and frame while they show (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua`, 26.10.24) [source]: 3 colour tables and a clone (`:392-395`; `Color[name](255, true)` builds a new table, `scripts/foundation/utilities/color.lua:2638-2652`), an options table per text (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:362, 449, 467-468`) and a `string.format` for the DPS report (`:465`). Their timers advance only while the marker is drawn (`:404, 429, 455-459`).
@@ -201,7 +204,7 @@ Ranked by their expected share of the acceptance metric and of GC work [expected
 |---|---|---|---|---|
 | 1 | Inherited world-marker cost for every live marker, whatever its visibility: ~11 engine calls (~26 within 25 m), the `update_function` call and its body; a transparent marker within 25 m and on screen also pays the `UIWidget.draw` overhead (8 engine calls) and a 39-pass loop (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:271-518, 546-614`; `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2204-2745`). #352 leaves ~110 of 222 µs here in its heavy fight [measured, external]. | every frame, per live marker | yes | renderer, gate R (9-12) |
 | 2 | Creation per spawn: template deep clone, a 39-pass definition with 33 closures (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:651-806`), the `UIWidget.init` clone, an estimated ~600 tables [expected]; the widget stays in `_widgets_by_name` while the element lives (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:190-227`) | per spawn; retained all mission | yes | gate R: no per-enemy widget (R), or `on_exit` cleanup and feature-specific definitions (M) |
-| 3 | Polls on enemies that carry buffs: up to 32 lookups by name, buff-list walks, a record table per active effect, a signature string, slots rebuilt every 0.1 s even when nothing changed, polls in lockstep (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:326-340, 835, 1941-1970, 2276-2278`) | every 0.1 s per marker | no | status engine (6) |
+| 3 | Polls on enemies that carry buffs: up to 32 lookups by name, buff-list walks, a record table per active effect, a signature string, slots rebuilt every 0.1 s even when nothing changed, polls in lockstep (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:326-340, 835, 1941-1970, 2276-2278`) | every 0.1 s per marker | no | status engine (6); built, measured offline in 7.11 |
 | 4 | Always-on hooks with DMF's per-call allocation: `add_attack_result` (every attack result), the boss HUD `update` (every frame), `BtStaggerAction` (every stagger on the host) (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:862-884, 886-907, 933-948`) | per event; per frame | yes | hook policy (5) |
 | 5 | Vanilla boss health bar indicators packed, cleared and applied every frame (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2148-2199`) | every frame per boss bar | no | boss bars (8) |
 
@@ -294,7 +297,7 @@ Expected effects are [expected] throughout.
 | 3 | Lifecycle, renderer-neutral | none in steady state; no duplicate markers after a hot reload, which would double the per-marker cost | B |
 | 4 | Health and DPS correctness | small: max health cached per unit instead of looked up every frame | B |
 | 5 | Settings and hook policy | settings cache on the boss path and in `Healthbars.lua`; `add_attack_result` hooked only for a client's damage numbers, `BtStaggerAction` only for the `Stagger` indicator, so with those off no attack or stagger goes through a Healthbars hook [expected]. The boss HUD `update` hook stays registered from load, and every DMF dispatch allocates (`dmf/scripts/mods/dmf/modules/core/hooks.lua:97-100, 199`) [source], so that hook is checked against the zero-allocation criterion | B |
-| 6 | Status engine and layout modules | poll cost follows the buffs an enemy carries, not the effects Healthbars supports; no per-poll strings or record tables; slots rebuilt only on real changes; staggered poll phases; draw calls unchanged (recorder) | C |
+| 6 | Status engine and layout modules | poll cost follows the buffs an enemy carries, not the effects Healthbars supports; no per-poll strings or record tables; slots rebuilt only on real changes; staggered poll phases, at the price of about 17 % more polls at 60 fps; draw calls unchanged at the legacy schedule (recorder, `schedule=legacy`); built, offline numbers in 7.11 | C |
 | 7 | 1.14 status corrections | negligible: two more sources of increased damage taken, dead fallback lookups removed | C |
 | 8 | Boss bars | indicators applied after a change instead of every frame; boss bars 3-6 gain an indicator widget each, paid only while those bars show | C |
 | 9-12 | Renderer, gate R | the main reduction for healthbar-only; see above | B, C |
@@ -309,7 +312,7 @@ Expected effects are [expected] throughout.
 
 ## 7. Results
 
-Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, and the B0 probe after it added the engine call costs to 7.1. 7.9 adds R1's offline comparison with the world markers. Everything else is still pending. Columns follow section 2.
+Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, and the B0 probe after it added the engine call costs to 7.1. 7.9 adds R1's offline comparison with the world markers, 7.10 checkpoint B, and 7.11 increment 6 offline. Everything else is still pending. Columns follow section 2.
 
 **How the checkpoint A numbers were taken** [measured]. One session per build, the game restarted between them, minimal load order (DMF, Healthbars, LuaExec; UIThrottle not loaded), the Psykhanium as host with its own enemy loop stopped. 80 passive Ragers on a grid 10-20 m ahead of a fixed camera (in the #352 session five of them stood at 21.5-22 m, because five grid points were off the navmesh); all 80 healthbar markers were in range and drawn. Healthbar-only settings, applied by the harness and restored afterwards. Each scene is 16 blocks in ABBA order, 8 with Healthbars enabled and 8 with it disabled through DMF, 300 recorded frames each after 60 dropped ones. A µs value is the median of the enabled blocks' medians minus the same for the disabled blocks; Mean is the same difference of block means; P95 and P99 are differences of the medians of the per-block percentiles. Allocations are the median per frame of `collectgarbage("count")` deltas inside the world-marker update and draw. The engine-call column comes only from the offline bench (7.8), a different scene.
 
@@ -489,7 +492,7 @@ The last column records whether the draw-call recording is byte-identical to the
 | 3 Lifecycle | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 4 Health and DPS correctness | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 5 Settings and hook policy | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| 6 Status engine and layout | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 6 Status engine and layout | 790 | 903 | 1,700 | 2,842 | Pending | 2,871 | Byte-identical in every commit of increment 6 for `bars` (heavy fight, 600 frames); with indicators (`debuffs`, `full`, `full_alt`) byte-identical through 6e, and from 6f on only at `schedule=legacy`, the default schedule moving indicator updates by design (7.11) |
 | 7 1.14 status corrections | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 8 Boss bars | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 9 Renderer, step 1 (R1) | Pending | Pending | Pending | Pending | Pending | Pending | Byte-identical with the flag at its default (world markers) for every R1 commit, on the heavy fight (600 frames: `bars`, `debuffs`, `full`, `full_alt`) |
@@ -590,3 +593,43 @@ The same scene in the game, deployed after a restart, R1 against the world marke
 - **The R1 gate passes:** 232 µs against 250, 7 % under it; the mean, 245, is under it too. It is 92 % below the world markers in the same scene (3,122 − 165 µs for the shared element) and 96 % below 26.10.24's forced-visible cost at checkpoint A.
 - **The update fell by 40 %** (the skipped logic updates and the leaner records pass), the draw by 12 % (`inside_frustum`, about 18 µs at 80 bars, and the calls). Update p99 141 µs, draw p99 288 µs.
 - **The frustum test agrees with the engine [measured]:** with `frustum_check`, 346,560 checks over the 80-Rager grid and then 623,418 with a further row of 50 Ragers 8 m ahead reaching past both side edges (97-100 of 130 bars drawn, the count changing as heads at the edges moved), with 0 disagreements of either kind. Not yet covered: the top and bottom edges, aiming down sights with a zoom, upscaling below 100 %, and other resolutions and aspect ratios (R-02).
+
+### 7.11 Increment 6: the status engine, offline
+
+Healthbars at `ddf28d8` (before increment 6), at `de80901` (6e: the engine wired in, still on the legacy schedule) and at the end of increment 6 (`90bf9c7` with the last commit's `on_enter` change: the staggered schedule), PR #360's bench, the game source 1.14.2, on one PC [measured, offline]. Lua time only. In the game, interpreted Lua ran at about a third of the offline speed for R1's code (7.10), so these times are not game times.
+
+**The whole frame**, in the heavy fight (30 elites and specials, 120 horde enemies) and, for `bars`, the extreme one (80); 3,600 frames, three runs per build, interleaved; µs per frame, each the median of the three runs' values:
+
+| Config | Build | Median (each run) | Mean | P95 | P99 |
+|---|---|---|---|---|---|
+| `debuffs` | `ddf28d8` | 415.1 (417.6 / 414.1 / 415.1) | 477.9 | 906.7 | 1,417.6 |
+| `debuffs` | 6e | 386.3 (396.1 / 384.1 / 386.3) | 439.0 | 835.2 | 1,339.7 |
+| `debuffs` | increment 6 | 392.3 (392.3 / 405.6 / 388.2) | 444.0 | 851.4 | 1,361.3 |
+| `full` | `ddf28d8` | 451.4 (458.1 / 451.4 / 448.7) | 509.1 | 969.0 | 1,480.6 |
+| `full` | 6e | 416.0 (416.0 / 417.2 / 415.0) | 455.8 | 796.5 | 1,293.8 |
+| `full` | increment 6 | 412.6 (412.6 / 420.8 / 411.0) | 454.0 | 832.8 | 1,299.6 |
+| `bars`, extreme fight (80) | `ddf28d8` | 811.6 (811.6 / 839.4 / 810.2) | 925.5 | 1,702.7 | 2,841.8 |
+| `bars`, extreme fight (80) | increment 6 | 790.4 (797.0 / 790.4 / 784.4) | 903.2 | 1,700.1 | 2,842.4 |
+
+- Increment 6 takes 5.5 % off the median and 7.1 % off the mean in `debuffs`, 8.6 % and 10.8 % in `full`. Most of the frame is the world markers' own work, which increment 6 does not touch (7.9).
+- From 6e to the end the staggered schedule polls 17 % more often (below) without a measurable cost here: `debuffs` +1.6 %, `full` −0.8 %, within the runs' spread of up to about 4 %.
+- `bars` runs no status code (no indicator is on); its 2.6 % is within the spread too.
+- What is shown stays the same [measured, offline: count mode, 3,600 frames]. In `debuffs` the bars showing indicators and the indicators shown per frame go from 7.457 and 18.941 to 7.461 and 18.953, against 7.464 and 18.950 in the fight; engine calls per frame from 1,281.05 to 1,281.22 (`full`: 1,256.74 to 1,256.79), indicators drawn in a few other frames. With `schedule=legacy` all four numbers are ddf28d8's to the last digit.
+- **Polls:** 4.28 per frame on the legacy schedule, 5.00 on the staggered one, +17 % (the engine's counters, `status_polls`); each poll reads 1.53 buffs on average (`status_buffs`).
+
+**One marker's update** (`support/marker_driver.lua` of the unit tests with their fake buff extension, buffs that do not expire, the default settings, a Flak gunner; the best of three runs of 20,000 updates). With `dt = 0.1` every update polls; with `dt = 1/600` none does. Bytes are allocated per update, net of the 160 B the driver allocates itself:
+
+| Buffs on the enemy | Update with a poll, `ddf28d8` → increment 6 | Allocated | Update without a poll | Allocated |
+|---|---|---|---|---|
+| none | 2.70 → 1.50 µs | 0 → 0 B | 0.95 → 0.85 µs | 0 → 0 B |
+| 3, 2 of them tracked | 12.15 → 2.40 µs | 1,200 → 0 B | 1.15 → 0.90 µs | 20 → 0 B |
+| 5 tracked | 15.95 → 3.90 µs | 2,736 → 0 B | 1.20 → 0.95 µs | 45 → 0 B |
+| 12, 11 tracked | 25.15 → 6.15 µs | 5,296 → 0 B | 1.35 → 0.95 µs | 87 → 0 B |
+
+- The poll itself, net of the update without one, goes from 23.8 to 5.2 µs with 12 buffs and from 14.8 to 3.0 µs with 5. The old update also rebuilt the 16 slots after every poll; the new one writes them only when what they show changed, which with these steady buffs never happens after the first poll.
+- A marker's status state is about 2.75 KB, made only once the marker has an indicator to look for [measured, offline].
+- 30 markers made in one frame poll at most 6 to a frame at 60 fps (5 on average), where the legacy schedule polls all 30 in one frame every 7th frame (`tests/Healthbars/test_status.lua`) [measured, offline].
+
+**Draw calls.** The recorder (heavy fight, 600 frames) gave byte-identical recordings to ddf28d8's for `bars`, `debuffs`, `full` and `full_alt` in every commit up to 6e, and for `bars` in all eight. From 6f the indicator configs differ only in when indicators appear and change (114,901, 103,863 and 95,617 lines against 114,706, 103,716 and 95,537); with `schedule=legacy` all four stay byte-identical to ddf28d8's. The forced-schedule parity check shows the content is the same for any schedule [measured, offline].
+
+**In the game** [expected]: checkpoint C measures the indicators' cost per feature (PF-07), the spread of the polls with many debuffs (PF-10, with the harness's `status_per_frame` and the `status_schedule` flag as the A/B) and the stress scene (PF-13).
