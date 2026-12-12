@@ -80,6 +80,11 @@ local function recording_natives(world)
 
 			return { 0, 1, 0 }
 		end,
+		Camera_near_range = function(camera)
+			count("Camera.near_range")
+
+			return 0.1
+		end,
 		Camera_world_to_screen = function(camera, p)
 			count("Camera.world_to_screen")
 
@@ -138,6 +143,9 @@ local function reusing_natives(world)
 		end,
 		Quaternion_forward = function()
 			return slot(0, 1, 0)
+		end,
+		Camera_near_range = function()
+			return 0.1
 		end,
 		Camera_world_to_screen = function(camera, p)
 			local pos = camera.pos

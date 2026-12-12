@@ -51,7 +51,7 @@ local function new_game(t, options)
 
 	if options.path_r then
 		runtime = {
-			dev = { force_visible = false, sleep = false, los_assume_clear = false, los_clear = false },
+			dev = { force_visible = false, sleep = false, los_assume_clear = false, los_clear = false, frustum_check = false },
 			attached = false,
 			n_drawn = 0,
 			n_attaches = 0,
@@ -1147,7 +1147,7 @@ return {
 			op = "start",
 			pattern = { "sleep", "on" },
 			conditions = {
-				sleep = { renderer = "r", sleep = true, los_assume_clear = true, los_clear = true },
+				sleep = { renderer = "r", sleep = true, los_assume_clear = true, los_clear = true, frustum_check = true },
 				on = {},
 			},
 			frames = 3,
@@ -1159,8 +1159,10 @@ return {
 		t.eq(dev.sleep, true)
 		t.eq(dev.los_assume_clear, true)
 		t.eq(dev.los_clear, true)
+		t.eq(dev.frustum_check, true)
 		t.eq(dev.force_visible, false)
 		t.eq(game.exec({ op = "status" }).path_r.knobs.los_clear, true)
+		t.eq(game.exec({ op = "status" }).path_r.knobs.frustum_check, true)
 
 		-- 1 + 1 dropped frames and 3 recorded ones; the on block's condition comes in the frame after.
 		for _ = 1, 4 do
@@ -1172,6 +1174,7 @@ return {
 		t.eq(dev.sleep, false, "the on block clears sleep")
 		t.eq(dev.los_assume_clear, false)
 		t.eq(dev.los_clear, false)
+		t.eq(dev.frustum_check, false)
 
 		local results = game.exec({ op = "results" })
 
@@ -1216,7 +1219,9 @@ return {
 		local status = game.exec({ op = "status" })
 
 		t.eq(status.renderer, "r")
-		t.same(status.path_r.knobs, { force_visible = false, sleep = false, los_assume_clear = true, los_clear = false })
+		t.same(status.path_r.knobs, {
+			force_visible = false, sleep = false, los_assume_clear = true, los_clear = false, frustum_check = false,
+		})
 		t.eq(status.path_r.ui_throttle_mode, "exempt")
 		t.eq(status.path_r.ui_throttle_reason, "flag")
 		t.eq(status.path_r.counters.attached, true)

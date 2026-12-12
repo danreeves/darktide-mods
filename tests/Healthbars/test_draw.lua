@@ -108,6 +108,11 @@ local function engine(env)
 
 			return (depth > 0.1 and x >= 0 and x <= 1920 and y >= 0 and y <= 1080) and 1 or -1
 		end,
+		Camera_near_range = function(camera)
+			count("Camera.near_range")
+
+			return 0.1
+		end,
 		Camera_world_to_screen = function(camera, p)
 			count("Camera.world_to_screen")
 
@@ -117,7 +122,7 @@ local function engine(env)
 		end,
 		RENDER_PASS_LAYER = RENDER_PASS_LAYER,
 		bor = G.bit.bor,
-		resolution = { scale = 1, inverse_scale = 1 },
+		resolution = { scale = 1, inverse_scale = 1, width = 1920, height = 1080 },
 		new_array = function(n)
 			return G.table.new(n, 0)
 		end,
@@ -377,10 +382,35 @@ test("only bars in reach, ahead of the camera and inside the frustum are drawn",
 	t.eq(recs[5].in_view, false)
 	t.eq(recs[6].in_view, false)
 	t.eq(ahead.in_view, false)
-	-- The frustum is asked only in reach and ahead; the pixel only of a bar in view.
-	t.eq(e.counts["Camera.inside_frustum"], 2)
-	t.eq(e.counts["Camera.world_to_screen"], 1)
+	-- The pixel is asked only in reach and ahead of the camera; it also decides the frustum, so
+	-- Camera.inside_frustum is never asked.
+	t.eq(e.counts["Camera.inside_frustum"], nil)
+	t.eq(e.counts["Camera.world_to_screen"], 2)
 	t.eq(e.counts["Unit.world_position"], 5, "a bar with nothing to show is not placed")
+end)
+
+test("frustum_check: the draw also asks Camera.inside_frustum and counts where it disagrees", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local recs = { record(env, 0, 10, 2), record(env, 15, 10, 2), record(env, 1, 12, 2) }
+
+	t.eq(draw(Draw, st, e, recs), 2)
+	t.eq(e.counts["Camera.inside_frustum"], nil, "without the knob the engine's frustum is not asked")
+	t.eq(st.n_frustum_checks, 0)
+
+	st.dev = { frustum_check = true }
+	t.eq(draw(Draw, st, e, recs), 2)
+	t.eq(e.counts["Camera.inside_frustum"], 3)
+	t.eq(st.n_frustum_checks, 3)
+	t.eq(st.n_frustum_mismatches, 0, "the stand-in's frustum is the screen and the near plane")
+
+	-- An engine that says no to everything disagrees on the two records in view; the draw still
+	-- follows its own test.
+	st.Camera_inside_frustum = function()
+		return -1
+	end
+	t.eq(draw(Draw, st, e, recs), 2)
+	t.eq(st.n_frustum_checks, 6)
+	t.eq(st.n_frustum_mismatches, 2)
 end)
 
 test("the anchor is the head node plus 0.4 up; a live record looks it up once, the root without a head", function(t)
@@ -453,7 +483,7 @@ test("the records in view with something to show are listed for the line of sigh
 	t.same({ recs[3].ax, recs[3].ay, recs[3].az, recs[3].d2 }, { 2, 12, 3, 4 + 144 + 1 })
 	t.same(st.camera_position, { 0, 0, 2 })
 	t.same({ st.cx, st.cy, st.cz }, { 0, 0, 2 })
-	t.eq(e.counts["Camera.world_to_screen"], 2, "a transparent bar needs no pixel")
+	t.eq(e.counts["Camera.world_to_screen"], 3, "the pixel decides the frustum, also for a transparent bar")
 end)
 
 -- ---------------------------------------------------------------------------
@@ -553,7 +583,7 @@ end)
 -- Engine calls and allocation
 -- ---------------------------------------------------------------------------
 
-test("engine calls: 5 per frame, 12 per full bar, 10 with the frame's shared values", function(t)
+test("engine calls: 6 per frame, 11 per full bar, 9 with the frame's shared values", function(t)
 	local Draw, st, e, env = new_draw(t)
 	local counts = e.counts
 	local recs = { record(env, -1, 10, 2), record(env, 0, 10, 2), record(env, 1, 10, 2) }
@@ -578,11 +608,11 @@ test("engine calls: 5 per frame, 12 per full bar, 10 with the frame's shared val
 	frame()
 	t.eq(counts["Unit.has_node"], 3)
 
-	-- 5 for the camera (position and its elements, rotation, forward and its elements). Per bar, 6 to
-	-- place it (world position and its elements, the anchor, the frustum, the pixel and its
+	-- 6 for the camera (position and its elements, rotation, forward and its elements, the near
+	-- plane). Per bar, 5 to place it (world position and its elements, the anchor, the pixel and its
 	-- elements) and 2 each for the fill and the end cap (position, rect or bitmap). Once per frame:
 	-- the full fill's size, the end cap's size, and the fill's and end cap's colours.
-	t.eq(frame(), 5 + 3 * 10 + 4)
+	t.eq(frame(), 6 + 3 * 9 + 4)
 	t.eq(counts["Color.create"], 2)
 	t.eq(counts["Vector3"], 3 * 3 + 2)
 	t.eq(counts["Vector3.to_elements"], 2 + 3 * 2)
@@ -595,14 +625,14 @@ test("engine calls: 5 per frame, 12 per full bar, 10 with the frame's shared val
 		recs[i].alpha = 0.5
 	end
 
-	t.eq(frame(), 5 + 3 * 12 + 2)
+	t.eq(frame(), 6 + 3 * 11 + 2)
 
 	-- A damaged bar: the fill's own size, and a background with its position, size, colour and rect.
 	recs[1].alpha = 1
 	recs[2].alpha = 1
 	recs[3].alpha = 1
 	geometry(recs[2], 0.5, 0.5)
-	t.eq(frame(), 5 + 2 * 10 + (10 + 1 + 3) + 4 + 1)
+	t.eq(frame(), 6 + 2 * 9 + (9 + 1 + 3) + 4 + 1)
 end)
 
 test("drawing allocates nothing per frame", function(t)
@@ -652,6 +682,9 @@ test("drawing allocates nothing per frame", function(t)
 	end
 	deps.Camera_inside_frustum = function()
 		return 1
+	end
+	deps.Camera_near_range = function()
+		return 0.1
 	end
 	deps.Camera_world_to_screen = function(camera, p)
 		return slot(960 + 960 * p[1] / p[2], 540 + 960 * (p[3] - 2) / p[2], 0)

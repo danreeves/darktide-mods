@@ -245,6 +245,7 @@ local draw_state = Draw.new({
 	Camera_local_position = Camera.local_position,
 	Camera_local_rotation = Camera.local_rotation,
 	Quaternion_forward = Quaternion.forward,
+	Camera_near_range = Camera.near_range,
 	Camera_inside_frustum = Camera.inside_frustum,
 	Camera_world_to_screen = Camera.world_to_screen,
 	RENDER_PASS_LAYER = GuiMaterialFlag.GUI_RENDER_PASS_LAYER,

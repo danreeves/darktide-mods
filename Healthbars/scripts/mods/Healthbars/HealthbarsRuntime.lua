@@ -58,8 +58,8 @@ local EXCLUDED_GAME_MODES = Runtime.EXCLUDED_GAME_MODES
 --   natives            function(): the engine's functions, called once at the first attach:
 --                      Gui2_rect, Gui2_bitmap, Color_create, Vector3, Vector3_to_elements,
 --                      Unit_world_position, Unit_has_node, Unit_node, Camera_local_position,
---                      Camera_local_rotation, Quaternion_forward, Camera_inside_frustum,
---                      Camera_world_to_screen, Actor_unit, has_extension, game_object_field,
+--                      Camera_local_rotation, Quaternion_forward, Camera_near_range,
+--                      Camera_inside_frustum, Camera_world_to_screen, Actor_unit, has_extension, game_object_field,
 --                      RENDER_PASS_LAYER, bor, resolution, new_array, new_map
 --   warning            function(text), optional; mod:warning by default
 --   los_policy         optional, HealthbarsRecords.lua's line-of-sight policy
@@ -95,6 +95,9 @@ function Runtime.new(deps)
 		-- Every ray result counts as clear, for as long as it is set. The rays still go out, so a
 		-- measurement keeps their cost while every bar in view is drawn (the R1 gate).
 		los_clear = false,
+		-- The draw also asks Camera.inside_frustum and counts the records on which it and the draw's
+		-- own screen test disagree (HealthbarsDraw.lua).
+		frustum_check = false,
 	}
 
 	-- Built at the first attach.
@@ -189,8 +192,10 @@ function Runtime.new(deps)
 			Camera_local_position = natives.Camera_local_position,
 			Camera_local_rotation = natives.Camera_local_rotation,
 			Quaternion_forward = natives.Quaternion_forward,
+			Camera_near_range = natives.Camera_near_range,
 			Camera_inside_frustum = natives.Camera_inside_frustum,
 			Camera_world_to_screen = natives.Camera_world_to_screen,
+			dev = dev,
 			RENDER_PASS_LAYER = natives.RENDER_PASS_LAYER,
 			bor = natives.bor,
 			resolution = natives.resolution,
@@ -444,6 +449,8 @@ function Runtime.new(deps)
 		out.attaches = R.n_attaches
 		out.detaches = R.n_detaches
 		out.bars_drawn = R.n_drawn
+		out.frustum_checks = drawing and drawing.n_frustum_checks or 0
+		out.frustum_mismatches = drawing and drawing.n_frustum_mismatches or 0
 
 		local st = records
 

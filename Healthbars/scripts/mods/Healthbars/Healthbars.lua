@@ -616,6 +616,7 @@ local function path_r_natives()
 		Camera_local_position = Camera.local_position,
 		Camera_local_rotation = Camera.local_rotation,
 		Quaternion_forward = Quaternion.forward,
+		Camera_near_range = Camera.near_range,
 		Camera_inside_frustum = Camera.inside_frustum,
 		Camera_world_to_screen = Camera.world_to_screen,
 		Actor_unit = Actor.unit,

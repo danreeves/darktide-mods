@@ -380,6 +380,9 @@ local function add_engine_globals(env, G)
 		local_rotation = function()
 			return "rotation"
 		end,
+		near_range = function()
+			return 0.1
+		end,
 		inside_frustum = function(camera, p)
 			local x, y, depth = project(camera, p)
 

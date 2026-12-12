@@ -249,6 +249,8 @@ Camera = {
 		return (depth > 0.1 and x >= 0 and x <= M.screen_w and y >= 0 and y <= M.screen_h) and 1 or -1
 	end),
 	vertical_fov = native("Camera.vertical_fov", function() return 1.0 end),
+	-- The near plane inside_frustum above tests against.
+	near_range = native("Camera.near_range", function() return 0.1 end),
 }
 
 -- Units ------------------------------------------------------------------------------------------

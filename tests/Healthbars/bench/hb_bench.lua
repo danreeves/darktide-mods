@@ -188,7 +188,7 @@ end
 
 -- Path R's knobs, in the runtime's dev table. They outlast the element's detach and attach, so a
 -- condition sets them once.
-local function set_path_r_knobs(force_visible, sleep, los_assume_clear, los_clear)
+local function set_path_r_knobs(force_visible, sleep, los_assume_clear, los_clear, frustum_check)
 	local runtime = path_r_runtime()
 	local dev = runtime and runtime.dev
 
@@ -200,7 +200,8 @@ local function set_path_r_knobs(force_visible, sleep, los_assume_clear, los_clea
 	dev.sleep = sleep
 	dev.los_assume_clear = los_assume_clear
 	dev.los_clear = los_clear
-	B.path_r_knobs_set = force_visible or sleep or los_assume_clear or los_clear or nil
+	dev.frustum_check = frustum_check or false
+	B.path_r_knobs_set = force_visible or sleep or los_assume_clear or los_clear or frustum_check or nil
 end
 
 local function apply_condition(condition)
@@ -219,7 +220,8 @@ local function apply_condition(condition)
 
 	-- The same conditions for Path R: visible keeps every bar showing (force_visible), sleep
 	-- returns from the draw before any camera work.
-	set_path_r_knobs(B.knob_visible, B.knob_sleep, condition.los_assume_clear == true, condition.los_clear == true)
+	set_path_r_knobs(B.knob_visible, B.knob_sleep, condition.los_assume_clear == true, condition.los_clear == true,
+		condition.frustum_check == true)
 end
 
 -- A condition turns Healthbars off or on through DMF and switches its renderer, and DMF then takes
@@ -1471,6 +1473,7 @@ local function status()
 				sleep = dev.sleep == true,
 				los_assume_clear = dev.los_assume_clear == true,
 				los_clear = dev.los_clear == true,
+				frustum_check = dev.frustum_check == true,
 			},
 			-- What UIThrottle made of the element: "exempt" for an element with
 			-- _ui_throttle_exempt (UIThrottle.lua:569-605). Nil without UIThrottle.
@@ -1521,7 +1524,9 @@ end
 -- return at once (dev.sleep); visible = true keeps every Healthbars bar visible as if it had just
 -- taken damage (Path R: dev.force_visible); los_assume_clear = true starts Path R's new records in
 -- clear view (a blocked result still fades them out); los_clear = true counts every line-of-sight
--- result of Path R as clear for the whole block, so every bar in view is drawn.
+-- result of Path R as clear for the whole block, so every bar in view is drawn; frustum_check = true
+-- has Path R's draw also ask Camera.inside_frustum and count where it disagrees with the draw's own
+-- screen test (the counters frustum_checks and frustum_mismatches).
 local function start(options)
 	if #B.swaps == 0 then
 		return { error = "install first" }
@@ -1597,6 +1602,7 @@ local function start(options)
 			visible = condition.visible,
 			los_assume_clear = condition.los_assume_clear,
 			los_clear = condition.los_clear,
+			frustum_check = condition.frustum_check,
 			data = data,
 			r_at_start = r_at_start,
 			r_at_end = r_at_end,

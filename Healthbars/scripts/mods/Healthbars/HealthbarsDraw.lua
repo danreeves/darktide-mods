@@ -5,14 +5,13 @@
 -- Where (the world-marker element's update [src hud_element_world_markers.lua:246-494]). Per frame,
 -- the camera's local position and forward axis. Per record with something to show: the anchor is
 -- the head node's position plus the template's position offset (0.4 up); a bar is drawn when the
--- anchor is no further than the template's max distance (25 m), not behind the camera, and
--- Camera.inside_frustum says it is in view; Camera.world_to_screen gives its pixel. The template
--- has no screen clamp, pixel offset or check_widget_visible, so nothing else decides
--- [src HealthbarMarker.lua:110-114; hud_element_world_markers.lua:339-431]. These are the same
--- engine calls, so the result is the same by construction; only the distance and the behind test
--- are computed here from the elements, in doubles where the element uses the engine's Vector3
--- [inferred: a difference only within float precision at the 25 m edge, where the bar is at 0.1
--- alpha, and at 90 degrees off the view, where the frustum test fails anyway].
+-- anchor is no further than the template's max distance (25 m), not behind the camera, and inside
+-- the frustum; Camera.world_to_screen gives its pixel. The template has no screen clamp, pixel
+-- offset or check_widget_visible, so nothing else decides [src HealthbarMarker.lua:110-114;
+-- hud_element_world_markers.lua:339-431]. The frustum test is made on that pixel and the depth
+-- (Draw.draw says why); the distance and the behind test are computed here from the elements, in
+-- doubles where the element uses the engine's Vector3 [inferred: a difference only within float
+-- precision at the 25 m edge, where the bar is at 0.1 alpha, and at 90 degrees off the view].
 --
 -- What (UIWidget.draw of the marker's widget [src ui_widget.lua:324-709, 712-745], its rect and
 -- texture passes [src ui_passes.lua:83-150, 558-588] and UIRenderer.draw_rect and
@@ -79,13 +78,49 @@ local FILL = 3
 local SHIELD = 4
 local CAP = 5
 
+-- This frame's constants, set by Draw.begin_frame and read by the bar functions below as upvalues
+-- rather than as fields of the state: the game runs Lua without its JIT compiler, where a field
+-- read is a table lookup and an upvalue read is not, and these are read several times per pass of
+-- every bar [measured offline: the bar functions were a fifth of R1's time at 80 bars]. A frame's
+-- bars are drawn after its begin_frame, never interleaved with another state's.
+local f_gui = false
+local f_options = false
+local f_flags = 0
+local f_P = 1
+local f_inv = 1
+local f_A0 = 1
+local f_I = 1
+local f_start_layer = false
+local f_Vector3 = false
+local f_Gui2_rect = false
+local f_Gui2_bitmap = false
+local f_Color_create = false
+local f_colors = false
+local f_shared = false
+local f_full_w = 0
+local f_bar_h = 0
+local f_shield_h = 0
+local f_size_full = false
+local f_size_shield_full = false
+local f_size_cap = false
+local f_W = 0
+local f_fill_x = 0
+local f_bar_y = 0
+local f_shield_y = 0
+local f_shield_offset_y = 0
+local f_cap_w = 0
+local f_cap_h = 0
+local f_cap_y = 0
+local f_cap_material = false
+
 -- deps:
 --   template            HealthbarMarker.lua's template: get_bar_style, fade_settings, max_distance,
 --                       position_offset, unit_node
 --   Gui2_rect, Gui2_bitmap, Color_create (Color.create), Vector3, Vector3_to_elements,
 --   Unit_world_position, Unit_has_node, Unit_node, Camera_local_position, Camera_local_rotation,
---   Quaternion_forward, Camera_inside_frustum, Camera_world_to_screen
---                       the engine's functions
+--   Quaternion_forward, Camera_near_range, Camera_world_to_screen, Camera_inside_frustum
+--                       the engine's functions (inside_frustum only for the frustum_check knob)
+--   dev                 the runtime's development knobs (frustum_check)
 --   RENDER_PASS_LAYER   GuiMaterialFlag.GUI_RENDER_PASS_LAYER
 --   bor                 bit.bor
 --   resolution          RESOLUTION_LOOKUP, for render settings without a scale
@@ -121,8 +156,14 @@ function Draw.new(deps)
 		Camera_local_position = deps.Camera_local_position,
 		Camera_local_rotation = deps.Camera_local_rotation,
 		Quaternion_forward = deps.Quaternion_forward,
+		Camera_near_range = deps.Camera_near_range,
 		Camera_inside_frustum = deps.Camera_inside_frustum,
 		Camera_world_to_screen = deps.Camera_world_to_screen,
+		dev = deps.dev or false,
+		-- The frustum_check knob's counts: records tested, and those on which the screen test and
+		-- Camera.inside_frustum disagreed.
+		n_frustum_checks = 0,
+		n_frustum_mismatches = 0,
 		RENDER_PASS_LAYER = deps.RENDER_PASS_LAYER,
 		bor = deps.bor,
 		resolution = deps.resolution,
@@ -247,52 +288,76 @@ function Draw.begin_frame(st, ui_renderer, render_settings)
 	for i = 1, CAP do
 		shared[i] = false
 	end
+
+	-- The same values as upvalues for the bar functions.
+	f_gui = st.gui
+	f_options = options
+	f_flags = flags
+	f_P = P
+	f_inv = st.inv
+	f_A0 = st.A0
+	f_I = st.I
+	f_start_layer = st.start_layer
+	f_Vector3 = st.Vector3
+	f_Gui2_rect = st.Gui2_rect
+	f_Gui2_bitmap = st.Gui2_bitmap
+	f_Color_create = st.Color_create
+	f_colors = st.colors
+	f_shared = shared
+	f_full_w = st.full_w
+	f_bar_h = st.bar_h
+	f_shield_h = st.shield_h
+	f_size_full = false
+	f_size_shield_full = false
+	f_size_cap = false
+	f_W = st.W
+	f_fill_x = st.fill_x
+	f_bar_y = st.bar_y
+	f_shield_y = st.shield_y
+	f_shield_offset_y = st.shield_offset_y
+	f_cap_w = st.cap_w
+	f_cap_h = st.cap_h
+	f_cap_y = st.cap_y
+	f_cap_material = st.cap_material
 end
 
--- The HUD is destroyed: its renderer's gui and the last frame's camera position are let go. The
--- next draw sets both again (Draw.begin_frame, Draw.draw).
+-- The HUD is destroyed: its renderer's gui and the last frame's camera position are let go, here
+-- and in the frame's upvalues. The next draw sets both again (Draw.begin_frame, Draw.draw).
 function Draw.detach(st)
 	st.gui = false
 	st.camera_position = false
+	f_gui = false
+	f_options = false
+	f_shared = false
+	f_size_full = false
+	f_size_shield_full = false
+	f_size_cap = false
 end
 
 -- Pass colour `i` at alpha A: a new Color, or at the frame's own alpha one made once per frame.
-local function color_of(st, i, A)
-	local c = st.colors[i]
-	local I = st.I
+local function color_of(i, A)
+	local c = f_colors[i]
+	local I = f_I
 
-	if A == st.A0 then
-		local shared = st.shared
-		local color = shared[i]
+	if A == f_A0 then
+		local color = f_shared[i]
 
 		if not color then
-			color = st.Color_create(c[1] * A, c[2] * I, c[3] * I, c[4] * I)
-			shared[i] = color
+			color = f_Color_create(c[1] * A, c[2] * I, c[3] * I, c[4] * I)
+			f_shared[i] = color
 		end
 
 		return color
 	end
 
-	return st.Color_create(c[1] * A, c[2] * I, c[3] * I, c[4] * I)
+	return f_Color_create(c[1] * A, c[2] * I, c[3] * I, c[4] * I)
 end
 
--- The layer of a pass: the render settings' start layer + the bar's layer + the pass's own
--- [src ui_widget.lua:621; ui_renderer.lua:852-854].
-local function layer_of(st, z, pass_layer)
-	local start_layer = st.start_layer
-
-	z = z + pass_layer
-
-	if start_layer then
-		return start_layer + z
-	end
-
-	return z
-end
-
--- One rect: position and width in UI units, height in pixels; `size` when shared.
-local function rect(st, x, y, z, w, h_px, color, size)
-	local P = st.P
+-- One rect: position and width in UI units, height in pixels; `size` when shared. The layer is the
+-- render settings' start layer + the bar's layer + the pass's own [src ui_widget.lua:621;
+-- ui_renderer.lua:852-854].
+local function rect(x, y, z, w, h_px, color, size)
+	local P = f_P
 	local px = x * P
 	local py = y * P
 
@@ -311,27 +376,30 @@ local function rect(st, x, y, z, w, h_px, color, size)
 			pw = 1
 		end
 
-		size = st.Vector3(pw, h_px, 0)
+		size = f_Vector3(pw, h_px, 0)
 	end
 
-	local options = st.options
+	local start_layer = f_start_layer
 
-	options.color = color
+	if start_layer then
+		z = start_layer + z
+	end
 
-	st.Gui2_rect(st.gui, st.Vector3(px, py, z), size, options)
+	f_options.color = color
+	f_Gui2_rect(f_gui, f_Vector3(px, py, z), size, f_options)
 end
 
 -- The bar of record `e` at pixel (X, Y), with alpha `a` (the record's alpha times the distance
 -- fade), as the k-th bar of the frame (from 0). Returns whether it drew anything.
 local function bar(st, e, X, Y, a, k)
-	local A = st.A0 * a
+	local A = f_A0 * a
 
 	if not (A > 0) or not e.bar_on then
 		return false
 	end
 
-	local P = st.P
-	local inv = st.inv
+	local P = f_P
+	local inv = f_inv
 	local xb = X * inv
 	local yb = Y * inv
 	local layer = k * LAYER_STEP
@@ -342,36 +410,83 @@ local function bar(st, e, X, Y, a, k)
 
 	local z = PIVOT_LAYER + layer
 	-- Widths are 0 or more; anything above 0 draws at least 1 px.
-	local bar_y = yb + st.bar_y
+	local bar_y = yb + f_bar_y
+	local bar_h = f_bar_h
+	local start_layer = f_start_layer
+	-- The fill and the end cap, which every bar has, are drawn with rect() and color_of() written
+	-- out: two to four calls fewer per bar, which counts without the JIT compiler. The same
+	-- expressions in the same order, so the same values.
+	local own_alpha = A == f_A0
+	local I = f_I
 	local w_b = e.w_b
 
 	if w_b > 0 then
-		rect(st, xb + e.off_b, bar_y, layer_of(st, z, LAYER_BACKGROUND), w_b, st.bar_h, color_of(st, BACKGROUND, A),
-			false)
+		rect(xb + e.off_b, bar_y, z + LAYER_BACKGROUND, w_b, bar_h, color_of(BACKGROUND, A), false)
 	end
 
 	local w_g = e.w_g
 
 	if w_g > 0 then
-		rect(st, xb + e.off_g, bar_y, layer_of(st, z, LAYER_GHOST), w_g, st.bar_h, color_of(st, GHOST, A), false)
+		rect(xb + e.off_g, bar_y, z + LAYER_GHOST, w_g, bar_h, color_of(GHOST, A), false)
 	end
 
-	local fill_x = xb + st.fill_x
+	local fill_x = xb + f_fill_x
 	local w_h = e.w_h
 
 	if w_h > 0 then
 		local size = false
 
-		if w_h == st.W then
-			size = st.size_full
+		if w_h == f_W then
+			size = f_size_full
 
 			if not size then
-				size = st.Vector3(st.full_w, st.bar_h, 0)
+				size = f_Vector3(f_full_w, bar_h, 0)
+				f_size_full = size
 				st.size_full = size
 			end
 		end
 
-		rect(st, fill_x, bar_y, layer_of(st, z, LAYER_FILL), w_h, st.bar_h, color_of(st, FILL, A), size)
+		local color = own_alpha and f_shared[FILL]
+
+		if not color then
+			local c = f_colors[FILL]
+
+			color = f_Color_create(c[1] * A, c[2] * I, c[3] * I, c[4] * I)
+
+			if own_alpha then
+				f_shared[FILL] = color
+			end
+		end
+
+		local px = fill_x * P
+		local py = bar_y * P
+
+		if px < 1 and fill_x > 0 then
+			px = 1
+		end
+
+		if py < 1 and bar_y > 0 then
+			py = 1
+		end
+
+		if not size then
+			local pw = w_h * P
+
+			if pw < 1 then
+				pw = 1
+			end
+
+			size = f_Vector3(pw, bar_h, 0)
+		end
+
+		local fill_z = z + LAYER_FILL
+
+		if start_layer then
+			fill_z = start_layer + fill_z
+		end
+
+		f_options.color = color
+		f_Gui2_rect(f_gui, f_Vector3(px, py, fill_z), size, f_options)
 	end
 
 	local w_s = e.w_s
@@ -379,22 +494,22 @@ local function bar(st, e, X, Y, a, k)
 	if w_s > 0 then
 		local size = false
 
-		if w_s == st.W then
-			size = st.size_shield_full
+		if w_s == f_W then
+			size = f_size_shield_full
 
 			if not size then
-				size = st.Vector3(st.full_w, st.shield_h, 0)
+				size = f_Vector3(f_full_w, f_shield_h, 0)
+				f_size_shield_full = size
 				st.size_shield_full = size
 			end
 		end
 
-		rect(st, fill_x, yb + st.shield_y + st.shield_offset_y, layer_of(st, z, LAYER_SHIELD), w_s, st.shield_h,
-			color_of(st, SHIELD, A), size)
+		rect(fill_x, yb + f_shield_y + f_shield_offset_y, z + LAYER_SHIELD, w_s, f_shield_h, color_of(SHIELD, A), size)
 	end
 
 	-- The end cap: right-aligned on the pivot, then moved by the fill's width.
-	local x = xb - st.cap_w + e.off_cap
-	local y = yb + st.cap_y
+	local x = xb - f_cap_w + e.off_cap
+	local y = yb + f_cap_y
 	local px = x * P
 	local py = y * P
 
@@ -406,21 +521,39 @@ local function bar(st, e, X, Y, a, k)
 		py = 1
 	end
 
-	local size_cap = st.size_cap
+	local size_cap = f_size_cap
 
 	if not size_cap then
-		local cw = st.cap_w * P
-		local ch = st.cap_h * P
+		local cw = f_cap_w * P
+		local ch = f_cap_h * P
 
-		size_cap = st.Vector3(cw < 1 and 1 or cw, ch < 1 and 1 or ch, 0)
+		size_cap = f_Vector3(cw < 1 and 1 or cw, ch < 1 and 1 or ch, 0)
+		f_size_cap = size_cap
 		st.size_cap = size_cap
 	end
 
-	local options = st.options
+	local cap_z = z + LAYER_CAP
 
-	options.color = color_of(st, CAP, A)
-	st.Gui2_bitmap(st.gui, st.cap_material, st.flags, st.Vector3(px, py, layer_of(st, z, LAYER_CAP)), size_cap,
-		options)
+	if start_layer then
+		cap_z = start_layer + cap_z
+	end
+
+	local color = own_alpha and f_shared[CAP]
+
+	if not color then
+		local c = f_colors[CAP]
+
+		color = f_Color_create(c[1] * A, c[2] * I, c[3] * I, c[4] * I)
+
+		if own_alpha then
+			f_shared[CAP] = color
+		end
+	end
+
+	local options = f_options
+
+	options.color = color
+	f_Gui2_bitmap(f_gui, f_cap_material, f_flags, f_Vector3(px, py, cap_z), size_cap, options)
 
 	return true
 end
@@ -431,20 +564,34 @@ Draw.bar = bar
 -- Returns the number of bars drawn. Also lists the records in view with something to show
 -- (st.seen[1..st.n_seen]) and keeps the camera position (st.camera_position, st.cx, st.cy, st.cz)
 -- for HealthbarsSight.dispatch.
+--
+-- In view, as the world-marker element decides it for a marker of this template: in reach, not
+-- behind the camera, and inside the frustum [src hud_element_world_markers.lua:339-431]. The
+-- frustum test is made here on the pixel Camera.world_to_screen returns, which the bar needs
+-- anyway: in front of the near plane and within the screen, RESOLUTION_LOOKUP's size. For an
+-- anchor point that is the frustum's four sides and its near plane; its far plane lies far beyond
+-- the 25 m reach [inferred]. That saves Camera.inside_frustum, the dearest engine call of a bar
+-- (0.23 µs, R-00). The development knob frustum_check also asks Camera.inside_frustum and counts
+-- the records on which the two disagree, to check the equivalence in the game.
 function Draw.draw(st, recs, n, camera, ui_renderer, render_settings)
 	Draw.begin_frame(st, ui_renderer, render_settings)
 
 	local to_elements = st.Vector3_to_elements
 	local Vector3 = st.Vector3
 	local Unit_world_position = st.Unit_world_position
-	local Camera_inside_frustum = st.Camera_inside_frustum
 	local Camera_world_to_screen = st.Camera_world_to_screen
 	local camera_position = st.Camera_local_position(camera)
 	local cx, cy, cz = to_elements(camera_position)
 	local fx, fy, fz = to_elements(st.Quaternion_forward(st.Camera_local_rotation(camera)))
+	local near = st.Camera_near_range(camera)
+	local resolution = st.resolution
+	local screen_w, screen_h = resolution.width, resolution.height
+	local check = st.dev and st.dev.frustum_check
 	local offset_x, offset_y, offset_z = st.offset_x, st.offset_y, st.offset_z
 	local max_distance = st.max_distance
+	local max_distance_sq = max_distance * max_distance
 	local fade_min, fade_max = st.fade_min, st.fade_max
+	local fade_from, fade_to, fade_span, fade_delta, ease = st.fade_from, st.fade_to, st.fade_span, st.fade_delta, st.ease
 	local alive = ALIVE
 	local seen = st.seen
 	local n_seen = 0
@@ -485,13 +632,23 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings)
 
 				local dx, dy, dz = x - cx, y - cy, z - cz
 				local d2 = dx * dx + dy * dy + dz * dz
-				local distance = math_sqrt(d2)
 
-				if distance <= max_distance and fx * dx + fy * dy + fz * dz >= 0 then
+				-- Not behind the camera: the forward axis is a unit vector, so this is the depth.
+				if d2 <= max_distance_sq and fx * dx + fy * dy + fz * dz > near then
 					local anchor = Vector3(x, y, z)
+					local X, Y = to_elements(Camera_world_to_screen(camera, anchor))
 
-					if Camera_inside_frustum(camera, anchor) > 0 then
-						in_view = true
+					in_view = X >= 0 and X <= screen_w and Y >= 0 and Y <= screen_h
+
+					if check then
+						st.n_frustum_checks = st.n_frustum_checks + 1
+
+						if (st.Camera_inside_frustum(camera, anchor) > 0) ~= in_view then
+							st.n_frustum_mismatches = st.n_frustum_mismatches + 1
+						end
+					end
+
+					if in_view then
 						e.ax, e.ay, e.az, e.d2 = x, y, z, d2
 						n_seen = n_seen + 1
 						seen[n_seen] = e
@@ -499,17 +656,17 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings)
 						local alpha = e.alpha
 
 						if alpha > 0 then
-							local X, Y = to_elements(Camera_world_to_screen(camera, anchor))
 							-- The world-marker element's distance fade [src hud_element_world_markers.lua:
 							-- 596-599, 622-643].
+							local distance = math_sqrt(d2)
 							local fade
 
 							if distance > fade_max then
-								fade = st.fade_from
+								fade = fade_from
 							elseif distance < fade_min then
-								fade = st.fade_to
+								fade = fade_to
 							else
-								fade = st.fade_from + st.ease(1 - (distance - fade_min) / st.fade_span) * st.fade_delta
+								fade = fade_from + ease(1 - (distance - fade_min) / fade_span) * fade_delta
 							end
 
 							if bar(st, e, X, Y, alpha * fade, k) then
