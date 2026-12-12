@@ -18,7 +18,6 @@ local math_pow = math.pow
 local string_find = string.find
 local string_format = string.format
 local table_clear = table.clear
-local table_clone = table.clone
 local table_remove = table.remove
 local tostring = tostring
 local rawget = rawget
@@ -48,6 +47,39 @@ local WEAPON_MALFUNCTION_KEYWORD_LOOKUP = WEAPON_MALFUNCTION_KEYWORD and
 	{ [WEAPON_MALFUNCTION_KEYWORD] = true } or {}
 
 local template = {}
+
+-- Settings are read many times per marker and frame. They are cached here and the cache is
+-- cleared by `template.on_settings_changed`, which Healthbars.lua calls from `on_setting_changed`.
+local settings_cache = {}
+local SETTING_UNSET = {}
+local settings_revision = 0
+
+local function _setting(setting_id)
+	local value = settings_cache[setting_id]
+
+	if value == nil then
+		value = mod:get(setting_id)
+
+		if value == nil then
+			value = SETTING_UNSET
+		end
+
+		settings_cache[setting_id] = value
+	end
+
+	if value == SETTING_UNSET then
+		return nil
+	end
+
+	return value
+end
+
+template.on_settings_changed = function()
+	table_clear(settings_cache)
+
+	-- Markers rebuild their indicator slots when this changes.
+	settings_revision = settings_revision + 1
+end
 
 local size = { 120, 6 }
 template.size = size
@@ -114,7 +146,7 @@ local MIN_DPS_REPORT_DURATION = 0
 local MAX_DPS_REPORT_DURATION = 10
 
 local function _feature_enabled(setting_id)
-	return mod._psykhanium_full_debug_display == true or mod:get(setting_id) == true
+	return mod._psykhanium_full_debug_display == true or _setting(setting_id) == true
 end
 
 template.fade_settings = {
@@ -179,13 +211,13 @@ local function _damage_label_visible(ui_content)
 end
 
 local function _post_kill_display_duration()
-	local duration = mod:get("post_kill_display_duration") or DEFAULT_POST_KILL_DISPLAY_DURATION
+	local duration = _setting("post_kill_display_duration") or DEFAULT_POST_KILL_DISPLAY_DURATION
 
 	return math_clamp(duration, MIN_POST_KILL_DISPLAY_DURATION, MAX_POST_KILL_DISPLAY_DURATION)
 end
 
 local function _dps_report_duration()
-	local duration = mod:get("dps_report_duration") or DEFAULT_DPS_REPORT_DURATION
+	local duration = _setting("dps_report_duration") or DEFAULT_DPS_REPORT_DURATION
 
 	return math_clamp(duration, MIN_DPS_REPORT_DURATION, MAX_DPS_REPORT_DURATION)
 end
@@ -292,6 +324,10 @@ local function _hide_post_kill_ui(content, style, marker)
 end
 
 local function _debuff_signature(debuffs)
+	if #debuffs == 0 then
+		return ""
+	end
+
 	local parts = {}
 	for i = 1, #debuffs do
 		local d = debuffs[i]
@@ -339,6 +375,25 @@ end
 -- Damage number rendering (logic pass)
 -- ---------------------------------------------------------------------------
 
+-- UIRenderer.script_draw_text sets every field of its options table on each call and the text is
+-- drawn at once, so the calls here share one table.
+local TEXT_OPTIONS = {}
+local DAMAGE_NUMBER_TEXT_COLOR = { 255, 255, 255, 255 }
+local ADVANCE_ONLY_STYLE = {}
+local ADVANCE_ONLY_POSITION = { 0, 0, 0 }
+local named_colors = {}
+
+local function _named_color(name)
+	local color = named_colors[name]
+
+	if not color then
+		color = Color[name](255, true)
+		named_colors[name] = color
+	end
+
+	return color
+end
+
 local function _draw_damage_label(template, ui_renderer, ui_style, ui_content, position)
 	if not _damage_label_enabled(ui_content) or not _damage_label_visible(ui_content) then
 		return
@@ -359,10 +414,13 @@ local function _draw_damage_label(template, ui_renderer, ui_style, ui_content, p
 	local y0 = position[2] + settings.y_offset
 	local label_pos = Vector3(x0, y0 - settings.has_taken_damage_timer_y_offset, z0)
 
-	UIRenderer_draw_text(ui_renderer, label_text, font_size, font_type, label_pos, ui_style.size, ui_style.text_color, {})
+	UIRenderer_draw_text(ui_renderer, label_text, font_size, font_type, label_pos, ui_style.size, ui_style.text_color,
+		TEXT_OPTIONS)
 end
 
-local function _draw_damage_numbers(template, ui_renderer, ui_style, ui_content, position)
+-- With `advance_dt` nothing is drawn: only the damage number and DPS timers advance, by that
+-- time. The update uses it for a marker that is fully transparent and skips its draw.
+local function _draw_damage_numbers(template, ui_renderer, ui_style, ui_content, position, advance_dt)
 	local settings = template.damage_number_settings
 	local damage_numbers = ui_content.damage_numbers
 	local num = ui_content.post_kill_ui_visible ~= false and ui_content.healthbars_show_damage_numbers == true and
@@ -373,7 +431,7 @@ local function _draw_damage_numbers(template, ui_renderer, ui_style, ui_content,
 		return
 	end
 
-	local dt = ui_renderer.dt
+	local dt = advance_dt or ui_renderer.dt
 	local scale = RESOLUTION_LOOKUP.scale
 
 	local default_font_size = settings.default_font_size * scale
@@ -389,10 +447,13 @@ local function _draw_damage_numbers(template, ui_renderer, ui_style, ui_content,
 
 	if num > 0 then
 		local hundreds_font_size = settings.hundreds_font_size * scale
-		local default_color = Color[settings.default_color](255, true)
-		local crit_color = Color[settings.crit_color](255, true)
-		local weakspot_color = Color[settings.weakspot_color](255, true)
-		local text_color = table_clone(default_color)
+		local default_color = _named_color(settings.default_color)
+		local crit_color = _named_color(settings.crit_color)
+		local weakspot_color = _named_color(settings.weakspot_color)
+		local text_color = DAMAGE_NUMBER_TEXT_COLOR
+
+		text_color[1], text_color[2], text_color[3], text_color[4] =
+			default_color[1], default_color[2], default_color[3], default_color[4]
 
 		for i = num, 1, -1 do
 			local dn = damage_numbers[i]
@@ -446,7 +507,10 @@ local function _draw_damage_numbers(template, ui_renderer, ui_style, ui_content,
 			position[2] = y0
 			position[1] = x0 + current_order * settings.x_offset_between_numbers
 
-			UIRenderer_draw_text(ui_renderer, value, font_size, font_type, position, ui_style.size, text_color, {})
+			if not advance_dt then
+				UIRenderer_draw_text(ui_renderer, value, font_size, font_type, position, ui_style.size, text_color,
+					TEXT_OPTIONS)
+			end
 		end
 	end
 
@@ -458,14 +522,14 @@ local function _draw_damage_numbers(template, ui_renderer, ui_style, ui_content,
 			ui_content.damage_has_started_timer = ui_content.damage_has_started_timer + dt
 		end
 
-		if ui_content.dead then
+		if ui_content.dead and not advance_dt then
 			local dps_pos = Vector3(x0, y0 - settings.dps_y_offset, z0)
 			local elapsed = ui_content.damage_has_started_timer
 			local dps = (elapsed and elapsed > 1) and (ui_content.damage_taken / elapsed) or ui_content.damage_taken
 			local text = string_format("%d DPS", dps)
 
 			UIRenderer_draw_text(ui_renderer, text, dps_font_size, font_type, dps_pos, ui_style.size, ui_style
-				.text_color, {})
+				.text_color, TEXT_OPTIONS)
 		end
 	end
 
@@ -730,7 +794,11 @@ template.create_widget_defintion = function(template, scenegraph_id)
 					DEFAULT_STATUS_TEXT_COLOR[3],
 					DEFAULT_STATUS_TEXT_COLOR[4],
 				},
-			}
+			},
+			-- An unused slot holds an empty text, which would still go through the text renderer.
+			visibility_function = function(content, style)
+				return content[stacks_id] ~= ""
+			end,
 		}
 	end
 
@@ -779,6 +847,7 @@ template.on_enter = function(widget, marker, template)
 	marker._active_debuffs = {}
 	marker._active_dots = {}
 	marker._placements = {}
+	marker._slots_dirty = true
 end
 
 -- Brittleness (enemy-side) is implemented via rending_multiplier statbuffs on the enemy.
@@ -1353,7 +1422,7 @@ local function _estimated_stagger_status(unit, t)
 end
 
 local function _stagger_status(unit)
-	if not unit or mod:get("stagger") ~= true then
+	if not unit or _setting("stagger") ~= true then
 		return nil
 	end
 
@@ -1364,7 +1433,7 @@ local function _stagger_status(unit)
 
 	if stagger_end_time then
 		if t and stagger_end_time > t then
-			local mode = mod:get("stagger_display") or "time"
+			local mode = _setting("stagger_display") or "time"
 			local time_left = mode == "time" and stagger_end_time - t or nil
 
 			return { time_left = time_left }
@@ -1402,7 +1471,7 @@ local DEBUFF_DEFS = {
 			return _stagger_status(unit)
 		end,
 		text = function(data)
-			if (mod:get("stagger_display") or "time") ~= "time" or data.time_left == nil then
+			if (_setting("stagger_display") or "time") ~= "time" or data.time_left == nil then
 				return ""
 			end
 
@@ -1412,6 +1481,7 @@ local DEBUFF_DEFS = {
 	},
 	{
 		id = "bleed",
+		needs_buffs = true,
 		setting = "bleed",
 		is_dot = true,
 		display_setting = "bleed_display",
@@ -1423,11 +1493,12 @@ local DEBUFF_DEFS = {
 			return stacks > 0 and { stacks = stacks } or nil
 		end,
 		text = function(data)
-			return (mod:get("bleed_display") or "stacks") == "icon_only" and "" or tostring(data.stacks or "")
+			return (_setting("bleed_display") or "stacks") == "icon_only" and "" or tostring(data.stacks or "")
 		end,
 	},
 	{
 		id = "chordclaw_bleed",
+		needs_buffs = true,
 		setting = "chordclaw_bleed",
 		is_dot = true,
 		icon = function() return mod.textures and mod.textures.chordclaw_bleed end,
@@ -1438,14 +1509,14 @@ local DEBUFF_DEFS = {
 				return nil
 			end
 
-			local mode = mod:get("chordclaw_bleed_display") or "stacks"
+			local mode = _setting("chordclaw_bleed_display") or "stacks"
 			local time_left = mode == "time" and
 				_min_remaining_time_for_templates(buff_extension, CHORDCLAW_BLEED_BUFFS) or nil
 
 			return { stacks = stacks, time_left = time_left, template_name = "bleed_long" }
 		end,
 		text = function(data)
-			if (mod:get("chordclaw_bleed_display") or "stacks") == "time" then
+			if (_setting("chordclaw_bleed_display") or "stacks") == "time" then
 				if data.time_left == nil then
 					return ""
 				end
@@ -1459,6 +1530,7 @@ local DEBUFF_DEFS = {
 	},
 	{
 		id = "burn",
+		needs_buffs = true,
 		setting = "burn",
 		is_dot = true,
 		display_setting = "burn_display",
@@ -1470,11 +1542,12 @@ local DEBUFF_DEFS = {
 			return stacks > 0 and { stacks = stacks } or nil
 		end,
 		text = function(data)
-			return (mod:get("burn_display") or "stacks") == "icon_only" and "" or tostring(data.stacks or "")
+			return (_setting("burn_display") or "stacks") == "icon_only" and "" or tostring(data.stacks or "")
 		end,
 	},
 	{
 		id = "phosphor_burn",
+		needs_buffs = true,
 		setting = "phosphor_burn",
 		is_dot = true,
 		always_show_icon = true,
@@ -1488,14 +1561,14 @@ local DEBUFF_DEFS = {
 				return nil
 			end
 
-			local mode = mod:get("phosphor_burn_display") or "icon_only"
+			local mode = _setting("phosphor_burn_display") or "icon_only"
 			local time_left = mode == "time" and
 				_min_remaining_time_for_templates(buff_extension, PHOSPHOR_BURN_BUFFS) or nil
 
 			return { time_left = time_left, template_name = "phosphor_burn" }
 		end,
 		text = function(data)
-			if (mod:get("phosphor_burn_display") or "icon_only") == "time" then
+			if (_setting("phosphor_burn_display") or "icon_only") == "time" then
 				if data.time_left == nil then
 					return ""
 				end
@@ -1509,6 +1582,7 @@ local DEBUFF_DEFS = {
 	},
 	{
 		id = "warpfire",
+		needs_buffs = true,
 		setting = "warpfire",
 		is_dot = true,
 		icon = function() return mod.textures and mod.textures.warpfire end,
@@ -1521,6 +1595,7 @@ local DEBUFF_DEFS = {
 	},
 	{
 		id = "toxin",
+		needs_buffs = true,
 		setting = "toxin",
 		is_dot = true,
 		display_setting = "toxin_display",
@@ -1537,7 +1612,7 @@ local DEBUFF_DEFS = {
 			return toxin_stacks > 0 and { stacks = toxin_stacks } or nil
 		end,
 		text = function(data)
-			return (mod:get("toxin_display") or "stacks") == "icon_only" and "" or tostring(data.stacks or "")
+			return (_setting("toxin_display") or "stacks") == "icon_only" and "" or tostring(data.stacks or "")
 		end,
 	},
 	{
@@ -1576,6 +1651,7 @@ local DEBUFF_DEFS = {
 	},
 	{
 		id = "brittleness",
+		needs_buffs = true,
 		setting = "brittleness_indicator",
 		icon = function() return mod.textures and mod.textures.brittleness end,
 		color = function(data)
@@ -1595,7 +1671,7 @@ local DEBUFF_DEFS = {
 				return nil
 			end
 
-			local mode = mod:get("brittleness_indicator_display") or "icon_text"
+			local mode = _setting("brittleness_indicator_display") or "icon_text"
 			local time_left = nil
 			if mode == "time" then
 				time_left = _min_remaining_time_for_templates(buff_extension, BRITTLENESS_BUFFS)
@@ -1604,7 +1680,7 @@ local DEBUFF_DEFS = {
 			return { stacks = stacks, percent = p, time_left = time_left }
 		end,
 		text = function(data)
-			local mode = mod:get("brittleness_indicator_display") or "icon_text"
+			local mode = _setting("brittleness_indicator_display") or "icon_text"
 			if mode == "stacks" then
 				return string_format("%g", data.stacks or 0)
 			elseif mode == "icon_text" then
@@ -1622,6 +1698,7 @@ local DEBUFF_DEFS = {
 	},
 	{
 		id = "skullcrusher",
+		needs_buffs = true,
 		setting = "skullcrusher",
 		icon = function() return mod.textures and mod.textures.skullcrusher end,
 		color = function(data)
@@ -1629,7 +1706,7 @@ local DEBUFF_DEFS = {
 		end,
 		poll = function(buff_extension)
 			local stacks, percent = _compute_skullcrusher(buff_extension)
-			local mode = mod:get("skullcrusher_display") or "stacks"
+			local mode = _setting("skullcrusher_display") or "stacks"
 			local time_left = nil
 			if mode == "time" then
 				time_left = _min_remaining_time_for_templates(buff_extension, SKULLCRUSHER_BUFFS)
@@ -1637,7 +1714,7 @@ local DEBUFF_DEFS = {
 			return stacks > 0 and { stacks = stacks, percent = percent, time_left = time_left } or nil
 		end,
 		text = function(data)
-			local mode = mod:get("skullcrusher_display") or "stacks"
+			local mode = _setting("skullcrusher_display") or "stacks"
 
 			if mode == "icon_only" then
 				return ""
@@ -1657,6 +1734,7 @@ local DEBUFF_DEFS = {
 	},
 	{
 		id = "thunderstrike",
+		needs_buffs = true,
 		setting = "thunderstrike",
 		icon = function() return mod.textures and mod.textures.thunderstrike end,
 		color = function(data)
@@ -1664,7 +1742,7 @@ local DEBUFF_DEFS = {
 		end,
 		poll = function(buff_extension)
 			local stacks, percent = _compute_thunderstrike(buff_extension)
-			local mode = mod:get("thunderstrike_display") or "stacks"
+			local mode = _setting("thunderstrike_display") or "stacks"
 			local time_left = nil
 			if mode == "time" then
 				time_left = _min_remaining_time_for_templates(buff_extension, THUNDERSTRIKE_BUFFS)
@@ -1672,7 +1750,7 @@ local DEBUFF_DEFS = {
 			return stacks > 0 and { stacks = stacks, percent = percent, time_left = time_left } or nil
 		end,
 		text = function(data)
-			local mode = mod:get("thunderstrike_display") or "stacks"
+			local mode = _setting("thunderstrike_display") or "stacks"
 			if mode == "icon_only" then
 				return ""
 			elseif mode == "percent" then
@@ -1690,6 +1768,7 @@ local DEBUFF_DEFS = {
 	},
 	{
 		id = "melee_damage_taken",
+		needs_buffs = true,
 		setting = "melee_damage_taken",
 		icon = function() return mod.textures and mod.textures.melee_damage_taken end,
 		color = function(data)
@@ -1715,7 +1794,7 @@ local DEBUFF_DEFS = {
 
 		-- only "icon_text" (percent) or "icon_only", like brittleness
 		text = function(data)
-			local mode = mod:get("melee_damage_taken_display") or "icon_text"
+			local mode = _setting("melee_damage_taken_display") or "icon_text"
 			if mode == "icon_text" then
 				return _format_percent(data.percent or 0)
 			end
@@ -1724,6 +1803,7 @@ local DEBUFF_DEFS = {
 	},
 	{
 		id = "damage_taken",
+		needs_buffs = true,
 		setting = "damage_taken",
 		icon = function() return mod.textures and mod.textures.damage_taken end,
 		color = function(data)
@@ -1740,7 +1820,7 @@ local DEBUFF_DEFS = {
 			return { percent = percent }
 		end,
 		text = function(data)
-			local mode = mod:get("damage_taken_display") or "icon_text"
+			local mode = _setting("damage_taken_display") or "icon_text"
 			if mode == "icon_text" then
 				return _format_percent(data.percent or 0)
 			end
@@ -1749,6 +1829,7 @@ local DEBUFF_DEFS = {
 	},
 	{
 		id = "empyric_shock",
+		needs_buffs = true,
 		setting = "empyric_shock",
 		icon = function() return mod.textures and mod.textures.empyric_shock end,
 		color = function(data) return _empyric_shock_color_by_stacks((data and data.stacks) or 0) end,
@@ -1761,7 +1842,7 @@ local DEBUFF_DEFS = {
 				return nil
 			end
 
-			local mode = mod:get("empyric_shock_display") or "stacks"
+			local mode = _setting("empyric_shock_display") or "stacks"
 			local time_left = nil
 			if mode == "time" then
 				time_left = _min_remaining_time_for_templates(buff_extension, EMPYRIC_SHOCK_DEBUFF)
@@ -1770,7 +1851,7 @@ local DEBUFF_DEFS = {
 			return { stacks = stacks, percent = percent, time_left = time_left }
 		end,
 		text = function(data)
-			local mode = mod:get("empyric_shock_display") or "stacks"
+			local mode = _setting("empyric_shock_display") or "stacks"
 			if mode == "percent" then
 				return _format_percent(data.percent or 0)
 			elseif mode == "time" then
@@ -1860,10 +1941,16 @@ end
 local function _poll_status_indicators(debuffs, poll_content, buff_extension, unit, show_dots, show_debuffs)
 	table_clear(debuffs)
 
+	-- Most enemies carry no buff at all. The definitions marked `needs_buffs` read only the buff
+	-- list (stacks by template name, or the list itself), so they find nothing on an empty one.
+	local buffs = buff_extension.buffs and buff_extension:buffs()
+	local has_buffs = buffs == nil or #buffs > 0
+
 	for i = 1, #DEBUFF_DEFS do
 		local def = DEBUFF_DEFS[i]
 		local category_enabled = def.is_dot == true and show_dots or def.is_dot ~= true and show_debuffs
-		local enabled = category_enabled and ((def.setting == nil) or _feature_enabled(def.setting))
+		local enabled = category_enabled and (has_buffs or not def.needs_buffs) and
+			((def.setting == nil) or _feature_enabled(def.setting))
 
 		if enabled then
 			local data = def.poll(buff_extension, poll_content, unit)
@@ -1982,9 +2069,9 @@ local function _apply_boss_indicator_placements(widget, state)
 	local placement_slots = state._placement_slots
 	local placement_debuffs = state._placement_debuffs
 	local max_slots_used = math_min(GRID_COLS * 2, MAX_DEBUFF_SLOTS_ALLOC)
-	local dot_text_font_size = mod:get("dot_text_font_size") or DEFAULT_DOT_TEXT_FONT_SIZE
-	local debuff_text_font_size = mod:get("debuff_text_font_size") or DEFAULT_DEBUFF_TEXT_FONT_SIZE
-	local dot_numbers_only = mod:get("dot_numbers_only") == true
+	local dot_text_font_size = _setting("dot_text_font_size") or DEFAULT_DOT_TEXT_FONT_SIZE
+	local debuff_text_font_size = _setting("debuff_text_font_size") or DEFAULT_DEBUFF_TEXT_FONT_SIZE
+	local dot_numbers_only = _setting("dot_numbers_only") == true
 
 	content.healthbars_indicator_active = true
 	_clear_boss_indicator_slots(content, style)
@@ -2002,13 +2089,13 @@ local function _apply_boss_indicator_placements(widget, state)
 			local def = debuff.def
 			local is_dot = def and def.is_dot == true
 			local dot_display_mode = is_dot and def.display_setting and
-				(mod:get(def.display_setting) or def.display_default) or nil
+				(_setting(def.display_setting) or def.display_default) or nil
 			local force_dot_icon = def.always_show_icon or dot_display_mode == "icon_only"
 			local use_dot_numbers_only = is_dot and dot_numbers_only and not force_dot_icon
 			local debuff_color = def and def.color and def.color(debuff) or (mod.colors and mod.colors[debuff.type]) or
 				COLOR_WHITE
 			local rule = DEBUFF_RULES[debuff.type]
-			local mode = rule and (mod:get(rule.setting) or rule.default) or nil
+			local mode = rule and (_setting(rule.setting) or rule.default) or nil
 			local status_text_font_size = nil
 
 			if is_dot then
@@ -2060,7 +2147,7 @@ end
 
 template.update_vanilla_boss_indicator = function(widget, target, dt)
 	if not widget or not target or mod._inactive_outside_psykhanium or mod._psykhanium_vanilla_only or
-		mod:get("show_vanilla_boss_bar_indicators") ~= true then
+		_setting("show_vanilla_boss_bar_indicators") ~= true then
 		_hide_boss_indicator_widget(widget)
 
 		return
@@ -2159,9 +2246,9 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 	local use_armour_slot_offset = show_info_label
 	local needs_last_hit_zone = show_damage_numbers or _damage_label_uses_hit_zone(content)
 	local needs_hit_reaction_data = show_damage_numbers
-	local dot_text_font_size = mod:get("dot_text_font_size") or DEFAULT_DOT_TEXT_FONT_SIZE
-	local debuff_text_font_size = mod:get("debuff_text_font_size") or DEFAULT_DEBUFF_TEXT_FONT_SIZE
-	local dot_numbers_only = mod:get("dot_numbers_only") == true
+	local dot_text_font_size = _setting("dot_text_font_size") or DEFAULT_DOT_TEXT_FONT_SIZE
+	local debuff_text_font_size = _setting("debuff_text_font_size") or DEFAULT_DEBUFF_TEXT_FONT_SIZE
+	local dot_numbers_only = _setting("dot_numbers_only") == true
 
 	local health_extension = ScriptUnit_has_extension(unit, "health_system")
 	local is_dead = not health_extension or not health_extension:is_alive()
@@ -2188,6 +2275,7 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 
 	if marker.debuff_check_timer >= 0.1 then
 		marker.debuff_check_timer = 0
+		marker._slots_dirty = true
 
 		if show_dots or show_debuffs then
 			local buff_extension = ScriptUnit_extension(unit, "buff_system")
@@ -2216,152 +2304,161 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 	-- and all DoTs are moved to the next row (slot + GRID_COLS).
 	-- ----------------------------
 
-	-- Clear all allocated slots first
-	for i = 1, MAX_DEBUFF_SLOTS_ALLOC do
-		local slot = SLOT_CACHE[i]
-		content[slot.icon_id] = nil
-		content[slot.stacks_id] = ""
-	end
+	-- The slots only change when the poll above ran, a setting changed or the info label moved
+	-- the rows, so they are rebuilt then and otherwise keep what the last rebuild wrote.
+	if marker._slots_dirty or marker._slots_revision ~= settings_revision or
+		marker._slots_armour_offset ~= use_armour_slot_offset then
+		marker._slots_dirty = false
+		marker._slots_revision = settings_revision
+		marker._slots_armour_offset = use_armour_slot_offset
 
-	local active_by_type = marker._active_by_type
-	local active_debuffs = marker._active_debuffs
-	local active_dots = marker._active_dots
-	local placements = marker._placements
-
-	table_clear(active_by_type)
-	table_clear(active_debuffs)
-	table_clear(active_dots)
-	table_clear(placements)
-
-	for i = 1, #marker.debuffs do
-		local debuff = marker.debuffs[i]
-		if debuff then
-			active_by_type[debuff.type] = debuff
+		-- Clear all allocated slots first
+		for i = 1, MAX_DEBUFF_SLOTS_ALLOC do
+			local slot = SLOT_CACHE[i]
+			content[slot.icon_id] = nil
+			content[slot.stacks_id] = ""
 		end
-	end
 
-	for i = 1, #DEBUFF_ORDER do
-		local debuff = active_by_type[DEBUFF_ORDER[i]]
-		if debuff then
-			active_debuffs[#active_debuffs + 1] = debuff
-		end
-	end
+		local active_by_type = marker._active_by_type
+		local active_debuffs = marker._active_debuffs
+		local active_dots = marker._active_dots
+		local placements = marker._placements
 
-	for i = 1, #DOT_ORDER do
-		local debuff = active_by_type[DOT_ORDER[i]]
-		if debuff then
-			active_dots[#active_dots + 1] = debuff
-		end
-	end
+		table_clear(active_by_type)
+		table_clear(active_debuffs)
+		table_clear(active_dots)
+		table_clear(placements)
 
-	local has_any_debuff = #active_debuffs > 0
-
-	-- slot mapping we want to show; ensure at least 2 rows are available
-	local max_slots_used = math_min(GRID_COLS * 2, MAX_DEBUFF_SLOTS_ALLOC)
-
-	if has_any_debuff then
-		-- Debuffs in top row from slot 1
-		for i = 1, #active_debuffs do
-			if i > GRID_COLS then
-				break
+		for i = 1, #marker.debuffs do
+			local debuff = marker.debuffs[i]
+			if debuff then
+				active_by_type[debuff.type] = debuff
 			end
-			placements[#placements + 1] = { slot = i, debuff = active_debuffs[i] }
 		end
 
-		-- DoTs compacted into second row (slot + GRID_COLS)
-		for i = 1, #active_dots do
-			if i > GRID_COLS then
-				break
+		for i = 1, #DEBUFF_ORDER do
+			local debuff = active_by_type[DEBUFF_ORDER[i]]
+			if debuff then
+				active_debuffs[#active_debuffs + 1] = debuff
 			end
-			placements[#placements + 1] = { slot = GRID_COLS + i, debuff = active_dots[i] }
 		end
-	else
-		-- Only DoTs: occupy top row in fixed order, compacted
-		for i = 1, #active_dots do
-			if i > GRID_COLS then
-				break
+
+		for i = 1, #DOT_ORDER do
+			local debuff = active_by_type[DOT_ORDER[i]]
+			if debuff then
+				active_dots[#active_dots + 1] = debuff
 			end
-			placements[#placements + 1] = { slot = i, debuff = active_dots[i] }
 		end
-	end
 
-	-- Apply placements to widget content/styles
-	for p = 1, #placements do
-		local slot = placements[p].slot
-		local debuff = placements[p].debuff
+		local has_any_debuff = #active_debuffs > 0
 
-		if slot <= max_slots_used and debuff then
-			local slot_data = SLOT_CACHE[slot]
-			local icon_id = slot_data.icon_id
-			local stacks_id = slot_data.stacks_id
+		-- slot mapping we want to show; ensure at least 2 rows are available
+		local max_slots_used = math_min(GRID_COLS * 2, MAX_DEBUFF_SLOTS_ALLOC)
 
-			local icon_style = style[icon_id]
-			local stacks_style = style[stacks_id]
-			local def = debuff.def
-			local is_dot = def and def.is_dot == true
-			local dot_display_mode = is_dot and def.display_setting and
-				(mod:get(def.display_setting) or def.display_default) or nil
-			local force_dot_icon = def.always_show_icon or dot_display_mode == "icon_only"
-			local use_dot_numbers_only = is_dot and dot_numbers_only and not force_dot_icon
-			local debuff_color = def and def.color and def.color(debuff) or (mod.colors and mod.colors[debuff.type]) or
-				COLOR_WHITE
-			local rule = DEBUFF_RULES[debuff.type]
-			local mode = rule and (mod:get(rule.setting) or rule.default) or nil
-			local status_text_font_size = nil
-			if is_dot then
-				status_text_font_size = dot_text_font_size
-			elseif mode == "stacks" or mode == "time" then
-				status_text_font_size = debuff_text_font_size
+		if has_any_debuff then
+			-- Debuffs in top row from slot 1
+			for i = 1, #active_debuffs do
+				if i > GRID_COLS then
+					break
+				end
+				placements[#placements + 1] = { slot = i, debuff = active_debuffs[i] }
 			end
 
-			local x, y = _slot_pos(slot, use_armour_slot_offset)
-			if icon_style then
-				icon_style.offset[1], icon_style.offset[2] = x, y
+			-- DoTs compacted into second row (slot + GRID_COLS)
+			for i = 1, #active_dots do
+				if i > GRID_COLS then
+					break
+				end
+				placements[#placements + 1] = { slot = GRID_COLS + i, debuff = active_dots[i] }
 			end
-			if stacks_style then
-				stacks_style.offset[1], stacks_style.offset[2] = x, y
-				-- defaults: small number in bottom-right inside icon bounds
-				stacks_style.size[1], stacks_style.size[2] = ICON_SIZE, ICON_SIZE
-				stacks_style.text_horizontal_alignment = "right"
-				stacks_style.text_vertical_alignment = "bottom"
-				stacks_style.font_size = status_text_font_size or DEFAULT_DEBUFF_TEXT_FONT_SIZE
-				_set_style_color(stacks_style.text_color, DEFAULT_STATUS_TEXT_COLOR)
+		else
+			-- Only DoTs: occupy top row in fixed order, compacted
+			for i = 1, #active_dots do
+				if i > GRID_COLS then
+					break
+				end
+				placements[#placements + 1] = { slot = i, debuff = active_dots[i] }
+			end
+		end
+
+		-- Apply placements to widget content/styles
+		for p = 1, #placements do
+			local slot = placements[p].slot
+			local debuff = placements[p].debuff
+
+			if slot <= max_slots_used and debuff then
+				local slot_data = SLOT_CACHE[slot]
+				local icon_id = slot_data.icon_id
+				local stacks_id = slot_data.stacks_id
+
+				local icon_style = style[icon_id]
+				local stacks_style = style[stacks_id]
+				local def = debuff.def
+				local is_dot = def and def.is_dot == true
+				local dot_display_mode = is_dot and def.display_setting and
+					(_setting(def.display_setting) or def.display_default) or nil
+				local force_dot_icon = def.always_show_icon or dot_display_mode == "icon_only"
+				local use_dot_numbers_only = is_dot and dot_numbers_only and not force_dot_icon
+				local debuff_color = def and def.color and def.color(debuff) or (mod.colors and mod.colors[debuff.type]) or
+					COLOR_WHITE
+				local rule = DEBUFF_RULES[debuff.type]
+				local mode = rule and (_setting(rule.setting) or rule.default) or nil
+				local status_text_font_size = nil
+				if is_dot then
+					status_text_font_size = dot_text_font_size
+				elseif mode == "stacks" or mode == "time" then
+					status_text_font_size = debuff_text_font_size
+				end
+
+				local x, y = _slot_pos(slot, use_armour_slot_offset)
+				if icon_style then
+					icon_style.offset[1], icon_style.offset[2] = x, y
+				end
+				if stacks_style then
+					stacks_style.offset[1], stacks_style.offset[2] = x, y
+					-- defaults: small number in bottom-right inside icon bounds
+					stacks_style.size[1], stacks_style.size[2] = ICON_SIZE, ICON_SIZE
+					stacks_style.text_horizontal_alignment = "right"
+					stacks_style.text_vertical_alignment = "bottom"
+					stacks_style.font_size = status_text_font_size or DEFAULT_DEBUFF_TEXT_FONT_SIZE
+					_set_style_color(stacks_style.text_color, DEFAULT_STATUS_TEXT_COLOR)
+
+					if use_dot_numbers_only then
+						stacks_style.text_horizontal_alignment = "center"
+						stacks_style.text_vertical_alignment = "center"
+						_set_style_color(stacks_style.text_color, debuff_color)
+					end
+				end
 
 				if use_dot_numbers_only then
-					stacks_style.text_horizontal_alignment = "center"
-					stacks_style.text_vertical_alignment = "center"
-					_set_style_color(stacks_style.text_color, debuff_color)
+					content[icon_id] = nil
+				else
+					content[icon_id] = def and def.icon and def.icon() or (mod.textures and mod.textures[debuff.type])
 				end
-			end
 
-			if use_dot_numbers_only then
-				content[icon_id] = nil
-			else
-				content[icon_id] = def and def.icon and def.icon() or (mod.textures and mod.textures[debuff.type])
-			end
-
-			-- icon color
-			if icon_style then
-				_set_style_color(icon_style.color, debuff_color)
-			end
-
-			-- text
-			if def and def.text then
-				content[stacks_id] = def.text(debuff) or ""
-			else
-				content[stacks_id] = tostring(debuff.stacks or "")
-			end
-
-			-- text for brittleness, skullcrusher, thunderstrike, melee_damage_taken and damage_taken debuffs
-			if rule then
-				if mode == rule.center_on then
-					_center_small_text(stacks_style, content[stacks_id])
+				-- icon color
+				if icon_style then
+					_set_style_color(icon_style.color, debuff_color)
 				end
-			end
 
-			-- Electrocution: no text
-			if debuff.type == "electrocuted" then
-				content[stacks_id] = ""
+				-- text
+				if def and def.text then
+					content[stacks_id] = def.text(debuff) or ""
+				else
+					content[stacks_id] = tostring(debuff.stacks or "")
+				end
+
+				-- text for brittleness, skullcrusher, thunderstrike, melee_damage_taken and damage_taken debuffs
+				if rule then
+					if mode == rule.center_on then
+						_center_small_text(stacks_style, content[stacks_id])
+					end
+				end
+
+				-- Electrocution: no text
+				if debuff.type == "electrocuted" then
+					content[stacks_id] = ""
+				end
 			end
 		end
 	end
@@ -2633,6 +2730,18 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 	end
 
 	widget.alpha_multiplier = alpha_multiplier
+
+	-- A fully transparent widget shows nothing, so its passes are skipped. The marker itself
+	-- stays in the draw list, which keeps the draw layer of every other marker as it was. The
+	-- damage number and DPS timers advance in the logic pass of a drawn marker, so they are
+	-- advanced here instead.
+	local transparent = alpha_multiplier <= 0
+
+	widget.visible = not transparent
+
+	if transparent and marker.draw then
+		_draw_damage_numbers(template, ui_renderer, ADVANCE_ONLY_STYLE, content, ADVANCE_ONLY_POSITION, dt)
+	end
 end
 
 return template
