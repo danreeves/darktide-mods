@@ -464,8 +464,11 @@ function Layout.apply_boss(widget, state, single_row, key)
 end
 
 -- Hides a boss bar's indicator widget and empties its slots; nil, or a widget without content, is
--- left as it is (but hidden). Returns at once when the last call hid it already: hidden and marked
--- inactive, which only this leaves. The mark makes Layout.apply_boss write the widget again.
+-- left as it is (but hidden). Returns at once when the widget is hidden and marked inactive already:
+-- the last call hid it, or a boss write threw (Layout.apply_boss marks the widget inactive first) on
+-- a widget that was hidden before, which may leave slots written. Either way no pass draws (every
+-- pass needs the mark), and the next write empties the slots first. The mark makes Layout.apply_boss
+-- write the widget again.
 function Layout.hide_boss(widget)
 	if not widget then
 		return
