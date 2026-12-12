@@ -144,9 +144,10 @@ local function reset_entry(e)
 	e.died_seen = false
 	-- An attack report of the local player's own melee or ranged hit, for HealthbarsSight.
 	e.rep_local = false
-	-- The bar: its HudHealthBarLogic (from the first promotion on), the last fractions it gave and
-	-- HM's geometry, in UI units.
+	-- The bar: its HudHealthBarLogic (from the first promotion on), the health it was last given
+	-- (-1 before), the last fractions it gave and HM's geometry, in UI units.
 	e.logic = false
+	e.logic_health = -1
 	e.fh = 1
 	e.fg = 1
 	e.settled = true
@@ -205,7 +206,7 @@ local function new_entry(st)
 		shield_frac = 0,
 		watch_offsets = HOST_WATCH, watch_k = 0, watch_t0 = 0, watch_due = 0, read_until = -1, next_probe = 0,
 		died_seen = false, rep_local = false,
-		logic = false, fh = 1, fg = 1, settled = true,
+		logic = false, logic_health = -1, fh = 1, fg = 1, settled = true,
 		w_h = 0, w_g = 0, off_g = 0, w_b = 0, off_b = 0, off_cap = 0, w_s = 0,
 		window = -1, fade = -1, vis = 0, alpha = 0, bar_on = false, damage_started = false, damage_started_t = 0,
 		dying = false, death_init = false, remove_t = 0, pk_t = -1, dps_t = -1, pk_visible = true, remove = false,
@@ -494,13 +495,17 @@ local function promote(st, e, t)
 
 	if not e.logic then
 		local logic = st.HudHealthBarLogic:new(st.bar_settings)
+		local health = health_fraction(e)
 
 		e.logic = logic
-		logic:update(0, t, health_fraction(e))
+		logic:update(0, t, health)
 
 		local fh, fg = logic:animated_health_fractions()
 
 		layout(st, e, fh, fg)
+		-- The update above gave fractions, so the records pass updates the logic at least once more.
+		e.logic_health = health
+		e.settled = false
 	end
 
 	-- Line of sight. A result younger than LOS_FRESH is kept. Without a result, "settle" hides the
@@ -1433,6 +1438,8 @@ local function records_pass(st, dt, t)
 	local health_alive = health_alive_lookup
 	local kept = 0
 	local want = 0
+	-- The host's reads this pass, added to st.n_probes once at the end.
+	local host_probes = 0
 
 	st.in_pass = true
 
@@ -1462,7 +1469,7 @@ local function records_pass(st, dt, t)
 					end
 
 					e.probe_t = t
-					st.n_probes = st.n_probes + 1
+					host_probes = host_probes + 1
 
 					if damage ~= e.damage then
 						trigger_damage(st, e, damage, t, dt)
@@ -1488,26 +1495,42 @@ local function records_pass(st, dt, t)
 		end
 
 		if e.state == REC then
-			-- The bar: the logic gets the health every frame, as the marker's does [src HM:2627-2630];
-			-- without new fractions the last geometry stays, as the marker's style keeps it.
-			local logic = e.logic
+			-- The bar: the marker gives its logic the health every frame [src HM:2627-2630]; without new
+			-- fractions the last geometry stays, as the marker's style keeps it. A settled logic (its
+			-- last update gave no fractions) given the same health again gives none either: no
+			-- animation runs and nothing set _update_bars, and a new value is the only way to start one
+			-- [src hud_health_bar_logic.lua:41-75, 77-88, 93-131, 133-167]. So that update is skipped;
+			-- it would only move the logic's own alpha fade, which the bar does not use (HM never reads
+			-- it). The geometry is the same frame for frame [measured offline: test_r_parity's twin].
 			local health = 0
 
 			if not e.dying then
 				local max_health = e.max_health
 
-				health = max_health > 0 and math_max(0, 1 - e.damage / max_health) or 0
+				if max_health > 0 then
+					-- math_max(0, 1 - damage / max_health) [src HM:2307], without the call.
+					health = 1 - e.damage / max_health
+
+					if health < 0 then
+						health = 0
+					end
+				end
 			end
 
-			logic:update(dt, t, health)
+			if health ~= e.logic_health or not e.settled then
+				local logic = e.logic
 
-			local fh, fg = logic:animated_health_fractions()
+				e.logic_health = health
+				logic:update(dt, t, health)
 
-			if fh and fg then
-				layout(st, e, fh, fg)
-				e.settled = false
-			else
-				e.settled = true
+				local fh, fg = logic:animated_health_fractions()
+
+				if fh and fg then
+					layout(st, e, fh, fg)
+					e.settled = false
+				else
+					e.settled = true
+				end
 			end
 
 			-- Line of sight [src HM:2677-2688]; a ray without a result for too long counts as lost.
@@ -1609,6 +1632,7 @@ local function records_pass(st, dt, t)
 
 	st.n_recs = kept
 	st.n_want = want
+	st.n_probes = st.n_probes + host_probes
 	st.in_pass = false
 end
 
