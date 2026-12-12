@@ -1,6 +1,7 @@
 -- The buff audit, tools/audit_buffs.lua (regression test UT-17): its scan of the game's buff
 -- template files, and the list of templates with a DoT keyword, a damage-taken stat or a rending
--- stat that the status engine does not track. Its live mode (dt-cli, in the game) is not run here.
+-- stat that the status engine does not track, each of which must be reviewed in
+-- fixtures/audit_review.lua. Its live mode (dt-cli, in the game) is not run here.
 
 local function audit(t)
 	return dofile(t.root .. "tests/Healthbars/tools/audit_buffs.lua")
@@ -161,7 +162,37 @@ return {
 		pipe:close()
 		t.ok(output:find("EXIT_OK", 1, true), output)
 		t.ok(output:find("\ndot\tholy\tscripts/settings/buff/weapon_buff_templates.lua:%d+\tkeyword burning\n"), output)
-		t.ok(output:find("\naudit: files=%d+ templates=%d+ tracked=40 candidates=%d+ dot=%d+ damage_taken=%d+ rending=%d+"),
+		t.ok(output:find("\naudit: files=%d+ templates=%d+ tracked=40 candidates=109 dot=28 damage_taken=66 rending=15\n"),
 			output)
+	end },
+
+	{ "every candidate of the audit is reviewed, and every reviewed one is still a candidate (game source)", function(t)
+		t.need_game_source()
+
+		local Audit = audit(t)
+		local templates = Audit.scan(t.Env.game_source())
+		local engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua").new(t)
+		local review = dofile(t.root .. "tests/Healthbars/fixtures/audit_review.lua")
+		local by_name = listed(Audit.candidates(templates, Audit.tracked(engine.Status)))
+		local classes = {}
+
+		for name, categories in pairs(by_name) do
+			local reviewed = review[name]
+
+			t.ok(reviewed, name .. " is a new candidate: review it in fixtures/audit_review.lua (or track it)")
+
+			if reviewed then
+				t.same(categories, { [reviewed[2]] = true }, name .. "'s category")
+			end
+		end
+
+		for name, reviewed in pairs(review) do
+			t.ok(by_name[name], name .. " is reviewed but no longer a candidate")
+			t.ok(reviewed[1] >= 2 and reviewed[1] <= 5 and type(reviewed[3]) == "string" and #reviewed[3] > 0, name)
+			classes[reviewed[1]] = (classes[reviewed[1]] or 0) + 1
+		end
+
+		t.eq(count(review), 109)
+		t.same(classes, { [2] = 16, [3] = 1, [4] = 81, [5] = 11 })
 	end },
 }

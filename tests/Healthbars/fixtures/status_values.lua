@@ -1,7 +1,7 @@
 -- What the status engine reads from BuffTemplates, as Status.source_values() returns it: every
 -- source of the registry in registry order (HealthbarsStatus.lua). test_status.lua pins it twice:
 -- against the buff template fixture (UT-09), and against the game's own templates through
--- tools/status_values.lua (UT-20, with the game source).
+-- tools/status_values.lua (UT-30, with the game source).
 --
 -- The numbers are written as 26.10.24's registry wrote them where it had a literal (per, value,
 -- base, a cap or a duration), so the pin shows that reading them from the templates changes no

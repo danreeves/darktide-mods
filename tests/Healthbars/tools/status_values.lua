@@ -1,6 +1,6 @@
 -- What the status engine (HealthbarsStatus.lua) reads from the game's own BuffTemplates and
 -- BuffSettings: each source's value, stack cap and duration, and why a source does not count
--- (regression test UT-20). Run it after a game patch: a source the patch broke is in `logs`, and its
+-- (regression test UT-30). Run it after a game patch: a source the patch broke is in `logs`, and its
 -- record has `off` set to the reason.
 --
 -- From the repository root, against a copy of the game's Lua source (the folder that holds

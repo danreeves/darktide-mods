@@ -700,7 +700,7 @@ return {
 		t.ok(1.06 - 1 ~= 0.06, "why the base is the multiplier itself")
 	end },
 
-	{ "values from BuffTemplates: the registry against the game's own templates (UT-20, game source)", function(t)
+	{ "values from BuffTemplates: the registry against the game's own templates (UT-30, game source)", function(t)
 		t.need_game_source()
 
 		local function quote(text)

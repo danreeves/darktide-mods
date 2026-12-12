@@ -49,7 +49,7 @@ These parts serve both renderer options below.
 1. **Settings.** PR #352's settings cache stays the single cache. It is extended to the boss indicators and to the hot paths in `Healthbars.lua`, and also cleared when settings are reset, when the mod is enabled, and when the game state changes (the Psykhanium flags depend on it).
 2. **Status engine** (`HealthbarsStatus.lua`). A data-driven registry replaces the per-indicator poll functions:
    - Each indicator lists its buff templates or keywords explicitly, so Sanctification (`holy`) is never counted as Burn although both carry the `burning` keyword (`scripts/settings/buff/weapon_buff_templates.lua:3135`) [source].
-   - Values come from the game's buff templates where they are static, combined by stat type like the game does. Increment 6 keeps 26.10.24's values as literals in the registry, so its output stays comparable with 26.10.24's; reading them from the templates moves to increment 7 with the corrections.
+   - Values come from the game's buff templates where they are static, combined by stat type like the game does: since increment 7 the engine reads them from `BuffTemplates` when it loads; increment 6 kept 26.10.24's literals so its output stayed comparable.
    - One pass over an enemy's buffs per poll, with no buff or extension objects kept between polls.
    - Per-enemy state is preallocated, and change detection is allocation-free, so slots are rebuilt only when something changed.
    - Polls are spread over frames instead of running in lockstep.
@@ -161,6 +161,24 @@ Increment 6 is on the branch in nine commits: eight from `523149b` (the test har
 - **Cost, offline:** a poll of an enemy with 12 buffs went from about 24 to 5 µs and from 5.3 KB to nothing allocated; the heavy fight with indicators takes 5-9 % less Lua time per frame than `ddf28d8` (median), most of the frame being the world markers' own work; the staggered schedule polls 17 % more often at 60 fps (performance report 7.11) [measured, offline].
 - **Checkpoint C** runs the ST rows, PF-07, PF-10, PF-13 and MEM-06; checks that markers of enemies without indicators show no placeholder icon; diffs a dt-cli dump of every marker's and boss bar's 16 slots in a scripted Psykhanium scene between ddf28d8 and this build; and uses the flag as PF-10's A/B.
 
+### Increment 7 status: built, checked offline, not tested in game
+
+Increment 7 is on the branch in nine commits: `d31c2f4` (the test fixtures' stat values and new templates), `fbc4c45` (dead sources and the keyword fallback removed), `607420e` (values from `BuffTemplates`), then one commit per behaviour change, `277d1ce` (Enfeeble), `9982ad5` (Remote Detonation), `d29b521` (the Mortis next hit), `50ea4dd` (the Icon of Purity) and `9a42b35` (the Hive Scum stacks), and the commit with this section, the audit review and the documents. Nothing of it has run in the game.
+
+- **What players see:** the changelog lines below. `Increased damage taken` counts each Enfeeble effect, Remote Detonation's shock, the Icon of Purity against monsters and captains and the Mortis next-hit debuff. Brittleness also counts the Hive Scum passives' stacks, which no talent tree of 1.14.2 places, so players cannot get them yet (no changelog line). Nothing else changes: every other value, text, colour and place is as before [measured, offline: the checks below].
+- **Values from `BuffTemplates`:** `HealthbarMarker.lua` hands the game's `BuffTemplates` to the status engine, which reads each source's value, stack cap and duration once when it loads, combined per stat type as `Buff._calculate_stat_buffs` does. A source whose template or stat a patch removes turns off alone, with one log line; on 1.14.2 every value equals 26.10.24's literal and the log is clean [measured, offline: `tests/Healthbars/tools/status_values.lua` against the 1.14.2 scripts, regression test UT-30]. The registry holds template names only.
+- **The Icon of Purity:** on the host the engine calls the template's own switch function at each poll that finds the buff, so it shows × 1.30 within 10 m exactly as the game counts it; a client's copy of the buff has no `source_unit`, so clients show × 1.15, as their own stats do (compatibility report §6) [source]. Without the buff's template data or context fields a patch would make it count × 1.15 everywhere, with one log line.
+- **Dead code removed:** the two stat names listed as Skullcrusher and Thunderstrike sources, the Electrocuted single-keyword fallback (a patch without the game's keyword group now turns Electrocuted off with one log line), the strongest rule's unused default and the once-per-group multiplier.
+- **Audit:** the 114 candidates on 1.14.2 are reviewed; 5 are tracked now, and the other 109 are in `tests/Healthbars/fixtures/audit_review.lua` with their class, so a patch with a new candidate fails UT-17 until it is reviewed. What stays open is in the compatibility report's §6.1.
+- **Checked offline:**
+  - ddf28d8's marker file still runs as the oracle, now with five intended corrections applied to its text in memory (Enfeeble per template, the shock, the next hit, the Icon of Purity with literals 1.15 and 1.30, the Hive Scum stacks); everything else must stay equal, and a test shows each correction is needed (without it its scenarios fail);
+  - new scenarios for each source, the Icon of Purity's tiers through context events on a boss bar with raw fields and through getters, 600 seeded fights; planted defects in the engine and the oracle for each source are caught;
+  - values worked out by hand (regression test UT-10), the signature's percent guard over all 3,386,879 reachable Increased damage taken values (up to 8,451 %), and no allocation per poll with the new paths (the Icon of Purity near, the shock, two Enfeeble templates);
+  - the draw-call recordings stay byte-identical at both schedules for every commit, and Path R's draw parity has 0 differences.
+- **Cost, offline:** the heavy fight with indicators within the runs' spread of `92f9cc5` (three interleaved runs: 394-401 µs against 397-406 µs mean per frame), and a poll of an enemy with 12 buffs still about 6 µs with nothing allocated [measured, offline]. The Icon of Purity adds one call into the game's function per poll, on the host, only for enemies that carry it [source].
+- **Checkpoint C** adds ST-ENF-H, ST-RDT-H, ST-IOP-H, ST-NXH-H, ST-HSB-H and ST-REG-H; their client rows run at D2.
+- **Open:** the README's indicator table (the Skullcrusher and Thunderstrike fallbacks, the source lists) is rewritten in increment 19.
+
 ## Increments
 
 One commit each; nothing is pushed until the work is reviewed. "Checked at" names the in-game test session that verifies the increment.
@@ -174,7 +192,7 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | 4 | Health and DPS correctness | Shared core item 7 (behaviour change) | B | Done, not yet tested in game |
 | 5 | Settings and hook policy | Shared core items 1 and 9 | B | Done, not yet tested in game |
 | 6 | Status engine and layout | Shared core items 2, 3 and 5, wired into the current renderer with identical draw output at the legacy poll schedule; the poll schedule is staggered (up to 0.1 s earlier or later), the one intended timing change | C | Done, not yet tested in game |
-| 7 | 1.14 status corrections | Missing damage-taken sources and dead fallbacks (behaviour change) | C | Planned |
+| 7 | 1.14 status corrections | Values from `BuffTemplates`; Enfeeble per template; Remote Detonation, Icon of Purity, Mortis next-hit and Hive Scum sources; dead fallbacks removed (behaviour change) | C | Done, not yet tested in game |
 | 8 | Boss bars | Change-driven indicator updates, bars 3-6, rows clear of the 1.14 boss name | C | Planned |
 | 9-12 | Renderer | Path R (decided at checkpoint A): R1 bars, records and line of sight, behind a development flag; R2 numbers, DPS report and info label; R3 status grid, after increment 6; R4 switches it on and removes the world-marker template | B, C | R1 done behind the flag, not yet tested in game; R2-R4 planned |
 | 13 | Sanctification | `holy` indicator: toggle (on by default), display mode (stacks, time, icon only), own icon and colour, after Phosphor Burn, per-enemy DoT gating, boss bars, 12 languages | D1 | Planned |
