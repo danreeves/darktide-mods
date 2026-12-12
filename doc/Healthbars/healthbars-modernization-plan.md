@@ -142,7 +142,7 @@ R1 (bars, records and line of sight) is on the branch, up to `3ef23e3`. Nothing 
 
 ### Increment 6 status: built, checked offline, not tested in game
 
-Increment 6 is on the branch in eight commits, from `523149b` (the test harness) to the commit that adds this section. Nothing of it has run in the game.
+Increment 6 is on the branch in nine commits: eight from `523149b` (the test harness) to `c96fb03` (this section), then `bfe4d7a`, a unit test that the marker file's indicators allocate nothing per frame. Nothing of it has run in the game.
 
 - **Files**, in `Healthbars/scripts/mods/Healthbars/`:
   - `HealthbarsStatus.lua`, the status engine: the 15 indicators as data (their buff templates or keywords, a combining rule, a text per display mode, font, alignment and colour), the settings resolved once per change, one pass over an enemy's buff list per poll, change detection without strings, and what each indicator shows, from cached texts;

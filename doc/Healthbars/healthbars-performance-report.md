@@ -23,7 +23,7 @@ Plans, method descriptions and revision metadata carry no label. Citations: game
 | Game source | decompiled mirror Aussiemon/Darktide-Source-Code at `53cc427` (1.14.1) |
 | Game source of the offline runs for R1 | the same mirror at `eed37a4` (1.14.2), which changes no game file this report cites |
 | Healthbars R1 (Path R, behind a development flag) | branch `healthbars-modernization` at `3ef23e3` |
-| Healthbars increment 6 (status engine and layout) | branch `healthbars-modernization` at `90bf9c7`; the commit that adds 7.11 only drops four dead content fields from `on_enter` |
+| Healthbars increment 6 (status engine and layout) | branch `healthbars-modernization` at `90bf9c7`; the commit that adds 7.11 only drops four dead content fields from `on_enter`, and `bfe4d7a` after it changes only tests and documents |
 | DMF | the current Nexus release (mod 8), with `.mod`-declared packages |
 
 ## 1. Goal and targets
@@ -614,6 +614,7 @@ Healthbars at `ddf28d8` (before increment 6), at `de80901` (6e: the engine wired
 - Increment 6 takes 5.5 % off the median and 7.1 % off the mean in `debuffs`, 8.6 % and 10.8 % in `full`. Most of the frame is the world markers' own work, which increment 6 does not touch (7.9).
 - From 6e to the end the staggered schedule polls 17 % more often (below) without a measurable cost here: `debuffs` +1.6 %, `full` −0.8 %, within the runs' spread of up to about 4 %.
 - `bars` runs no status code (no indicator is on); its 2.6 % is within the spread too.
+- **A second session** at `bfe4d7a`, three interleaved runs of 3,600 frames per build, on the same PC under another load (so its times don't compare with the table's), adds the extreme fight with indicators: 80 enemies, about 57 indicators shown and 13.3 polls per frame. `debuffs` goes from 1,093.4 to 1,004.0 µs median (−8.2 %) and from 1,183.3 to 1,078.0 µs mean (−8.9 %), P99 3,072 → 2,697 µs; `full` from 1,131.8 to 1,031.3 µs median (−8.9 %) and from 1,225.6 to 1,098.7 µs mean (−10.4 %), P99 2,994 → 2,496 µs. The heavy fight repeats the table's picture: `debuffs` 368.7 → 353.0 µs median (−4.3 %), `full` 390.2 → 369.4 µs (−5.3 %). Both builds show the same indicators (56.757 per frame in the extreme `debuffs` fight) [measured, offline].
 - What is shown stays the same [measured, offline: count mode, 3,600 frames]. In `debuffs` the bars showing indicators and the indicators shown per frame go from 7.457 and 18.941 to 7.461 and 18.953, against 7.464 and 18.950 in the fight; engine calls per frame from 1,281.05 to 1,281.22 (`full`: 1,256.74 to 1,256.79), indicators drawn in a few other frames. With `schedule=legacy` all four numbers are ddf28d8's to the last digit.
 - **Polls:** 4.28 per frame on the legacy schedule, 5.00 on the staggered one, +17 % (the engine's counters, `status_polls`); each poll reads 1.53 buffs on average (`status_buffs`).
 
@@ -631,6 +632,6 @@ Healthbars at `ddf28d8` (before increment 6), at `de80901` (6e: the engine wired
 - A marker's status state is about 2.75 KB, made only once the marker has an indicator to look for [measured, offline].
 - 30 markers made in one frame poll at most 6 to a frame at 60 fps (5 on average), where the legacy schedule polls all 30 in one frame every 7th frame (`tests/Healthbars/test_status.lua`) [measured, offline].
 
-**Draw calls.** The recorder (heavy fight, 600 frames) gave byte-identical recordings to ddf28d8's for `bars`, `debuffs`, `full` and `full_alt` in every commit up to 6e, and for `bars` in all eight. From 6f the indicator configs differ only in when indicators appear and change (114,901, 103,863 and 95,617 lines against 114,706, 103,716 and 95,537); with `schedule=legacy` all four stay byte-identical to ddf28d8's. The forced-schedule parity check shows the content is the same for any schedule [measured, offline].
+**Draw calls.** The recorder (heavy fight, 600 frames) gave byte-identical recordings to ddf28d8's for `bars`, `debuffs`, `full` and `full_alt` in every commit up to 6e, and for `bars` in all nine commits of increment 6. From 6f the indicator configs differ only in when indicators appear and change (114,901, 103,863 and 95,617 lines against 114,706, 103,716 and 95,537); with `schedule=legacy` all four stay byte-identical to ddf28d8's. The forced-schedule parity check shows the content is the same for any schedule [measured, offline].
 
 **In the game** [expected]: checkpoint C measures the indicators' cost per feature (PF-07), the spread of the polls with many debuffs (PF-10, with the harness's `status_per_frame` and the `status_schedule` flag as the A/B) and the stress scene (PF-13).
