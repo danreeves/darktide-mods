@@ -22,8 +22,9 @@
 -- The writers put a status state (HealthbarsStatus.lua) into a widget's slots, what each placed
 -- indicator shows coming from Status.present: a marker's (Layout.apply_overhead, written again only
 -- when Status.mark_shown's record of the last write is out of date) and a boss bar's
--- (Layout.apply_boss, every frame, with early returns while nothing changes; Layout.hide_boss).
--- They allocate nothing either.
+-- (Layout.apply_boss, called every frame and written again only when the widget does not hold its
+-- state's last write with the current settings and row mode; Layout.hide_boss). They allocate
+-- nothing either, apart from a boss widget's first entry in the boss writer's record.
 
 local math_floor = math.floor
 
@@ -346,6 +347,19 @@ function Layout.clear_overhead(content, state)
 	end
 end
 
+-- The boss writer's counters over the life of this load, for the tests, the offline bench and the
+-- in-game harness (the marker template's get_status hands out this module):
+--   boss_writes   boss bar indicator widgets written (Layout.apply_boss calls that wrote)
+local counters = { boss_writes = 0 }
+
+Layout.counters = counters
+
+-- The stamp of the last boss write, unique within this load, and the stamp of the write each boss
+-- widget holds. Weak keys: a widget the game drops leaves the table, and a new load starts empty, so
+-- every widget is written again after a reload. A number per widget keeps no state of a dead boss.
+local boss_stamp = 0
+local BOSS_WRITTEN = setmetatable({}, { __mode = "k" })
+
 -- A boss bar widget's slots emptied: no icon, no text, and the icon's and the text's colour at alpha
 -- 0. A widget may lack its styles (a stand-in of another HUD).
 local function clear_boss_slots(content, style)
@@ -371,60 +385,87 @@ local function clear_boss_slots(content, style)
 	end
 end
 
--- Writes a boss target's status state into a boss bar's indicator widget: the slots are emptied,
--- and each placed indicator gets its icon, text, colours, font size and alignment (the positions
--- are the definition's). single_row: another mod moved the bar into a lower row, so only the row
--- nearest it is used. Returns the number of placed slots; the widget shows when it is above 0.
+-- Writes a boss target's status state into a boss bar's indicator widget, unless the widget holds
+-- that state's last write with the current settings and row mode already. The slots are emptied,
+-- and each placed indicator gets its icon, text, colours, font size and alignment (the positions are
+-- the definition's). single_row: another mod moved the bar into a lower row, so only the row nearest
+-- it is used. key: the settings key (HealthbarMarker.lua passes the status engine's resolution count,
+-- which moves on every resolution). Returns false when nothing was written, else the number of placed
+-- slots; the writer sets widget.visible to whether that is above 0.
 --
--- It runs every frame. With nothing active it returns at once when the last write found nothing
--- either: then the widget is hidden and still marked active, which only this writer leaves (a hide
--- marks it inactive, and the boss element writes neither), so its slots are empty already.
-function Layout.apply_boss(widget, state, single_row)
-	local content, n = widget.content, state.n
+-- Nothing is written while all of these hold:
+--   not state.dirty                                  no poll or clear changed what the state shows
+--   content.healthbars_indicator_active == true      a write is complete in the widget: a new widget
+--                                                    and a hide (Layout.hide_boss) leave it unset or false
+--   BOSS_WRITTEN[widget] == state.boss_stamp         the widget holds this state's last write: a target
+--                                                    that moved to another widget (a re-sort, an end, a
+--                                                    promotion, another mod's removal, 1 <-> 2 bars), or
+--                                                    came back after it changed elsewhere, fails it
+--   state.applied_revision == key                    written with the current settings
+--   state.applied_label_row == single_row            in the current row mode
+-- A new state (Status.new_state, applied_revision -1) is always written.
+--
+-- The record comes last: the widget is marked unwritten first, so a write that throws leaves it
+-- drawing nothing (every pass needs the flag, HealthbarMarker.lua) and the next frame writes it again.
+function Layout.apply_boss(widget, state, single_row, key)
+	local content = widget.content
 
-	if n == 0 and widget.visible == false and content.healthbars_indicator_active == true then
-		return 0
+	if not state.dirty and content.healthbars_indicator_active == true and BOSS_WRITTEN[widget] == state.boss_stamp and
+		state.applied_revision == key and state.applied_label_row == single_row then
+		return false
 	end
+
+	content.healthbars_indicator_active = false
 
 	local style = widget.style
+	local n = state.n
+	local placed = 0
 
-	content.healthbars_indicator_active = true
 	clear_boss_slots(content, style)
 
-	if n == 0 then
-		return 0
+	if n > 0 then
+		local status = STATUS
+		local place_entry, place_slot = PLACE_ENTRY, PLACE_SLOT
+		local present = status.present
+		local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
+
+		placed = pack_boss(state.list, n, status.IS_DOT, single_row, place_entry, place_slot)
+
+		for k = 1, placed do
+			local slot = place_slot[k]
+			local p = present(state, place_entry[k])
+			local icon_id, text_id = icon_ids[slot], text_ids[slot]
+			local icon_style, text_style = style[icon_id], style[text_id]
+
+			if text_style then
+				write_text_style(text_style, p)
+			end
+
+			if icon_style then
+				copy_color(icon_style.color, p.color)
+			end
+
+			content[icon_id] = p.icon
+			content[text_id] = p.text
+		end
 	end
 
-	local status = STATUS
-	local place_entry, place_slot = PLACE_ENTRY, PLACE_SLOT
-	local placed = pack_boss(state.list, n, status.IS_DOT, single_row, place_entry, place_slot)
-	local present = status.present
-	local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
+	local stamp = boss_stamp + 1
 
-	for k = 1, placed do
-		local slot = place_slot[k]
-		local p = present(state, place_entry[k])
-		local icon_id, text_id = icon_ids[slot], text_ids[slot]
-		local icon_style, text_style = style[icon_id], style[text_id]
-
-		if text_style then
-			write_text_style(text_style, p)
-		end
-
-		if icon_style then
-			copy_color(icon_style.color, p.color)
-		end
-
-		content[icon_id] = p.icon
-		content[text_id] = p.text
-	end
+	boss_stamp = stamp
+	state.boss_stamp, BOSS_WRITTEN[widget] = stamp, stamp
+	state.applied_revision, state.applied_label_row = key, single_row
+	content.healthbars_indicator_active = true
+	STATUS.mark_shown(state)
+	widget.visible = placed > 0
+	counters.boss_writes = counters.boss_writes + 1
 
 	return placed
 end
 
 -- Hides a boss bar's indicator widget and empties its slots; nil, or a widget without content, is
 -- left as it is (but hidden). Returns at once when the last call hid it already: hidden and marked
--- inactive, which only this leaves.
+-- inactive, which only this leaves. The mark makes Layout.apply_boss write the widget again.
 function Layout.hide_boss(widget)
 	if not widget then
 		return

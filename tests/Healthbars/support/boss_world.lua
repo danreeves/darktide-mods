@@ -31,7 +31,9 @@
 --
 -- DMF's hooks: Healthbars' hook_safe handlers on HudElementBossHealth run after the method, in the
 -- order the mod registered them, while the mod is enabled (dmf/scripts/mods/dmf/modules/core/
--- hooks.lua:164-206), with errors raised (DMF would log them) so a test fails on one. Its
+-- hooks.lua:164-206), with errors raised (DMF would log them) so a test fails on one; with the
+-- `protect` option they run protected, as DMF runs them (hooks.lua:181-186, safe_calls.lua:66-72),
+-- and their errors go to world.errors. Its
 -- hook_require on the definitions runs when the element's file requires them and, for a mod loaded
 -- later (a reload), at once on the loaded table, as DMF's does.
 --
@@ -46,6 +48,7 @@
 --   max_bars  = the element's _max_health_bars (another mod's setting; default the game's)
 --   throttle  = k: elements update every k-th frame with the frames' summed dt (UIThrottle), and
 --               draw every frame
+--   protect   = true: the hooks run protected (see above)
 
 local BossWorld = {}
 
@@ -289,7 +292,15 @@ local function dispatch(world, method)
 			local hook = hooks[i]
 
 			if hook.active and hook.mod._enabled ~= false then
-				hook.fn(self, ...)
+				if world.options.protect then
+					local ok, err = pcall(hook.fn, self, ...)
+
+					if not ok then
+						world.errors[#world.errors + 1] = err
+					end
+				else
+					hook.fn(self, ...)
+				end
 			end
 		end
 	end
@@ -364,6 +375,7 @@ function BossWorld.new(t, options)
 		max_health = {},
 		drawn = {},
 		definition_of = setmetatable({}, { __mode = "k" }),
+		errors = {},
 		originals = {},
 		hooks = {},
 		installed = {},
@@ -455,7 +467,8 @@ function BossWorld:add_recolor_groups(element, lines, columns)
 end
 
 -- A boss unit with its extensions (see the header). options: max_health (default 10000), health
--- (fraction, default 1), toughness (true: a toughness extension at full), name (the unit's id).
+-- (fraction, default 1), toughness (true: a toughness extension at full), name (the unit's id),
+-- expire and variant (the fake buff extension's options).
 function BossWorld:add_boss(boss_breed, options)
 	options = options or {}
 
@@ -463,7 +476,7 @@ function BossWorld:add_boss(boss_breed, options)
 	local unit = options.name or ("boss_" .. index)
 	local max_health = options.max_health or 10000
 	local health = { fraction = options.health or 1 }
-	local fake = self.Fake.new({ templates = self.buff_templates, expire = options.expire })
+	local fake = self.Fake.new({ templates = self.buff_templates, expire = options.expire, variant = options.variant })
 	local extensions = {
 		unit_data_system = {
 			breed = function()
@@ -544,6 +557,34 @@ function BossWorld:prune(unit, element)
 	end
 
 	return false
+end
+
+-- A target table the element had, put back into its active array at `index` without events (as a
+-- mod that pruned it could), keeping every table it already had.
+function BossWorld:insert(target, index, element)
+	element = element or self.element
+
+	table.insert(element._active_targets_array, index, target)
+	element._active_targets_by_unit[target.unit] = target
+end
+
+-- Healthbars' handler of an element method (its hook_safe), to call without the element's own
+-- method and DMF's dispatch.
+function BossWorld:handler(method)
+	local hooks = self.hooks[method]
+
+	for i = 1, #hooks do
+		if hooks[i].mod == self.mod then
+			return hooks[i].fn
+		end
+	end
+
+	return nil
+end
+
+-- The status engine and the layout of the current load (the marker file's get_status).
+function BossWorld:status()
+	return self.MarkerTemplate.get_status()
 end
 
 -- The unit dies (HEALTH_ALIVE cleared) or leaves the game (ALIVE cleared too).
@@ -691,7 +732,8 @@ end
 -- What a fresh write of `state` gives for a widget built from `definition`: a new widget from the
 -- definition, written by the current load's Layout.apply_boss (template.get_status of the marker
 -- file it loaded) with a copy of the state, so the state's own records are not touched; visible as
--- the marker sets it. Extra arguments go to apply_boss.
+-- the writer sets it. Extra arguments go to apply_boss. The write counts in the layout's boss_writes
+-- (count around a frame, not around a check).
 function BossWorld:fresh_write(definition, state, single_row, ...)
 	local UIWidget = self.G.require("scripts/managers/ui/ui_widget")
 	local _, Layout = self.MarkerTemplate.get_status()

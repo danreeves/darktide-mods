@@ -246,6 +246,7 @@ Collected per increment; the release-preparation commit writes them into `Health
 - `Increased damage taken` now includes the shock of the Arbitrator's Remote Detonation (×1.1). (increment 7)
 - `Increased damage taken` now includes the Mortis Trials debuff from a Zealot's stun grenade: the next hit an enemy takes deals +250 % damage. (increment 7)
 - `Increased damage taken` now includes the Sister Novitiate's Icon of Purity against monsters and captains with Fear The God-Emperor (×1.15; ×1.30 when the enemy is within 10 m of the planted icon, shown only when you host, as in the Psykhanium). (increment 7)
+- Improved performance of the DoT and debuff indicators on boss health bars. (increment 8)
 
 ## Conventions for new settings
 

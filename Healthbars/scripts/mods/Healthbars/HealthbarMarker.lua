@@ -48,6 +48,8 @@ local Layout_hide_boss = Layout.hide_boss
 local STATUS_ANY = Status.ANY
 local STATUS_POLL_INTERVAL = Status.POLL_INTERVAL
 local STATUS_VERSION = Status.VERSION
+-- The engine's counters; the boss bars' settings key is its resolution count (resolves).
+local STATUS_COUNTERS = Status.counters
 
 local template = {}
 
@@ -1012,7 +1014,9 @@ end
 template.hide_vanilla_boss_indicator = Layout_hide_boss
 
 -- A boss bar's indicators: the target's status state (target.healthbars_vanilla_boss_indicator_state)
--- polled every 0.1 s, from the first update on, and written into the bar's widget every frame.
+-- polled every 0.1 s, from the first update on, and written into the bar's widget when the widget
+-- does not hold the state's last write with the current settings and row mode (Layout.apply_boss,
+-- which also shows or hides the widget). Called every frame for every bar the boss element updates.
 template.update_vanilla_boss_indicator = function(widget, target, dt)
 	if not widget or not target or mod._inactive_outside_psykhanium or mod._psykhanium_vanilla_only or
 		_setting("show_vanilla_boss_bar_indicators") ~= true then
@@ -1075,7 +1079,11 @@ template.update_vanilla_boss_indicator = function(widget, target, dt)
 	-- only the indicator row nearest the bar fits without covering the bar above it.
 	local widget_offset = widget.offset
 
-	widget.visible = Layout_apply_boss(widget, state, widget_offset ~= nil and widget_offset[2] ~= 0) > 0
+	-- The settings key: the status engine's resolution count, read after the refresh above and the
+	-- poll, so it has moved on every resolution so far (a new revision, the Psykhanium's full-debug
+	-- flag flipped without one, the field check's from inside a poll) and the widget is written again
+	-- with the current settings.
+	Layout_apply_boss(widget, state, widget_offset ~= nil and widget_offset[2] ~= 0, STATUS_COUNTERS.resolves)
 end
 
 -- ---------------------------------------------------------------------------

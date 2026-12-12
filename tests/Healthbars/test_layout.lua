@@ -148,8 +148,8 @@ local function headless_overhead(cache, st, Status, Layout, grid, label_row, rev
 	Status.mark_shown(st)
 end
 
--- The same for a boss bar, whose writer runs every frame: what it would draw per slot, from the
--- packing and Status.present. Returns the number of placed slots.
+-- The same for a boss bar: what a write of the state would draw per slot, from the packing and
+-- Status.present, computed afresh on every call. Returns the number of placed slots.
 local function headless_boss(cache, st, Status, Layout, single_row, entries, slots)
 	for slot = 1, Layout.SLOTS do
 		cache[slot] = false
@@ -662,34 +662,50 @@ return {
 		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
 		local names = fixture.names
 		local entries, slots = {}, {}
-		local placed_slots, early = 0, 0
+		local counters = Layout.counters
+		local placed_slots, writes, skipped = 0, 0, 0
 
 		for seed = 1, 6 do
 			local rnd = lcg(seed * 977)
-			local fake = Fake.new({ templates = fixture.templates })
-			local widget = new_widget(env, template.create_vanilla_boss_indicator_definition(305, 0))
-			-- Two targets whose states move between this widget and another, as the boss element
-			-- re-sorts its groups.
+			local fakes = { Fake.new({ templates = fixture.templates }), Fake.new({ templates = fixture.templates }) }
+			-- Two widgets and two targets whose states trade them, as the boss element re-sorts its
+			-- groups; a target may also be on no widget for a while.
+			local widgets = {
+				new_widget(env, template.create_vanilla_boss_indicator_definition(305, 0)),
+				new_widget(env, template.create_vanilla_boss_indicator_definition(305, 0)),
+			}
 			local states = { Status.new_state(Parity.BREEDS.plague_ogryn, 0), Status.new_state(Parity.BREEDS.captain, 0) }
-			local shown, single_row = 1, false
-			local cache = {}
-			local revision = template.get_settings_revision()
+			local shown = { 1, 2 }
+			local single_row = { false, false }
+			local caches = { {}, {} }
+			local revision, full_debug = template.get_settings_revision(), false
+			-- The test's own model of when a write is due, without the layout's stamps: per widget the
+			-- state it last wrote, that state's write count then, the key and the row, and whether it
+			-- was hidden since; per state its write count.
+			local model = { {}, {} }
+			local state_writes = { [states[1]] = 0, [states[2]] = 0 }
 			local now = 0
 
 			for step = 1, 400 do
 				now = now + 0.05
 				env.t = now
 
-				if rnd(3) == 0 then
-					fake:add(names[1 + rnd(#names)], now, 1 + rnd(4))
-				end
+				for j = 1, 2 do
+					local fake = fakes[j]
 
-				if rnd(5) == 0 then
-					fake:remove(names[1 + rnd(#names)], 1 + rnd(4))
-				end
+					if rnd(3) == 0 then
+						fake:add(names[1 + rnd(#names)], now, 1 + rnd(4))
+					end
 
-				if rnd(40) == 0 then
-					fake:clear()
+					if rnd(5) == 0 then
+						fake:remove(names[1 + rnd(#names)], 1 + rnd(4))
+					end
+
+					if rnd(40) == 0 then
+						fake:clear()
+					end
+
+					fake:update(now)
 				end
 
 				if rnd(10) == 0 then
@@ -699,94 +715,172 @@ return {
 					revision = template.get_settings_revision()
 				end
 
-				if rnd(20) == 0 then
-					single_row = not single_row
+				-- The Psykhanium's full-debug flag: a resolution without a revision.
+				if rnd(30) == 0 then
+					full_debug = not full_debug
+				end
+
+				for i = 1, 2 do
+					if rnd(20) == 0 then
+						single_row[i] = not single_row[i]
+					end
+				end
+
+				if rnd(12) == 0 then
+					shown[1], shown[2] = shown[2], shown[1]
 				end
 
 				if rnd(25) == 0 then
-					shown = 3 - shown
+					shown[1 + rnd(2)] = false
+				elseif rnd(25) == 0 then
+					shown[1], shown[2] = 1, 2
 				end
 
-				fake:update(now)
-				Status.refresh(revision, false)
+				Status.refresh(revision, full_debug)
+
+				local key = Status.counters.resolves
 
 				if rnd(2) == 0 then
-					Status.poll(states[1], fake, "boss", 3)
-					Status.poll(states[2], fake, "boss", 3)
+					Status.poll(states[1], fakes[1], "boss", 3)
+					Status.poll(states[2], fakes[2], "boss", 3)
 				end
 
-				if rnd(30) == 0 then
-					Layout.hide_boss(widget)
+				for i = 1, 2 do
+					local widget, cache, m = widgets[i], caches[i], model[i]
+					local st = shown[i] and states[shown[i]]
 
-					for slot = 1, Layout.SLOTS do
-						cache[slot] = false
+					if not st or rnd(30) == 0 then
+						Layout.hide_boss(widget)
+						m.hidden = true
+
+						for slot = 1, Layout.SLOTS do
+							cache[slot] = false
+						end
+					else
+						local due = st.dirty or m.hidden ~= false or m.state ~= st or m.state_writes ~= state_writes[st] or
+							m.key ~= key or m.row ~= single_row[i]
+						local before = counters.boss_writes
+						local placed = Layout.apply_boss(widget, st, single_row[i], key)
+						local headless = headless_boss(cache, st, Status, Layout, single_row[i], entries, slots)
+
+						if placed == false then
+							skipped = skipped + 1
+							t.eq(counters.boss_writes, before, "a write counted without one")
+						else
+							writes = writes + 1
+							placed_slots = placed_slots + placed
+							t.eq(placed, headless, "placed")
+							t.eq(counters.boss_writes, before + 1, "writes counted")
+							state_writes[st] = state_writes[st] + 1
+							m.state, m.state_writes, m.key, m.row, m.hidden = st, state_writes[st], key, single_row[i], false
+							t.eq(st.dirty, false, "the shown baseline recorded")
+						end
+
+						t.eq(placed ~= false, due and true or false,
+							string.format("seed %d step %d widget %d: written when due", seed, step, i))
+						t.eq(widget.visible, headless > 0, "visible")
+						t.eq(widget.content.healthbars_indicator_active, true)
 					end
-				else
-					local st = states[shown]
-					local early_return = st.n == 0 and widget.visible == false and
-						widget.content.healthbars_indicator_active == true
-					local placed = Layout.apply_boss(widget, st, single_row)
 
-					widget.visible = placed > 0
-					placed_slots = placed_slots + placed
-					early = early + (early_return and 1 or 0)
-					t.eq(headless_boss(cache, st, Status, Layout, single_row, entries, slots), placed, "placed")
-					t.eq(widget.content.healthbars_indicator_active, true)
-				end
+					local problem = cache_differs(widget, cache, Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS, false, true)
 
-				local problem = cache_differs(widget, cache, Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS, false, true)
-
-				if problem then
-					t.fail(string.format("seed %d step %d: %s", seed, step, problem))
+					if problem then
+						t.fail(string.format("seed %d step %d widget %d: %s", seed, step, i, problem))
+					end
 				end
 			end
 		end
 
 		t.ok(placed_slots > 2000, "slots written: " .. placed_slots)
-		t.ok(early > 50, "early returns: " .. early)
+		t.ok(writes > 500, "writes: " .. writes)
+		t.ok(skipped > 1000, "nothing written: " .. skipped)
 	end },
 
-	{ "the boss bar writers skip a widget that holds what they would write, and take one without content", function(t)
+	{ "the boss bar writer writes a widget once per change and the hide once, and takes one without content", function(t)
 		local env, template, Status, Layout = load_marker(t)
 		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
 		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
 		local fake = Fake.new({ templates = fixture.templates, expire = false })
 		local widget = new_widget(env, template.create_vanilla_boss_indicator_definition(305, 0))
+		local other = new_widget(env, template.create_vanilla_boss_indicator_definition(305, 0))
 		local content = widget.content
 		local st = Status.new_state(Parity.BREEDS.plague_ogryn, 0)
+		local st2 = Status.new_state(Parity.BREEDS.plague_ogryn, 0)
+		local counters = Layout.counters
 
+		t.eq(st.boss_stamp, 0, "a new state's stamp")
 		Status.refresh(template.get_settings_revision(), false)
+
+		local key = Status.counters.resolves
+		local writes = counters.boss_writes
+
+		-- Written: a sentinel in a slot that every write empties.
+		local function written(label)
+			local was = content.boss_status_stacks_3 ~= "sentinel"
+
+			content.boss_status_stacks_3 = "sentinel"
+
+			return was, label
+		end
 
 		-- A new widget holds the game's placeholder material until the first write empties it.
 		t.eq(content.boss_status_icon_1, "content/ui/materials/base/ui_default_base")
-		t.eq(Layout.apply_boss(widget, st, false), 0)
-		widget.visible = false
+		t.eq(Layout.apply_boss(widget, st, false, key), 0)
+		t.eq(widget.visible, false, "the writer hides a widget with nothing to show")
 		t.eq(content.boss_status_icon_1, nil)
 		t.eq(content.healthbars_indicator_active, true)
+		t.eq(counters.boss_writes, writes + 1)
+		t.ok(st.boss_stamp > 0, "the stamp recorded")
+		t.eq(st.applied_revision, key)
+		t.eq(st.applied_label_row, false)
+		written()
 
-		-- Hidden, active and nothing to show: written already, so nothing is written again.
-		content.boss_status_stacks_3 = "sentinel"
-		t.eq(Layout.apply_boss(widget, st, false), 0)
-		t.eq(content.boss_status_stacks_3, "sentinel", "no write")
-
-		-- Shown (another target was) or marked inactive (a hide): written again.
+		-- Nothing changed: nothing written, whatever the widget's visible flag says.
+		t.eq(Layout.apply_boss(widget, st, false, key), false)
 		widget.visible = true
-		t.eq(Layout.apply_boss(widget, st, false), 0)
-		t.eq(content.boss_status_stacks_3, "")
-		content.healthbars_indicator_active = false
+		t.eq(Layout.apply_boss(widget, st, false, key), false)
+		t.eq(content.boss_status_stacks_3, "sentinel", "no write")
+		t.eq(counters.boss_writes, writes + 1)
 		widget.visible = false
-		content.boss_status_stacks_3 = "sentinel"
-		t.eq(Layout.apply_boss(widget, st, false), 0)
-		t.eq(content.boss_status_stacks_3, "")
 
-		-- Something to show: written.
+		-- Each trigger writes once: another key, another row mode, a hide (the mark), a new widget,
+		-- another state, the state back after it was written elsewhere.
+		t.eq(Layout.apply_boss(widget, st, false, key + 1), 0)
+		t.ok(written(), "a new key")
+		t.eq(Layout.apply_boss(widget, st, false, key + 1), false)
+		t.eq(Layout.apply_boss(widget, st, true, key + 1), 0)
+		t.ok(written(), "another row mode")
+		t.eq(Layout.apply_boss(widget, st, true, key + 1), false)
+		content.healthbars_indicator_active = false
+		t.eq(Layout.apply_boss(widget, st, true, key + 1), 0)
+		t.ok(written(), "marked unwritten")
+		t.eq(Layout.apply_boss(widget, st, true, key + 1), false)
+		t.eq(Layout.apply_boss(other, st, true, key + 1), 0, "a new widget with the same state")
+		t.eq(Layout.apply_boss(widget, st, true, key + 1), 0)
+		t.ok(written(), "the state was written elsewhere since")
+		t.eq(Layout.apply_boss(widget, st2, true, key + 1), 0)
+		t.ok(written(), "another state")
+		t.eq(Layout.apply_boss(widget, st2, true, key + 1), false)
+		t.eq(Layout.apply_boss(widget, st, true, key + 1), 0)
+		t.ok(written(), "the first state back")
+		t.eq(Layout.apply_boss(widget, st, true, key + 1), false)
+		t.ok(not written(), "nothing written since")
+		t.eq(counters.boss_writes, writes + 8)
+
+		-- Something to show: a poll that changed the state marks it; written once, then up to date.
 		fake:add("bleed", 0, 3)
 		fake:update(0)
 		Status.poll(st, fake, "boss", 3)
-		t.eq(Layout.apply_boss(widget, st, false), 1)
+		t.eq(st.dirty, true)
+		t.eq(Layout.apply_boss(widget, st, false, key + 1), 1)
 		t.eq(content.boss_status_stacks_9, "3", "a DoT alone takes the row nearest the bar")
-		widget.visible = true
+		t.eq(widget.visible, true)
+		t.eq(st.dirty, false, "the write is the shown baseline")
+		t.eq(st.shown_n, 1)
+		Status.poll(st, fake, "boss", 3)
+		t.eq(st.dirty, false, "an unchanged poll")
+		t.eq(Layout.apply_boss(widget, st, false, key + 1), false)
 
 		-- A hide empties the slots and marks the widget inactive; a second hide writes nothing.
 		Layout.hide_boss(widget)
@@ -844,7 +938,7 @@ return {
 			Status.refresh(revision, false)
 			Status.poll(st, fake, "enemy", 3)
 			Layout.apply_overhead(widget.content, widget.style, st, grid, i % 2 == 0, revision)
-			boss.visible = Layout.apply_boss(boss, i % 5 == 0 and empty or st, i % 2 == 0) > 0
+			Layout.apply_boss(boss, i % 5 == 0 and empty or st, i % 2 == 0, Status.counters.resolves)
 
 			if i % 3 == 0 then
 				Status.clear(st)

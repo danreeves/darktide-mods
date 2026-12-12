@@ -18,6 +18,28 @@ local function load_main(env)
 	return env:load(MOD_DIR .. "Healthbars.lua")
 end
 
+-- The opcodes of a function's own bytecode, as luajit -bl lists them (not those of the functions it
+-- defines).
+local function opcodes(fn)
+	local funcbc = require("jit.util").funcbc
+	local names = require("jit.vmdef").bcnames
+	local list = {}
+	local pc = 1
+
+	while true do
+		local ins = funcbc(fn, pc)
+
+		if not ins then
+			return list
+		end
+
+		local op = bit.band(ins, 0xff)
+
+		list[#list + 1] = (names:sub(op * 6 + 1, op * 6 + 6):gsub(" +$", ""))
+		pc = pc + 1
+	end
+end
+
 local function hook_list(env)
 	local result = {}
 
@@ -263,6 +285,48 @@ return {
 
 		update(renamed, 1 / 60)
 		t.eq(env.mod._boss_health_element, renamed)
+	end },
+
+	{ "the boss bars' per-frame functions build no table, closure or string (no TNEW, TDUP, FNEW, CAT)", function(t)
+		local env = t.Env.new()
+
+		load_main(env)
+
+		local update
+
+		for i = 1, #env.calls do
+			local call = env.calls[i]
+
+			if call.kind == "hook_safe" and call.args[1] == "HudElementBossHealth" and call.args[2] == "update" then
+				update = call.args[3]
+			end
+		end
+
+		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
+		local _, Layout = template.get_status()
+		-- The update hook, the boss bar's update and the writer, whose early return is the quiet frame's
+		-- path.
+		local functions = {
+			{ "the update hook", update },
+			{ "update_vanilla_boss_indicator", template.update_vanilla_boss_indicator },
+			{ "Layout.apply_boss", Layout.apply_boss },
+		}
+		local banned = { TNEW = true, TDUP = true, FNEW = true, CAT = true }
+
+		for _, entry in ipairs(functions) do
+			local ops = opcodes(entry[2])
+
+			t.ok(#ops > 20, entry[1] .. ": " .. #ops .. " instructions")
+
+			for pc = 1, #ops do
+				t.ok(not banned[ops[pc]], entry[1] .. ": " .. ops[pc] .. " at " .. pc)
+			end
+		end
+
+		-- The check sees them.
+		t.eq(opcodes(function()
+			return { "a" .. tostring(t) }
+		end)[1], "TNEW")
 	end },
 
 	{ "the main file registers Path R's element once, which the world markers keep out of every HUD", function(t)

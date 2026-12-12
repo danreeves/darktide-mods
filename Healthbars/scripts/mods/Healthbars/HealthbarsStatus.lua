@@ -107,7 +107,8 @@ Status.ANY = ANY
 --   resolves         settings resolutions (refresh with a new key, or after the field check)
 --   percent_formats  the two-number formats of the signature's percent guard (same_percent),
 --                    which happen only when a percent changed by float noise
--- A poll adds to the first three once, at its end.
+-- A poll adds to the first three once, at its end. resolves is also the boss bars' settings key
+-- (HealthbarMarker.lua, Layout.apply_boss): nothing may set it back while states of this load exist.
 local counters = { polls = 0, buffs_scanned = 0, fallbacks = 0, resolves = 0, percent_formats = 0 }
 
 Status.counters = counters
@@ -1166,6 +1167,8 @@ end
 --                           the shown baseline: what the writer last wrote, and whether a poll or
 --                           a clear changed what it would write
 --   applied_revision, applied_label_row   the settings revision and label row of the last write
+--   boss_stamp              the stamp of the last boss bar write of this state (HealthbarsLayout.lua's
+--                           Layout.apply_boss), 0 before the first
 -- About 2 KB with 15 entries. It references no buff, extension, widget or marker.
 function Status.new_state(breed, timer)
 	return {
@@ -1189,6 +1192,7 @@ function Status.new_state(breed, timer)
 		shown_color = new_array(),
 		applied_revision = -1,
 		applied_label_row = false,
+		boss_stamp = 0,
 	}
 end
 
@@ -1209,7 +1213,7 @@ function Status.reset_state(st, breed, timer)
 	st.relevance = relevance_of(breed)
 	st.n, st.sig_n, st.shown_n = 0, 0, 0
 	st.dirty = false
-	st.applied_revision, st.applied_label_row = -1, false
+	st.applied_revision, st.applied_label_row, st.boss_stamp = -1, false, 0
 
 	return st
 end

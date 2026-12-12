@@ -35,7 +35,9 @@
 --      228-wide bars at the on-demand bars' offsets): swaps every 20 frames, an end that shifts the
 --      later targets down, 2 -> 1 -> 2 bars, a hide while the target shows elsewhere and comes back
 --      changed, a settings change while a target is on no widget, a Time (s) countdown, moved bars,
---      stacks that change while the target shows on another widget and then come back
+--      stacks that change while the target shows on another widget and then come back, and settings
+--      and the full-debug flag changed while the boss bars resolve the settings themselves (no
+--      marker)
 --   R  seeded random runs (Scenarios.fuzz)
 
 local Scenarios = {}
@@ -1091,6 +1093,29 @@ function Scenarios.group_h()
 			options = { settings = { brittleness_indicator_display = "time" }, bosses = H_BARS,
 				boss_targets = targets(2), boss_units = 2 },
 			frames = 330, events = events }
+	end
+
+	do
+		local events, at = new_events()
+
+		-- The marker leaves after its first update (its breed's features go off), so the first boss bar
+		-- updated after a change resolves the settings: a key read before that misses the change there.
+		at(2, { "feature", "enabled", false })
+		effects(at, 2, 3)
+		show(at, 1, { 1, 2, 3, false, false, false })
+		at(40, { "set", "bleed_display", "icon_only" })
+		at(64, { "set", "bleed_display", "stacks" })
+		-- Bleed off; the Psykhanium's full-debug flag shows it again without a settings revision, and
+		-- clearing the flag hides it again, while the targets trade bars.
+		at(80, { "set", "bleed", false })
+		at(100, { "full_debug", true })
+		show(at, 110, { 2, 1, 3, false, false, false })
+		at(130, { "full_debug", false })
+		at(150, { "set", "bleed", true })
+		at(172, { "set", "dot_numbers_only", true })
+		list[#list + 1] = { name = "H settings and full debug while the boss bars resolve them", group = "H",
+			options = { fake = { expire = false }, bosses = H_BARS, boss_targets = targets(3), boss_units = 3 },
+			frames = 200, events = events }
 	end
 
 	return list

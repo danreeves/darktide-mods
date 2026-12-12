@@ -10,6 +10,11 @@
 -- Each boss carries its own effects (boss k has k stacks of Bleed), so a bar that shows another
 -- boss's state fails.
 --
+-- The write rule (Layout.apply_boss, increment 8c): quiet frames write nothing, and each trigger writes
+-- each bar it affects once, counted by the layout's counters around a frame (check_bars' own fresh
+-- writes go through the same counters, so they are left out). The allocation test covers Healthbars'
+-- update handler, called directly.
+--
 -- What this pins of today's behaviour: vanilla's on-demand bars 4 and up (Darktide 1.14) carry no
 -- indicator widget, and nothing errors with them.
 
@@ -70,9 +75,9 @@ local function indicators_on(world)
 		not mod._inactive_outside_psykhanium and not mod._psykhanium_vanilla_only
 end
 
--- After a frame: see the header. `expect` = { [unit] = bleed stacks } names the bosses whose bars must
--- show their Bleed (default: each started boss's own count, from its unit's fake).
-local function check_bars(t, world, element, label)
+-- After a frame: see the header. Each bar shows its boss's Bleed as the boss's fake counts it, unless
+-- `unsettled` (a test changed the effects since the last poll, which the state shows until the next).
+local function check_bars(t, world, element, label, unsettled)
 	element = element or world.element
 	label = label or ""
 
@@ -116,7 +121,8 @@ local function check_bars(t, world, element, label)
 
 				local stacks = world:fake(target.unit):current_stacks("bleed")
 
-				if stacks > 0 and world.env.settings.bleed == true then
+				if stacks > 0 and world.env.settings.bleed == true and world.env.settings.bleed_display ~= "icon_only" and
+					not unsettled then
 					t.eq(bleed_text(world, widget), tostring(stacks), where .. ": its own boss's Bleed")
 				end
 			else
@@ -158,6 +164,82 @@ local function shown_units(world, element)
 	end
 
 	return list
+end
+
+-- A Plague Ogryn whose effects stay as they are (`index` stacks of Bleed, no expiry), started.
+local function steady_boss(world, index)
+	local unit = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+
+	world:add_buff(unit, "bleed", index)
+	world:start(unit)
+
+	return unit
+end
+
+-- One frame, with the boss writes in it and the bars (indexes into the mapping its update used) whose
+-- target's state was written: its stamp moved.
+local function counted_frame(world)
+	local _, Layout = world:status()
+	local counters = Layout.counters
+	local mapping = world:mapping()
+	local stamps = {}
+
+	for i, bar in ipairs(mapping) do
+		local state = bar.target.healthbars_vanilla_boss_indicator_state
+
+		stamps[i] = state and state.boss_stamp or false
+	end
+
+	local before = counters.boss_writes
+
+	world:frame()
+
+	local written = {}
+
+	for i, bar in ipairs(mapping) do
+		local state = bar.target.healthbars_vanilla_boss_indicator_state
+
+		if state and state.boss_stamp ~= stamps[i] then
+			written[#written + 1] = i
+		end
+	end
+
+	return counters.boss_writes - before, written
+end
+
+-- One frame that writes exactly the bars `bars`, each once; then check_bars.
+local function expect_writes(t, world, bars, label)
+	local writes, written = counted_frame(world)
+
+	t.eq(writes, #bars, label .. ": writes")
+	t.same(written, bars, label .. ": bars written")
+	check_bars(t, world, nil, label .. ": ")
+end
+
+-- `count` frames that write nothing.
+local function expect_quiet(t, world, count, label)
+	for f = 1, count do
+		expect_writes(t, world, {}, label .. ", quiet frame " .. f)
+	end
+end
+
+-- `count` frames with check_bars, the effects changed before them (so the Bleed shown may lag the
+-- fake's until a poll); returns their writes and the bars written, in order.
+local function writes_over(t, world, count, label)
+	local total, bars = 0, {}
+
+	for f = 1, count do
+		local writes, written = counted_frame(world)
+
+		check_bars(t, world, nil, label .. ", frame " .. f .. ": ", true)
+		total = total + writes
+
+		for i = 1, #written do
+			bars[#bars + 1] = written[i]
+		end
+	end
+
+	return total, bars
 end
 
 return {
@@ -420,6 +502,338 @@ return {
 		world:frames(12)
 		t.eq(#world.drawn, 0)
 		t.eq(world.mod._boss_health_element, nil)
+	end },
+
+	{ "quiet frames write nothing; each trigger writes each bar it affects, once", function(t)
+		local world = world_of(t)
+		local element = world.element
+		local u = { steady_boss(world, 1) }
+
+		run(t, world)
+		expect_quiet(t, world, 30, "one boss")
+
+		-- A second boss: the first moves from group 1 to group 2, the second is new.
+		u[2] = steady_boss(world, 2)
+		expect_writes(t, world, { 1, 2 }, "a second boss")
+		-- Six polls of each in a second, none of which changes a state.
+		expect_quiet(t, world, 60, "two bosses")
+
+		-- A poll that finds another stack count: that bar, once, in the poll's frame.
+		world:add_buff(u[2], "bleed", 1)
+
+		local total, bars = writes_over(t, world, 12, "a changed poll")
+
+		t.eq(total, 1, "a changed poll")
+		t.same(bars, { 2 }, "a changed poll")
+
+		-- The first boss changes on group 2; then the second ends, and the first goes back to group 1,
+		-- which no update touched since it left (it still holds the first boss's older write): its
+		-- state's stamp moved on, so group 1 is written once.
+		world:add_buff(u[1], "bleed", 2)
+		total, bars = writes_over(t, world, 12, "a change on group 2")
+		t.same(bars, { 1 }, "a change on group 2")
+		t.eq(element._widget_groups[1].healthbars_indicators.content.healthbars_indicator_active, true)
+		world:finish(u[2])
+		expect_writes(t, world, { 1 }, "back on group 1 after a change elsewhere")
+		expect_quiet(t, world, 12, "back on group 1")
+
+		u[2] = steady_boss(world, 2)
+		expect_writes(t, world, { 1, 2 }, "two again")
+		expect_quiet(t, world, 12, "two again")
+
+		-- A setting: every bar once, at its next update; and back.
+		world:set("bleed_display", "icon_only")
+		expect_writes(t, world, { 1, 2 }, "a setting")
+		expect_quiet(t, world, 12, "a setting")
+		world:set("bleed_display", "stacks")
+		expect_writes(t, world, { 1, 2 }, "a setting back")
+		expect_quiet(t, world, 12, "a setting back")
+
+		-- The Psykhanium's full-debug flag flipped without a settings revision: every bar once (the
+		-- key is the engine's resolution count); and back.
+		world.mod._psykhanium_full_debug_display = true
+		expect_writes(t, world, { 1, 2 }, "full debug on")
+		expect_quiet(t, world, 12, "full debug on")
+		world.mod._psykhanium_full_debug_display = false
+		expect_writes(t, world, { 1, 2 }, "full debug off")
+		expect_quiet(t, world, 12, "full debug off")
+
+		-- Another mod moves the first bar into a lower row, and back: that bar once each time.
+		local offset = element._widget_groups[2].healthbars_indicators.offset
+
+		offset[2] = 40
+		expect_writes(t, world, { 1 }, "a lower row")
+		expect_quiet(t, world, 12, "a lower row")
+		offset[2] = 0
+		expect_writes(t, world, { 1 }, "the row back")
+		expect_quiet(t, world, 12, "the row back")
+
+		-- A start of a higher priority re-sorts: the new target's bar and the bar the first boss moved
+		-- to (the second boss moves to an on-demand bar without an indicator widget).
+		local twin = world:add_boss(BossWorld.BREEDS.twin, { expire = false })
+
+		world:add_buff(twin, "bleed", 5)
+		world:start(twin)
+		expect_writes(t, world, { 1, 2 }, "a re-sort")
+		t.same(shown_units(world), { twin, u[1], u[2] })
+		expect_quiet(t, world, 12, "a re-sort")
+
+		-- BossHealthFix removes the twin: both bosses move.
+		t.ok(world:prune(twin))
+		expect_writes(t, world, { 1, 2 }, "a removal")
+		expect_quiet(t, world, 12, "a removal")
+
+		-- The setting off hides (no write), and on writes every bar once.
+		world:set("show_vanilla_boss_bar_indicators", false)
+		expect_quiet(t, world, 12, "the setting off")
+		world:set("show_vanilla_boss_bar_indicators", true)
+		expect_writes(t, world, { 1, 2 }, "the setting on")
+		expect_quiet(t, world, 12, "the setting on")
+
+		-- Disabled (hidden by on_disabled, no hook), then enabled: every bar once.
+		world:disable()
+		world:frames(6)
+		world:enable()
+		expect_writes(t, world, { 1, 2 }, "enabled")
+		expect_quiet(t, world, 12, "enabled")
+
+		-- A HUD rebuild: new widgets and new states, every bar once.
+		world:rebuild()
+		expect_writes(t, world, { 1, 2 }, "a new element")
+		expect_quiet(t, world, 12, "a new element")
+	end },
+
+	{ "the field check's resolution inside a poll writes every other bar once", function(t)
+		local world = world_of(t)
+		local Status = world:status()
+		local plain = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+
+		-- A boss without effects: its polls find no buff, so no buff is checked yet.
+		world:start(plain)
+		run(t, world)
+		expect_quiet(t, world, 12, "a boss without effects")
+
+		-- A second boss whose Bleed has neither duration_progress() nor _duration_progress: its first
+		-- poll checks the buff, turns Time (s) of the buff sources off and resolves the settings
+		-- again (HealthbarsStatus.lua's resolve_again), after the first bar was written this frame.
+		local odd = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false, variant = "raw_only" })
+
+		world:add_buff(odd, "bleed", 2)
+		rawset(world:fake(odd):instance("bleed"), "_duration_progress", nil)
+		world:start(odd)
+
+		local resolves = Status.counters.resolves
+
+		expect_writes(t, world, { 1, 2 }, "the second boss")
+		t.eq(Status.field_check().progress_off, true)
+		t.eq(Status.counters.resolves, resolves + 1, "resolved again")
+		expect_writes(t, world, { 1 }, "the key moved")
+		expect_quiet(t, world, 12, "after the field check")
+	end },
+
+	{ "a write that throws leaves its bar drawing nothing, and the next frame writes it", function(t)
+		local world = world_of(t, { protect = true })
+		local u = { steady_boss(world, 1), steady_boss(world, 2) }
+		local Status = world:status()
+		local present = Status.present
+		local armed = true
+
+		run(t, world)
+		expect_quiet(t, world, 6, "two bosses")
+
+		Status.present = function(...)
+			if armed then
+				armed = false
+
+				error("planted")
+			end
+
+			return present(...)
+		end
+
+		-- BossHealthFix removes the first boss: the second moves to group 1, whose write throws. Its
+		-- state is not dirty (the trigger is the move), so only the widget's own mark brings the write
+		-- back.
+		t.ok(world:prune(u[1]))
+		world:frame()
+		Status.present = present
+
+		local widget = world.element._widget_groups[1].healthbars_indicators
+
+		t.eq(#world.errors, 1)
+		t.ok(tostring(world.errors[1]):find("planted", 1, true), tostring(world.errors[1]))
+		t.eq(widget.content.healthbars_indicator_active, false, "marked unwritten")
+		t.ok(world:was_drawn(widget), "drawn by the element")
+		t.eq(#BossWorld.drawn_passes(widget), 0, "a pass drawn")
+		t.eq(world:mapping()[1].target.healthbars_vanilla_boss_indicator_state.dirty, false)
+
+		expect_writes(t, world, { 1 }, "the next frame")
+		expect_quiet(t, world, 12, "written")
+		t.eq(#world.errors, 1)
+	end },
+
+	{ "the update handler allocates nothing in 1,000 frames after the whole schedule ran once", function(t)
+		-- Healthbars' handler only, called directly: DMF's dispatch of the hook (a table and a closure
+		-- per call, dmf/scripts/mods/dmf/modules/core/hooks.lua:97-100, 125-139) is not Healthbars'
+		-- code; the in-game harness measures it (boss_kb).
+		local world = world_of(t, { settings = { brittleness_indicator_display = "time" } })
+		local element = world.element
+		local Status, Layout = world:status()
+		local handler = world:handler("update")
+		local units, bleeds, rendings = {}, {}, {}
+
+		-- Seven bosses, six bars and one queued, each with its own Bleed and a Brittleness in
+		-- Time (s); every other one burns.
+		for k = 1, 7 do
+			local unit = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+
+			world:add_buff(unit, "bleed", k)
+			world:add_buff(unit, "rending_debuff", 1 + k % 3)
+
+			if k % 2 == 0 then
+				world:add_buff(unit, "flamer_assault", 2)
+			end
+
+			units[k] = unit
+			bleeds[k] = world:fake(unit):instance("bleed")
+			rendings[k] = world:fake(unit):instance("rending_debuff")
+			world:start(unit)
+		end
+
+		-- The warm-up, through the element as the game runs it: the starts, a re-sort with an eviction,
+		-- the evicted boss promoted, the setting off and on, a full-debug flip.
+		world:frames(12)
+
+		local twin = world:add_boss(BossWorld.BREEDS.twin, { expire = false })
+
+		world:add_buff(twin, "bleed", 2)
+		world:start(twin)
+		world:frames(12)
+		world:finish(twin)
+		world:frames(12)
+		world:set("show_vanilla_boss_bar_indicators", false)
+		world:frames(6)
+		world:set("show_vanilla_boss_bar_indicators", true)
+		world.mod._psykhanium_full_debug_display = true
+		world:frames(12)
+		world.mod._psykhanium_full_debug_display = false
+		world:frames(12)
+
+		local array = element._active_targets_array
+		local targets, states = {}, {}
+
+		t.eq(#array, 6)
+
+		for i = 1, #array do
+			targets[i] = array[i]
+		end
+
+		local function by_encounter(a, b)
+			return a.encounter_id < b.encounter_id
+		end
+
+		local bytes, creations = 0, 0
+
+		-- The window: the bars move only through BossHealthFix-style removals and re-inserts of the
+		-- six target tables (down to one bar and back, re-sorted), the effects' stacks and Time (s)
+		-- change, the setting goes off and on, the full-debug flag flips. No new target table and no
+		-- new widget.
+		local function window(measure)
+			for f = 1, 1000 do
+				local phase = f % 200
+
+				if phase == 20 or phase == 40 or phase == 45 or phase == 50 or phase == 60 then
+					world:prune(array[1].unit)
+				elseif phase == 80 then
+					world:insert(targets[2], 1)
+				elseif phase == 100 then
+					-- Back to six, in another order, then re-sorted.
+					for i = 1, #targets do
+						if not element._active_targets_by_unit[targets[i].unit] then
+							world:insert(targets[i], 1)
+						end
+					end
+				elseif phase == 140 then
+					table.sort(array, by_encounter)
+				end
+
+				if f % 30 == 0 then
+					for k = 1, 7 do
+						local stacks = 1 + (f / 30 + k) % 8
+						local bleed = bleeds[k]
+
+						bleed.__d.stacks, bleed._template_context.stack_count = stacks, stacks
+					end
+				end
+
+				for k = 1, 7 do
+					local progress = 1 - (f + 37 * k) % 300 / 300
+					local rending = rendings[k]
+
+					rending.__d.progress, rending._duration_progress = progress, progress
+				end
+
+				if f % 400 == 200 then
+					world:set("show_vanilla_boss_bar_indicators", false)
+				elseif f % 400 == 260 then
+					world:set("show_vanilla_boss_bar_indicators", true)
+				end
+
+				if f % 500 == 300 then
+					world.mod._psykhanium_full_debug_display = true
+				elseif f % 500 == 360 then
+					world.mod._psykhanium_full_debug_display = false
+				end
+
+				local before = collectgarbage("count")
+
+				handler(element, 1 / 60)
+
+				if measure then
+					bytes = bytes + (collectgarbage("count") - before) * 1024
+
+					for i = 1, #targets do
+						if (targets[i].healthbars_vanilla_boss_indicator_state or false) ~= states[i] then
+							creations = creations + 1
+						end
+					end
+				end
+			end
+		end
+
+		window(false)
+
+		-- Every target table's state after the warm-up: the window makes none (bars 3-6 carry no
+		-- indicator widget, so only the targets that were on bars 1-2 have one).
+		for i = 1, #targets do
+			states[i] = targets[i].healthbars_vanilla_boss_indicator_state or false
+		end
+
+		local widgets = 0
+
+		for _ in pairs(element._widgets_by_name) do
+			widgets = widgets + 1
+		end
+
+		local writes, polls = Layout.counters.boss_writes, Status.counters.polls
+
+		collectgarbage("collect")
+		collectgarbage("stop")
+		window(true)
+		collectgarbage("restart")
+
+		local widgets_after = 0
+
+		for _ in pairs(element._widgets_by_name) do
+			widgets_after = widgets_after + 1
+		end
+
+		t.eq(bytes, 0, "bytes allocated in the handler")
+		t.eq(creations, 0, "states made in the window")
+		t.eq(widgets_after, widgets, "widgets")
+		t.eq(#array, 6)
+		t.ok(Layout.counters.boss_writes - writes > 50, "writes: " .. Layout.counters.boss_writes - writes)
+		t.ok(Status.counters.polls - polls > 150, "polls: " .. Status.counters.polls - polls)
 	end },
 
 	{ "groups 4 and up carry no indicator widget today, and nothing errors", function(t)

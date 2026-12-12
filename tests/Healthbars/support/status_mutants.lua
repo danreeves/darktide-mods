@@ -468,7 +468,9 @@ Mutants.MARKER = {
 }
 
 -- Mutants of the boss bar indicators, which only the pair runs (the probe has no boss bars): the
--- boss packing, and the poll that clears a boss bar's indicators once every indicator is off.
+-- boss packing, the poll that clears a boss bar's indicators once every indicator is off, and the
+-- boss writer's rule (increment 8c: each condition of Layout.apply_boss's early return dropped, the
+-- stamp not moved on, and the marker's settings key read before the refresh or constant).
 Mutants.BOSS = {
 	{
 		name = "layout: a boss bar's DoTs stay in the upper row without debuffs",
@@ -482,6 +484,78 @@ Mutants.BOSS = {
 		path = LIVE,
 		edits = { { "if STATUS_ANY[3] or state.n > 0 then", "if STATUS_ANY[3] then" } },
 		scenarios = named("C full debug without a settings revision"),
+	},
+	{
+		name = "layout: the boss writer ignores a moved target",
+		path = LAYOUT,
+		engine = true,
+		edits = { { "content.healthbars_indicator_active == true and BOSS_WRITTEN[widget] == state.boss_stamp and\n",
+			"content.healthbars_indicator_active == true and\n" } },
+		scenarios = named("H six targets trade the bars every 20 frames"),
+	},
+	{
+		name = "layout: the boss writer ignores a poll's change",
+		path = LAYOUT,
+		engine = true,
+		edits = { { "if not state.dirty and content.healthbars_indicator_active == true and",
+			"if content.healthbars_indicator_active == true and" } },
+		scenarios = named("G one bar, offset nil"),
+	},
+	{
+		name = "layout: the boss writer ignores the settings key",
+		path = LAYOUT,
+		engine = true,
+		edits = { { "state.applied_revision == key and state.applied_label_row == single_row then",
+			"state.applied_label_row == single_row then" } },
+		scenarios = named("H a hide, a target away while settings change, moved bars"),
+	},
+	{
+		name = "layout: the boss writer ignores the row mode",
+		path = LAYOUT,
+		engine = true,
+		edits = { { "state.applied_revision == key and state.applied_label_row == single_row then",
+			"state.applied_revision == key then" } },
+		scenarios = named("G one bar, offset nil"),
+	},
+	{
+		name = "layout: the boss writer ignores a hide",
+		path = LAYOUT,
+		engine = true,
+		edits = { { "if not state.dirty and content.healthbars_indicator_active == true and",
+			"if not state.dirty and" } },
+		scenarios = named("G one bar, offset nil"),
+	},
+	{
+		name = "layout: the boss writer's stamp is not moved on",
+		path = LAYOUT,
+		engine = true,
+		edits = { { "local stamp = boss_stamp + 1", "local stamp = 1" } },
+		scenarios = named("H six targets trade the bars every 20 frames"),
+	},
+	{
+		name = "marker: the boss bars' settings key is read before the refresh",
+		path = LIVE,
+		edits = {
+			{ "\tlocal full_debug_display = mod._psykhanium_full_debug_display == true\n\n" ..
+				"\tif status_revision ~= settings_revision or status_debug ~= full_debug_display then\n" ..
+				"\t\tStatus_refresh(settings_revision, full_debug_display)\n" ..
+				"\t\tstatus_revision, status_debug = settings_revision, full_debug_display\n\tend\n\n" ..
+				"\t-- A state made by an older load",
+				"\tlocal full_debug_display = mod._psykhanium_full_debug_display == true\n" ..
+				"\tlocal key = STATUS_COUNTERS.resolves\n\n" ..
+				"\tif status_revision ~= settings_revision or status_debug ~= full_debug_display then\n" ..
+				"\t\tStatus_refresh(settings_revision, full_debug_display)\n" ..
+				"\t\tstatus_revision, status_debug = settings_revision, full_debug_display\n\tend\n\n" ..
+				"\t-- A state made by an older load" },
+			{ "STATUS_COUNTERS.resolves)\nend", "key)\nend" },
+		},
+		scenarios = named("H settings and full debug while the boss bars resolve them"),
+	},
+	{
+		name = "marker: the boss bars' settings key is a constant",
+		path = LIVE,
+		edits = { { "STATUS_COUNTERS.resolves)\nend", "0)\nend" } },
+		scenarios = named("H settings and full debug while the boss bars resolve them"),
 	},
 }
 
