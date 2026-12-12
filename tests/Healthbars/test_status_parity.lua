@@ -35,7 +35,8 @@ local TRACKED = {
 local STAT_NAMES = { "damage_vs_staggered", "impact_modifier" }
 -- The templates increment 7 added to the indicators, which the oracle reads only through its
 -- intended corrections (support/oracle_corrections.lua).
-local NEW_7 = { "adamant_whistle_electrocution", "hordes_buff_increase_next_hit_damage" }
+local NEW_7 = { "adamant_whistle_electrocution", "hordes_buff_increase_next_hit_damage",
+	"dauntless_ability_banner_vs_monsters_damage_taken_multiplier" }
 
 local function support(t, name)
 	return dofile(t.root .. "tests/Healthbars/support/" .. name .. ".lua")

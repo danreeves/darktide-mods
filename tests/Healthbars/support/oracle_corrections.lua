@@ -63,6 +63,37 @@ Corrections.LIST = {
 				"}\n",
 		} },
 	},
+	-- Increment 7: the Icon of Purity against monsters and captains, after Remote Detonation's shock:
+	-- x1.15, or x1.30 when the template's own switch function picks its second table. The values are
+	-- literals here; the engine reads them from the template.
+	{
+		name = "icon_of_purity",
+		commit = "7g",
+		scenarios = "B Icon of Purity tiers",
+		edits = { {
+			"\n\tlocal percent = (total_multiplier - 1) * 100\n",
+			"\n\t-- increment 7: Icon of Purity vs monsters and captains, its tier by the template's own function\n" ..
+				"\tif (buff_extension:current_stacks(\"dauntless_ability_banner_vs_monsters_damage_taken_multiplier\") " ..
+				"or 0) > 0 then\n" ..
+				"\t\tlocal hb_tier = 1\n" ..
+				"\t\tlocal hb_buffs = buff_extension._buffs or buff_extension:buffs()\n\n" ..
+				"\t\tfor hb_i = 1, #hb_buffs do\n" ..
+				"\t\t\tlocal hb_buff = hb_buffs[hb_i]\n" ..
+				"\t\t\tlocal hb_template = hb_buff.template and hb_buff:template() or hb_buff._template\n\n" ..
+				"\t\t\tif hb_template and hb_template.name == " ..
+				"\"dauntless_ability_banner_vs_monsters_damage_taken_multiplier\" then\n" ..
+				"\t\t\t\tlocal hb_data = hb_buff.template_data and hb_buff:template_data() or hb_buff._template_data\n" ..
+				"\t\t\t\tlocal hb_context = hb_buff.template_context and hb_buff:template_context() or " ..
+				"hb_buff._template_context\n\n" ..
+				"\t\t\t\thb_tier = hb_template.conditional_switch_stat_buffs_func(hb_data, hb_context)\n\n" ..
+				"\t\t\t\tbreak\n" ..
+				"\t\t\tend\n" ..
+				"\t\tend\n\n" ..
+				"\t\ttotal_multiplier = total_multiplier * (hb_tier == 2 and 1.30 or 1.15)\n" ..
+				"\tend\n\n" ..
+				"\tlocal percent = (total_multiplier - 1) * 100\n",
+		} },
+	},
 }
 
 -- support/status_mutants.lua, loaded on first use: it loads this file in turn.

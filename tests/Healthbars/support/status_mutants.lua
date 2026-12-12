@@ -147,6 +147,12 @@ Mutants.LEGACY = {
 		scenarios = named("B damage taken values, icon_text"),
 	},
 	{
+		name = "the oracle's banner ignores its tier",
+		path = LEGACY,
+		edits = { { "hb_tier == 2 and 1.30 or 1.15", "1.15" } },
+		scenarios = named("B Icon of Purity tiers"),
+	},
+	{
 		name = "Chordclaw Bleed reads a display setting and keeps its icon with DoT numbers only",
 		path = LEGACY,
 		edits = { { '\t\tid = "chordclaw_bleed",\n',
@@ -333,6 +339,13 @@ Mutants.ENGINE = {
 		engine = true,
 		edits = { { '\t\t\t{ "hordes_buff_increase_next_hit_damage" },\n', "" } },
 		scenarios = named("B damage taken values, icon_text"),
+	},
+	{
+		name = "engine: the Icon of Purity always counts its first value",
+		path = STATUS,
+		engine = true,
+		edits = { { "local index = S_SWITCH_FUNC[s](data, context)", "local index = 1" } },
+		scenarios = named("B Icon of Purity tiers"),
 	},
 	{
 		name = "engine: Chordclaw Bleed reads a display setting and keeps its icon with DoT numbers only",

@@ -207,6 +207,9 @@ local REGISTRY = {
 			{ "psyker_heavy_swings_shock_improved" },
 			-- Remote Detonation's shock, a clone of Enfeeble's (x1.10, 2 s).
 			{ "adamant_whistle_electrocution" },
+			-- Icon of Purity against monsters and captains: x1.15, or x1.30 within 10 m of the banner, by
+			-- the template's own function; a client's copy has no source_unit, so it counts x1.15.
+			{ "dauntless_ability_banner_vs_monsters_damage_taken_multiplier" },
 		},
 		mode = { "damage_taken_display", "icon_text" },
 		text = { icon_text = "percent", icon_only = "none", _ = "none" },
@@ -274,8 +277,9 @@ local RULES = { stacks = 1, active = 2, rending = 3, strongest = 4, sources = 5,
 	keyword = 8, provider = 9 }
 local R_STACKS, R_ACTIVE, R_RENDING, R_STRONGEST, R_SOURCES, R_PRODUCT, R_COMPOUND, R_KEYWORD = 1, 2, 3, 4, 5, 6, 7, 8
 -- How a product source counts (derive_source): add (its value per capped stack, summed), mul (x its
--- value while present), pow (x its value to the power of its capped stacks).
-local OP_ADD, OP_MUL, OP_POW = 1, 2, 3
+-- value while present), pow (x its value to the power of its capped stacks), switch (x the value its
+-- template's own function picks, read in each poll's scan, while present).
+local OP_ADD, OP_MUL, OP_POW, OP_SWITCH = 1, 2, 3, 4
 local TEXT_KINDS = { stacks = 1, none = 2, percent = 3, time = 4, decimal = 5 }
 local K_STACKS, K_NONE, K_PERCENT, K_TIME = 1, 2, 3, 4
 local C_MOD, C_CONST, C_LADDER = 1, 2, 3
@@ -304,10 +308,11 @@ local C_KIND, C_KEY, C_BY_PERCENT, C_BIAS, C_GE, C_STEPS, C_N, C_DEFAULT = {}, {
 
 -- Per source, from its template (derive_source): why it does not count (false: it counts), its op
 -- (product), its percent per stack (rending, strongest, sources) or value per stack (product's add),
--- the base of a power (product's pow, compound), a multiplier (mul), the stacks counted at most, and
--- the duration in seconds or false.
+-- the base of a power (product's pow, compound), a multiplier (mul), the stacks counted at most, the
+-- duration in seconds or false, and for a switch its values (a list, the template's tiers) and the
+-- template's function that picks one (or false).
 local S_ENTRY, S_NAME, S_OFF, S_OP, S_PER, S_BASE = {}, {}, {}, {}, {}, {}
-local S_CAP, S_VALUE, S_DURATION = {}, {}, {}
+local S_CAP, S_VALUE, S_DURATION, S_TIERS, S_SWITCH_FUNC = {}, {}, {}, {}, {}
 
 -- Keyword groups (one per keyword entry): the keywords that count, and the bit of a template's
 -- keyword mask.
@@ -323,16 +328,20 @@ local NO_RELEVANCE = {}
 local KW_MASK = {}
 
 -- Poll scratch: a source or entry counts in a poll only when its stamp is that poll's generation,
--- so nothing is cleared between polls.
+-- so nothing is cleared between polls. S_TIER_NOW: a switch source's value, picked by the scan of the
+-- poll that stamped it, or its first value (refresh, and with the field check's SWITCH_OFF).
 local GEN = 0
-local S_GEN, S_STACKS, S_PROGRESS, E_HIT = {}, {}, {}, {}
+local S_GEN, S_STACKS, S_PROGRESS, S_TIER_NOW, E_HIT = {}, {}, {}, {}, {}
 local G_NAME = {}
 local NEW_LIST, NEW_STACKS, NEW_PERCENT, NEW_TIME, NEW_NAME = {}, {}, {}, {}, {}
 
 -- Resolved per (revision, full_debug) by Status.refresh.
 local resolved_revision, resolved_full_debug
 local ENABLED, MODE, TEXT_KIND, WANT_TIME, LAYOUT_MODE, CENTER, DOT_MODE = {}, {}, {}, {}, {}, {}, {}
-local S_WANT_PROGRESS = {}
+-- What the scan reads of a source's buff besides its stacks: false (nothing), 1 (its duration
+-- progress, for Time (s)) or 2 (its switch's value). Literals, so the scan's test is one compare
+-- with a constant.
+local S_WANT = {}
 -- Per combo 1 to 3: the enabled entries of its categories in registry order, the routes (template
 -- name -> its first source among them, then ROUTE_NEXT[source] -> the next source with the same
 -- name, or false), and whether a keyword entry is among them (the scan then names keyword buffs).
@@ -343,12 +352,13 @@ local DOT_FONT, DEBUFF_FONT, NUMBERS_ONLY = DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE
 -- The field check (check_extension, check_buff): whether it has looked at a buff extension and at
 -- a buff in this load, and what it turned off because a field and its getter were both missing:
 -- every buff rule (no buff list, buff name, template or stack count), the buff sources' Time (s)
--- (no duration progress) or the keyword rules (no keywords).
+-- (no duration progress), the keyword rules (no keywords) or the switch read (no template data or
+-- context: a switch source then counts its first value).
 local EXT_CHECKED, BUFF_CHECKED = false, false
-local BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF = false, false, false
+local BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF, SWITCH_OFF = false, false, false, false
 
 -- String caches: each value's text is made once. Stacks reach about 124, seconds 20, percents
--- 6,478 and Brittleness's decimal stacks are multiples of 0.2 up to 40.
+-- 8,452 and Brittleness's decimal stacks are multiples of 0.2 up to 40.
 local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 
 -- ---------------------------------------------------------------------------
@@ -555,7 +565,7 @@ local function new_compiled_tables()
 	E_PROVIDER, KW_LIST, KW_N, KW_GROUP = {}, {}, {}, {}
 	C_KIND, C_KEY, C_BY_PERCENT, C_BIAS, C_GE, C_STEPS, C_N, C_DEFAULT = {}, {}, {}, {}, {}, {}, {}, {}
 	S_ENTRY, S_NAME, S_OFF, S_OP, S_PER, S_BASE = {}, {}, {}, {}, {}, {}
-	S_CAP, S_VALUE, S_DURATION = {}, {}, {}
+	S_CAP, S_VALUE, S_DURATION, S_TIERS, S_SWITCH_FUNC = {}, {}, {}, {}, {}
 	GROUP_LOOKUP, GROUP_BIT = {}, {}
 	NUM_SOURCES, NUM_GROUPS = 0, 0
 end
@@ -655,12 +665,17 @@ do
 
 	-- The first of `stats` (a list) that `template` carries, and its value: in stat_buffs, then in
 	-- conditional_stat_buffs (Skullcrusher's, which counts while the enemy is staggered; the indicator
-	-- shows it regardless). Init only.
+	-- shows it regardless), then in conditional_switch_stat_buffs, a list of stat tables of which the
+	-- template's conditional_switch_stat_buffs_func picks one (ConditionalSwitchStatBuff,
+	-- scripts/extension_systems/buff/buffs/conditional_switch_stat_buff.lua:7-19): then the third
+	-- result is the list of its values, a table without the stat counting as 1. Init only.
 	local function find_stat(template, stats)
 		local plain, conditional = template.stat_buffs, template.conditional_stat_buffs
+		local switch = template.conditional_switch_stat_buffs
 
 		plain = type(plain) == "table" and plain or nil
 		conditional = type(conditional) == "table" and conditional or nil
+		switch = type(switch) == "table" and switch or nil
 
 		for k = 1, #stats do
 			local key = stats[k]
@@ -671,7 +686,31 @@ do
 			end
 
 			if value ~= nil then
-				return key, value
+				return key, value, nil
+			end
+
+			if switch then
+				local tiers, found = {}, false
+
+				for n = 1, #switch do
+					local stat_table, tier = switch[n], nil
+
+					if type(stat_table) == "table" then
+						tier = stat_table[key]
+					end
+
+					if tier == nil then
+						tier = 1
+					else
+						found = true
+					end
+
+					tiers[n] = tier
+				end
+
+				if found then
+					return key, nil, tiers
+				end
 			end
 		end
 
@@ -688,7 +727,10 @@ do
 	--   compound                     the base of the power: the multiplicative value itself
 	--   product                      add: the additive value per stack; mul: the multiplier, once while
 	--                                present (max_stacks 1); pow: the multiplier to the power of the
-	--                                capped stacks (max_stacks above 1)
+	--                                capped stacks (max_stacks above 1); switch: a multiplier in
+	--                                conditional_switch_stat_buffs (max_stacks 1), the value the
+	--                                template's function picks, read at each poll (the Icon of Purity's
+	--                                banner)
 	-- A multiplier itself, not 1 + (value - 1): 1.06 - 1 is not 0.06 in doubles. A template without
 	-- max_stacks would count once per instance in the game, which a poll cannot (it stamps a source
 	-- once per poll): every registry template has max_stacks, and a source without is off. Runs once
@@ -716,7 +758,7 @@ do
 			end
 
 			local stats = E_STATS[i]
-			local stat, value = find_stat(template, stats)
+			local stat, value, tiers = find_stat(template, stats)
 
 			if not stat then
 				return "it carries none of " .. table_concat(stats, ", ")
@@ -726,11 +768,25 @@ do
 
 			if kind ~= ADDITIVE and kind ~= MULTIPLICATIVE then
 				return string_format("%s is not an additive or multiplicative stat (%s)", stat, tostring(kind))
+			elseif tiers then
+				local switch_func = template.conditional_switch_stat_buffs_func
+
+				if rule ~= R_PRODUCT or kind ~= MULTIPLICATIVE or cap ~= 1 or type(switch_func) ~= "function" then
+					return stat .. " switches between values in a way the indicator does not support"
+				end
+
+				for n = 1, #tiers do
+					if type(tiers[n]) ~= "number" then
+						return stat .. " is not a number"
+					end
+				end
 			elseif type(value) ~= "number" then
 				return stat .. " is not a number"
 			end
 
-			if rule == R_RENDING or rule == R_STRONGEST or rule == R_SOURCES then
+			if tiers then
+				S_OP[s], S_TIERS[s], S_SWITCH_FUNC[s] = OP_SWITCH, tiers, template.conditional_switch_stat_buffs_func
+			elseif rule == R_RENDING or rule == R_STRONGEST or rule == R_SOURCES then
 				if kind ~= ADDITIVE then
 					return stat .. " is not additive"
 				end
@@ -785,7 +841,7 @@ do
 				S_ENTRY[s] = i
 				S_NAME[s] = name
 				S_OFF[s], S_OP[s], S_PER[s], S_BASE[s], S_VALUE[s] = false, 0, 0, 1, 1
-				S_CAP[s], S_DURATION[s] = false, false
+				S_CAP[s], S_DURATION[s], S_TIERS[s], S_SWITCH_FUNC[s] = false, false, false, false
 
 				local problem = NO_TEMPLATES
 
@@ -816,7 +872,7 @@ local function new_scratch(count)
 	local sources = NUM_SOURCES
 
 	S_GEN, S_STACKS, S_PROGRESS = filled(sources, 0), filled(sources, 0), filled(sources, 0)
-	S_WANT_PROGRESS = filled(sources, false)
+	S_TIER_NOW, S_WANT = filled(sources, 1), filled(sources, false)
 	E_HIT = filled(count, 0)
 	G_NAME = filled(NUM_GROUPS, false)
 	NEW_LIST, NEW_STACKS, NEW_PERCENT = filled(count, 0), filled(count, false), filled(count, false)
@@ -899,8 +955,9 @@ end
 --   buff_settings                 the game's BuffSettings (keywords, group_keywords,
 --                                 group_to_keywords, stat_buff_types)
 --   buff_templates                the game's BuffTemplates: each source's value, stack cap and
---                                 duration, read here, once (derive_source). Without it every
---                                 buff source is off, with one log line
+--                                 duration, read here, once (derive_source), and a switch source's
+--                                 function, which the poll calls. Without it every buff source is
+--                                 off, with one log line
 --   providers = { stagger = fn }  fn(unit) -> active, seconds_left or nil (the provider rule)
 --   log(message)                  where a disabled registry entry is reported (once per entry), a
 --                                 source that does not count (once per source), and what the field
@@ -919,7 +976,7 @@ function Status.init(deps)
 	LOG = deps.log
 	STRICT = deps.strict == true
 	EXT_CHECKED, BUFF_CHECKED = false, false
-	BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF = false, false, false
+	BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF, SWITCH_OFF = false, false, false, false
 	compile(deps.registry or REGISTRY, deps.providers or {}, deps.buff_settings, deps.buff_templates)
 
 	return Status
@@ -991,10 +1048,19 @@ function Status.refresh(revision, full_debug)
 		DOT_MODE[i] = dot_setting and (setting(dot_setting) or E_DOT_DEFAULT[i]) or false
 	end
 
+	-- What the scan reads per source: a switch's value (unless the field check found no template
+	-- data or context), or the duration progress for Time (s). The product rule has no Time (s)
+	-- (check_entry), so a switch source never needs both. A switch starts at its first value: what a
+	-- client counts, and what counts with SWITCH_OFF.
 	for s = 1, NUM_SOURCES do
-		local i = S_ENTRY[s]
+		if S_OP[s] == OP_SWITCH then
+			S_WANT[s] = not SWITCH_OFF and 2 or false
+			S_TIER_NOW[s] = S_TIERS[s][1]
+		else
+			local i = S_ENTRY[s]
 
-		S_WANT_PROGRESS[s] = WANT_TIME[i] and S_DURATION[s] ~= false and not E_TIME_PER_STACK[i]
+			S_WANT[s] = WANT_TIME[i] and S_DURATION[s] ~= false and not E_TIME_PER_STACK[i] and 1 or false
+		end
 	end
 
 	local tail = ROUTE_TAIL
@@ -1417,7 +1483,7 @@ local function combine(i, gen)
 		NEW_STACKS[i], NEW_PERCENT[i] = present, percent
 	elseif rule == R_PRODUCT then
 		-- Increased damage taken: the additions from 0, then 1 + that, then in list order the
-		-- multipliers and the powers.
+		-- multipliers, the powers and the switches.
 		local add = 0
 
 		for s = first, last do
@@ -1446,7 +1512,7 @@ local function combine(i, gen)
 					if s_stacks[s] > 0 then
 						total = total * S_VALUE[s]
 					end
-				else
+				elseif op == OP_POW then
 					local stacks = s_stacks[s]
 
 					if stacks > 0 then
@@ -1458,6 +1524,9 @@ local function combine(i, gen)
 
 						total = total * math_pow(S_BASE[s], stacks)
 					end
+				elseif s_stacks[s] > 0 then
+					-- switch: the value this poll's scan picked.
+					total = total * S_TIER_NOW[s]
 				end
 			end
 		end
@@ -1499,7 +1568,7 @@ end
 -- Whether two signature percents print alike, as 26.10.24's signature compared tostring(percent):
 -- equal for every reachable value pair (the tests check all Increased damage taken compositions).
 -- Different values only print alike within 1e-9 of each other (%.14g resolves 1e-10 below 1e4,
--- and the percents stay below 6,478), so only float noise from equal-valued sources is formatted.
+-- and the percents stay below 8,452), so only float noise from equal-valued sources is formatted.
 local function same_percent(a, b)
 	if a == b then
 		return true
@@ -1608,12 +1677,15 @@ end
 -- * a field missing together with its getter: one log line, and what reads it is turned off: the
 --   buff rules without the buff list, a buff's name, template or stack count; the buff sources'
 --   Time (s) without duration progress (duration_progress() first, as proc buffs override it, then
---   _duration_progress); the keyword rules without the keywords. The settings are resolved again
+--   _duration_progress); the keyword rules without the keywords; the switch read without the
+--   buff's template data or context (buff.lua:82-118, 915-921): a switch source then counts its
+--   first value, the Icon of Purity x1.15, as a client does anyway. The settings are resolved again
 --   at once, and the poll goes on to its commit, so what the state shows stays right (Stagger, and
 --   whatever was not turned off). Nothing else is turned off.
 
 local BUFFS_OFF_TEXT = "the DoT and debuff indicators that read buffs are off"
 local KEYWORDS_OFF_TEXT = "the keyword indicators (Electrocuted, Weapon Malfunction) are off"
+local SWITCH_OFF_TEXT = "a buff whose value switches counts its first value (the Icon of Purity x1.15)"
 
 local function report(message)
 	if LOG then
@@ -1678,6 +1750,11 @@ local function check_buff(buff)
 	local template_ok = readable(buff._template, buff.template, "buff", "_template", "template()", BUFFS_OFF_TEXT)
 	local stacks_ok = readable(context ~= nil and context.stack_count or nil, buff.stack_count, "buff",
 		"_template_context.stack_count", "stack_count()", BUFFS_OFF_TEXT)
+	-- What a switch source's template function reads (the scan's switch read).
+	local data_ok = readable(buff._template_data, buff.template_data, "buff", "_template_data", "template_data()",
+		SWITCH_OFF_TEXT)
+	local context_ok = readable(context, buff.template_context, "buff", "_template_context", "template_context()",
+		SWITCH_OFF_TEXT)
 	local progress_ok = true
 
 	if type(buff.duration_progress) ~= "function" then
@@ -1699,7 +1776,11 @@ local function check_buff(buff)
 		PROGRESS_OFF = true
 	end
 
-	if BUFFS_OFF or PROGRESS_OFF then
+	if not (data_ok and context_ok) then
+		SWITCH_OFF = true
+	end
+
+	if BUFFS_OFF or PROGRESS_OFF or SWITCH_OFF then
 		resolve_again()
 	end
 end
@@ -1713,6 +1794,7 @@ function Status.field_check()
 		buffs_off = BUFFS_OFF,
 		progress_off = PROGRESS_OFF,
 		keywords_off = KEYWORDS_OFF,
+		switch_off = SWITCH_OFF,
 	}
 end
 
@@ -1726,9 +1808,12 @@ end
 -- Then each enabled entry of the combo that applies to the breed combines its sources (registry
 -- order is placement order). Returns true when the visibility signature changed.
 --
--- Raw fields first (_buffs, _template_name, _template, _template_context.stack_count, _keywords),
--- with the getter for a missing one; duration_progress is always the method, which proc buffs
--- override. The first poll of a load checks the fields (see the field check above).
+-- Raw fields first (_buffs, _template_name, _template, _template_context.stack_count, _keywords,
+-- and for a switch source _template_data and _template_context), with the getter for a missing one;
+-- duration_progress is always the method, which proc buffs override. A switch source's value comes
+-- from its template's function, called with the buff's data and context (on the host the Icon of
+-- Purity's distance test, two Unit.world_position calls, for enemies that carry it). The first poll
+-- of a load checks the fields (see the field check above).
 local function poll(st, ext, unit, combo)
 	local gen = GEN + 1
 
@@ -1767,8 +1852,9 @@ local function poll(st, ext, unit, combo)
 
 		if buff ~= nil then
 			local route, route_next = ROUTE[combo], ROUTE_NEXT[combo]
-			local s_gen, s_stacks, s_progress, s_want, s_entry, e_hit = S_GEN, S_STACKS, S_PROGRESS,
-				S_WANT_PROGRESS, S_ENTRY, E_HIT
+			local s_gen, s_stacks, s_progress, s_want, s_entry, e_hit = S_GEN, S_STACKS, S_PROGRESS, S_WANT,
+				S_ENTRY, E_HIT
+			local s_tier = S_TIER_NOW
 			local names_left = WANT_NAMES[combo] and NUM_GROUPS or 0
 
 			for b = 2, MAX_BUFFS + 1 do
@@ -1807,14 +1893,38 @@ local function poll(st, ext, unit, combo)
 					repeat
 						s_gen[s], s_stacks[s] = gen, stacks
 
-						if s_want[s] then
-							local method = buff.duration_progress
+						local want = s_want[s]
 
-							if method ~= nil then
-								s_progress[s] = method(buff)
+						if want then
+							if want == 1 then
+								local method = buff.duration_progress
+
+								if method ~= nil then
+									s_progress[s] = method(buff)
+								else
+									s_progress[s] = buff._duration_progress
+									fallbacks = fallbacks + 1
+								end
 							else
-								s_progress[s] = buff._duration_progress
-								fallbacks = fallbacks + 1
+								-- The template's own switch with this buff's data and context, as
+								-- ConditionalSwitchStatBuff.update_stat_buffs calls it every frame. A
+								-- client's copy has no source_unit (rpc_add_buff sends none), so there
+								-- the function returns its first value.
+								local data, context = buff._template_data, buff._template_context
+
+								if data == nil then
+									data = buff:template_data()
+									fallbacks = fallbacks + 1
+								end
+
+								if context == nil then
+									context = buff:template_context()
+									fallbacks = fallbacks + 1
+								end
+
+								local index = S_SWITCH_FUNC[s](data, context)
+
+								s_tier[s] = index and S_TIERS[s][index] or 1
 							end
 						end
 
@@ -2045,55 +2155,58 @@ end
 --   (a poll every 7th frame at 60 fps, where 6 x 1/60 falls just short of 0.1). A development
 --   switch for comparisons (Healthbars.lua's dev flag status_schedule, the offline bench's
 --   schedule=legacy).
--- Boss states start at POLL_INTERVAL, so they poll in their first update with either schedule.
-local PHASE_STEP = 0.6180339887498949
-local SCHEDULES = { legacy = true, staggered = true }
-local schedule = "staggered"
--- Phases handed out by next_phase in this load (the staggered schedule only).
-local phases_given = 0
+-- Boss states start at POLL_INTERVAL, so they poll in their first update with either schedule. The
+-- schedule's state sits in a block: the main chunk is close to Lua's 200 locals.
+do
+	local PHASE_STEP = 0.6180339887498949
+	local SCHEDULES = { legacy = true, staggered = true }
+	local schedule = "staggered"
+	-- Phases handed out by next_phase in this load (the staggered schedule only).
+	local phases_given = 0
 
--- A development switch, never saved. Returns false for an unknown schedule, which is ignored.
-function Status.set_schedule(name)
-	if SCHEDULES[name] ~= true then
-		return false
+	-- A development switch, never saved. Returns false for an unknown schedule, which is ignored.
+	function Status.set_schedule(name)
+		if SCHEDULES[name] ~= true then
+			return false
+		end
+
+		schedule = name
+
+		return true
 	end
 
-	schedule = name
-
-	return true
-end
-
--- The schedule in use.
-function Status.get_schedule()
-	return schedule
-end
-
--- The timer of a new overhead state.
-function Status.next_phase()
-	if schedule == "legacy" then
-		return 0
+	-- The schedule in use.
+	function Status.get_schedule()
+		return schedule
 	end
 
-	local k = phases_given
+	-- The timer of a new overhead state.
+	function Status.next_phase()
+		if schedule == "legacy" then
+			return 0
+		end
 
-	phases_given = k + 1
+		local k = phases_given
 
-	return k * PHASE_STEP % 1 * POLL_INTERVAL
-end
+		phases_given = k + 1
 
--- The timer after a due tick (the timer has reached POLL_INTERVAL).
-function Status.wrap_timer(timer)
-	if schedule == "legacy" then
-		return 0
+		return k * PHASE_STEP % 1 * POLL_INTERVAL
 	end
 
-	timer = timer - POLL_INTERVAL
+	-- The timer after a due tick (the timer has reached POLL_INTERVAL).
+	function Status.wrap_timer(timer)
+		if schedule == "legacy" then
+			return 0
+		end
 
-	if timer >= POLL_INTERVAL then
-		timer = timer % POLL_INTERVAL
+		timer = timer - POLL_INTERVAL
+
+		if timer >= POLL_INTERVAL then
+			timer = timer % POLL_INTERVAL
+		end
+
+		return timer
 	end
-
-	return timer
 end
 
 -- ---------------------------------------------------------------------------
@@ -2124,14 +2237,14 @@ end
 do
 	local RULE_NAMES = { "stacks", "active", "rending", "strongest", "sources", "product", "compound", "keyword",
 		"provider" }
-	local OP_NAMES = { "add", "mul", "pow" }
+	local OP_NAMES = { "add", "mul", "pow", "switch" }
 
 	-- Fills out[1..n] with what each of the n compiled sources took from BuffTemplates, in registry
 	-- order, and returns out: { id, name, rule, off = false or why it does not count }, and for a
 	-- source that counts its cap and duration (seconds or false) and the fields its rule uses: per (a
 	-- percent per stack for rending, strongest and sources; the value per stack for product's add), op
-	-- (product), base (pow, compound), value (mul). Allocates; for the tests, the values tool and an
-	-- in-game check through dt-cli.
+	-- (product), base (pow, compound), value (mul), tiers (switch: a copy of its values). Allocates;
+	-- for the tests, the values tool and an in-game check through dt-cli.
 	function Status.source_values(out)
 		out = out or {}
 
@@ -2156,6 +2269,14 @@ do
 						record.per = S_PER[s]
 					elseif op == OP_POW then
 						record.base = S_BASE[s]
+					elseif op == OP_SWITCH then
+						local tiers = {}
+
+						for n = 1, #S_TIERS[s] do
+							tiers[n] = S_TIERS[s][n]
+						end
+
+						record.tiers = tiers
 					else
 						record.value = S_VALUE[s]
 					end

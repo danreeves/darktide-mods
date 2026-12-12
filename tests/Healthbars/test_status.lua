@@ -68,6 +68,7 @@ local TRACKED = {
 	psyker_protectorate_spread_charged_chain_lightning_interval_improved = { "damage_taken" },
 	psyker_heavy_swings_shock_improved = { "damage_taken" },
 	adamant_whistle_electrocution = { "damage_taken" },
+	dauntless_ability_banner_vs_monsters_damage_taken_multiplier = { "damage_taken" },
 	ogryn_staggering_damage_taken_increase = { "melee_damage_taken" },
 	adamant_staggering_enemies_take_more_damage = { "melee_damage_taken" },
 	increase_damage_received_while_staggered = { "skullcrusher" },
@@ -133,10 +134,10 @@ local function allocated(fn)
 end
 
 -- Every Increased damage taken percent the engine can show, computed as it does (additions from 0
--- in its list order with their caps, the Mortis next hit last, 1 + that, the five multipliers, Focus Target's power, then
--- the three Enfeeble templates and Remote Detonation's shock, each x1.10), without the values
--- below 0.01 %. Those four are adjacent and equal, so k of them multiply the same doubles whichever
--- they are.
+-- in its list order with their caps, the Mortis next hit last, 1 + that, the five multipliers,
+-- Focus Target's power, the three Enfeeble templates and Remote Detonation's shock, each x1.10, then
+-- the Icon of Purity: none, x1.15 or x1.30), without the values below 0.01 %. The four x1.10 are
+-- adjacent and equal, so k of them multiply the same doubles whichever they are.
 local function damage_taken_values()
 	local adds = { { 0.15, 1 }, { 0.10, 8 }, { 0.10, 1 }, { 2.00, 6 }, { 0.15, 1 }, { 2.50, 1 } }
 	local multipliers = { 1.20, 1.15, 1.10, 1.15, 1.15 }
@@ -161,10 +162,12 @@ local function damage_taken_values()
 							value = value * 1.10
 						end
 
-						local percent = (value - 1) * 100
+						for banner = 0, 2 do
+							local percent = ((banner == 0 and value or value * (banner == 1 and 1.15 or 1.30)) - 1) * 100
 
-						if percent >= 0.01 then
-							values[#values + 1] = percent
+							if percent >= 0.01 then
+								values[#values + 1] = percent
+							end
 						end
 					end
 				end
@@ -739,6 +742,7 @@ return {
 			return st.percent[engine.index.damage_taken]
 		end
 		local brittle_adds = { { "rending_debuff", 2 }, { "rending_debuff_medium", 2 } }
+		local BANNER = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier"
 		local taken_adds = { { "increase_damage_taken", 3 }, { "ogryn_recieve_damage_taken_increase_debuff", 1 } }
 		-- { name, entry id, template, edit(templates, buff_settings), reason, adds, read, the value without the source }
 		local cases = {
@@ -768,6 +772,14 @@ return {
 				{ { "increase_impact_received_while_staggered", 3 } }, function(st, engine)
 					return st.percent[engine.index.thunderstrike]
 				end, false },
+			{ "a switch on an additive stat", "damage_taken", BANNER, function(all)
+				all[BANNER].conditional_switch_stat_buffs = { { damage_taken_modifier = 0.15 }, { damage_taken_modifier = 0.3 } }
+			end, "damage_taken_modifier switches between values in a way the indicator does not support",
+				{ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { BANNER, 1 } }, damage_taken, 14.999999999999991 },
+			{ "a switch without its function", "damage_taken", BANNER, function(all)
+				all[BANNER].conditional_switch_stat_buffs_func = nil
+			end, "damage_taken_multiplier switches between values in a way the indicator does not support",
+				{ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { BANNER, 1 } }, damage_taken, 14.999999999999991 },
 		}
 
 		for _, case in ipairs(cases) do
@@ -816,6 +828,71 @@ return {
 
 		on:refresh()
 		t.same(on.Status.ANY, { [0] = false, true, false, true }, "Thunderstrike with its source")
+	end },
+
+	{ "the Icon of Purity's switch: its template's function, with the buff's own data and context, per poll", function(t)
+		local base = support(t, "status_engine")
+		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+		local banner = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier"
+		local templates = deep_copy(fixture.templates)
+		local calls = {}
+
+		-- A spy in place of the stand-in: it records its arguments and picks the tier the test sets.
+		templates[banner].conditional_switch_stat_buffs_func = function(template_data, template_context)
+			calls[#calls + 1] = { template_data, template_context }
+
+			return template_context.tier
+		end
+
+		local engine = base.new(t, { buff_templates = templates })
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+
+		t.same(engine.logs, {})
+		local record
+
+		for _, value in ipairs(engine.Status.source_values()) do
+			if value.name == banner then
+				record = value
+			end
+		end
+
+		t.same(record, { id = "damage_taken", name = banner, rule = "product", op = "switch", tiers = { 1.15, 1.3 }, cap = 1,
+			duration = false, off = false })
+		fake:add(banner, 0)
+		fake:add("bleed", 0, 2)
+		engine:poll(st, fake)
+
+		local buff = fake:instance(banner)
+
+		t.eq(#calls, 1, "one call per poll")
+		t.ok(calls[1][1] == buff._template_data and calls[1][2] == buff._template_context, "the instance's own tables")
+		-- No index: no table's stats, as ConditionalSwitchStatBuff adds none.
+		t.ok(not contains(engine:active(st), "damage_taken"), "no index")
+
+		for _, case in ipairs({ { 2, "30.000000000000004" }, { 1, "14.999999999999991" }, { false, nil }, { 3, nil } }) do
+			fake:set_context(banner, "tier", case[1])
+			engine:poll(st, fake)
+
+			if case[2] then
+				t.eq(string.format("%.17g", st.percent[engine.index.damage_taken]), case[2], tostring(case[1]))
+			else
+				-- No index, or one without a table: nothing counts.
+				t.ok(not contains(engine:active(st), "damage_taken"), tostring(case[1]))
+			end
+		end
+
+		t.eq(#calls, 5)
+
+		-- Without the buff, no call; added again, a new instance with its own context.
+		fake:remove(banner)
+		engine:poll(st, fake)
+		t.eq(#calls, 5)
+		fake:add(banner, 0)
+		fake:set_context(banner, "tier", 1)
+		engine:poll(st, fake)
+		t.eq(#calls, 6)
+		t.eq(string.format("%.17g", st.percent[engine.index.damage_taken]), "14.999999999999991")
 	end },
 
 	{ "values from BuffTemplates: without them every buff indicator is off, with one log line", function(t)
@@ -920,6 +997,39 @@ return {
 		show({ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { "hordes_buff_increase_next_hit_damage", 1 } })
 		t.eq(percent_of("damage_taken"), 265)
 		t.eq(engine:present(st, "damage_taken").text, "265%")
+
+		-- The Icon of Purity: x1.15, or x1.30 while its switch function picks the second table (the
+		-- fixture's stand-in: source_unit "banner_near"), last of the multipliers.
+		local banner, soften = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier",
+			"ogryn_recieve_damage_taken_increase_debuff"
+
+		local function banner_case(adds, near, percent, text, color)
+			show(adds)
+
+			if near then
+				fake:set_context(banner, "source_unit", "banner_near")
+				engine:poll(st, fake)
+			end
+
+			t.eq(string.format("%.17g", percent_of("damage_taken")), percent, text)
+			t.eq(engine:present(st, "damage_taken").text, text)
+			t.same(engine:present(st, "damage_taken").color, color, text)
+		end
+
+		banner_case({ { banner, 1 } }, false, "14.999999999999991", "15%", YELLOW)
+		banner_case({ { banner, 1 } }, true, "30.000000000000004", "30%", ORANGE)
+		banner_case({ { soften, 1 }, { banner, 1 } }, false, "32.249999999999979", "32%", ORANGE)
+		-- 49.5 % in real numbers.
+		banner_case({ { soften, 1 }, { banner, 1 } }, true, "49.499999999999986", "49%", RED)
+		banner_case({ { "ogryn_taunt_increased_damage_taken_buff", 1 }, { banner, 1 } }, true, "56.000000000000007", "56%",
+			RED)
+		-- 26.5 % in real numbers.
+		banner_case({ { "adamant_whistle_electrocution", 1 }, { banner, 1 } }, false, "26.499999999999989", "26%", YELLOW)
+		banner_case({ { soften, 1 }, { "adamant_whistle_electrocution", 1 }, { banner, 1 } }, false, "45.47499999999998",
+			"45%", RED)
+		banner_case({ { "veteran_improved_tag_debuff", 6 }, { banner, 1 } }, true, "74.212433281250071", "74%", MAGENTA)
+		banner_case({ { smite, 1 }, { strike, 1 }, { "adamant_whistle_electrocution", 1 }, { banner, 1 } }, true,
+			"73.030000000000058", "73%", MAGENTA)
 
 		-- Focus Target: 1.05 to the power of its stacks, at most 6.
 		show({ { "veteran_improved_tag_debuff", 8 } })
@@ -1201,13 +1311,16 @@ return {
 		local engine = new_engine(t)
 		local fake = engine:fake()
 		local st = engine:state(engine.BREEDS.gunner)
+		local banner = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier"
 		local names = { "bleed", "taunted", "rending_debuff", "shock_effect", "minion_weapon_malfunction", "holy",
-			"increase_damage_taken", "fixture_proc_buff" }
+			"increase_damage_taken", "fixture_proc_buff", banner }
 
 		for _, name in ipairs(names) do
 			fake:add(name, 0, 2)
 		end
 
+		-- The Icon of Purity's switch reads the buff's raw template data and context.
+		fake:set_context(banner, "source_unit", "banner_near")
 		fake:update(0.01)
 
 		local real, reads = fake._buffs, 0
@@ -1243,16 +1356,23 @@ return {
 			methods:add(name, 0, 2)
 		end
 
+		methods:set_context(banner, "source_unit", "banner_near")
 		methods:update(0.01)
 		methods:reset_calls()
-		engine:poll(engine:state(engine.BREEDS.gunner), methods)
+
+		local methods_st = engine:state(engine.BREEDS.gunner)
+
+		engine:poll(methods_st, methods)
 		t.eq(methods.calls["buff:template_name"], #methods._buffs, "one per buff")
-		t.eq(methods.calls["buff:stack_count"], 3, "bleed, rending_debuff and increase_damage_taken")
+		t.eq(methods.calls["buff:stack_count"], 4, "bleed, rending_debuff, increase_damage_taken and the banner")
+		t.eq(methods.calls["buff:template_data"], 1, "the banner's switch")
+		t.eq(methods.calls["buff:template_context"], 1, "the banner's switch")
+		t.eq(methods_st.percent[engine.index.damage_taken], st.percent[engine.index.damage_taken])
 		-- Every getter read in place of a raw field is a fallback.
 		t.eq(counters.polls, 3)
 		t.eq(counters.buffs_scanned, 2 * #real + #methods._buffs)
 		t.eq(counters.fallbacks, methods.calls["buff:template_name"] + methods.calls["buff:template"] +
-			methods.calls["buff:stack_count"])
+			methods.calls["buff:stack_count"] + methods.calls["buff:template_data"] + methods.calls["buff:template_context"])
 	end },
 
 	{ "raw fields only, getters only and hidden extension fields give the same states (UT-11)", function(t)
@@ -1286,6 +1406,10 @@ return {
 					fake:remove(name)
 				elseif roll == 6 then
 					fake:set_condition("fixture_conditional_electrocuted", step % 2 == 0)
+				elseif roll == 7 then
+					-- The Icon of Purity's tier, read through each variant's fields or getters.
+					fake:set_context("dauntless_ability_banner_vs_monsters_damage_taken_multiplier", "source_unit",
+						step % 3 == 0 and "banner_far" or "banner_near")
 				end
 
 				fake:update(now)
@@ -1321,11 +1445,15 @@ return {
 		local entries, slots = {}, {}
 
 		for _, name in ipairs({ "bleed", "bleed_long", "flamer_assault", "warp_fire", "rending_debuff", "increase_damage_taken",
-			"adamant_drone_enemy_debuff", "psyker_heavy_swings_shock_improved", "increase_damage_received_while_staggered",
+			"adamant_drone_enemy_debuff", "psyker_heavy_swings_shock_improved",
+			"psyker_protectorate_spread_chain_lightning_interval_improved", "adamant_whistle_electrocution",
+			"dauntless_ability_banner_vs_monsters_damage_taken_multiplier", "increase_damage_received_while_staggered",
 			"shock_effect", "minion_weapon_malfunction", "taunted", "holy" }) do
 			fake:add(name, 0, 2)
 		end
 
+		-- The Icon of Purity near: each poll calls its switch.
+		fake:set_context("dauntless_ability_banner_vs_monsters_damage_taken_multiplier", "source_unit", "banner_near")
 		fake:update(0.01)
 		engine.stagger_active, engine.stagger_left = true, 2.5
 
@@ -1397,10 +1525,17 @@ return {
 		local fake = reference:fake()
 		local st, reference_st = engine:state(engine.BREEDS.gunner), reference:state(engine.BREEDS.gunner)
 
-		for _, name in ipairs({ "bleed", "bleed_long", "rending_debuff", "shock_effect", "minion_weapon_malfunction" }) do
+		local banner = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier"
+
+		for _, name in ipairs({ "bleed", "bleed_long", "rending_debuff", "shock_effect", "minion_weapon_malfunction",
+			banner }) do
 			hidden:add(name, 0, 2)
 			fake:add(name, 0, 2)
 		end
+
+		-- The Icon of Purity's switch through template_data() and template_context().
+		hidden:set_context(banner, "source_unit", "banner_near")
+		fake:set_context(banner, "source_unit", "banner_near")
 
 		for k = 1, 30 do
 			hidden:update(k / 10)
@@ -1421,10 +1556,13 @@ return {
 			"Healthbars: the buff has no _template field; the status indicators call template() instead",
 			"Healthbars: the buff has no _template_context.stack_count field; the status indicators call stack_count() " ..
 				"instead",
+			"Healthbars: the buff has no _template_data field; the status indicators call template_data() instead",
+			"Healthbars: the buff has no _template_context field; the status indicators call template_context() instead",
 		})
 		t.same(reference.logs, {})
 		t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = false,
-			keywords_off = false })
+			keywords_off = false, switch_off = false })
+		t.eq(st.percent[engine.index.damage_taken], (1.30 - 1) * 100, "the switch's second value")
 
 		-- The counters, added once per poll: the getter reads are counted as fallbacks.
 		t.eq(engine.Status.counters.polls, 30)
@@ -1483,7 +1621,7 @@ return {
 		t.eq(st.n, 0)
 		t.eq(engine.Status.field_check().buffs_off, true)
 
-		-- A buff without its stack count.
+		-- A buff without its stack count (its context missing, so the switch reads it through the getter).
 		engine, fake, st = setup()
 		fake:add("bleed", 0, 3)
 		fake._buffs[1]._template_context = nil
@@ -1491,7 +1629,45 @@ return {
 		engine:poll(st, fake)
 		t.eq(st.n, 0)
 		t.eq(engine.Status.field_check().buffs_off, true)
-		t.eq(#engine.logs, 1)
+		t.same(engine.logs, {
+			"Healthbars: the buff has neither _template_context.stack_count nor stack_count(); the DoT and debuff " ..
+				"indicators that read buffs are off",
+			"Healthbars: the buff has no _template_context field; the status indicators call template_context() instead",
+		})
+
+		-- A buff without its template data, or without its context, and their getters: a switch source
+		-- counts its first value, the Icon of Purity x1.15 also near its banner; nothing else is off.
+		local banner = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier"
+		local SWITCH_OFF_TEXT = "a buff whose value switches counts its first value (the Icon of Purity x1.15)"
+
+		for _, case in ipairs({
+			{ "_template_data", "template_data", {
+				"Healthbars: the buff has neither _template_data nor template_data(); " .. SWITCH_OFF_TEXT } },
+			{ "_template_context", "template_context", {
+				"Healthbars: the buff has no _template_context.stack_count field; the status indicators call " ..
+					"stack_count() instead",
+				"Healthbars: the buff has neither _template_context nor template_context(); " .. SWITCH_OFF_TEXT } },
+		}) do
+			engine, fake, st = setup()
+			fake:add(banner, 0)
+			fake:add("bleed", 0, 3)
+			fake:set_context(banner, "source_unit", "banner_near")
+			fake:update(0.1)
+			break_buff(fake._buffs[1], case[1], case[2])
+			engine:poll(st, fake)
+			t.same(engine.logs, case[3], case[1])
+			t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = false,
+				keywords_off = false, switch_off = true }, case[1])
+			t.same(engine:active(st), { "bleed", "damage_taken" }, case[1])
+			t.eq(string.format("%.17g", st.percent[engine.index.damage_taken]), "14.999999999999991", case[1])
+			t.eq(engine:present(st, "damage_taken").text, "15%", case[1])
+			-- It stays at its first value in later polls, through refreshes too.
+			fake:add(banner, 0)
+			engine:set("damage_taken_display", "icon_text")
+			engine:poll(st, fake)
+			t.eq(engine:present(st, "damage_taken").text, "15%", case[1])
+			t.eq(#engine.logs, #case[3], case[1])
+		end
 
 		-- An extension without a buff list: the buff indicators are off, the keywords still work.
 		engine, fake, st = setup()
@@ -1517,7 +1693,7 @@ return {
 		engine:poll(st, fake)
 		t.same(engine:active(st), { "bleed" })
 		t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = false,
-			keywords_off = true })
+			keywords_off = true, switch_off = false })
 
 		-- Without the _keywords field only, at a first poll without buffs: the getter, nothing off.
 		engine, fake, st = setup()
@@ -1548,7 +1724,7 @@ return {
 		t.same(engine.logs, { "Healthbars: the buff has neither duration_progress() nor _duration_progress; Time (s) of " ..
 			"the DoT and debuff indicators that read buffs shows nothing" })
 		t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = true,
-			keywords_off = false })
+			keywords_off = false, switch_off = false })
 
 		-- The check runs once per load: a later extension is not checked again.
 		local calls = engine.Status.counters.resolves
@@ -1674,7 +1850,7 @@ return {
 
 		t.eq(text("chordclaw_bleed", "time", false), "")
 
-		for k = 0, 6478 * 8 do
+		for k = 0, 8452 * 8 do
 			local v = k / 8
 
 			t.eq(text("damage_taken", "percent", v), string.format("%d%%", math.floor(v + 0.5)))
@@ -1694,20 +1870,20 @@ return {
 		local Status = engine.Status
 		local values = damage_taken_values()
 
-		t.eq(#values, 1128959)
+		t.eq(#values, 3386879)
 		table.sort(values)
 
 		local mismatches, formatted, outside = 0, 0, 0
 
 		-- The guard's argument needs the percents below 1e4; the string caches' comment names the bound.
 		for i = 1, #values do
-			if not (values[i] == values[i] and values[i] < 6478) then
+			if not (values[i] == values[i] and values[i] < 8452) then
 				outside = outside + 1
 			end
 		end
 
-		t.eq(outside, 0, "values not finite or not below 6,478 %")
-		t.ok(values[#values] > 6477, "the highest value: " .. values[#values])
+		t.eq(outside, 0, "values not finite or not below 8,452 %")
+		t.ok(values[#values] > 8451, "the highest value: " .. values[#values])
 
 		for i = 2, #values do
 			for j = math.max(1, i - 3), i - 1 do
@@ -1780,6 +1956,15 @@ return {
 					fake:add(name, 0)
 					total = total * 1.10
 				end
+			end
+
+			local tier = rnd(3)
+
+			if tier > 0 then
+				fake:add("dauntless_ability_banner_vs_monsters_damage_taken_multiplier", 0)
+				fake:set_context("dauntless_ability_banner_vs_monsters_damage_taken_multiplier", "source_unit",
+					tier == 2 and "banner_near" or "banner_far")
+				total = total * (tier == 2 and 1.30 or 1.15)
 			end
 
 			engine:poll(st, fake)

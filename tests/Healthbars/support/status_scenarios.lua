@@ -11,8 +11,9 @@
 --      row swap, Electrocuted from a constant keyword, a conditional one and a keyword one frame
 --      late, the keyword's buff changing (also while both categories are off), Sanctification with
 --      and without Burn, Increased damage taken at its colour steps, at 26.4999...% and at a value
---      whose addition order shows, and a swap between two damage taken values that print the same,
---      inside a categories off/on cycle and before a death
+--      whose addition order shows, with each source increment 7 corrected or added, the Icon of
+--      Purity's two tiers through its template context, and a swap between two damage taken values
+--      that print the same, inside a categories off/on cycle and before a death
 --   C  settings timing: a mode switch between polls, a toggle off mid-effect, per-enemy categories
 --      off and on with steady values, a full-debug flip without a settings revision, every toggle
 --      off and the categories on again with a stale signature, a settings reset (every setting back
@@ -34,6 +35,12 @@ local Scenarios = {}
 
 local Parity -- support/status_parity.lua, set by Scenarios.load
 local UNSET
+
+-- The Icon of Purity's buff on monsters and captains. The fixture's stand-in for its switch picks the
+-- x1.30 table while the template context's source_unit is "banner_near" (the game: the banner within
+-- 10 m), x1.15 otherwise.
+local BANNER = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier"
+local NEAR = { "context", BANNER, "source_unit", "banner_near" }
 
 -- The indicators of ddf28d8 with the buffs that show them, in the order of its DEBUFF_DEFS. `mode`
 -- is the display setting and `outside` a value outside its dropdown. Warpfire's "modes" are its
@@ -74,7 +81,7 @@ local INDICATORS = {
 			"zealot_bled_enemies_take_more_damage_effect", "cryptic_overload_keystone_increase_damage_taken_debuff",
 			"veteran_improved_tag_debuff", "psyker_protectorate_spread_chain_lightning_interval_improved",
 			"psyker_protectorate_spread_charged_chain_lightning_interval_improved",
-			"psyker_heavy_swings_shock_improved", "adamant_whistle_electrocution" } },
+			"psyker_heavy_swings_shock_improved", "adamant_whistle_electrocution", BANNER } },
 	{ id = "empyric_shock", toggle = "empyric_shock", mode = "empyric_shock_display",
 		templates = { "psyker_force_staff_quick_attack_debuff" } },
 }
@@ -471,6 +478,19 @@ function Scenarios.group_b(t)
 				{ "adamant_whistle_electrocution", 1 } },                                  -- 51.800000000000004
 			{ { "hordes_buff_increase_next_hit_damage", 1 } },                              -- Mortis next hit 250
 			{ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { "hordes_buff_increase_next_hit_damage", 1 } }, -- 265
+			-- The Icon of Purity: x1.15, and x1.30 once a context event moves the banner near.
+			{ { BANNER, 1 } },                                                             -- 14.999999999999991
+			{ { BANNER, 1 }, NEAR },                                                       -- 30.000000000000004
+			{ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { BANNER, 1 } },        -- 32.249999999999979
+			{ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { BANNER, 1 }, NEAR },  -- 49.499999999999986
+			{ { "ogryn_taunt_increased_damage_taken_buff", 1 }, { BANNER, 1 }, NEAR },     -- 56.000000000000007
+			{ { "adamant_whistle_electrocution", 1 }, { BANNER, 1 } },                     -- 26.499999999999989
+			{ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { "adamant_whistle_electrocution", 1 },
+				{ BANNER, 1 } },                                                           -- 45.47499999999998
+			{ { "veteran_improved_tag_debuff", 6 }, { BANNER, 1 }, NEAR },                 -- 74.212433281250071
+			{ { "psyker_protectorate_spread_chain_lightning_interval_improved", 1 },
+				{ "psyker_heavy_swings_shock_improved", 1 }, { "adamant_whistle_electrocution", 1 }, { BANNER, 1 },
+				NEAR },                                                                    -- 73.030000000000058
 			{ { "hordes_buff_broker_flash_grenade_increase_damage_taken_effect", 8 }, { "increase_damage_taken", 10 } },
 			-- (1 + (0.2 + 0.15)) * 1.1: 48.500000000000028 % shows "49%", where (1 + 0.2 + 0.15) * 1.1
 			-- would show "48%".
@@ -485,8 +505,11 @@ function Scenarios.group_b(t)
 				for j = 1, #values[i] do
 					local row = values[i][j]
 
-					-- { name, n }: n applications; { name, n, "stacks" }: its stack count set to n.
-					if row[3] == "stacks" then
+					-- { name, n }: n applications; { name, n, "stacks" }: its stack count set to n; a
+					-- context event as it is.
+					if row[1] == "context" then
+						at(frame + j, row)
+					elseif row[3] == "stacks" then
 						at(frame + j, { "stacks", row[1], row[2] })
 					else
 						at(frame + j, { "add", row[1], row[2] })
@@ -501,6 +524,28 @@ function Scenarios.group_b(t)
 			list[#list + 1] = { name = "B damage taken values, " .. mode, group = "B",
 				options = { settings = { damage_taken_display = mode }, fake = { expire = false },
 					bosses = { { 305, 0 } } }, frames = frame + 10, events = events }
+		end
+	end
+
+	do
+		-- The Icon of Purity on a Plague Ogryn with its boss bar: the banner's tier follows its template
+		-- context with no buff added or removed (near, far, no banner unit, near again), with Soften
+		-- Them Up and without; once with the raw fields, once through the getters only.
+		local events, at = new_events()
+
+		at(2, { "add", BANNER })                                                  -- 15 %
+		at(30, { "context", BANNER, "source_unit", "banner_near" })               -- 30 %
+		at(60, { "add", "ogryn_recieve_damage_taken_increase_debuff" })           -- 49 %
+		at(90, { "context", BANNER, "source_unit", "banner_far" })                -- 32 %
+		at(120, { "context", BANNER, "source_unit", false })                      -- 32 %
+		at(150, { "context", BANNER, "source_unit", "banner_near" })              -- 49 %
+		at(180, { "remove", BANNER })                                             -- 15 %
+		at(210, { "clear" })
+
+		for _, variant in ipairs({ false, "methods_only" }) do
+			list[#list + 1] = { name = "B Icon of Purity tiers, " .. (variant or "raw fields"), group = "B",
+				options = { breed = BREEDS.plague_ogryn, fake = { expire = false, variant = variant or nil },
+					bosses = { { 305, 0 } } }, frames = 240, events = events }
 		end
 	end
 
@@ -903,6 +948,10 @@ function Scenarios.fuzz(t, count, frames, first)
 
 			if rnd(80) == 0 then
 				at(f, { "condition", "fixture_conditional_electrocuted", rnd(2) == 0 })
+			end
+
+			if rnd(150) == 0 then
+				at(f, { "context", BANNER, "source_unit", ({ "banner_near", "banner_far", false })[1 + rnd(3)] })
 			end
 
 			if rnd(60) == 0 then

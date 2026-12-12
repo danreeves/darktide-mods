@@ -10,8 +10,9 @@
 -- showed).
 --
 -- per: a percent per stack (rending, strongest, sources) or the value per stack (product's add);
--- base: the base of a power (product's pow, compound); value: a multiplier (product's mul); cap:
--- the stacks counted at most; duration: seconds, or false. Increment 7 changed how some of them
+-- base: the base of a power (product's pow, compound); value: a multiplier (product's mul); tiers:
+-- the values a switch picks from (product's switch); cap: the stacks counted at most; duration:
+-- seconds, or false. Increment 7 changed how some of them
 -- count, not their values: the three Enfeeble templates are each a mul (26.10.24 counted x1.10 once
 -- while any was there). The sources increment 7 added carry their templates' values.
 
@@ -75,6 +76,9 @@ return {
 	-- Increment 7: Remote Detonation's shock.
 	{ id = "damage_taken", name = "adamant_whistle_electrocution", rule = "product", op = "mul", value = 1.1, cap = 1,
 		duration = 2, off = false },
+	-- Increment 7: the Icon of Purity against monsters and captains, x1.15 or x1.30 by its switch.
+	{ id = "damage_taken", name = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier", rule = "product",
+		op = "switch", tiers = { 1.15, 1.3 }, cap = 1, duration = false, off = false },
 
 	-- Melee damage taken, Skullcrusher, Thunderstrike, Empyric Shock.
 	{ id = "melee_damage_taken", name = "ogryn_staggering_damage_taken_increase", rule = "sources", per = 15.0, cap = 1,
