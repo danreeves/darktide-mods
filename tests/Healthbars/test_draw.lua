@@ -14,10 +14,10 @@ local function test(name, fn)
 end
 
 -- Engine stand-ins. A pinhole camera at `camera.pos` looking along +y, 1920 x 1080 with a 90 degree
--- horizontal view, screen y growing upwards as world markers read it; units are tables with a
--- position and a head node (index 7) 1.6 m up, or only their root (index 1) when `head` is false; an
--- index the unit has no node for is an error. Every call is counted by name, and the draw calls are
--- kept with copies of their arguments.
+-- horizontal view and its near plane at `camera.near`, screen y growing upwards as world markers
+-- read it; units are tables with a position and a head node (index 7) 1.6 m up, or only their root
+-- (index 1) when `head` is false; an index the unit has no node for is an error. Every call is
+-- counted by name, and the draw calls are kept with copies of their arguments.
 local function engine(env)
 	local G = env.G
 	local e = { counts = {}, draws = {} }
@@ -31,7 +31,7 @@ local function engine(env)
 		return { v[1], v[2], v[3], v[4] }
 	end
 
-	e.camera = { pos = { 0, 0, 2 } }
+	e.camera = { pos = { 0, 0, 2 }, near = 0.1 }
 
 	local function project(camera, p)
 		local dx, dy, dz = p[1] - camera.pos[1], p[2] - camera.pos[2], p[3] - camera.pos[3]
@@ -106,12 +106,12 @@ local function engine(env)
 
 			local x, y, depth = project(camera, p)
 
-			return (depth > 0.1 and x >= 0 and x <= 1920 and y >= 0 and y <= 1080) and 1 or -1
+			return (depth > camera.near and x >= 0 and x <= 1920 and y >= 0 and y <= 1080) and 1 or -1
 		end,
 		Camera_near_range = function(camera)
 			count("Camera.near_range")
 
-			return 0.1
+			return camera.near
 		end,
 		Camera_world_to_screen = function(camera, p)
 			count("Camera.world_to_screen")
@@ -389,9 +389,35 @@ test("only bars in reach, ahead of the camera and inside the frustum are drawn",
 	t.eq(e.counts["Unit.world_position"], 5, "a bar with nothing to show is not placed")
 end)
 
-test("frustum_check: the draw also asks Camera.inside_frustum and counts where it disagrees", function(t)
+test("the near plane: an anchor not in front of the camera's near range is not drawn", function(t)
 	local Draw, st, e, env = new_draw(t)
-	local recs = { record(env, 0, 10, 2), record(env, 15, 10, 2), record(env, 1, 12, 2) }
+	-- Straight ahead, so the pixel is the screen's centre: 0.05 m lies between the camera and its
+	-- near plane at 0.1 m, where Camera.inside_frustum and the world-marker element say outside.
+	local recs = { record(env, 0, 0.05, 2), record(env, 0, 0.15, 2) }
+
+	t.eq(draw(Draw, st, e, recs), 1)
+	t.eq(recs[1].in_view, false, "0.05 m")
+	t.eq(recs[2].in_view, true, "0.15 m")
+	t.eq(e.counts["Camera.world_to_screen"], 1, "the pixel is asked only past the near plane")
+
+	-- The near plane is the camera's (Camera.near_range), not a constant.
+	e.camera.near = 0.5
+	recs = { record(env, 0, 0.3, 2), record(env, 0, 0.6, 2) }
+	t.eq(draw(Draw, st, e, recs), 1)
+	t.eq(recs[1].in_view, false, "0.3 m with the near plane at 0.5 m")
+	t.eq(recs[2].in_view, true, "0.6 m")
+end)
+
+test("frustum_check: the draw also asks Camera.inside_frustum for every record in reach and counts where it disagrees", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local recs = {
+		record(env, 0, 10, 2), -- in view
+		record(env, 15, 10, 2), -- in reach, off the screen
+		record(env, 1, 12, 2), -- in view
+		record(env, 0, -5, 2), -- in reach, behind the camera
+		record(env, 0, 0.05, 2), -- in reach, before the near plane
+		record(env, 0, 30, 2), -- beyond reach
+	}
 
 	t.eq(draw(Draw, st, e, recs), 2)
 	t.eq(e.counts["Camera.inside_frustum"], nil, "without the knob the engine's frustum is not asked")
@@ -399,8 +425,8 @@ test("frustum_check: the draw also asks Camera.inside_frustum and counts where i
 
 	st.dev = { frustum_check = true }
 	t.eq(draw(Draw, st, e, recs), 2)
-	t.eq(e.counts["Camera.inside_frustum"], 3)
-	t.eq(st.n_frustum_checks, 3)
+	t.eq(e.counts["Camera.inside_frustum"], 5, "every record in reach, behind the camera and before the near plane too")
+	t.eq(st.n_frustum_checks, 5)
 	t.eq(st.n_frustum_mismatches, 0, "the stand-in's frustum is the screen and the near plane")
 
 	-- An engine that says no to everything disagrees on the two records in view; the draw still
@@ -409,8 +435,112 @@ test("frustum_check: the draw also asks Camera.inside_frustum and counts where i
 		return -1
 	end
 	t.eq(draw(Draw, st, e, recs), 2)
-	t.eq(st.n_frustum_checks, 6)
+	t.eq(st.n_frustum_checks, 10)
 	t.eq(st.n_frustum_mismatches, 2)
+	t.eq(st.n_frustum_draw_only, 2)
+
+	-- One that says yes to everything disagrees on the record off the screen and on the two the
+	-- depth test turned away, each counted by the half of the draw's test that said no.
+	st.Camera_inside_frustum = function()
+		return 1
+	end
+	t.eq(draw(Draw, st, e, recs), 2)
+	t.eq(st.n_frustum_checks, 15)
+	t.eq(st.n_frustum_mismatches, 5)
+	t.eq(st.n_frustum_draw_only, 2)
+	t.eq(st.n_frustum_engine_only_screen, 1)
+	t.eq(st.n_frustum_engine_only_near, 2)
+end)
+
+test("frustum_check against a frustum made of planes: the same answer, and each disagreement where it arises", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local camera = e.camera
+
+	-- The engine's frustum here is made of its planes, not of the draw's pixel: past the near plane
+	-- at `near` and on the inner side of the four side planes through the camera, for a view along
+	-- +y of 90 degrees across and h / w as high. Camera.world_to_screen projects into a w x h pixel
+	-- space; RESOLUTION_LOOKUP says `screen_w` x `screen_h`, and Camera.near_range `near_range`.
+	local function engine_frustum(w, h, near, screen_w, screen_h, near_range)
+		local half_w, aspect = w / 2, h / w
+
+		st.Camera_inside_frustum = function(_, p)
+			local dx, dy, dz = p[1] - camera.pos[1], p[2] - camera.pos[2], p[3] - camera.pos[3]
+			local inside = dy > near and dy + dx >= 0 and dy - dx >= 0 and aspect * dy + dz >= 0
+				and aspect * dy - dz >= 0
+
+			return inside and 1 or 0
+		end
+		st.Camera_world_to_screen = function(_, p)
+			local dx, dy, dz = p[1] - camera.pos[1], p[2] - camera.pos[2], p[3] - camera.pos[3]
+
+			return { half_w + half_w * dx / dy, h / 2 + half_w * dz / dy, 0 }
+		end
+		st.resolution = { scale = 1, inverse_scale = 1, width = screen_w, height = screen_h }
+		camera.near = near_range
+		st.n_frustum_checks, st.n_frustum_mismatches, st.n_frustum_draw_only = 0, 0, 0
+		st.n_frustum_engine_only_screen, st.n_frustum_engine_only_near = 0, 0
+	end
+
+	-- Anchors around every side plane, behind the camera, near it and up to the edge of reach.
+	local recs = {}
+
+	for _, dy in ipairs({ -3, 0.05, 0.15, 1, 4, 12, 20 }) do
+		local depth = math.abs(dy)
+
+		for _, kx in ipairs({ -1.5, -1.01, -0.99, -0.5, 0, 0.5, 0.99, 1.01, 1.5 }) do
+			for _, kz in ipairs({ -0.7, -0.57, -0.55, 0, 0.55, 0.57, 0.7 }) do
+				recs[#recs + 1] = record(env, kx * depth, dy, 2 + kz * depth)
+			end
+		end
+	end
+
+	st.dev = { frustum_check = true }
+
+	-- One pixel space, one near plane: on every anchor in reach the draw's test gives the planes'
+	-- answer.
+	engine_frustum(1920, 1080, 0.1, 1920, 1080, 0.1)
+	draw(Draw, st, e, recs)
+
+	local reach, inside = 0, 0
+
+	for i = 1, #recs do
+		local r = recs[i]
+		-- The anchor, 2 m above the unit's root (record), seen from the camera at (0, 0, 2).
+		local anchor = { r.unit.x, r.unit.y, r.unit.z + 2 }
+		local expected = false
+
+		if anchor[1] ^ 2 + anchor[2] ^ 2 + (anchor[3] - 2) ^ 2 <= 25 ^ 2 then
+			reach = reach + 1
+			expected = st.Camera_inside_frustum(camera, anchor) > 0
+		end
+
+		t.eq(r.in_view, expected, "anchor " .. i)
+		inside = inside + (expected and 1 or 0)
+	end
+
+	t.ok(inside >= 60, "anchors in view: " .. inside)
+	t.eq(st.n_frustum_checks, reach)
+	t.eq(st.n_frustum_mismatches, 0)
+
+	-- The engine projects into a larger pixel space than RESOLUTION_LOOKUP says: bars it would draw
+	-- near the right and top edges are dropped, and the knob names the screen half.
+	engine_frustum(2560, 1440, 0.1, 1920, 1080, 0.1)
+	draw(Draw, st, e, recs)
+	t.ok(st.n_frustum_engine_only_screen > 0, "engine only, off the screen: " .. st.n_frustum_engine_only_screen)
+	t.eq(st.n_frustum_mismatches, st.n_frustum_engine_only_screen)
+
+	-- A smaller one: bars beyond the frustum's side planes are drawn.
+	engine_frustum(1920, 1080, 0.1, 2560, 1440, 0.1)
+	draw(Draw, st, e, recs)
+	t.ok(st.n_frustum_draw_only > 0, "drawn, the engine says outside: " .. st.n_frustum_draw_only)
+	t.eq(st.n_frustum_mismatches, st.n_frustum_draw_only)
+
+	-- Camera.near_range beyond the frustum's near plane: anchors between the two are dropped, and the
+	-- knob names the near half.
+	engine_frustum(1920, 1080, 0.1, 1920, 1080, 0.2)
+	draw(Draw, st, e, recs)
+	t.ok(st.n_frustum_engine_only_near > 0, "engine only, before the near range: " .. st.n_frustum_engine_only_near)
+	t.eq(st.n_frustum_mismatches, st.n_frustum_engine_only_near)
 end)
 
 test("the anchor is the head node plus 0.4 up; a live record looks it up once, the root without a head", function(t)

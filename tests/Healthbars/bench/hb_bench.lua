@@ -1526,7 +1526,8 @@ end
 -- clear view (a blocked result still fades them out); los_clear = true counts every line-of-sight
 -- result of Path R as clear for the whole block, so every bar in view is drawn; frustum_check = true
 -- has Path R's draw also ask Camera.inside_frustum and count where it disagrees with the draw's own
--- screen test (the counters frustum_checks and frustum_mismatches).
+-- test (the counters frustum_checks and frustum_mismatches, split into frustum_draw_only,
+-- frustum_engine_only_screen and frustum_engine_only_near).
 local function start(options)
 	if #B.swaps == 0 then
 		return { error = "install first" }

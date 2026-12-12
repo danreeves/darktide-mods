@@ -160,10 +160,14 @@ function Draw.new(deps)
 		Camera_inside_frustum = deps.Camera_inside_frustum,
 		Camera_world_to_screen = deps.Camera_world_to_screen,
 		dev = deps.dev or false,
-		-- The frustum_check knob's counts: records tested, and those on which the screen test and
-		-- Camera.inside_frustum disagreed.
+		-- The frustum_check knob's counts (check_frustum): records tested, those on which the draw's
+		-- test and Camera.inside_frustum disagreed, and these split by which side said in view and,
+		-- for the engine's, which half of the draw's test said no.
 		n_frustum_checks = 0,
 		n_frustum_mismatches = 0,
+		n_frustum_draw_only = 0,
+		n_frustum_engine_only_screen = 0,
+		n_frustum_engine_only_near = 0,
 		RENDER_PASS_LAYER = deps.RENDER_PASS_LAYER,
 		bor = deps.bor,
 		resolution = deps.resolution,
@@ -560,6 +564,31 @@ end
 
 Draw.bar = bar
 
+-- The frustum_check knob, for a record in reach: Camera.inside_frustum's answer for `anchor` against
+-- the draw's own, `in_view`. `by_depth` is whether the draw's depth test already said no (behind
+-- the camera or not in front of its near plane), so an engine "inside" there points at the near
+-- half of the test and one past the depth test at the screen half (the pixel space or the field of
+-- view).
+local function check_frustum(st, camera, anchor, in_view, by_depth)
+	st.n_frustum_checks = st.n_frustum_checks + 1
+
+	if st.Camera_inside_frustum(camera, anchor) > 0 then
+		if in_view then
+			return
+		elseif by_depth then
+			st.n_frustum_engine_only_near = st.n_frustum_engine_only_near + 1
+		else
+			st.n_frustum_engine_only_screen = st.n_frustum_engine_only_screen + 1
+		end
+	elseif in_view then
+		st.n_frustum_draw_only = st.n_frustum_draw_only + 1
+	else
+		return
+	end
+
+	st.n_frustum_mismatches = st.n_frustum_mismatches + 1
+end
+
 -- Draws every record in `recs[1..n]` (spawn order) that is in view and visible, from `camera`.
 -- Returns the number of bars drawn. Also lists the records in view with something to show
 -- (st.seen[1..st.n_seen]) and keeps the camera position (st.camera_position, st.cx, st.cy, st.cz)
@@ -571,8 +600,9 @@ Draw.bar = bar
 -- anyway: in front of the near plane and within the screen, RESOLUTION_LOOKUP's size. For an
 -- anchor point that is the frustum's four sides and its near plane; its far plane lies far beyond
 -- the 25 m reach [inferred]. That saves Camera.inside_frustum, the dearest engine call of a bar
--- (0.23 µs, R-00). The development knob frustum_check also asks Camera.inside_frustum and counts
--- the records on which the two disagree, to check the equivalence in the game.
+-- (0.23 µs, R-00). The development knob frustum_check also asks Camera.inside_frustum for every
+-- record in reach, before the depth test as well as after it, and counts the records on which the
+-- two disagree (check_frustum), to check the equivalence in the game.
 function Draw.draw(st, recs, n, camera, ui_renderer, render_settings)
 	Draw.begin_frame(st, ui_renderer, render_settings)
 
@@ -633,7 +663,7 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings)
 				local dx, dy, dz = x - cx, y - cy, z - cz
 				local d2 = dx * dx + dy * dy + dz * dz
 
-				-- Not behind the camera: the forward axis is a unit vector, so this is the depth.
+				-- In front of the near plane: the forward axis is a unit vector, so this is the depth.
 				if d2 <= max_distance_sq and fx * dx + fy * dy + fz * dz > near then
 					local anchor = Vector3(x, y, z)
 					local X, Y = to_elements(Camera_world_to_screen(camera, anchor))
@@ -641,11 +671,7 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings)
 					in_view = X >= 0 and X <= screen_w and Y >= 0 and Y <= screen_h
 
 					if check then
-						st.n_frustum_checks = st.n_frustum_checks + 1
-
-						if (st.Camera_inside_frustum(camera, anchor) > 0) ~= in_view then
-							st.n_frustum_mismatches = st.n_frustum_mismatches + 1
-						end
+						check_frustum(st, camera, anchor, in_view, false)
 					end
 
 					if in_view then
@@ -674,6 +700,10 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings)
 							end
 						end
 					end
+				elseif check and d2 <= max_distance_sq then
+					-- In reach, behind the camera or not in front of its near plane: the engine should
+					-- say outside as well.
+					check_frustum(st, camera, Vector3(x, y, z), false, true)
 				end
 			end
 		end
