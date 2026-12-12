@@ -322,6 +322,8 @@ local function add_engine_globals(env, G)
 		end,
 	}
 
+	-- Both return nil for a unit without the extension, as the game's do
+	-- (scripts/foundation/utilities/script_unit.lua:37-41, 49-54, 61).
 	G.ScriptUnit = {
 		has_extension = function(unit, system)
 			local extensions = env.units[unit]
@@ -330,13 +332,8 @@ local function add_engine_globals(env, G)
 		end,
 		extension = function(unit, system)
 			local extensions = env.units[unit]
-			local extension = extensions and extensions[system]
 
-			if not extension then
-				error("ScriptUnit.extension: unit has no " .. tostring(system), 2)
-			end
-
-			return extension
+			return extensions and extensions[system] or nil
 		end,
 	}
 
@@ -432,11 +429,15 @@ end
 --   missing_resources = { name = true }  -- what Application.can_get_resource reports missing
 --   game_modules = { path, ... }         -- require these from the game's own files (Env.game_source)
 --                                           instead of their stand-ins
+--   sources    = { path = text }         -- Env:load (and so mod:io_dofile) runs this text instead
+--                                           of the file at path (relative to the repository root,
+--                                           with ".lua"), for mutants of a file
 function Env.new(options)
 	options = options or {}
 
 	local env = setmetatable({
 		root = options.root or Env.root,
+		sources = options.sources or {},
 		settings = options.settings or {},
 		localize = options.localize or {},
 		persistent = options.persistent or {},
@@ -572,9 +573,17 @@ function Env:add_mod(name)
 	return mod
 end
 
--- Loads a file relative to the repository root in this environment and returns its results.
+-- Loads a file relative to the repository root in this environment and returns its results. A text
+-- in env.sources[path] runs instead of the file.
 function Env:load(path, ...)
-	local chunk, err = loadfile(self.root .. path)
+	local text = self.sources[path]
+	local chunk, err
+
+	if text then
+		chunk, err = loadstring(text, "@" .. path)
+	else
+		chunk, err = loadfile(self.root .. path)
+	end
 
 	if not chunk then
 		error(err, 2)

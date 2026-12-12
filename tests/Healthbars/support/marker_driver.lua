@@ -1,6 +1,10 @@
 -- Runs one Healthbars marker outside the game: the real template, on_enter and update_function,
 -- on a widget built from the template's own definition, for one enemy whose health the test
 -- controls. Frames are driven by hand with driver:update(dt).
+--
+-- The status indicator tests (support/status_parity.lua) also give it a buff extension, change
+-- settings, per-enemy features and the Psykhanium's full-debug flag the way Healthbars.lua does,
+-- drive the Stagger sources, and run the template's boss bar indicators.
 
 local Driver = {}
 Driver.__index = Driver
@@ -11,6 +15,8 @@ local BREED = {
 	tags = { minion = true, elite = true },
 	hit_zone_weakspot_types = {},
 }
+
+local TEMPLATE_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
 
 -- The unit's game object, for its shield fields.
 local GAME_OBJECT_ID = 7
@@ -26,6 +32,11 @@ local DEFAULT_FEATURES = {
 	show_debuffs = false,
 }
 
+-- The per-unit caches Healthbars.lua creates at load (new_marker_cache, Healthbars.lua:89-105).
+local function new_marker_cache()
+	return setmetatable({}, { __mode = "k" })
+end
+
 -- options:
 --   settings      = { setting_id = value }      -- mod:get values
 --   features      = { show_dps = true, ... }     -- the breed's per-enemy features
@@ -36,16 +47,27 @@ local DEFAULT_FEATURES = {
 --   game_modules  = { path, ... }               -- game files to run instead of their stand-ins
 --                                                  (Env.new's game_modules), e.g. the real
 --                                                  HudHealthBarLogic
+--   template_path = path                        -- the marker file to run, relative to the repository
+--                                                  root (default: the mod's HealthbarMarker.lua)
+--   sources       = { path = text }             -- Env.new's sources: text that runs instead of a file
+--   breed         = table                       -- the unit's breed (default: a Scab Rager without
+--                                                  an armour type)
+--   buff_extension = table                      -- the unit's buff_system extension (default: none)
+--   full_debug    = true                        -- the Psykhanium's full-debug flag
 function Driver.new(t, options)
 	options = options or {}
 
 	local Env = t.Env
-	local env = Env.new({ settings = options.settings or {}, game_modules = options.game_modules })
+	local env = Env.new({ settings = options.settings or {}, game_modules = options.game_modules,
+		sources = options.sources })
 	local G = env.G
+	local breed = options.breed or BREED
+	local template_path = options.template_path or TEMPLATE_PATH
+	local colors = dofile(env.root .. "tests/Healthbars/fixtures/status_colors.lua")
 
 	env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
 
-	local template = env:load("Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua")
+	local template = env:load(template_path)
 	local features = {}
 
 	for k, v in pairs(DEFAULT_FEATURES) do
@@ -56,13 +78,19 @@ function Driver.new(t, options)
 		features[k] = v
 	end
 
-	env.mod._healthbar_breed_features = { [BREED.name] = features }
+	env.mod._healthbar_breed_features = { [breed.name] = features }
 
 	-- The per-unit caches Healthbars.lua creates at load.
 	for _, name in ipairs({ "_custom_marker_units", "_last_hit_time", "_last_hit_weakspot", "_last_hit_was_critical",
 		"_stagger_end_times", "_estimated_stagger_start_times", "_estimated_stagger_states" }) do
-		env.mod[name] = setmetatable({}, { __mode = "k" })
+		env.mod[name] = new_marker_cache()
 	end
+
+	-- What Healthbars.lua sets at load: the icons, the colours (refresh_colors) and the Psykhanium's
+	-- full-debug flag (current_psykhanium_behavior).
+	env.mod.textures = colors.textures
+	env.mod.colors = colors.colors(env.settings.warpfire_color_option)
+	env.mod._psykhanium_full_debug_display = options.full_debug == true
 
 	local health = {
 		alive = true,
@@ -121,9 +149,10 @@ function Driver.new(t, options)
 	env.units[unit] = {
 		unit_data_system = {
 			breed = function()
-				return BREED
+				return breed
 			end,
 		},
+		buff_system = options.buff_extension,
 	}
 	G.ALIVE[unit] = 1
 	G.HEALTH_ALIVE[unit] = true
@@ -162,6 +191,10 @@ function Driver.new(t, options)
 	local driver = setmetatable({
 		env = env,
 		G = G,
+		module = template,
+		template_path = template_path,
+		status_colors = colors,
+		full_debug = options.full_debug == true,
 		template = marker_template,
 		widget = widget,
 		content = widget.content,
@@ -187,6 +220,8 @@ end
 
 function Driver:update(dt)
 	self.t = self.t + dt
+	-- Managers.time:time("gameplay"), which the Stagger source reads.
+	self.env.t = self.t
 
 	local ui_renderer = { dt = dt, scale = 1, inverse_scale = 1 }
 
@@ -223,6 +258,112 @@ function Driver:kill()
 	self.health.damage = self.health.max
 	self.health.alive = false
 	self.G.HEALTH_ALIVE[self.unit] = nil
+end
+
+-- A setting changes, in the order of Healthbars.lua's on_setting_changed (1212-1234): the value
+-- (mod:set without notify), the marker template's cache and revision, the colours
+-- (refresh_colors), the Psykhanium flags (here the driver's own full-debug flag), and for
+-- "stagger" fresh Stagger caches. The per-enemy features are the driver's own (set_feature), so
+-- cache_breed_features does not run.
+function Driver:set(setting_id, value)
+	local env = self.env
+	local mod = env.mod
+
+	env.settings[setting_id] = env.deep_clone(value)
+	self.module.on_settings_changed()
+	mod.colors = self.status_colors.colors(env.settings.warpfire_color_option)
+	mod._psykhanium_full_debug_display = self.full_debug
+
+	if setting_id == "stagger" then
+		mod._stagger_end_times = new_marker_cache()
+		mod._estimated_stagger_start_times = new_marker_cache()
+		mod._estimated_stagger_states = new_marker_cache()
+	end
+end
+
+-- A per-enemy feature of the unit's breed (show_dots, show_debuffs, show_info_label, ...).
+function Driver:set_feature(name, value)
+	self.features[name] = value
+end
+
+-- The Psykhanium's full-debug flag, without a settings revision (the world markers' init hook,
+-- Healthbars.lua:1316-1328).
+function Driver:set_full_debug(on)
+	self.full_debug = on == true
+	self.env.mod._psykhanium_full_debug_display = self.full_debug
+end
+
+-- The unit's buff extension, or none (nil).
+function Driver:set_buff_extension(extension)
+	self.env.units[self.unit].buff_system = extension
+end
+
+-- The Stagger sources the template reads:
+--   "end", seconds    -- the host's stagger end time, `seconds` from now (mod._stagger_end_times)
+--   "blackboard", n   -- BLACKBOARDS[unit].stagger.num_triggered_staggers = n; false removes it
+--   "estimate", state -- Animation Events' client estimate starts now, with the base layer in
+--                        `state` (mod._animation_events_available, the start time, the state)
+--   "anim_state", state -- the base layer's state changes
+function Driver:stagger(kind, value)
+	local env, G, mod, unit = self.env, self.G, self.env.mod, self.unit
+
+	if kind == "end" then
+		mod._stagger_end_times[unit] = self.t + value
+	elseif kind == "blackboard" then
+		G.BLACKBOARDS = value and { [unit] = { stagger = { num_triggered_staggers = value } } } or nil
+	elseif kind == "estimate" then
+		local driver = self
+
+		mod._animation_events_available = true
+		mod._estimated_stagger_start_times[unit] = self.t
+		mod._estimated_stagger_states[unit] = nil
+		self.anim_state = value
+		G.Unit.has_animation_state_machine = function()
+			return true
+		end
+		G.Unit.animation_get_state = function()
+			return { driver.anim_state }, 1
+		end
+	elseif kind == "anim_state" then
+		self.anim_state = value
+	else
+		error("Driver:stagger: unknown kind " .. tostring(kind), 2)
+	end
+
+	return env
+end
+
+-- The unit leaves the game: it is no longer ALIVE (kill only ends its health).
+function Driver:despawn()
+	self.G.ALIVE[self.unit] = nil
+	self.G.HEALTH_ALIVE[self.unit] = nil
+end
+
+-- A boss bar indicator widget built from this template's definition for a bar `bar_width` wide
+-- whose centre is at `center_x`. options: offset = the widget's offset (another mod's rows), styles
+-- = false for a widget without styles (the lifecycle stubs).
+function Driver:boss_widget(bar_width, center_x, options)
+	options = options or {}
+
+	local definition = self.module.create_vanilla_boss_indicator_definition(bar_width, center_x)
+
+	return {
+		visible = true,
+		content = self.env.deep_clone(definition.content),
+		style = options.styles == false and {} or self.env.deep_clone(definition.style),
+		passes = definition.passes,
+		offset = options.offset,
+	}
+end
+
+function Driver:update_boss(widget, target, dt)
+	self.module.update_vanilla_boss_indicator(widget, target, dt)
+end
+
+-- The marker file runs again in the same environment, as DMF's reload does; the boss bar
+-- indicators then run the new module's functions (the marker keeps its own template copy).
+function Driver:reload_module()
+	self.module = self.env:load(self.template_path)
 end
 
 return Driver

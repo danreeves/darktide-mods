@@ -1,0 +1,499 @@
+-- The status indicators (DoTs and debuffs on the marker and on the boss bars) against an oracle: the
+-- marker file of ddf28d8, the last one before increment 6 moved the indicators into their own
+-- modules (fixtures/legacy/HealthbarMarker_ddf28d8.lua, byte for byte
+-- `git show ddf28d8:Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua`; it is ddf28d8 =
+-- 26.10.24 + #352 + increments 1-5 + R1). support/status_parity.lua runs it and the current marker
+-- file side by side on one buff extension and compares both after every frame; see there for the
+-- frame, the schedules and what is compared. support/status_scenarios.lua has the scenarios and
+-- support/status_mutants.lua the planted defects that the scenarios must catch.
+--
+-- The seeded runs (group H) run 40 seeds of 600 frames; HB_PARITY_SEEDS=600 runs 600, as each
+-- increment-6 commit from 6d on does before it is made.
+
+local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
+-- Length and FNV-1a hash of the oracle's text with LF line ends.
+local ORACLE_LENGTH, ORACLE_HASH = 90340, "06e0c647"
+
+-- Every buff template name the oracle's indicators read (its lists in HealthbarMarker.lua 909-1000
+-- and DEBUFF_DEFS), and the two stat names among them that no template has.
+local TRACKED = {
+	"bleed", "bleed_long", "flamer_assault", "phosphor_burn", "warp_fire", "neurotoxin_interval_buff",
+	"neurotoxin_interval_buff2", "neurotoxin_interval_buff3", "exploding_toxin_interval_buff", "rending_debuff",
+	"rending_debuff_medium", "rending_burn_debuff", "phosphor_rending_debuff", "shotgun_special_rending_debuff",
+	"saw_rending_debuff", "hordes_buff_grenade_explosion_applies_rending_debuff_effect",
+	"ogryn_recieve_damage_taken_increase_debuff", "increase_damage_taken",
+	"broker_passive_toxin_infected_enemies_take_increased_damage_debuff",
+	"hordes_buff_broker_flash_grenade_increase_damage_taken_effect", "cryptic_servo_skull_debuff",
+	"ogryn_taunt_increased_damage_taken_buff", "adamant_drone_enemy_debuff", "psyker_discharge_damage_debuff",
+	"zealot_bled_enemies_take_more_damage_effect", "cryptic_overload_keystone_increase_damage_taken_debuff",
+	"veteran_improved_tag_debuff", "psyker_protectorate_spread_chain_lightning_interval_improved",
+	"psyker_protectorate_spread_charged_chain_lightning_interval_improved", "psyker_heavy_swings_shock_improved",
+	"ogryn_staggering_damage_taken_increase", "adamant_staggering_enemies_take_more_damage",
+	"increase_damage_received_while_staggered", "increase_impact_received_while_staggered",
+	"psyker_force_staff_quick_attack_debuff",
+}
+local STAT_NAMES = { "damage_vs_staggered", "impact_modifier" }
+
+local function support(t, name)
+	return dofile(t.root .. "tests/Healthbars/support/" .. name .. ".lua")
+end
+
+local function fixture(t, name)
+	return dofile(t.root .. "tests/Healthbars/fixtures/" .. name .. ".lua")
+end
+
+local function new_fake(t, options)
+	options = options or {}
+	options.templates = fixture(t, "buff_templates").templates
+
+	return support(t, "fake_buff_extension").new(options)
+end
+
+local function hash(text)
+	local h = bit.tobit(2166136261)
+
+	for i = 1, #text do
+		h = bit.bxor(h, text:byte(i))
+		h = bit.tobit(bit.lshift(h, 24) + h * 403)
+	end
+
+	return bit.tohex(h)
+end
+
+-- Runs every scenario of a group; fails at the first difference. Returns the frames that showed
+-- an indicator, per scenario name.
+local function run_all(t, scenarios)
+	local Parity = support(t, "status_parity")
+	local shown = {}
+
+	t.ok(#scenarios > 0, "no scenarios")
+
+	for i = 1, #scenarios do
+		local problem, pair = Parity.run(t, scenarios[i])
+
+		if problem then
+			t.fail(problem)
+		end
+
+		shown[scenarios[i].name .. (scenarios[i].seed and " " .. scenarios[i].seed or "")] = pair.shown_frames
+	end
+
+	return shown
+end
+
+local function scenarios_of(t)
+	return support(t, "status_scenarios").load(t)
+end
+
+-- Every scenario shows an indicator in some frame, except those named in `empty`.
+local function all_shown(t, shown, empty)
+	for name, frames in pairs(shown) do
+		if not (empty and empty[name]) then
+			t.ok(frames > 0, name .. " never showed an indicator")
+		end
+	end
+end
+
+return {
+	{ "the oracle is ddf28d8's HealthbarMarker.lua", function(t)
+		local text = support(t, "status_mutants").text(t, ORACLE_PATH)
+
+		t.eq(#text, ORACLE_LENGTH, "length")
+		t.eq(hash(text), ORACLE_HASH, "FNV-1a hash")
+	end },
+
+	{ "the icon and colour fixture is what Healthbars.lua builds", function(t)
+		local colors = fixture(t, "status_colors")
+		local options = { false, "warpfire_color_option_one", "warpfire_color_option_two", "warpfire_color_option_three",
+			"warpfire_color_option_four", "warpfire_color_option_five", "not_an_option" }
+
+		for _, option in ipairs(options) do
+			local env = t.Env.new({ settings = { warpfire_color_option = option or nil } })
+
+			env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
+			env:load("Healthbars/scripts/mods/Healthbars/Healthbars.lua")
+			t.same(env.mod.textures, colors.textures, "mod.textures")
+			t.same(env.mod.colors, colors.colors(option or nil), "mod.colors with " .. tostring(option))
+		end
+	end },
+
+	{ "the buff template fixture holds every template the oracle reads", function(t)
+		local templates = fixture(t, "buff_templates").templates
+		local oracle = support(t, "status_mutants").text(t, ORACLE_PATH)
+		local count = 0
+
+		for _, name in ipairs(TRACKED) do
+			local template = templates[name]
+
+			t.ok(oracle:find('"' .. name .. '"', 1, true), name .. " is not in the oracle")
+			t.ok(template, name .. " is not in the fixture")
+			t.eq(template.name, name)
+			t.ok(template.max_stacks, name .. " has no max_stacks")
+			t.ok(not template.synthetic, name)
+			count = count + 1
+		end
+
+		t.eq(count, 35)
+
+		for _, name in ipairs(STAT_NAMES) do
+			t.ok(oracle:find('"' .. name .. '"', 1, true), name .. " is not in the oracle")
+			t.eq(templates[name], nil, name .. " is a stat name, not a template")
+		end
+
+		for name, template in pairs(templates) do
+			t.eq(type(template.class_name), "string", name .. ".class_name")
+			t.ok(template.synthetic or type(template.source) == "string", name .. " has no source")
+
+			if template.max_stacks_cap then
+				t.ok(template.max_stacks and template.max_stacks_cap <= template.max_stacks, name .. ".max_stacks_cap")
+			end
+
+			if template.duration then
+				t.ok(template.duration > 0, name .. ".duration")
+			end
+		end
+	end },
+
+	{ "the buff template fixture cites the game's lines (game source)", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source()
+		local templates = fixture(t, "buff_templates").templates
+
+		for name, template in pairs(templates) do
+			if not template.synthetic then
+				local path, line = template.source:match("^(.-):(%d+)$")
+				local file = assert(io.open(source .. path, "rb"), path)
+				local n, text = 0, nil
+
+				for l in file:lines() do
+					n = n + 1
+
+					if n == tonumber(line) then
+						text = l
+
+						break
+					end
+				end
+
+				file:close()
+				t.ok(text and text:find("templates." .. name .. " = ", 1, true) == 1,
+					string.format("%s: line %s is %q", template.source, line, tostring(text)))
+			end
+		end
+	end },
+
+	{ "the fake buff extension stacks, caps, refreshes and removes like a minion's", function(t)
+		local fake = new_fake(t)
+
+		-- A stacking template: one instance, a stack per application up to max_stacks_cap, the start
+		-- time refreshed.
+		fake:add("bleed", 1, 20)
+		t.eq(#fake._buffs, 1)
+		t.eq(fake:current_stacks("bleed"), 16)
+		t.eq(fake._buffs[1]._template_context.stack_count, 16)
+		t.eq(fake._buffs[1]._start_time, 1)
+		t.eq(fake._buffs[1]:start_time(), 1)
+
+		-- No cap: stacks count past max_stacks.
+		fake:add("increase_damage_taken", 1, 11)
+		t.eq(fake:current_stacks("increase_damage_taken"), 11)
+
+		-- At the cap an application only refreshes the start time.
+		fake:add("bleed", 1.2)
+		t.eq(fake:current_stacks("bleed"), 16)
+		t.eq(fake._buffs[1]._start_time, 1.2)
+
+		-- Progress from the start time; a finished buff is removed.
+		fake:update(1.95)
+		t.near(fake:buff_duration_progress("bleed"), 0.5, 1e-12)
+		t.near(fake._buffs[1]._duration_progress, 0.5, 1e-12)
+		fake:update(2.75)
+		t.eq(fake:current_stacks("bleed"), 0)
+		t.eq(fake._stacking_buffs.bleed, nil)
+
+		-- A template without max_stacks gets an instance per application.
+		fake:add("minion_weapon_malfunction", 3, 3)
+		t.eq(#fake._buffs, 4)
+		t.eq(fake:current_stacks("minion_weapon_malfunction"), 0)
+		fake:remove("minion_weapon_malfunction")
+		t.eq(#fake._buffs, 3)
+
+		-- A removal takes one stack, the last one the instance.
+		fake:remove("increase_damage_taken", 10)
+		t.eq(fake:current_stacks("increase_damage_taken"), 1)
+		fake:remove("increase_damage_taken")
+		t.eq(fake._stacking_buffs.increase_damage_taken, nil)
+		t.eq(#fake._buffs, 2)
+
+		-- set_progress moves the start time; without expiry a buff stays at 0.
+		local held = new_fake(t, { expire = false })
+
+		held:add("rending_debuff", 10, 3)
+		held:set_progress("rending_debuff", 0.25, 10)
+		t.near(held._buffs[1]._start_time, 10 - 0.75 * 5, 1e-12)
+		held:update(30)
+		t.eq(held:current_stacks("rending_debuff"), 3)
+		t.eq(held:buff_duration_progress("rending_debuff"), 0)
+	end },
+
+	{ "the fake buff extension's keywords: constant, conditional, one update late, rebuilt on removal", function(t)
+		local fake = new_fake(t)
+
+		fake:add("shock_effect", 0)
+		t.eq(fake:has_keyword("electrocuted"), false, "an added buff's keywords wait for the update")
+		fake:update(0.1)
+		t.eq(fake:has_keyword("electrocuted"), true)
+		fake:remove("shock_effect")
+		t.eq(fake:has_keyword("electrocuted"), false, "a removal rebuilds the keywords at once")
+
+		fake:add("fixture_conditional_electrocuted", 0.2)
+		fake:update(0.2)
+		t.eq(fake:has_any_keyword({ "electrocuted", "electrocuted_arc" }), false)
+		fake:set_condition("fixture_conditional_electrocuted", true)
+		fake:update(0.3)
+		t.eq(fake:has_any_keyword({ "electrocuted", "electrocuted_arc" }), true)
+
+		local late = new_fake(t, { delay_keywords = true })
+
+		late:add("warp_fire", 0)
+		late:update(0.1)
+		t.eq(late:has_keyword("warpfire_burning"), false, "one update late")
+		late:update(0.2)
+		t.eq(late:has_keyword("warpfire_burning"), true)
+		t.ok(late.calls.has_keyword == 2)
+	end },
+
+	{ "the fake buff extension's variants: methods only, raw only, hidden fields, a proc buff", function(t)
+		local methods = new_fake(t, { variant = "methods_only" })
+
+		methods:add("bleed", 0, 2)
+
+		local buff = methods._buffs[1]
+
+		t.eq(rawget(buff, "_template_name"), nil)
+		t.eq(rawget(buff, "_template_context"), nil)
+		t.eq(rawget(buff, "_duration_progress"), nil)
+		t.eq(buff:template_name(), "bleed")
+		t.eq(buff:stack_count(), 2)
+		t.eq(methods.calls["buff:template_name"], 1)
+
+		local raw = new_fake(t, { variant = "raw_only" })
+
+		raw:add("bleed", 0, 2)
+		t.eq(raw._buffs[1].template_name, nil)
+		t.eq(raw._buffs[1]._template_name, "bleed")
+		t.eq(raw._buffs[1]._template_context.stack_count, 2)
+		t.eq(raw:current_stacks("bleed"), 2)
+
+		local hidden = new_fake(t, { hide_fields = true })
+
+		hidden:add("bleed", 0)
+		t.eq(hidden._buffs, nil)
+		t.eq(hidden._keywords, nil)
+		t.eq(#hidden:buffs(), 1)
+
+		local proc = new_fake(t)
+
+		proc:add("fixture_proc_buff", 0)
+		proc:update(2.5)
+		t.near(proc._buffs[1]:duration_progress(), 0.5, 1e-12)
+		t.eq(proc._buffs[1]._duration_progress, 1, "the raw field is not what a proc buff's method returns")
+	end },
+
+	{ "the test env: ScriptUnit.extension returns nil, and sources replace a file", function(t)
+		local env = t.Env.new({ sources = { ["Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures.lua"] =
+			"return 'replaced'" } })
+
+		t.eq(env.G.ScriptUnit.extension("nobody", "buff_system"), nil)
+		t.eq(env.G.ScriptUnit.has_extension("nobody", "buff_system"), nil)
+		t.eq(env:load("Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures.lua"), "replaced")
+		t.eq(env.mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures"), "replaced")
+	end },
+
+	{ "the marker driver changes settings in Healthbars.lua's order", function(t)
+		local Driver = support(t, "marker_driver")
+		local colors = fixture(t, "status_colors")
+		local d = Driver.new(t, { settings = { bleed_display = "stacks" }, full_debug = true })
+		local mod = d.env.mod
+		local before = mod.colors
+		local stagger_cache = mod._stagger_end_times
+
+		t.same(mod.textures, colors.textures)
+		t.same(mod.colors.warpfire, { 255, 80, 160, 255 })
+
+		d:set("warpfire_color_option", "warpfire_color_option_five")
+		t.ok(mod.colors ~= before, "refresh_colors builds a new table")
+		t.same(mod.colors.warpfire, { 255, 138, 43, 226 })
+		t.eq(mod._psykhanium_full_debug_display, true, "the Psykhanium flags after the colours")
+		t.eq(mod._stagger_end_times, stagger_cache)
+
+		d:set("stagger", true)
+		t.ok(mod._stagger_end_times ~= stagger_cache, "fresh Stagger caches")
+
+		d:set_full_debug(false)
+		t.eq(mod._psykhanium_full_debug_display, false)
+	end },
+
+	{ "the marker driver advances the gameplay clock the Stagger source reads", function(t)
+		local Driver = support(t, "marker_driver")
+		local Parity = support(t, "status_parity")
+		local d = Driver.new(t, { template_path = ORACLE_PATH, breed = Parity.BREEDS.executor,
+			buff_extension = new_fake(t), settings = { stagger = true, stagger_display = "time" },
+			features = { show_debuffs = true } })
+
+		d:frames(3, 1 / 60)
+		d:stagger("end", 0.5)
+		d:frames(12, 1 / 60)
+		t.eq(d.content.status_icon_1, d.env.mod.textures.stagger)
+		t.eq(d.content.status_stacks_1, "1")
+		d:frames(30, 1 / 60)
+		t.eq(d.content.status_icon_1, nil, "Stagger ends with the clock")
+		t.eq(d.env.mod._stagger_end_times[d.unit], nil)
+	end },
+
+	{ "group A: every indicator in every display mode", function(t)
+		all_shown(t, run_all(t, scenarios_of(t).group_a(t)))
+	end },
+
+	{ "group B: combinations", function(t)
+		all_shown(t, run_all(t, scenarios_of(t).group_b(t)))
+	end },
+
+	{ "group C: settings timing", function(t)
+		all_shown(t, run_all(t, scenarios_of(t).group_c(t)))
+	end },
+
+	{ "group D: lifecycle", function(t)
+		all_shown(t, run_all(t, scenarios_of(t).group_d(t)))
+	end },
+
+	{ "group E: breeds", function(t)
+		-- Neither Brittleness nor Weapon Malfunction applies to a Poxwalker.
+		all_shown(t, run_all(t, scenarios_of(t).group_e(t)), { ["E breed chaos_poxwalker"] = true })
+	end },
+
+	{ "group F: Stagger", function(t)
+		all_shown(t, run_all(t, scenarios_of(t).group_f(t)))
+	end },
+
+	{ "group G: boss bars", function(t)
+		all_shown(t, run_all(t, scenarios_of(t).group_g(t)))
+	end },
+
+	{ "group H: seeded random runs", function(t)
+		local seeds = tonumber(os.getenv("HB_PARITY_SEEDS") or "") or 40
+
+		all_shown(t, run_all(t, scenarios_of(t).fuzz(t, seeds, 600)))
+	end },
+
+	{ "the forced schedule makes the oracle poll in the frames the current side polled", function(t)
+		local Parity = support(t, "status_parity")
+		local Mutants = support(t, "status_mutants")
+		local Scenarios = scenarios_of(t)
+		local scheduled = Mutants.scheduled(false)
+		local sources = Mutants.sources(t, scheduled)
+		local runs = Scenarios.fuzz(t, 12, 300, 1001)
+
+		for _, scenario in ipairs(Scenarios.group_b(t)) do
+			runs[#runs + 1] = scenario
+		end
+
+		for _, scenario in ipairs(Scenarios.group_g(t)) do
+			runs[#runs + 1] = scenario
+		end
+
+		local forced_polls, free_differences = 0, 0
+
+		for i, scenario in ipairs(runs) do
+			local function setup(pair)
+				local rnd = Scenarios.lcg(i * 31)
+				local first = setmetatable({}, { __mode = "k" })
+
+				pair.new.G.HB_TEST_SCHEDULE = function()
+					return rnd(10) < 3
+				end
+				pair.new.G.HB_TEST_BOSS_SCHEDULE = function(state)
+					if not first[state] then
+						first[state] = true
+
+						return true
+					end
+
+					return rnd(10) < 3
+				end
+			end
+
+			local problem, pair = Parity.run(t, scenario, { new_path = scheduled.path, new_sources = sources,
+				setup = setup })
+
+			if problem then
+				t.fail(problem)
+			end
+
+			t.eq(pair.forced, true, "auto switches to the forced schedule")
+			forced_polls = forced_polls + pair.polls
+
+			-- Without the forcing the same runs differ: the schedule is what makes them equal.
+			if Parity.run(t, scenario, { new_path = scheduled.path, new_sources = sources, setup = setup,
+				schedule = "free" }) then
+				free_differences = free_differences + 1
+			end
+		end
+
+		t.ok(forced_polls > 1000, "forced polls: " .. forced_polls)
+		t.ok(free_differences > #runs / 2, "free runs that differ: " .. free_differences .. " of " .. #runs)
+	end },
+
+	{ "the forced schedule catches a poll the current side did not count", function(t)
+		local Parity = support(t, "status_parity")
+		local Mutants = support(t, "status_mutants")
+		local Scenarios = scenarios_of(t)
+		local scheduled = Mutants.scheduled(true)
+		local sources = Mutants.sources(t, scheduled)
+		local caught = false
+
+		for i, scenario in ipairs(Scenarios.group_b(t)) do
+			local function setup(pair)
+				local rnd = Scenarios.lcg(i * 31)
+
+				pair.new.G.HB_TEST_SCHEDULE = function()
+					return rnd(10) < 3
+				end
+				pair.new.G.HB_TEST_BOSS_SCHEDULE = function()
+					return true
+				end
+			end
+
+			if Parity.run(t, scenario, { new_path = scheduled.path, new_sources = sources, setup = setup }) then
+				caught = true
+
+				break
+			end
+		end
+
+		t.ok(caught, "a miscounted poll went unnoticed")
+	end },
+
+	{ "every planted defect in the oracle is caught", function(t)
+		local Parity = support(t, "status_parity")
+		local Mutants = support(t, "status_mutants")
+		local Scenarios = scenarios_of(t)
+
+		for _, mutant in ipairs(Mutants.LEGACY) do
+			t.ok(Mutants.run(t, Parity, Scenarios, mutant), "survived: " .. mutant.name)
+		end
+	end },
+
+	{ "a mutant whose code is not there exactly once is an error", function(t)
+		local Mutants = support(t, "status_mutants")
+
+		t.raises(function()
+			Mutants.apply("a b a", { { "a", "c" } })
+		end, "occurs 2 times")
+		t.raises(function()
+			Mutants.apply("a b", { { "x", "c" } })
+		end, "occurs 0 times")
+		t.eq(Mutants.apply("a b", { { "b", "c" } }), "a c")
+	end },
+}

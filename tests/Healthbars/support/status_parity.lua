@@ -1,0 +1,671 @@
+-- The status indicator parity pair: the marker file of ddf28d8 (fixtures/legacy/, the oracle) and the
+-- current one, each in its own environment (support/marker_driver.lua), on one shared buff
+-- extension (support/fake_buff_extension.lua), driven by the same events and compared after every
+-- frame.
+--
+-- A frame (Pair:step):
+--   1. the time advances and the events apply to the shared buff extension and to both sides;
+--   2. the buff extension updates (durations, expiry, keywords);
+--   3. the current marker updates;
+--   4. in the forced schedule, the oracle is made to poll in exactly the frames the current marker
+--      polled: its timer is set to 1e9 (it polls) or -1e9 (it does not) before its update;
+--   5. the oracle updates;
+--   6. the same for every boss bar indicator widget;
+--   7. both sides are compared: the marker widget's content and style (deep, numbers bit for bit),
+--      its visible and alpha_multiplier, marker.remove, and what every pass's visibility function
+--      returns; the same for every boss widget.
+--
+-- Schedules:
+--   "free"   -- both run their own poll timers (for a current marker that still polls like the
+--               oracle, as up to increment 6c);
+--   "forced" -- step 4. The current marker reports a poll by counting it in
+--               marker.healthbars_status.polls, a boss bar's in its state's `polls`
+--               (target.healthbars_vanilla_boss_indicator_state; each side has its own targets);
+--   "auto"   -- free until the current marker file shows a status engine (template.get_status) or
+--               a marker gets a healthbars_status, forced from then on (the default).
+-- The forced schedule proves that both show the same for any poll schedule, the staggered one
+-- included: content parity, not timing parity. A boss state polls in its first update on both
+-- sides, since the oracle's state does not exist before it.
+--
+-- Pair.new(t, options):
+--   breed        = a breed table (default Parity.BREEDS.executor)
+--   features     = per-enemy features over the defaults below (DoTs and debuffs shown)
+--   settings     = settings over the mod's defaults; Parity.UNSET leaves one unset
+--   full_debug   = the Psykhanium's full-debug flag
+--   new_path     = the current side's marker file (default the mod's)
+--   new_sources  = text that runs instead of a file on the current side (mutants)
+--   schedule     = "auto" (default) | "free" | "forced"
+--   fake         = options of the buff extension (variant, delay_keywords)
+--   before       = function(fake) that adds buffs before the markers exist
+--   no_buffs     = true: the unit starts without a buff extension
+--   max_health, damage, shield = as the driver's
+--   bosses       = { { width, center_x, offset = , styles = false }, ... } boss indicator widgets
+--   boss_targets = { breed, ... } the boss targets (default one Plague Ogryn); widget i shows
+--                  target i at first (Pair:apply's "boss_target" moves them)
+--   exclude      = { content_key = true } content keys left out of the comparison, each with a
+--                  reason where it is set
+--   setup        = function(pair) called once the pair exists, before its first frame
+--
+-- pair:step(dt, events) returns nil, or a description of the first difference with the frame,
+-- the path, both values, both sides' status lists and the replayable event log.
+
+local Parity = {}
+
+Parity.LEGACY_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
+Parity.LIVE_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+-- A setting value that leaves the setting unset (mod:get returns nil). A string, so every copy of
+-- this file (each dofile) agrees on it.
+Parity.UNSET = "<unset>"
+
+local function breed(name, armor_type, tags)
+	return { name = name, display_name = "loc_breed_display_name_" .. name, armor_type = armor_type,
+		tags = tags, hit_zone_weakspot_types = {} }
+end
+
+-- Armour types from scripts/settings/breed/breeds/ (game 1.14.1).
+Parity.BREEDS = {
+	-- Flak; not a Weapon Malfunction breed.
+	executor = breed("renegade_executor", "armored", { minion = true, elite = true }),
+	-- Flak; a Weapon Malfunction breed (HealthbarMarker.lua's WEAPON_MALFUNCTION_BREEDS).
+	gunner = breed("renegade_gunner", "armored", { minion = true, elite = true }),
+	-- Infested: Brittleness does not apply.
+	poxwalker = breed("chaos_poxwalker", "disgustingly_resilient", { minion = true, horde = true }),
+	-- Carapace.
+	crusher = breed("chaos_ogryn_executor", "super_armor", { minion = true, elite = true }),
+	-- Unyielding; a monster, so it has a boss bar.
+	plague_ogryn = breed("chaos_plague_ogryn", "resistant", { minion = true, monster = true }),
+	-- A captain without armour type data here.
+	captain = breed("renegade_captain", "resistant", { minion = true, captain = true }),
+}
+
+local DEFAULT_FEATURES = {
+	enabled = true,
+	show_healthbar = true,
+	show_damage_numbers = false,
+	show_dps = false,
+	show_info_label = false,
+	info_label_content = "armour_type",
+	show_dots = true,
+	show_debuffs = true,
+}
+
+-- The mod's settings with their defaults (DMF saves every default on first load), read once.
+local DEFAULTS
+
+local function defaults(t)
+	if not DEFAULTS then
+		local Settings = dofile(t.root .. "tests/Healthbars/support/settings.lua")
+		local data = Settings.load(t.Env)
+
+		DEFAULTS = {}
+
+		for _, d in ipairs(Settings.describe(data)) do
+			if d.default ~= nil then
+				DEFAULTS[d.id] = d.default
+			end
+		end
+	end
+
+	return DEFAULTS
+end
+
+Parity.defaults = defaults
+
+-- Numbers bit for bit (-0 is not 0; NaN equals NaN), tables deep, functions by kind only (each
+-- side has its own closures). Returns nil or the path below `a` where they differ.
+local function differ(a, b, exclude)
+	if a == b then
+		if a == 0 and 1 / a ~= 1 / b then
+			return ""
+		end
+
+		return nil
+	end
+
+	local ta = type(a)
+
+	if ta ~= type(b) then
+		return ""
+	end
+
+	if ta == "number" then
+		if a ~= a and b ~= b then
+			return nil
+		end
+
+		return ""
+	elseif ta == "function" then
+		return nil
+	elseif ta ~= "table" then
+		return ""
+	end
+
+	for k, v in pairs(a) do
+		if not (exclude and exclude[k]) then
+			local where = differ(v, b[k])
+
+			if where then
+				return "." .. tostring(k) .. where
+			end
+		end
+	end
+
+	for k, v in pairs(b) do
+		if a[k] == nil and not (exclude and exclude[k]) then
+			return "." .. tostring(k)
+		end
+	end
+
+	return nil
+end
+
+local function value_at(root, path)
+	local value = root
+
+	for key in path:gmatch("[^.]+") do
+		if type(value) ~= "table" then
+			return value
+		end
+
+		local number = tonumber(key)
+		local next_value = value[key]
+
+		if next_value == nil and number then
+			next_value = value[number]
+		end
+
+		value = next_value
+	end
+
+	return value
+end
+
+local function describe(value)
+	if type(value) == "number" then
+		return string.format("%.17g", value)
+	elseif type(value) == "string" then
+		return string.format("%q", value)
+	elseif type(value) == "table" then
+		local parts = {}
+
+		for k, v in pairs(value) do
+			if type(v) ~= "table" then
+				parts[#parts + 1] = tostring(k) .. "=" .. describe(v)
+			end
+		end
+
+		table.sort(parts)
+
+		return "{" .. table.concat(parts, ",") .. "}"
+	end
+
+	return tostring(value)
+end
+
+local function passes_differ(lw, nw)
+	local lp, np = lw.passes, nw.passes
+
+	if #lp ~= #np then
+		return "passes: " .. #lp .. " vs " .. #np
+	end
+
+	for i = 1, #lp do
+		local lf, nf = lp[i].visibility_function, np[i].visibility_function
+
+		if (lf == nil) ~= (nf == nil) then
+			return "pass " .. i .. " (" .. tostring(lp[i].style_id) .. "): visibility function on one side only"
+		end
+
+		if lf then
+			local lv, nv = lf(lw.content, lw.style), nf(nw.content, nw.style)
+
+			if (not lv) ~= (not nv) then
+				return string.format("pass %d (%s) visible: %s vs %s", i, tostring(lp[i].style_id), tostring(lv),
+					tostring(nv))
+			end
+		end
+	end
+
+	return nil
+end
+
+local function widget_differs(label, lw, nw, exclude)
+	local where = differ(lw.content, nw.content, exclude)
+
+	if where then
+		local path = "content" .. where
+
+		return label .. "." .. path .. ": " .. describe(value_at(lw, path)) .. " vs " .. describe(value_at(nw, path))
+	end
+
+	where = differ(lw.style, nw.style)
+
+	if where then
+		local path = "style" .. where
+
+		return label .. "." .. path .. ": " .. describe(value_at(lw, path)) .. " vs " .. describe(value_at(nw, path))
+	end
+
+	if lw.visible ~= nw.visible then
+		return label .. ".visible: " .. tostring(lw.visible) .. " vs " .. tostring(nw.visible)
+	end
+
+	if differ(lw.alpha_multiplier, nw.alpha_multiplier) then
+		return label .. ".alpha_multiplier: " .. describe(lw.alpha_multiplier) .. " vs " .. describe(nw.alpha_multiplier)
+	end
+
+	local pass = passes_differ(lw, nw)
+
+	return pass and label .. " " .. pass or nil
+end
+
+-- One side's status list, for the failure report: the oracle's marker.debuffs, or the status
+-- engine's state.
+local function status_list(marker)
+	local debuffs = marker.debuffs
+
+	if type(debuffs) == "table" then
+		local parts = {}
+
+		for i = 1, #debuffs do
+			local d = debuffs[i]
+
+			parts[i] = string.format("%s(stacks=%s,percent=%s,time=%s,name=%s)", tostring(d.type), describe(d.stacks),
+				describe(d.percent), describe(d.time_left), tostring(d.template_name))
+		end
+
+		return "debuffs {" .. table.concat(parts, " ") .. "}"
+	end
+
+	local status = marker.healthbars_status
+
+	if type(status) == "table" then
+		return "healthbars_status " .. describe(status)
+	end
+
+	return "no status"
+end
+
+local Pair = {}
+
+Pair.__index = Pair
+
+local function merge(base, over)
+	local result = {}
+
+	for k, v in pairs(base) do
+		result[k] = v
+	end
+
+	for k, v in pairs(over or {}) do
+		result[k] = v
+	end
+
+	return result
+end
+
+function Parity.new(t, options)
+	options = options or {}
+
+	local Driver = dofile(t.root .. "tests/Healthbars/support/marker_driver.lua")
+	local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
+	local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+	local fake_options = merge(options.fake or {}, { templates = fixture.templates })
+	local fake = Fake.new(fake_options)
+
+	if options.before then
+		options.before(fake)
+		fake:update(0)
+	end
+
+	local settings = merge(defaults(t), {})
+
+	for k, v in pairs(options.settings or {}) do
+		if v == Parity.UNSET then
+			settings[k] = nil
+		else
+			settings[k] = v
+		end
+	end
+
+	local breed_ = options.breed or Parity.BREEDS.executor
+
+	local function side(path, sources)
+		return Driver.new(t, {
+			template_path = path,
+			sources = sources,
+			settings = merge(settings, {}),
+			features = merge(DEFAULT_FEATURES, options.features),
+			breed = breed_,
+			buff_extension = not options.no_buffs and fake or nil,
+			full_debug = options.full_debug,
+			max_health = options.max_health,
+			damage = options.damage,
+			shield = options.shield,
+		})
+	end
+
+	local legacy = side(Parity.LEGACY_PATH)
+	local new = side(options.new_path or Parity.LIVE_PATH, options.new_sources)
+	local pair = setmetatable({
+		t = 0,
+		frame = 0,
+		fake = fake,
+		fixture = fixture,
+		legacy = legacy,
+		new = new,
+		schedule = options.schedule or "auto",
+		forced = options.schedule == "forced",
+		exclude = options.exclude,
+		log = {},
+		bosses = {},
+		targets = { legacy = {}, new = {} },
+		polls = 0,
+		shown_frames = 0,
+		boss_shown_frames = 0,
+	}, Pair)
+
+	for i, target_breed in ipairs(options.boss_targets or { Parity.BREEDS.plague_ogryn }) do
+		pair.targets.legacy[i] = { unit = legacy.unit, breed = target_breed }
+		pair.targets.new[i] = { unit = new.unit, breed = target_breed }
+	end
+
+	for i, spec in ipairs(options.bosses or {}) do
+		local widget_options = { offset = spec.offset, styles = spec.styles }
+
+		pair.bosses[i] = {
+			legacy = legacy:boss_widget(spec[1], spec[2], widget_options),
+			new = new:boss_widget(spec[1], spec[2],
+				{ offset = spec.offset and { spec.offset[1], spec.offset[2], spec.offset[3] }, styles = spec.styles }),
+			target = pair.targets.legacy[i] and i or false,
+		}
+	end
+
+	if options.setup then
+		options.setup(pair)
+	end
+
+	return pair
+end
+
+-- Applies one event to the shared buff extension and to both sides.
+function Pair:apply(event)
+	local kind = event[1]
+	local fake, t = self.fake, self.t
+	local sides = { self.legacy, self.new }
+
+	if kind == "add" then
+		fake:add(event[2], t, event[3])
+	elseif kind == "remove" then
+		fake:remove(event[2], event[3])
+	elseif kind == "stacks" then
+		fake:set_stacks(event[2], event[3], t)
+	elseif kind == "progress" then
+		fake:set_progress(event[2], event[3], t)
+	elseif kind == "condition" then
+		fake:set_condition(event[2], event[3])
+	elseif kind == "clear" then
+		fake:clear()
+	elseif kind == "set" then
+		local value = event[3]
+
+		if value == Parity.UNSET then
+			value = nil
+		end
+
+		for i = 1, 2 do
+			sides[i]:set(event[2], value)
+		end
+	elseif kind == "revision" then
+		-- A settings revision without a setting change: Healthbars.lua's on_settings_reset and
+		-- on_game_state_changed.
+		for i = 1, 2 do
+			sides[i].module.on_settings_changed()
+		end
+	elseif kind == "feature" then
+		for i = 1, 2 do
+			sides[i]:set_feature(event[2], event[3])
+		end
+	elseif kind == "full_debug" then
+		for i = 1, 2 do
+			sides[i]:set_full_debug(event[2])
+		end
+	elseif kind == "stagger" then
+		for i = 1, 2 do
+			sides[i]:stagger(event[2], event[3])
+		end
+	elseif kind == "damage" then
+		for i = 1, 2 do
+			sides[i]:damage(event[2])
+		end
+	elseif kind == "shield" then
+		for i = 1, 2 do
+			sides[i]:set_shield(event[2])
+		end
+	elseif kind == "kill" then
+		for i = 1, 2 do
+			sides[i]:kill()
+		end
+	elseif kind == "despawn" then
+		for i = 1, 2 do
+			sides[i]:despawn()
+		end
+	elseif kind == "buff_extension" then
+		for i = 1, 2 do
+			sides[i]:set_buff_extension(event[2] and fake or nil)
+		end
+	elseif kind == "reload" then
+		for i = 1, 2 do
+			sides[i]:reload_module()
+		end
+	elseif kind == "boss_offset" then
+		local boss = self.bosses[event[2]]
+		local offset = event[3]
+
+		boss.legacy.offset = offset and { offset[1], offset[2], offset[3] } or nil
+		boss.new.offset = offset and { offset[1], offset[2], offset[3] } or nil
+	elseif kind == "boss_hide" then
+		local boss = self.bosses[event[2]]
+
+		self.legacy.module.hide_vanilla_boss_indicator(boss.legacy)
+		self.new.module.hide_vanilla_boss_indicator(boss.new)
+	elseif kind == "boss_target" then
+		self.bosses[event[2]].target = event[3]
+	else
+		error("status_parity: unknown event " .. tostring(kind), 2)
+	end
+end
+
+-- The state's poll count after an update, against the state and count before it: a new state (a
+-- first one, or one rebuilt after a reload) polled if it counted a poll.
+local function polled(state_before, polls_before, state_after)
+	if state_after == nil then
+		return false
+	end
+
+	if state_after ~= state_before then
+		return (state_after.polls or 0) > 0
+	end
+
+	return state_after.polls ~= polls_before
+end
+
+function Pair:step(dt, events)
+	self.frame = self.frame + 1
+	self.t = self.t + dt
+
+	if events and #events > 0 then
+		self.log[#self.log + 1] = { frame = self.frame, t = self.t, events = events }
+
+		for i = 1, #events do
+			self:apply(events[i])
+		end
+	end
+
+	self.fake:update(self.t)
+
+	local legacy, new = self.legacy, self.new
+	local marker_done = legacy.marker.remove == true and new.marker.remove == true
+
+	-- A removed marker is not updated any more (hud_element_world_markers.lua removes it).
+	if marker_done then
+		legacy:skip(dt)
+		new:skip(dt)
+	else
+		local state = new.marker.healthbars_status
+		local polls = state and state.polls
+
+		new:update(dt)
+
+		if self.schedule == "auto" and not self.forced and
+			(type(new.module.get_status) == "function" or new.marker.healthbars_status ~= nil) then
+			self.forced = true
+		end
+
+		if self.forced then
+			local due = polled(state, polls, new.marker.healthbars_status)
+
+			legacy.marker.debuff_check_timer = due and 1e9 or -1e9
+
+			if due then
+				self.polls = self.polls + 1
+			end
+		end
+
+		legacy:update(dt)
+	end
+
+	for i = 1, #self.bosses do
+		local boss = self.bosses[i]
+		local index = boss.target
+		local legacy_target = index and self.targets.legacy[index] or nil
+		local new_target = index and self.targets.new[index] or nil
+		local state = new_target and new_target.healthbars_vanilla_boss_indicator_state
+		local polls = state and state.polls
+
+		new:update_boss(boss.new, new_target, dt)
+
+		if self.forced and legacy_target then
+			local legacy_state = legacy_target.healthbars_vanilla_boss_indicator_state
+
+			if legacy_state then
+				local due = polled(state, polls, new_target.healthbars_vanilla_boss_indicator_state)
+
+				legacy_state.debuff_check_timer = due and 1e9 or -1e9
+			end
+		end
+
+		legacy:update_boss(boss.legacy, legacy_target, dt)
+	end
+
+	local problem = self:compare()
+
+	if problem then
+		return self:report(problem)
+	end
+
+	-- What was on show, so a test can tell a run that showed its indicators from one that compared
+	-- empty slots.
+	local content = legacy.widget.content
+
+	for i = 1, 16 do
+		if content["status_icon_" .. i] ~= nil or (content["status_stacks_" .. i] or "") ~= "" then
+			self.shown_frames = self.shown_frames + 1
+
+			break
+		end
+	end
+
+	for i = 1, #self.bosses do
+		if self.bosses[i].legacy.visible == true then
+			self.boss_shown_frames = self.boss_shown_frames + 1
+
+			break
+		end
+	end
+
+	return nil
+end
+
+function Pair:compare()
+	local legacy, new = self.legacy, self.new
+	local problem = widget_differs("marker", legacy.widget, new.widget, self.exclude)
+
+	if problem then
+		return problem
+	end
+
+	if legacy.marker.remove ~= new.marker.remove then
+		return "marker.remove: " .. tostring(legacy.marker.remove) .. " vs " .. tostring(new.marker.remove)
+	end
+
+	for i = 1, #self.bosses do
+		local boss = self.bosses[i]
+
+		problem = widget_differs("boss " .. i, boss.legacy, boss.new)
+
+		if problem then
+			return problem
+		end
+	end
+
+	return nil
+end
+
+-- The event log in a form that can be pasted into a scenario's `events`.
+function Pair:replay()
+	local lines = {}
+
+	for i = 1, #self.log do
+		local entry = self.log[i]
+		local parts = {}
+
+		for j = 1, #entry.events do
+			local event = entry.events[j]
+			local fields = {}
+
+			for k = 1, #event do
+				local v = event[k]
+
+				fields[k] = type(v) == "string" and string.format("%q", v) or type(v) == "table" and describe(v) or
+					tostring(v)
+			end
+
+			parts[j] = "{ " .. table.concat(fields, ", ") .. " }"
+		end
+
+		lines[#lines + 1] = string.format("[%d] = { %s }, -- t=%.6f", entry.frame, table.concat(parts, ", "), entry.t)
+	end
+
+	return table.concat(lines, "\n")
+end
+
+function Pair:report(problem)
+	return string.format("frame %d (t=%.6f, %s schedule): %s\n  oracle:  %s\n  current: %s\n  events:\n%s",
+		self.frame, self.t, self.forced and "forced" or "free", problem, status_list(self.legacy.marker),
+		status_list(self.new.marker), self:replay())
+end
+
+Parity.Pair = Pair
+
+-- Runs a scenario { name, options, frames, dt = number or function(frame), events = { [frame] =
+-- { event, ... } } } with `overrides` over its options. Returns nil or the failure text, and the
+-- pair.
+function Parity.run(t, scenario, overrides)
+	local options = merge(scenario.options or {}, overrides)
+	local pair = Parity.new(t, options)
+	local dt = scenario.dt or 1 / 60
+	local events = scenario.events or {}
+
+	for frame = 1, scenario.frames do
+		local problem = pair:step(type(dt) == "function" and dt(frame) or dt, events[frame])
+
+		if problem then
+			return scenario.name .. (scenario.seed and " (seed " .. scenario.seed .. ")" or "") .. ", " .. problem, pair
+		end
+	end
+
+	return nil, pair
+end
+
+return Parity

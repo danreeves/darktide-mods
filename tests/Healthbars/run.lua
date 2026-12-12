@@ -29,6 +29,7 @@ local TEST_FILES = {
 	"test_draw",
 	"test_element",
 	"test_alloc",
+	"test_status_parity",
 }
 
 local Env = dofile(ROOT .. "tests/Healthbars/support/env.lua")

@@ -303,7 +303,9 @@ local HuskHealthExtension
 
 -- Buffs: a minion's buff extension as a client has it (buff_extension_base.lua: _buffs, _stacking_buffs,
 -- _keywords, _stat_buffs and their getters) and buff instances with the methods of buffs/buff.lua.
--- The templates carry the fields of the game's (settings/buff/weapon_buff_templates.lua).
+-- The templates carry the fields of the game's (settings/buff/weapon_buff_templates.lua). A buff has
+-- the game's raw fields too, as code that reads them takes them (buff.lua:105-118): _template,
+-- _template_name, and the stack count in _template_context.stack_count.
 local BUFF_TEMPLATES = {
 	bleed = { max_stacks = 16, keywords = { "bleeding" } },
 	flamer_assault = { max_stacks = 31, keywords = { "burning" } },
@@ -323,7 +325,7 @@ Buff.__index = Buff
 
 function Buff.template_name(self) return self._template.name end
 function Buff.template(self) return self._template end
-function Buff.stack_count(self) return self._stacks end
+function Buff.stack_count(self) return self._template_context.stack_count end
 function Buff.max_stacks(self) return self._template.max_stacks end
 function Buff.start_time(self) return self._start end
 function Buff.duration(self) return self._until - self._start end
@@ -355,7 +357,7 @@ end
 function BuffExtension.current_stacks(self, name)
 	local buff = self._stacking_buffs[name]
 
-	return buff and buff._stacks or 0
+	return buff and buff._template_context.stack_count or 0
 end
 
 function BuffExtension.buff_duration_progress(self, name)
@@ -382,7 +384,8 @@ function BuffExtension._refresh(self)
 		end
 
 		if template.stat_buffs then
-			rending = rending + template.stat_buffs.rending_multiplier * math.min(buff._stacks, template.max_stacks)
+			rending = rending + template.stat_buffs.rending_multiplier *
+				math.min(buff._template_context.stack_count, template.max_stacks)
 		end
 	end
 
@@ -397,12 +400,15 @@ function BuffExtension._add(self, name, stacks, duration)
 	local now = N.now or 0
 
 	if not buff then
-		buff = setmetatable({ _template = template, _stacks = 0 }, Buff)
+		buff = setmetatable({ _template = template, _template_name = name, _template_context = { stack_count = 0 } },
+			Buff)
 		self._stacking_buffs[name] = buff
 		self._buffs[#self._buffs + 1] = buff
 	end
 
-	buff._stacks = math.min(buff._stacks + stacks, template.max_stacks)
+	local context = buff._template_context
+
+	context.stack_count = math.min(context.stack_count + stacks, template.max_stacks)
 	buff._start = now
 	buff._until = now + duration
 	self:_refresh()
