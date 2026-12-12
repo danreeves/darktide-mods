@@ -1516,9 +1516,12 @@ return {
 		plain.exec({ op = "remove" })
 	end },
 
-	{ "boss_force_writes marks every indicator widget unwritten before the timed update; remove ends it", function(t)
+	{ "boss_force_writes marks every shown indicator widget unwritten before the timed update; remove ends it", function(t)
 		local game = new_game(t, { boss = true })
 		local original_update = game.Boss.update
+
+		-- Group 3's widget is hidden (the writer before increment 8 skipped a bar with nothing to show).
+		game.boss._widget_groups[3].healthbars_indicators.visible = false
 
 		t.eq(game.exec({ op = "boss_force_writes", on = true }).applied, false, "not installed yet")
 		game.exec({ op = "boss_force_writes", on = false })
@@ -1533,8 +1536,8 @@ return {
 		t.eq(reply.boss_force_writes, true)
 		t.eq(reply.applied, true)
 		game.frame()
-		-- Every indicator widget, also group 1's, which no bar shows.
-		t.same(game.boss_seen, { false, false, false })
+		-- Every shown indicator widget, also group 1's, which no bar shows; not the hidden one.
+		t.same(game.boss_seen, { false, false, true })
 		t.eq(game.exec({ op = "status" }).boss.force_writes, true)
 
 		for _ = 1, 5 do
@@ -1551,7 +1554,7 @@ return {
 
 		local blocks = game.exec({ op = "results" }).blocks
 
-		-- The three writes of false cost 1.5 ms on the fake clock, outside the timed update.
+		-- The two writes of false cost 1 ms on the fake clock, outside the timed update.
 		t.near(blocks[1].stats.boss_upd.max, 20, 1e-6)
 		t.near(blocks[2].stats.boss_upd.max, 20, 1e-6)
 
@@ -1574,6 +1577,15 @@ return {
 	{ "boss_dump describes every bar and group of the boss elements, and changes nothing", function(t)
 		local game = new_game(t, { boss = true })
 		local before = game.boss._widget_groups[2].healthbars_indicators.content.healthbars_indicator_active
+		local unwritten = game.boss._widget_groups[1].healthbars_indicators.content
+
+		-- Group 1's widget as UIWidget.init leaves it before any write: no active flag, and the engine's
+		-- placeholder material in every icon.
+		unwritten.healthbars_indicator_active = nil
+
+		for slot = 1, 16 do
+			unwritten["boss_status_icon_" .. slot] = "content/ui/materials/base/ui_default_base"
+		end
 
 		local dump = game.exec({ op = "boss_dump" })
 		local own = dump.own
@@ -1600,6 +1612,8 @@ return {
 		})
 		t.eq(game.boss._widget_groups[2].healthbars_indicators.content.healthbars_indicator_active, before)
 		t.eq(game.boss._widget_groups[2].healthbars_indicators.visible, true)
+		t.eq(own.groups[1].indicators.active, nil)
+		t.same(own.groups[1].indicators.placed, {}, "a widget never written places nothing")
 	end },
 
 	{ "boss_names: the drawn names' sizes in the name style's font and options, in the node's box", function(t)

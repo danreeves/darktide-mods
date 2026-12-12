@@ -17,6 +17,9 @@
 --
 -- What this pins of today's behaviour: vanilla's on-demand bars 4 and up (Darktide 1.14) carry no
 -- indicator widget, and nothing errors with them.
+--
+-- The last test runs the offline bench's boss scene (scripts/bench/healthbars, boss=N) as a script:
+-- it runs, prints its boss numbers, and its recordings are the same in every process.
 
 local function support(t, name)
 	return dofile(t.root .. "tests/Healthbars/support/" .. name .. ".lua")
@@ -262,6 +265,56 @@ local function held_weakly(element)
 	end
 
 	return held, written
+end
+
+-- Runs a script of the offline bench with the interpreter that runs the tests; returns its output and
+-- whether it exited with 0 (as test_compare.lua runs them).
+local function bench_script(t, script, ...)
+	local function quote(text)
+		return '"' .. text:gsub('"', '\\"') .. '"'
+	end
+
+	local parts = { quote(t.interpreter), "-joff", quote(t.root .. script) }
+
+	for i = 1, select("#", ...) do
+		parts[#parts + 1] = quote((select(i, ...)))
+	end
+
+	-- The marker after the script says it exited with 0: io.popen's close gives no exit code here.
+	local command = table.concat(parts, " ") .. " 2>&1 && echo EXIT_OK"
+
+	-- cmd.exe drops the outer quotes of a command line that starts with one.
+	if package.config:sub(1, 1) == "\\" then
+		command = '"' .. command .. '"'
+	end
+
+	local pipe = assert(io.popen(command, "r"))
+	local output = pipe:read("*a")
+
+	pipe:close()
+
+	return (output:gsub("EXIT_OK%s*$", "")), output:find("EXIT_OK", 1, true) ~= nil
+end
+
+-- A file in the system's temporary folder, for a recording.
+local function temp_path(name)
+	local folder = (os.getenv("TMPDIR") or os.getenv("TEMP") or os.getenv("TMP") or "/tmp"):gsub("[/\\]+$", "")
+
+	return string.format("%s/hb_boss_%d_%s", folder, os.time(), name)
+end
+
+-- The whole content of a file, which is removed.
+local function take(path)
+	local file = io.open(path, "rb")
+	local content = file and file:read("*a")
+
+	if file then
+		file:close()
+	end
+
+	os.remove(path)
+
+	return content
 end
 
 return {
@@ -943,5 +996,49 @@ return {
 		run(t, world, 12, "ends")
 		world:reload()
 		run(t, world, 12, "reloaded")
+	end },
+
+	{ "the offline bench's boss scene runs, prints its boss numbers and records the same in two processes", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source():gsub("[/\\]+$", "")
+		local folder = t.root .. "Healthbars"
+		local output, ok = bench_script(t, "scripts/bench/healthbars/bench.lua", source, folder, "heavy", "debuffs",
+			"60", "count", "boss=2")
+
+		t.ok(ok, "bench.lua boss=2:\n" .. output)
+		t.ok(output:find("\tboss=2\t", 1, true), "boss=2 not in the output:\n" .. output)
+
+		for _, field in ipairs({ "boss_us", "boss_update_us", "boss_draw_us", "boss_writes" }) do
+			local value = tonumber(output:match("\t" .. field .. "=([%d%.]+)"))
+
+			t.ok(value, field .. " not in the output:\n" .. output)
+			t.ok(value > 0, field .. " is 0:\n" .. output)
+		end
+
+		-- 600 warm-up frames and 120 more (the first boss ends and a new one starts every 6 s),
+		-- recorded twice with boss=2 and once without bosses. record.lua writes the boss element's draws of a frame sorted, so the
+		-- string hash seed of each process does not change them.
+		local recordings = {}
+
+		for k, boss in ipairs({ "boss=2", "boss=2", "boss=0" }) do
+			local path = temp_path(k .. ".txt")
+
+			output, ok = bench_script(t, "scripts/bench/healthbars/record.lua", path, source, folder, "heavy", "debuffs",
+				"120", boss)
+			recordings[k] = take(path)
+			t.ok(ok, "record.lua " .. boss .. ":\n" .. output)
+			t.ok(recordings[k] and #recordings[k] > 0, "record.lua " .. boss .. " wrote nothing")
+		end
+
+		local _, with_bosses = recordings[1]:gsub("\n", "\n")
+		local _, without = recordings[3]:gsub("\n", "\n")
+
+		t.ok(recordings[1] == recordings[2], "two recordings with boss=2 differ")
+		-- The boss bars' fill (hud_element_boss_health_definitions.lua:132, 153, 307), drawn only with
+		-- bosses.
+		t.ok(recordings[1]:find("boss_health_fill", 1, true), "no boss bar drawn with boss=2")
+		t.ok(not recordings[3]:find("boss_health_fill", 1, true), "a boss bar drawn with boss=0")
+		t.ok(with_bosses > without + 720, "the boss element's draws: " .. with_bosses .. " lines against " .. without)
 	end },
 }

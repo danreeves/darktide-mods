@@ -482,10 +482,13 @@ local function frame_boundary(element, dt)
 	apply_knobs(element)
 end
 
--- boss_force_writes: every boss bar indicator widget of the element is marked as not written
--- (content.healthbars_indicator_active = false), so Healthbars writes each shown one again in this
--- update, as every frame before increment 8 did: PF-17's A/B on one build. The boss update swap
--- calls it before its timed region.
+-- boss_force_writes: every shown boss bar indicator widget of the element is marked as not written
+-- (content.healthbars_indicator_active = false), so Healthbars writes each again in this update, as
+-- every frame before increment 8 did: PF-17's A/B on one build. The boss update swap calls it before
+-- its timed region. A hidden widget is left alone: before increment 8 the writer skipped a bar with
+-- nothing to show (hidden and still marked written), and a hide returns at once as it did then.
+-- An upper bound of the cost before increment 8 all the same: each forced write also records the
+-- state's shown baseline (Status.mark_shown) and the write's stamps, which that writer did not.
 local function force_boss_writes(element)
 	local groups = element._widget_groups
 
@@ -496,7 +499,7 @@ local function force_boss_writes(element)
 	for i = 1, #groups do
 		local group = groups[i]
 		local widget = group and group.healthbars_indicators
-		local content = widget and widget.content
+		local content = widget and widget.visible == true and widget.content
 
 		if content then
 			content.healthbars_indicator_active = false
@@ -1234,13 +1237,16 @@ local function boss_slot_count(widget)
 end
 
 -- A Healthbars boss bar indicator widget: its name, node, marker (on-demand widgets), visible, active
--- flag, slot count, offset, and every placed slot's icon, text and position.
+-- flag, slot count, offset, and every placed slot's icon, text and position. Slots count as placed
+-- only while the widget holds a complete write (the active flag, which every pass needs): a widget
+-- never written has the engine's placeholder material in every icon (UIWidget.init gives a texture
+-- pass without a value one), and a write that threw may leave slots it never draws.
 local function describe_indicators(widget)
 	local content, style = widget.content or {}, widget.style or {}
 	local slots = boss_slot_count(widget)
 	local placed = {}
 
-	for slot = 1, slots do
+	for slot = 1, content.healthbars_indicator_active == true and slots or 0 do
 		local icon, text = content["boss_status_icon_" .. slot], content["boss_status_stacks_" .. slot]
 
 		if icon ~= nil or (text ~= nil and text ~= "") then
@@ -2144,8 +2150,8 @@ local handlers = {
 	boss_grudge = function()
 		return boss_grudge(cmd.bar, cmd.count)
 	end,
-	-- PF-17's A/B: { on = true } has every boss bar indicator widget written again in every update
-	-- (see force_boss_writes); { on = false } stops it. remove turns it off.
+	-- PF-17's A/B: { on = true } has every shown boss bar indicator widget written again in every
+	-- update (see force_boss_writes); { on = false } stops it. remove turns it off.
 	boss_force_writes = function()
 		B.boss_force_writes = cmd.on == true
 
