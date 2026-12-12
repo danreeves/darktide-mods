@@ -1,6 +1,6 @@
 # Healthbars performance report
 
-**Status: baseline of 2026-12-09, updated for checkpoint A, for R1 of Path R and for increment 6.** This report states the goal and the method, models the cost of Healthbars 26.10.24 from the source, records what PR #352 changed and measured, and ranks what is left. Checkpoint A (2026-12-11) filled parts of section 7 and chose Path R. R1 of Path R is built behind a development flag and has not run in the game yet: section 6 models its cost from engine call costs measured in the game (7.1) and Lua times measured offline, and 7.9 compares it offline with the world markers. Increment 6 (the status engine) is built and measured offline (7.11), not in the game. Every result cell that has not been measured reads Pending.
+**Status: baseline of 2026-12-09, updated for checkpoint A, for R1 of Path R, for increment 6 and for checkpoint C's first session.** This report states the goal and the method, models the cost of Healthbars 26.10.24 from the source, records what PR #352 changed and measured, and ranks what is left. Checkpoint A (2026-12-11) filled parts of section 7 and chose Path R. R1 of Path R is built behind a development flag and was measured in the game at checkpoint B (7.10); section 6 models its cost from engine call costs measured in the game (7.1) and Lua times measured offline, and 7.9 compares it offline with the world markers. Increment 6 (the status engine) is measured offline (7.11), and increments 6 and 7 in the game in checkpoint C's first session (7.12). Every result cell that has not been measured reads Pending.
 
 ## Claim labels
 
@@ -24,6 +24,8 @@ Plans, method descriptions and revision metadata carry no label. Citations: game
 | Game source of the offline runs for R1 | the same mirror at `eed37a4` (1.14.2), which changes no game file this report cites |
 | Healthbars R1 (Path R, behind a development flag) | branch `healthbars-modernization` at `3ef23e3` |
 | Healthbars increment 6 (status engine and layout) | branch `healthbars-modernization` at `90bf9c7`; the commit that adds 7.11 only drops four dead content fields from `on_enter`, and `bfe4d7a` after it changes only tests and documents |
+| Healthbars at checkpoint C's first session (increments 6 and 7) | branch `healthbars-modernization` at `306816e` |
+| Game at checkpoint C's first session | Darktide 1.14.2, the hotfix of 2026-12-10 (Steam build 27237733; its console log reports `game_version = 1.14.0-b840071`) |
 | DMF | the current Nexus release (mod 8), with `.mod`-declared packages |
 
 ## 1. Goal and targets
@@ -312,7 +314,7 @@ Expected effects are [expected] throughout.
 
 ## 7. Results
 
-Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, and the B0 probe after it added the engine call costs to 7.1. 7.9 adds R1's offline comparison with the world markers, 7.10 checkpoint B, and 7.11 increment 6 offline. Everything else is still pending. Columns follow section 2.
+Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, and the B0 probe after it added the engine call costs to 7.1. 7.9 adds R1's offline comparison with the world markers, 7.10 checkpoint B, 7.11 increment 6 offline, and 7.12 checkpoint C (increments 6 and 7 in the game). Everything else is still pending. Columns follow section 2.
 
 **How the checkpoint A numbers were taken** [measured]. One session per build, the game restarted between them, minimal load order (DMF, Healthbars, LuaExec; UIThrottle not loaded), the Psykhanium as host with its own enemy loop stopped. 80 passive Ragers on a grid 10-20 m ahead of a fixed camera (in the #352 session five of them stood at 21.5-22 m, because five grid points were off the navmesh); all 80 healthbar markers were in range and drawn. Healthbar-only settings, applied by the harness and restored afterwards. Each scene is 16 blocks in ABBA order, 8 with Healthbars enabled and 8 with it disabled through DMF, 300 recorded frames each after 60 dropped ones. A µs value is the median of the enabled blocks' medians minus the same for the disabled blocks; Mean is the same difference of block means; P95 and P99 are differences of the medians of the per-block percentiles. Allocations are the median per frame of `collectgarbage("count")` deltas inside the world-marker update and draw. The engine-call column comes only from the offline bench (7.8), a different scene.
 
@@ -320,7 +322,7 @@ Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, an
 
 | Item | Value |
 |---|---|
-| Game build | `game_version = 1.14.0-b840071` in the console log, engine branch `Patch1.14.x` [runtime-confirmed] |
+| Game build | `game_version = 1.14.0-b840071` in the console log, engine branch `Patch1.14.x` [runtime-confirmed]: Darktide 1.14.2, the hotfix of 2026-12-10 (Steam build 27237733), whose version string stayed at 1.14.0 |
 | LuaJIT version and JIT status (`jit.version`, `jit.status()`) | `LuaJIT 2.1.1771479498`, JIT off [runtime-confirmed] |
 | Clock resolution and read overhead | `Application.query_performance_counter` and `time_since_query`: about 1 µs resolution; one read 0.04 µs, a mark and a read 0.064 µs [measured]. A handle is a slot that doesn't outlive the frame (a handle kept to a later frame read −1) [runtime-confirmed], so the harness takes frame time from the `dt` the HUD passes |
 | Cost of one engine call | The engine calls Path R makes, from the B0 probe: table below [measured]. `Gui2.slug_text` (R2's text) is not measured yet |
@@ -362,7 +364,7 @@ Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, an
 | 26.10.24, comparable scene (elites and specials, damaged) | Pending | Pending | Pending | Pending | Pending | Pending |
 | Reference healthbar mod, comparable scene | Pending | Pending | Pending | Pending | Pending | Pending |
 | Checkpoint B build, R1 (Path R) idle: R1's own update and draw (7.10) | 11 | 11.2 | — | — | 0 KB | — |
-| Checkpoint C build | Pending | Pending | Pending | Pending | Pending | Pending |
+| Checkpoint C build | Pending: not run in C's first session, whose scenes had 30 enemies (7.12) | Pending | Pending | Pending | Pending | Pending |
 | Final build (D2) | Pending | Pending | Pending | Pending | Pending | Pending |
 | 26.10.24, re-run at D2 | Pending | Pending | Pending | Pending | Pending | Pending |
 | #352, re-run at D2 | Pending | Pending | Pending | Pending | Pending | Pending |
@@ -634,4 +636,53 @@ Healthbars at `ddf28d8` (before increment 6), at `de80901` (6e: the engine wired
 
 **Draw calls.** The recorder (heavy fight, 600 frames) gave byte-identical recordings to ddf28d8's for `bars`, `debuffs`, `full` and `full_alt` in every commit up to 6e, and for `bars` in all nine commits of increment 6. From 6f the indicator configs differ only in when indicators appear and change (114,901, 103,863 and 95,617 lines against 114,706, 103,716 and 95,537); with `schedule=legacy` all four stay byte-identical to ddf28d8's. The forced-schedule parity check shows the content is the same for any schedule [measured, offline].
 
-**In the game** [expected]: checkpoint C measures the indicators' cost per feature (PF-07), the spread of the polls with many debuffs (PF-10, with the harness's `status_per_frame` and the `status_schedule` flag as the A/B) and the stress scene (PF-13).
+**In the game:** 7.12.
+
+### 7.12 Checkpoint C, first session: increments 6 and 7 in the game
+
+2026-12-12, Healthbars `306816e` on the world markers (the default renderer), Darktide 1.14.2 (Steam build 27237733), minimal load order (DMF, Healthbars, LuaExec), the Psykhanium as host with its own enemy loop stopped, a fixed camera; 30 unkillable, passive Scab Ragers 7-20 m ahead, spawned from `dt-cli exec`. Every block is 300 recorded frames after 60 dropped ones, with Healthbars on. Since increment 3, turning Healthbars off gives these enemies vanilla bars (7.10), so the numbers are whole costs of the timed elements, vanilla's share included, not Healthbars on minus off. Every optional hook was registered before the harness's timing wrappers went in, so that turning a feature on between blocks never wrapped a timing wrapper. Median is the harness's median of the blocks' medians; Mean the mean of the block means; polls and buffs read per frame the mean of the blocks' values; the other columns the median of the blocks' values. Allocations, the median per frame of the Lua memory allocated inside the timed calls, were 0 KB in every block of the session. The status engine reads a buff's fields directly and calls the buff's getter methods only when a field is missing; `fallbacks` counts those calls, and it stayed 0 in every block and in the 49,299 polls before the runs [measured].
+
+**Each feature alone, idle (PF-07).** No effects, nobody hit, no bar visible; 4 blocks per configuration, in this order, about 3 minutes in all:
+
+| Configuration | Median µs | Mean µs | P95 µs | P99 µs | Update µs | Draw µs | Polls per frame |
+|---|---|---|---|---|---|---|---|
+| Healthbars only, first | 858 | 862 | 1,010 | 1,104 | 306 | 540 | 0 |
+| Damage numbers | 883 | 900 | 1,052 | 1,244 | 326 | 544 | 0 |
+| DPS report | 856 | 853 | 972 | 1,048 | 292 | 546 | 0 |
+| Info label (armour type) | 857 | 860 | 986 | 1,086 | 296 | 540 | 0 |
+| DoT indicators | 853 | 856 | 978 | 1,114 | 296 | 541 | 1.86 |
+| Debuff indicators | 876 | 884 | 1,018 | 1,190 | 329 | 548 | 1.89 |
+| Debuff indicators and Stagger | 877 | 880 | 1,026 | 1,148 | 322 | 542 | 1.88 |
+| Healthbars only, last | 886 | 904 | 1,083 | 1,256 | 328 | 547 | 0 |
+
+- No feature costs anything measurable while idle: every configuration lies between 853 and 886 µs, a 33 µs spread, about as wide as the 28 µs by which the two healthbar-only runs differ [measured]; that difference is taken to be the session's drift [hypothesis]. What a feature draws on a visible bar, and what damage numbers and the DPS report do on a hit, are not in these numbers.
+- With DoT or debuff indicators off, no marker polls. With either on, each marker polls every 0.1 s even without buffs, 1.86 polls per frame at 161 fps, at no measurable cost [measured].
+
+**Many effects (PF-10).** The same 30 Ragers with 12 effects each (Bleed, Chordclaw Bleed, Burn, Warpfire, Toxin, Phosphor Burn; Brittleness, Soften Them Up, Skullcrusher, Thunderstrike, Empyric Shock, Melee damage taken), added again every 2 s from `dt-cli exec`, every indicator in a number mode; 4 or 8 blocks per scene:
+
+| Scene | Median µs | Mean µs | P95 µs | P99 µs | Update µs: median, P95, P99, max | Draw µs | Polls per frame | Buffs read per frame |
+|---|---|---|---|---|---|---|---|---|
+| Effects present, DoT and debuff indicators off | 1,365 | 1,378 | 1,559 | 1,730 | 304, 392, 444, 486 | 1,048 | 0 | 0 |
+| Indicators on, staggered schedule | 3,601 | 3,584 | 3,867 | 4,102 | 371, 458, 509, 570 | 3,189 | 2.72 | 31.9 |
+| Indicators on, legacy schedule, after a reload | 3,061 | 3,099 | 3,500 | 3,817 | 309, 696, 971, 1,152 | 2,734 | 2.55 | 30.0 |
+| Indicators on, staggered schedule, after a second reload | 3,172 | 3,201 | 3,478 | 3,914 | 372, 477, 536, 666 | 2,801 | 2.72 | 32.0 |
+
+- **The cost of many indicators is drawing them.** 30 healthbars with 12 indicators each, 360 icons with their numbers, add about 2,140 µs of draw per frame through the world markers (3,189 against 1,048 µs); the polls behind them, 2.7 per frame reading 32 buffs, add about 70 µs of update [measured]. R3 draws the status grid in Path R's element instead (modernization plan).
+- **The staggered schedule removes the spikes.** The last two rows are the A/B: the same scene, one reload to `status_schedule = "legacy"` before the first and one back before the second. On the legacy schedule all 30 markers poll in the same frame every 0.1 s: the update's median is 309 µs, but its P95 696, P99 971 and maximum 1,152 µs. On the staggered schedule: 372, 477, 536 and 666 µs, so P99 45 % and the maximum 42 % lower, for 63 µs more in the median frame and 25 µs more in the mean (376 against 351 µs) [measured]. The staggered schedule polls 6.7 % more per frame (2.72 against 2.55) and 4.3 % more per second (300 against 288 polls per second, at 110 and 113 fps); offline at 60 fps it was 17 % (7.11) [measured].
+- The two staggered rows differ by about 390 µs of draw (430 µs in the median frame): in the first, the Ragers were still losing health; by the A/B they were down to their last hit point, and their bars no longer changed [hypothesis: the bars' own drawing while health changes].
+- **Allocations:** 0 KB per frame, the median, in every PF-10 block. The mean is 0.006 KB with and without polls, the same as in PF-07's blocks without a single poll; three PF-10 blocks, one of them with the indicators off, reach 0.013 KB through a single frame of about 2 KB [measured]. So the polls allocate nothing measurable; the unit test that holds them at zero is in 7.11.
+- While PF-10's load ran, the game logged "Reached Out of proc event tables, ignoring proc!" at least four times and "Out of proc event tables, ignoring proc!" several hundred times [runtime]. A buff extension logs the first once when it runs out of its per-frame proc-event tables and the second for every proc after that (`scripts/extension_systems/buff/buff_extension_base.lua:1012-1024`) [source]. The 360 buffs added every 2 s are the likely cause; Healthbars only reads buffs [inferred].
+
+**Boss bars (PF-17, MEM-06).** Plague Ogryns with the 12 effects each, in boss encounters started the way the harness's `show_boss_bars` starts them (regression tests, "Boss-bar setup"), the 30 Ragers idle in the scene; the boss HUD element's update and draw (`boss`), 4 blocks each:
+
+| Boss encounters | Median µs | Mean µs | P99 µs |
+|---|---|---|---|
+| none | 3 | 3 | 5 |
+| 1 | 184 | 188 | 250 |
+| 2 | 330 | 333 | 420 |
+| 6 | 516 | 520 | 640 |
+| 6, a second run | 528 | 532 | 662 |
+| 6, **Show DoT/debuff markers on vanilla boss health bars** off | 336 | 343 | 435 |
+
+- With 6 bosses Healthbars' indicators cost about 180-190 µs of the element's 516-528 µs [measured]. They are still packed and written every frame (3.8) [source], which increment 8 makes change-driven. Only the first two bars carry Healthbars' indicators [runtime], the 1.14 gap that increment 8 closes. The shares with 1 and 2 bosses were not split from vanilla's.
+- MEM-06: with the six encounters ended one at a time, 1 s apart, through `event_boss_encounter_end`, the 6 boss targets and 2 indicator states held in weak tables were all collected by 5.6 s after the last end (still 6 and 2 at 1.5 s; the counts were read in the session, not kept), without a forced collection [runtime]. No boss was killed; kills are still to run.
