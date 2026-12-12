@@ -8,10 +8,13 @@
 -- It reads only Lua's built-ins and requires nothing; what it needs arrives through Status.init.
 --
 -- The indicators are data: one REGISTRY entry each, in placement order (the DoTs, then the
--- debuffs). An entry names the buff templates it reads (`sources`), the rule that combines them
--- into a value, the text each display mode shows, its font and alignment rules and its colour.
--- Every rule reproduces the 26.10.24 code's arithmetic in its order, so each value is the same
--- double as before. The values are those of 26.10.24 (increment 7 changes them).
+-- debuffs). An entry names the buff templates it reads (`sources`), the stat they carry, the rule
+-- that combines them into a value, the text each display mode shows, its font and alignment rules
+-- and its colour. Each source's value, stack cap and duration come from the game's BuffTemplates
+-- when Status.init runs, combined per stat type as Buff._calculate_stat_buffs does (see
+-- derive_source); a template or stat a game patch removes turns off only that source, with one log
+-- line. Every rule keeps the 26.10.24 code's arithmetic and its order, and on 1.14.2 every value
+-- read is the double 26.10.24 wrote as a literal.
 --
 -- Use:
 --   Status.init(deps)                     once, before anything else below
@@ -118,10 +121,13 @@ Status.counters = counters
 --   relevance   nil, "armoured" (Brittleness: armoured breeds only) or "malfunction_breeds"
 --   rule        how its sources combine, see combine(): stacks, active, rending, strongest,
 --               sources, product, compound, keyword, provider
---   sources     { template_name, per =, cap =, duration =, op =, value =, group = }
---               per: value per stack; cap: stacks counted at most; duration: seconds, for Time (s);
---               op (product): add, mul, pow or once (one multiplier per `group`, however many of
---               its templates are present)
+--   stat        the stat the sources carry: its name (rending, strongest, sources, compound), or a
+--               list of names (product: a template counts with the first of them it carries); none
+--               for the other rules
+--   sources     { template_name } each, nothing else: the value, the stack cap and the duration
+--               (seconds, for Time (s)) are the template's own, read at Status.init. A product
+--               source may have a `group`: its multiplier then counts once per group, however many
+--               of the group's templates are present.
 --   keyword_group / keyword   the keyword rule's BuffSettings group (its group_to_keywords set)
 --               or single keyword (BuffSettings.keywords); without it the entry is off
 --   provider    the provider rule's deps.providers key
@@ -136,8 +142,9 @@ Status.counters = counters
 --   color       a mod.colors key, a constant colour, or a ladder { by = "stacks" | "percent",
 --               ge = { threshold, colour, ... } or le = { ... }, default =, bias = }
 --   time = "per_stack", seconds_per_stack   Time (s) as stacks x seconds (increment 13)
---   Rule parameters: max_percent, percent_per_stack, max_stacks (rending); percent_per_source
---   (sources); min_percent (product).
+--   Rule parameters, display constants rather than template values: max_percent,
+--   percent_per_stack, max_stacks (rending: Brittleness's stacks are its percent in units of
+--   rending_debuff's 2.5 %); min_percent (product).
 --
 -- The modes and defaults are 26.10.24's, quirks included: Melee damage taken's text falls back to
 -- "icon_text" and its layout to "icon_only" when the setting is unset; Chordclaw Bleed and
@@ -147,7 +154,7 @@ local REGISTRY = {
 		mode = { "bleed_display", "stacks" }, text = { stacks = "stacks", icon_only = "none", _ = "stacks" },
 		dot_display = { "bleed_display", "stacks" }, color = "bleed" },
 	{ id = "chordclaw_bleed", category = "dot", toggle = "chordclaw_bleed", rule = "stacks",
-		sources = { { "bleed_long", duration = 9.5 } },
+		sources = { { "bleed_long" } },
 		mode = { "chordclaw_bleed_display", "stacks" }, text = { stacks = "stacks", time = "time", _ = "stacks" },
 		color = "chordclaw_bleed" },
 	-- Only flamer_assault: Sanctification (holy), Warpfire and Phosphor Burn share its burning
@@ -156,7 +163,7 @@ local REGISTRY = {
 		mode = { "burn_display", "stacks" }, text = { stacks = "stacks", icon_only = "none", _ = "stacks" },
 		dot_display = { "burn_display", "stacks" }, color = "burn" },
 	{ id = "phosphor_burn", category = "dot", toggle = "phosphor_burn", rule = "active",
-		sources = { { "phosphor_burn", duration = 20 } },
+		sources = { { "phosphor_burn" } },
 		mode = { "phosphor_burn_display", "icon_only" }, text = { icon_only = "none", time = "time", _ = "none" },
 		dot_display = { "phosphor_burn_display", "icon_only" }, always_icon = true, color = "phosphor_burn" },
 	{ id = "warpfire", category = "dot", toggle = "warpfire", rule = "stacks", sources = { { "warp_fire" } },
@@ -172,39 +179,30 @@ local REGISTRY = {
 		mode = { "stagger_display", "time" }, text = { icon_only = "none", time = "time", _ = "none" },
 		layout = { "stagger_display", "time" }, color = STAGGER_BLUE },
 	{ id = "brittleness", category = "debuff", toggle = "brittleness_indicator", relevance = "armoured",
-		rule = "rending", max_percent = 100, percent_per_stack = 2.5, max_stacks = 40,
+		rule = "rending", stat = "rending_multiplier", max_percent = 100, percent_per_stack = 2.5, max_stacks = 40,
 		sources = {
-			{ "rending_debuff", per = 2.5, cap = 16, duration = 5 },
-			{ "rending_debuff_medium", per = 10.0, cap = 2, duration = 5 },
-			{ "rending_burn_debuff", per = 1.0, cap = 20, duration = 5 },
-			{ "phosphor_rending_debuff", per = 15.0, cap = 1, duration = 20 },
-			{ "shotgun_special_rending_debuff", per = 25.0, cap = 1, duration = 8 },
-			{ "saw_rending_debuff", per = 2.5, cap = 15, duration = 5 },
+			{ "rending_debuff" }, { "rending_debuff_medium" }, { "rending_burn_debuff" }, { "phosphor_rending_debuff" },
+			{ "shotgun_special_rending_debuff" }, { "saw_rending_debuff" },
 			-- No duration: with only this one, Time (s) shows "0", as in 26.10.24.
-			{ "hordes_buff_grenade_explosion_applies_rending_debuff_effect", per = 75.0, cap = 6 },
+			{ "hordes_buff_grenade_explosion_applies_rending_debuff_effect" },
 		},
 		mode = { "brittleness_indicator_display", "icon_text" },
 		text = { stacks = "decimal", icon_text = "percent", icon_only = "none", time = "time", _ = "none" },
 		layout = { "brittleness_indicator_display", "icon_text", center = "icon_text" },
 		color = { by = "percent", ge = { 60, MAGENTA, 40, RED, 30, ORANGE, 20, YELLOW }, default = WHITE } },
-	{ id = "damage_taken", category = "debuff", toggle = "damage_taken", rule = "product", min_percent = 0.01,
+	{ id = "damage_taken", category = "debuff", toggle = "damage_taken", rule = "product",
+		stat = { "damage_taken_modifier", "damage_taken_multiplier" }, min_percent = 0.01,
 		sources = {
-			{ "ogryn_recieve_damage_taken_increase_debuff", op = "add", per = 0.15, cap = 1 },
-			{ "increase_damage_taken", op = "add", per = 0.10, cap = 8 },
-			{ "broker_passive_toxin_infected_enemies_take_increased_damage_debuff", op = "add", per = 0.10, cap = 1 },
-			{ "hordes_buff_broker_flash_grenade_increase_damage_taken_effect", op = "add", per = 2.00, cap = 6 },
-			{ "cryptic_servo_skull_debuff", op = "add", per = 0.15, cap = 1 },
-			{ "ogryn_taunt_increased_damage_taken_buff", op = "mul", value = 1.20 },
-			{ "adamant_drone_enemy_debuff", op = "mul", value = 1.15 },
-			{ "psyker_discharge_damage_debuff", op = "mul", value = 1.10 },
-			{ "zealot_bled_enemies_take_more_damage_effect", op = "mul", value = 1.15 },
-			{ "cryptic_overload_keystone_increase_damage_taken_debuff", op = "mul", value = 1.15 },
-			{ "veteran_improved_tag_debuff", op = "pow", per = 0.05, cap = 6 },
-			-- Enfeeble: x1.10 once while any of its three buffs is there (present, any stacks).
-			{ "psyker_protectorate_spread_chain_lightning_interval_improved", op = "once", group = "enfeeble", value = 1.10 },
-			{ "psyker_protectorate_spread_charged_chain_lightning_interval_improved", op = "once", group = "enfeeble",
-				value = 1.10 },
-			{ "psyker_heavy_swings_shock_improved", op = "once", group = "enfeeble", value = 1.10 },
+			{ "ogryn_recieve_damage_taken_increase_debuff" }, { "increase_damage_taken" },
+			{ "broker_passive_toxin_infected_enemies_take_increased_damage_debuff" },
+			{ "hordes_buff_broker_flash_grenade_increase_damage_taken_effect" }, { "cryptic_servo_skull_debuff" },
+			{ "ogryn_taunt_increased_damage_taken_buff" }, { "adamant_drone_enemy_debuff" },
+			{ "psyker_discharge_damage_debuff" }, { "zealot_bled_enemies_take_more_damage_effect" },
+			{ "cryptic_overload_keystone_increase_damage_taken_debuff" }, { "veteran_improved_tag_debuff" },
+			-- Enfeeble: its x1.10 once while any of its three buffs is there (present, any stacks).
+			{ "psyker_protectorate_spread_chain_lightning_interval_improved", group = "enfeeble" },
+			{ "psyker_protectorate_spread_charged_chain_lightning_interval_improved", group = "enfeeble" },
+			{ "psyker_heavy_swings_shock_improved", group = "enfeeble" },
 		},
 		mode = { "damage_taken_display", "icon_text" },
 		text = { icon_text = "percent", icon_only = "none", _ = "none" },
@@ -212,24 +210,26 @@ local REGISTRY = {
 		-- The bias absorbs float error: Soften Them Up alone is 14.999999999999991 %, yellow.
 		color = { by = "percent", bias = 1e-6, ge = { 60, MAGENTA, 45, RED, 30, ORANGE, 15, YELLOW }, default = WHITE } },
 	{ id = "melee_damage_taken", category = "debuff", toggle = "melee_damage_taken", rule = "sources",
-		percent_per_source = 15.0,
+		stat = "melee_damage_taken_modifier",
 		sources = { { "ogryn_staggering_damage_taken_increase" }, { "adamant_staggering_enemies_take_more_damage" } },
 		mode = { "melee_damage_taken_display", "icon_text" },
 		text = { icon_text = "percent", icon_only = "none", _ = "none" },
 		layout = { "melee_damage_taken_display", "icon_only", center = "icon_text" },
 		color = { by = "stacks", ge = { 2, RED }, default = WHITE } },
+	-- Its stat is a conditional one, counted while the enemy is staggered: the indicator shows it
+	-- regardless, as 26.10.24 did.
 	{ id = "skullcrusher", category = "debuff", toggle = "skullcrusher", rule = "strongest",
-		sources = { { "increase_damage_received_while_staggered", per = 10.0, cap = 8, duration = 5 } },
+		stat = "damage_vs_staggered", sources = { { "increase_damage_received_while_staggered" } },
 		mode = { "skullcrusher_display", "stacks" },
 		text = { stacks = "stacks", percent = "percent", icon_only = "none", time = "time", _ = "stacks" },
 		layout = { "skullcrusher_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
 	{ id = "thunderstrike", category = "debuff", toggle = "thunderstrike", rule = "strongest",
-		sources = { { "increase_impact_received_while_staggered", per = 10.0, cap = 8, duration = 5 } },
+		stat = "impact_modifier", sources = { { "increase_impact_received_while_staggered" } },
 		mode = { "thunderstrike_display", "stacks" },
 		text = { stacks = "stacks", percent = "percent", icon_only = "none", time = "time", _ = "stacks" },
 		layout = { "thunderstrike_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
 	{ id = "empyric_shock", category = "debuff", toggle = "empyric_shock", rule = "compound",
-		sources = { { "psyker_force_staff_quick_attack_debuff", per = 0.06, cap = 5, duration = 10 } },
+		stat = "warp_damage_taken_multiplier", sources = { { "psyker_force_staff_quick_attack_debuff" } },
 		mode = { "empyric_shock_display", "stacks" },
 		text = { stacks = "stacks", percent = "percent", time = "time", _ = "stacks" },
 		layout = { "empyric_shock_display", "stacks", center = "percent" },
@@ -269,7 +269,9 @@ local MALFUNCTION_BREEDS = {
 local RULES = { stacks = 1, active = 2, rending = 3, strongest = 4, sources = 5, product = 6, compound = 7,
 	keyword = 8, provider = 9 }
 local R_STACKS, R_ACTIVE, R_RENDING, R_STRONGEST, R_SOURCES, R_PRODUCT, R_COMPOUND, R_KEYWORD = 1, 2, 3, 4, 5, 6, 7, 8
-local OPS = { add = 1, mul = 2, pow = 3, once = 4 }
+-- How a product source counts (derive_source): add (its value per capped stack, summed), mul (x its
+-- value while present), pow (x its value to the power of its capped stacks), once (4: x its value
+-- once per group).
 local OP_ADD, OP_MUL, OP_POW = 1, 2, 3
 local TEXT_KINDS = { stacks = 1, none = 2, percent = 3, time = 4, decimal = 5 }
 local K_STACKS, K_NONE, K_PERCENT, K_TIME = 1, 2, 3, 4
@@ -287,7 +289,9 @@ local COUNT, NUM_SOURCES, NUM_GROUPS = 0, 0, 0
 
 -- Per entry.
 local E_ID, IS_DOT, VALID, E_TOGGLE, E_RELEVANCE, E_RULE, E_FIRST, E_LAST = {}, {}, {}, {}, {}, {}, {}, {}
-local E_MAX_PERCENT, E_PER_STACK, E_MAX_STACKS, E_PER_SOURCE, E_MIN_PERCENT = {}, {}, {}, {}, {}
+local E_MAX_PERCENT, E_PER_STACK, E_MAX_STACKS, E_MIN_PERCENT = {}, {}, {}, {}
+-- The stats an entry's sources may carry (a list), and whether any of its sources counts.
+local E_STATS, E_LIVE = {}, {}
 local E_MODE_SETTING, E_MODE_DEFAULT, E_TEXT = {}, {}, {}
 local E_LAYOUT_SETTING, E_LAYOUT_DEFAULT, E_LAYOUT_CENTER = {}, {}, {}
 local E_DOT_SETTING, E_DOT_DEFAULT, E_ALWAYS_ICON = {}, {}, {}
@@ -295,8 +299,12 @@ local E_TIME_PER_STACK, E_SECONDS_PER_STACK = {}, {}
 local E_PROVIDER, KW_LIST, KW_N, KW_GROUP = {}, {}, {}, {}
 local C_KIND, C_KEY, C_BY_PERCENT, C_BIAS, C_GE, C_STEPS, C_N, C_DEFAULT = {}, {}, {}, {}, {}, {}, {}, {}
 
--- Per source.
-local S_ENTRY, S_NAME, S_OP, S_PER, S_BASE, S_CAP, S_VALUE, S_GROUP, S_DURATION = {}, {}, {}, {}, {}, {}, {}, {}, {}
+-- Per source, from its template (derive_source): why it does not count (false: it counts), its op
+-- (product), its percent per stack (rending, strongest, sources) or value per stack (product's add),
+-- the base of a power (product's pow, compound), a multiplier (mul, once), the stacks counted at
+-- most, the duration in seconds or false, and its once group (0: none).
+local S_ENTRY, S_NAME, S_OFF, S_OP, S_PER, S_BASE = {}, {}, {}, {}, {}, {}
+local S_CAP, S_VALUE, S_GROUP, S_DURATION = {}, {}, {}, {}
 
 -- Keyword groups (one per keyword entry): the keywords that count, and the bit of a template's
 -- keyword mask.
@@ -475,7 +483,7 @@ local function check_entry(entry, ids, providers, buff_settings)
 	end
 
 	local number_fields = rule == R_RENDING and { "max_percent", "percent_per_stack", "max_stacks" } or
-		rule == R_SOURCES and { "percent_per_source" } or rule == R_PRODUCT and { "min_percent" } or {}
+		rule == R_PRODUCT and { "min_percent" } or {}
 
 	for _, field in pairs(number_fields) do
 		if type(entry[field]) ~= "number" then
@@ -483,37 +491,52 @@ local function check_entry(entry, ids, providers, buff_settings)
 		end
 	end
 
+	-- The stat: none for stacks and active, a name, or for product a list of names.
+	local stat = entry.stat
+
+	if rule <= R_ACTIVE then
+		if stat ~= nil then
+			return "stacks and active read no stat"
+		end
+	elseif rule == R_PRODUCT then
+		if type(stat) ~= "table" or #stat == 0 then
+			return "stat is not a list of stat names"
+		end
+
+		for k = 1, #stat do
+			if type(stat[k]) ~= "string" then
+				return "stat is not a list of stat names"
+			end
+		end
+
+		-- It shows no Time (s): a poll reads its sources' stacks only.
+		for mode, kind in pairs(text) do
+			if kind == "time" then
+				return "the product rule has no Time (s), but mode " .. tostring(mode) .. " shows it"
+			end
+		end
+	elseif type(stat) ~= "string" then
+		return "stat is not a stat name"
+	end
+
+	-- A source is its template name; every value is the template's. A `group` (product only) makes
+	-- a multiplier count once per group.
 	for k = 1, #sources do
 		local source = sources[k]
 		local where = "source " .. k .. " "
 
 		if type(source) ~= "table" or type(source[1]) ~= "string" then
 			return where .. "has no template name"
-		elseif source.duration ~= nil and (type(source.duration) ~= "number" or source.duration <= 0) then
-			return where .. "duration is not a positive number"
-		elseif source.cap ~= nil and type(source.cap) ~= "number" then
-			return where .. "cap is not a number"
 		end
 
-		local op = source.op
-
-		if rule == R_PRODUCT then
-			op = OPS[op]
-
-			if not op then
-				return where .. "unknown op " .. tostring(source.op)
-			elseif (op == OP_ADD or op == OP_POW) and type(source.per) ~= "number" then
-				return where .. "per is not a number"
-			elseif op ~= OP_ADD and op ~= OP_POW and type(source.value) ~= "number" then
-				return where .. "value is not a number"
-			elseif op ~= OP_ADD and op ~= OP_MUL and op ~= OP_POW and type(source.group) ~= "string" then
-				return where .. "once needs a group"
+		for key, value in pairs(source) do
+			if key == "group" and rule == R_PRODUCT then
+				if type(value) ~= "string" then
+					return where .. "group is not a string"
+				end
+			elseif key ~= 1 then
+				return where .. "has a field " .. tostring(key) .. "; values come from BuffTemplates"
 			end
-		elseif op ~= nil then
-			return where .. "op outside the product rule"
-		elseif (rule == R_RENDING or rule == R_STRONGEST or rule == R_COMPOUND) and
-			(type(source.per) ~= "number" or type(source.cap) ~= "number") then
-			return where .. "per and cap must be numbers"
 		end
 	end
 
@@ -525,14 +548,16 @@ end
 -- Fresh per-entry and per-source tables.
 local function new_compiled_tables()
 	E_ID, IS_DOT, VALID, E_TOGGLE, E_RELEVANCE, E_RULE, E_FIRST, E_LAST = {}, {}, {}, {}, {}, {}, {}, {}
-	E_MAX_PERCENT, E_PER_STACK, E_MAX_STACKS, E_PER_SOURCE, E_MIN_PERCENT = {}, {}, {}, {}, {}
+	E_MAX_PERCENT, E_PER_STACK, E_MAX_STACKS, E_MIN_PERCENT = {}, {}, {}, {}
+	E_STATS, E_LIVE = {}, {}
 	E_MODE_SETTING, E_MODE_DEFAULT, E_TEXT = {}, {}, {}
 	E_LAYOUT_SETTING, E_LAYOUT_DEFAULT, E_LAYOUT_CENTER = {}, {}, {}
 	E_DOT_SETTING, E_DOT_DEFAULT, E_ALWAYS_ICON = {}, {}, {}
 	E_TIME_PER_STACK, E_SECONDS_PER_STACK = {}, {}
 	E_PROVIDER, KW_LIST, KW_N, KW_GROUP = {}, {}, {}, {}
 	C_KIND, C_KEY, C_BY_PERCENT, C_BIAS, C_GE, C_STEPS, C_N, C_DEFAULT = {}, {}, {}, {}, {}, {}, {}, {}
-	S_ENTRY, S_NAME, S_OP, S_PER, S_BASE, S_CAP, S_VALUE, S_GROUP, S_DURATION = {}, {}, {}, {}, {}, {}, {}, {}, {}
+	S_ENTRY, S_NAME, S_OFF, S_OP, S_PER, S_BASE = {}, {}, {}, {}, {}, {}
+	S_CAP, S_VALUE, S_GROUP, S_DURATION = {}, {}, {}, {}
 	GROUP_LOOKUP, GROUP_BIT = {}, {}
 	NUM_SOURCES, NUM_GROUPS = 0, 0
 end
@@ -549,7 +574,6 @@ local function compile_entry(i, entry, valid, providers)
 	E_MAX_PERCENT[i] = entry.max_percent or 0
 	E_PER_STACK[i] = entry.percent_per_stack or 1
 	E_MAX_STACKS[i] = entry.max_stacks or 0
-	E_PER_SOURCE[i] = entry.percent_per_source or 0
 	E_MIN_PERCENT[i] = entry.min_percent or 0
 	E_MODE_SETTING[i] = valid and entry.mode and entry.mode[1] or false
 	E_MODE_DEFAULT[i] = valid and entry.mode and entry.mode[2] or false
@@ -623,44 +647,186 @@ local function compile_keywords(i, entry, buff_settings, group_of_key)
 	KW_LIST[i], KW_N[i], KW_GROUP[i] = list, #list, g
 end
 
--- A buff entry's sources, numbered on from NUM_SOURCES; `once_groups` numbers the once groups.
-local function compile_sources(i, entry, once_groups)
-	E_FIRST[i] = NUM_SOURCES + 1
+-- The derivation of the sources' values sits in a block: the main chunk is close to Lua's 200 locals.
+local compile_sources
 
-	if VALID[i] and E_RULE[i] < R_KEYWORD then
-		local sources = entry.sources
+do
+	local table_concat = table.concat
+	local OP_ONCE = 4
+	-- BuffSettings.stat_buff_types of the stats a source can carry.
+	local ADDITIVE, MULTIPLICATIVE = "additive_multiplier", "multiplicative_multiplier"
 
-		for k = 1, #sources do
-			local source = sources[k]
-			local s = NUM_SOURCES + 1
+	-- The first of `stats` (a list) that `template` carries, and its value: in stat_buffs, then in
+	-- conditional_stat_buffs (Skullcrusher's, which counts while the enemy is staggered; the indicator
+	-- shows it regardless). Init only.
+	local function find_stat(template, stats)
+		local plain, conditional = template.stat_buffs, template.conditional_stat_buffs
 
-			NUM_SOURCES = s
-			S_ENTRY[s] = i
-			S_NAME[s] = source[1]
-			S_OP[s] = OPS[source.op] or 0
-			S_PER[s] = source.per or 0
-			S_BASE[s] = 1 + (source.per or 0)
-			S_CAP[s] = source.cap or false
-			S_VALUE[s] = source.value or 1
-			S_DURATION[s] = source.duration or false
+		plain = type(plain) == "table" and plain or nil
+		conditional = type(conditional) == "table" and conditional or nil
 
-			local group = 0
+		for k = 1, #stats do
+			local key = stats[k]
+			local value = plain and plain[key]
 
-			if source.group then
-				group = once_groups[source.group]
-
-				if not group then
-					group = once_groups.count + 1
-					once_groups.count = group
-					once_groups[source.group] = group
-				end
+			if value == nil and conditional then
+				value = conditional[key]
 			end
 
-			S_GROUP[s] = group
+			if value ~= nil then
+				return key, value
+			end
 		end
+
+		return nil
 	end
 
-	E_LAST[i] = NUM_SOURCES
+	-- Source s (template `name`) of buff entry i, from the game's templates: nil when it counts, else
+	-- why not. As the game's stats (Buff.stat_buff_stacking_count and _calculate_stat_buffs,
+	-- scripts/extension_systems/buff/buffs/buff.lua:455-462, 750-794), a template counts at most
+	-- max_stat_stacks or max_stacks of its stacks (not max_stacks_cap: externally controlled adds pass
+	-- that), and its value applies once per counted stack: added for an additive stat, multiplied for a
+	-- multiplicative one. So:
+	--   rending, strongest, sources  the percent per stack: the additive value x 100
+	--   compound                     the base of the power: the multiplicative value itself
+	--   product                      add: the additive value per stack; mul: the multiplier, once while
+	--                                present (max_stacks 1); pow: the multiplier to the power of the
+	--                                capped stacks (max_stacks above 1); once: mul within a group
+	-- A multiplier itself, not 1 + (value - 1): 1.06 - 1 is not 0.06 in doubles. A template without
+	-- max_stacks would count once per instance in the game, which a poll cannot (it stamps a source
+	-- once per poll): every registry template has max_stacks, and a source without is off. Runs once
+	-- per Status.init.
+	local function derive_source(s, i, name, templates, stat_types)
+		local template = rawget(templates, name)
+
+		if type(template) ~= "table" then
+			return "it is not in BuffTemplates"
+		end
+
+		local cap = template.max_stat_stacks or template.max_stacks
+
+		if type(cap) ~= "number" or cap < 1 then
+			return "it has no max_stacks"
+		elseif template.stack_offset ~= nil then
+			return "its stacks are offset (stack_offset)"
+		end
+
+		local rule = E_RULE[i]
+
+		if rule > R_ACTIVE then
+			if template.stat_buff_multiplier ~= nil or template.stat_buff_multipliers ~= nil then
+				return "its value is scaled at runtime (stat_buff_multiplier)"
+			end
+
+			local stats = E_STATS[i]
+			local stat, value = find_stat(template, stats)
+
+			if not stat then
+				return "it carries none of " .. table_concat(stats, ", ")
+			end
+
+			local kind = stat_types and rawget(stat_types, stat)
+
+			if kind ~= ADDITIVE and kind ~= MULTIPLICATIVE then
+				return string_format("%s is not an additive or multiplicative stat (%s)", stat, tostring(kind))
+			elseif type(value) ~= "number" then
+				return stat .. " is not a number"
+			end
+
+			if rule == R_RENDING or rule == R_STRONGEST or rule == R_SOURCES then
+				if kind ~= ADDITIVE then
+					return stat .. " is not additive"
+				end
+
+				S_PER[s] = value * 100
+			elseif rule == R_COMPOUND then
+				if kind ~= MULTIPLICATIVE then
+					return stat .. " is not multiplicative"
+				end
+
+				S_BASE[s] = value
+			elseif kind == ADDITIVE then
+				S_OP[s], S_PER[s] = OP_ADD, value
+			elseif cap == 1 then
+				S_OP[s], S_VALUE[s] = S_GROUP[s] ~= 0 and OP_ONCE or OP_MUL, value
+			else
+				S_OP[s], S_BASE[s] = OP_POW, value
+			end
+		end
+
+		local duration = template.duration
+
+		S_CAP[s] = cap
+		S_DURATION[s] = type(duration) == "number" and duration > 0 and duration or false
+
+		return nil
+	end
+
+	-- Why every buff source is off without BuffTemplates (compile logs it once).
+	local NO_TEMPLATES = "BuffTemplates is missing"
+
+	-- A buff entry's sources, numbered on from NUM_SOURCES, with their values from `templates` (the
+	-- game's BuffTemplates, or nil); `once_groups` numbers the once groups. A source that does not
+	-- count keeps the defaults, is reported in one log line (unless BuffTemplates itself is missing,
+	-- reported once by compile) and is never routed; an entry none of whose sources counts is never
+	-- enabled (E_LIVE).
+	function compile_sources(i, entry, once_groups, templates, stat_types)
+		local stat = entry.stat
+		local live = false
+
+		E_FIRST[i] = NUM_SOURCES + 1
+		E_STATS[i] = type(stat) == "string" and { stat } or type(stat) == "table" and stat or false
+
+		if VALID[i] and E_RULE[i] < R_KEYWORD then
+			local sources = entry.sources
+
+			for k = 1, #sources do
+				local source = sources[k]
+				local s = NUM_SOURCES + 1
+				local name = source[1]
+
+				NUM_SOURCES = s
+				S_ENTRY[s] = i
+				S_NAME[s] = name
+				S_OFF[s], S_OP[s], S_PER[s], S_BASE[s], S_VALUE[s] = false, 0, 0, 1, 1
+				S_CAP[s], S_DURATION[s] = false, false
+
+				local group = 0
+
+				if source.group then
+					group = once_groups[source.group]
+
+					if not group then
+						group = once_groups.count + 1
+						once_groups.count = group
+						once_groups[source.group] = group
+					end
+				end
+
+				S_GROUP[s] = group
+
+				local problem = NO_TEMPLATES
+
+				if templates then
+					problem = derive_source(s, i, name, templates, stat_types)
+				end
+
+				if problem then
+					S_OFF[s] = problem
+
+					if templates and LOG then
+						LOG(string_format("Healthbars: the status indicator %s does not count %s: %s", E_ID[i], name,
+							problem))
+					end
+				else
+					live = true
+				end
+			end
+		end
+
+		E_LAST[i] = NUM_SOURCES
+		E_LIVE[i] = live
+	end
 end
 
 -- The scratch, the resolved tables and the caches, sized for the compiled registry.
@@ -692,12 +858,21 @@ local function new_scratch(count, once_count)
 	resolved_revision, resolved_full_debug = nil, nil
 end
 
-local function compile(registry, providers, buff_settings)
+local function compile(registry, providers, buff_settings, templates)
 	local count = #registry
 	local ids, group_of_key, once_groups = {}, {}, { count = 0 }
+	local stat_types = type(buff_settings) == "table" and rawget(buff_settings, "stat_buff_types") or nil
 
 	COUNT = count
 	new_compiled_tables()
+
+	if type(templates) ~= "table" then
+		templates = nil
+
+		if LOG then
+			LOG("Healthbars: BuffTemplates is missing; the DoT and debuff indicators that read buffs are off")
+		end
+	end
 
 	for i = 1, count do
 		local entry = registry[i]
@@ -722,7 +897,7 @@ local function compile(registry, providers, buff_settings)
 		ids[E_ID[i]] = true
 		compile_color(i, valid and entry.color or WHITE)
 		compile_keywords(i, entry, buff_settings, group_of_key)
-		compile_sources(i, entry, once_groups)
+		compile_sources(i, entry, once_groups, templates, stat_types)
 	end
 
 	new_scratch(count, once_groups.count)
@@ -740,11 +915,17 @@ end
 --                                 presented, never cached: Healthbars.lua replaces mod.colors on
 --                                 every setting change
 --   buff_settings                 the game's BuffSettings (keywords, group_keywords,
---                                 group_to_keywords)
+--                                 group_to_keywords, stat_buff_types)
+--   buff_templates                the game's BuffTemplates: each source's value, stack cap and
+--                                 duration, read here, once (derive_source). Without it every
+--                                 buff source is off, with one log line
 --   providers = { stagger = fn }  fn(unit) -> active, seconds_left or nil (the provider rule)
---   log(message)                  where a disabled registry entry is reported (once per entry), and
---                                 what the field check finds (once per field)
---   strict                        tests: a registry entry that fails validation raises instead
+--   log(message)                  where a disabled registry entry is reported (once per entry), a
+--                                 source that does not count (once per source), and what the field
+--                                 check finds (once per field)
+--   strict                        tests: a registry entry that fails validation raises instead (a
+--                                 source the game's templates do not support never raises: it is
+--                                 game data, not the registry)
 --   registry                      tests: another registry
 function Status.init(deps)
 	if type(deps) ~= "table" or type(deps.setting) ~= "function" or type(deps.mod) ~= "table" then
@@ -757,7 +938,7 @@ function Status.init(deps)
 	STRICT = deps.strict == true
 	EXT_CHECKED, BUFF_CHECKED = false, false
 	BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF = false, false, false
-	compile(deps.registry or REGISTRY, deps.providers or {}, deps.buff_settings)
+	compile(deps.registry or REGISTRY, deps.providers or {}, deps.buff_settings, deps.buff_templates)
 
 	return Status
 end
@@ -790,8 +971,10 @@ function Status.refresh(revision, full_debug)
 	for i = 1, COUNT do
 		local rule = E_RULE[i]
 
-		-- An entry whose reads the field check turned off stays off.
-		ENABLED[i] = VALID[i] and not (BUFFS_OFF and rule < R_KEYWORD or KEYWORDS_OFF and rule == R_KEYWORD) and
+		-- An entry whose reads the field check turned off stays off, and so does a buff entry none of
+		-- whose sources counts.
+		ENABLED[i] = VALID[i] and (rule >= R_KEYWORD or E_LIVE[i]) and
+			not (BUFFS_OFF and rule < R_KEYWORD or KEYWORDS_OFF and rule == R_KEYWORD) and
 			(full_debug or setting(E_TOGGLE[i]) == true)
 
 		local mode = false
@@ -851,19 +1034,22 @@ function Status.refresh(revision, full_debug)
 					want_names = true
 				end
 
+				-- A source that does not count is never routed, so a poll never stamps it.
 				for s = E_FIRST[i], E_LAST[i] do
-					local name = S_NAME[s]
-					local last = tail[name]
+					if not S_OFF[s] then
+						local name = S_NAME[s]
+						local last = tail[name]
 
-					route_next[s] = false
+						route_next[s] = false
 
-					if last then
-						route_next[last] = s
-					else
-						route[name] = s
+						if last then
+							route_next[last] = s
+						else
+							route[name] = s
+						end
+
+						tail[name] = s
 					end
-
-					tail[name] = s
 				end
 			end
 		end
@@ -1231,12 +1417,14 @@ local function combine(i, gen)
 
 		NEW_STACKS[i], NEW_PERCENT[i] = best, best * per
 	elseif rule == R_SOURCES then
-		-- Melee damage taken: the number of sources present, each worth percent_per_source.
-		local present = 0
+		-- Melee damage taken: the percents of the sources present, summed in list order; its stacks
+		-- are their number.
+		local present, percent = 0, 0
 
 		for s = first, last do
 			if s_gen[s] == gen then
 				present = present + 1
+				percent = percent + S_PER[s]
 			end
 		end
 
@@ -1244,7 +1432,7 @@ local function combine(i, gen)
 			return false
 		end
 
-		NEW_STACKS[i], NEW_PERCENT[i] = present, present * E_PER_SOURCE[i]
+		NEW_STACKS[i], NEW_PERCENT[i] = present, percent
 	elseif rule == R_PRODUCT then
 		-- Increased damage taken: the additions from 0, then 1 + that, then in list order the
 		-- multipliers, the powers and the once-per-group multipliers.
@@ -1307,7 +1495,7 @@ local function combine(i, gen)
 
 		NEW_STACKS[i], NEW_PERCENT[i] = false, percent
 	else
-		-- compound, Empyric Shock: (1 + per) ^ capped stacks, as a percent.
+		-- compound, Empyric Shock: its multiplier ^ capped stacks, as a percent.
 		if s_gen[first] ~= gen then
 			return false
 		end
@@ -1938,7 +2126,8 @@ end
 -- ---------------------------------------------------------------------------
 
 -- Fills out[template_name] with the ids of the entries that read it (an array per name, in
--- registry order) and returns out. Allocates; for tests and the buff audit, not for a hot path.
+-- registry order), whether its source counts or not, and returns out. Allocates; for tests and the
+-- buff audit, not for a hot path.
 function Status.tracked_templates(out)
 	out = out or {}
 
@@ -1955,6 +2144,54 @@ function Status.tracked_templates(out)
 	end
 
 	return out
+end
+
+do
+	local RULE_NAMES = { "stacks", "active", "rending", "strongest", "sources", "product", "compound", "keyword",
+		"provider" }
+	local OP_NAMES = { "add", "mul", "pow", "once" }
+
+	-- Fills out[1..n] with what each of the n compiled sources took from BuffTemplates, in registry
+	-- order, and returns out: { id, name, rule, off = false or why it does not count }, and for a
+	-- source that counts its cap and duration (seconds or false) and the fields its rule uses: per (a
+	-- percent per stack for rending, strongest and sources; the value per stack for product's add), op
+	-- (product), base (pow, compound), value (mul, once). Allocates; for the tests, the values tool and
+	-- an in-game check through dt-cli.
+	function Status.source_values(out)
+		out = out or {}
+
+		for s = 1, NUM_SOURCES do
+			local i = S_ENTRY[s]
+			local rule = E_RULE[i]
+			local record = { id = E_ID[i], name = S_NAME[s], rule = RULE_NAMES[rule], off = S_OFF[s] }
+
+			if not S_OFF[s] then
+				record.cap, record.duration = S_CAP[s], S_DURATION[s]
+
+				if rule == R_RENDING or rule == R_STRONGEST or rule == R_SOURCES then
+					record.per = S_PER[s]
+				elseif rule == R_COMPOUND then
+					record.base = S_BASE[s]
+				elseif rule == R_PRODUCT then
+					local op = S_OP[s]
+
+					record.op = OP_NAMES[op]
+
+					if op == OP_ADD then
+						record.per = S_PER[s]
+					elseif op == OP_POW then
+						record.base = S_BASE[s]
+					else
+						record.value = S_VALUE[s]
+					end
+				end
+			end
+
+			out[s] = record
+		end
+
+		return out
+	end
 end
 
 return Status

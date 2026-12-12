@@ -17,7 +17,7 @@ It is a model, not an in-game measurement. Read "What it is not" before quoting 
 ## What runs
 
 - **Real code:** the mod's own files, unmodified, and the game's own HUD code from your source copy (`HudElementBase`, `HudElementWorldMarkers`, `UIWidget`, `UIPasses`, `UIRenderer`, `UIScenegraph`, `HuskHealthExtension`, `HudHealthBarLogic`, `class`).
-- **Stand-ins:** every engine native (`Unit`, `Camera`, `Vector3`, `Gui2`, ...) is a small Lua function in `natives.lua` that can count its calls. DMF, the managers, the camera, the buff extension and the fight are fakes in `bench.lua`.
+- **Stand-ins:** every engine native (`Unit`, `Camera`, `Vector3`, `Gui2`, ...) is a small Lua function in `natives.lua` that can count its calls. DMF, the managers, the camera, the buff extension and the fight are fakes in `bench.lua`. The fake's buff templates also stand in for the game's `BuffTemplates`, from which the mod's status engine reads its values, stack caps and durations at load: they hold the debuffs the fight applies (Brittleness's `rending_debuff` with the game's value and 5 s), and the indicators' other sources are off. `parity.lua` hands the mod no templates at all.
 - **The HUD:** the world-marker element, then the HUD elements the mod registers, as DMF injects them into a new HUD: each one's validation, then its file (run again for every HUD, as DMF's `require` does), then the class's `new` with the draw layer and the scale. The HUD updates and draws its elements as `UIHud` does, `begin_update` and `end_update` only where an element has them.
 - **Interpreter:** LuaJIT with the JIT off (`-joff`), as the game runs Lua.
 

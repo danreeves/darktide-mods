@@ -201,6 +201,9 @@ local templates = {
 	-- 107-118), so its raw _duration_progress is not what the method returns.
 	fixture_proc_buff = { class_name = "proc_buff", duration = 5, max_stacks = 3, max_stacks_cap = 3,
 		refresh_duration_on_stack = true, synthetic = true },
+	-- A second Skullcrusher source worth 20 % a stack, for the strongest rule's tie-break.
+	fixture_staggered_20 = { class_name = "buff", duration = 5, max_stacks = 8, refresh_duration_on_stack = true,
+		conditional_stat_buffs = { damage_vs_staggered = 0.2 }, synthetic = true },
 	-- An electrocuted keyword that holds only while the buff's condition does (buffs/buff.lua:
 	-- 869-902, conditional_keywords).
 	fixture_conditional_electrocuted = { class_name = "buff", duration = 5, max_stacks = 1, max_stacks_cap = 1,

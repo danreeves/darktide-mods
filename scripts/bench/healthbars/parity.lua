@@ -159,6 +159,9 @@ package.preload["scripts/managers/ui/ui_sequence_animator"] = function()
 end
 package.preload["scripts/managers/input/input_device"] = function() return { gamepad_active = false } end
 package.preload["scripts/managers/ui/ui_passes_testify"] = function() return nil end
+-- No buff templates: the draws compared here show no DoT or debuff indicator, so every status source
+-- is off.
+package.preload["scripts/settings/buff/buff_templates"] = function() return {} end
 
 local objects_by_id = {}
 

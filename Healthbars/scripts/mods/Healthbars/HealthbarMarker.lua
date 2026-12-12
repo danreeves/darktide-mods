@@ -6,6 +6,9 @@ local UIHudSettings = require("scripts/settings/ui/ui_hud_settings")
 local UIRenderer = require("scripts/managers/ui/ui_renderer")
 local UIWidget = require("scripts/managers/ui/ui_widget")
 local BuffSettings = require("scripts/settings/buff/buff_settings")
+-- Loaded by the game's boot before any mod (state_game's require tree, through the talent layout
+-- parser), so this returns the table the game uses.
+local BuffTemplates = require("scripts/settings/buff/buff_templates")
 -- The DoT and debuff indicators: which an enemy has and what each shows (the status engine, set up
 -- below the Stagger source), and the slots' ids, positions, packing and writers (set up in the
 -- layout section below). This file loads each once; other renderers get the same instances from
@@ -972,11 +975,14 @@ end
 -- ---------------------------------------------------------------------------
 
 -- The indicators read the settings through the cache above; Stagger is not a buff and comes from
--- the source above. A registry entry that fails validation is left out with one log line.
+-- the source above; each source's value, stack cap and duration come from the game's buff
+-- templates. A registry entry that fails validation is left out with one log line, and so is a
+-- source whose buff template or stat the game no longer has.
 Status.init({
 	setting = _setting,
 	mod = mod,
 	buff_settings = BuffSettings,
+	buff_templates = BuffTemplates,
 	providers = { stagger = _stagger_status },
 	log = function(message)
 		mod:warning("%s", message)

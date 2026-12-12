@@ -127,6 +127,7 @@ function Probe.new(t, options)
 		end,
 		mod = mod,
 		buff_settings = env.G.require("scripts/settings/buff/buff_settings"),
+		buff_templates = env.G.require("scripts/settings/buff/buff_templates"),
 		providers = {
 			-- The marker runs its template copy's functions, also after a reload of the module.
 			stagger = function(unit)

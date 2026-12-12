@@ -259,10 +259,12 @@ function Mutants.shown_check(t, sources)
 end
 
 -- Mutants of the status engine and the slot packing: the defects the increment-6 design lists
--- (a colour threshold, a per-stack value, Enfeeble once, Chordclaw's display rule, rounding, the
--- DoT row, the shown baseline, keyword names and printed percents in the signature, the order of
--- the additions), and a few more: Melee damage taken's unset text, a clear that does not mark the
--- slots, and Time (s) computed in every mode.
+-- (a colour threshold, Enfeeble once, Chordclaw's display rule, rounding, the DoT row, the shown
+-- baseline, keyword names and printed percents in the signature, the order of the additions), a
+-- few more (Melee damage taken's unset text, a clear that does not mark the slots, Time (s)
+-- computed in every mode), and since the values come from BuffTemplates, the ways of reading them
+-- wrong: a percent per stack without the x 100, only stat_buffs, no stack cap, and a power's base
+-- as 1 + its multiplier.
 Mutants.ENGINE = {
 	{
 		name = "engine: Increased damage taken turns yellow at 16 % instead of 15 %",
@@ -272,11 +274,35 @@ Mutants.ENGINE = {
 		scenarios = named("B damage taken values, icon_text"),
 	},
 	{
-		name = "engine: rending_debuff counts 2.4 % per stack instead of 2.5 %",
+		name = "engine: a percent per stack is the template's value, not x100",
 		path = STATUS,
 		engine = true,
-		edits = { { '{ "rending_debuff", per = 2.5, cap = 16, duration = 5 }', '{ "rending_debuff", per = 2.4, cap = 16, duration = 5 }' } },
+		edits = { { "S_PER[s] = value * 100", "S_PER[s] = value" } },
 		scenarios = named("A brittleness brittleness_indicator_display=icon_text"),
+	},
+	{
+		name = "engine: values are read from stat_buffs only",
+		path = STATUS,
+		engine = true,
+		edits = { { "\t\t\tif value == nil and conditional then\n\t\t\t\tvalue = conditional[key]\n\t\t\tend\n", "" } },
+		scenarios = named("A skullcrusher skullcrusher_display=stacks"),
+	},
+	{
+		name = "engine: a source's cap is not read",
+		path = STATUS,
+		engine = true,
+		edits = { { "S_CAP[s] = cap\n", "S_CAP[s] = 1e9\n" } },
+		-- The fake counts Skullcrusher's stacks past its max_stacks of 8 (fixtures/buff_templates.lua's
+		-- header). Brittleness's rending_burn_debuff passes 20 too, but only while the grenade's rending
+		-- holds the total at its 100 % cap.
+		scenarios = named("A skullcrusher skullcrusher_display=stacks"),
+	},
+	{
+		name = "engine: a power's base is 1 + the template's value",
+		path = STATUS,
+		engine = true,
+		edits = { { "S_OP[s], S_BASE[s] = OP_POW, value", "S_OP[s], S_BASE[s] = OP_POW, 1 + value" } },
+		scenarios = named("B damage taken values, icon_text"),
 	},
 	{
 		name = "engine: Enfeeble multiplies once per buff instead of once",

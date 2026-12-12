@@ -315,12 +315,18 @@ local BUFF_TEMPLATES = {
 	warp_fire = { max_stacks = 31, keywords = { "burning", "warpfire_burning" } },
 	neurotoxin_interval_buff = { max_stacks = 30, keywords = { "toxin" } },
 	shock_grenade_interval = { max_stacks = 1, keywords = { "electrocuted", "shock_grenade_shock" } },
-	rending_debuff = { max_stacks = 16, stat_buffs = { rending_multiplier = 0.025 } },
+	rending_debuff = { max_stacks = 16, duration = 5, stat_buffs = { rending_multiplier = 0.025 } },
 }
 
 for name, template in pairs(BUFF_TEMPLATES) do
 	template.name = name
 end
+
+-- These templates stand in for the game's BuffTemplates, from which the mod's status engine reads its
+-- sources' values, stack caps and durations at load: rending_debuff's value and duration as the
+-- game's (weapon_buff_templates.lua:384-394; the full_alt config shows Brittleness in Time (s)), the
+-- DoTs' stack caps. The sources the fight never applies are off, which changes no drawing.
+package.preload["scripts/settings/buff/buff_templates"] = function() return BUFF_TEMPLATES end
 
 local Buff = {}
 

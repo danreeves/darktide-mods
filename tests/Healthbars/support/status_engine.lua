@@ -9,6 +9,8 @@
 --   sources    = { path = text } text that runs instead of a file (mutants)
 --   registry   = another registry (Status.init's deps.registry)
 --   buff_settings = another BuffSettings (default: the fixture's, through the game module stand-in)
+--   buff_templates = another BuffTemplates (default: fixtures/buff_templates.lua's, through the game
+--              module stand-in); false: none
 --   strict     = false: a bad registry entry is logged (engine.logs) instead of raising
 --   providers  = Status.init's providers (default: Stagger from engine.stagger_active and
 --                engine.stagger_left)
@@ -66,6 +68,13 @@ function Engine.new(t, options)
 	env.mod.colors = colors.colors(settings.warpfire_color_option)
 
 	local Status = env:load(Engine.STATUS_PATH)
+	local buff_templates = options.buff_templates
+
+	if buff_templates == nil then
+		buff_templates = env.G.require("scripts/settings/buff/buff_templates")
+	elseif buff_templates == false then
+		buff_templates = nil
+	end
 
 	engine.Status = Status
 	Status.init({
@@ -74,6 +83,7 @@ function Engine.new(t, options)
 		end,
 		mod = env.mod,
 		buff_settings = options.buff_settings or env.G.require("scripts/settings/buff/buff_settings"),
+		buff_templates = buff_templates,
 		providers = options.providers or {
 			stagger = function()
 				engine.stagger_calls = engine.stagger_calls + 1

@@ -440,7 +440,7 @@ return {
 		local G = {
 			math = math, string = string, bit = bit, pairs = pairs, rawget = rawget, tostring = tostring, type = type,
 			error = error, next = next,
-			table = { clear = require("table.clear"), new = require("table.new"), sort = table.sort },
+			table = { clear = require("table.clear"), new = require("table.new"), sort = table.sort, concat = table.concat },
 		}
 
 		setfenv(chunk, setmetatable(G, { __index = function(_, key)
@@ -456,7 +456,7 @@ return {
 
 		for _, name in ipairs({ "init", "refresh", "new_state", "reset_state", "poll", "step", "clear", "present",
 			"mark_shown", "set_schedule", "get_schedule", "next_phase", "wrap_timer", "tracked_templates", "same_percent",
-			"field_check" }) do
+			"field_check", "source_values" }) do
 			t.eq(type(Status[name]), "function", name)
 		end
 
@@ -495,6 +495,9 @@ return {
 		t.same(order, IDS, "the oracle's order")
 		t.same(Status.tracked_templates({}), TRACKED)
 
+		local values = Status.source_values()
+		local s = 0
+
 		for i = 1, Status.COUNT do
 			local entry = Status.REGISTRY[i]
 
@@ -502,13 +505,16 @@ return {
 				local name = source[1]
 				local template = templates[name]
 
+				s = s + 1
+				t.eq(values[s].name, name)
 				t.ok(oracle:find('"' .. name .. '"', 1, true), name .. " is not in the oracle")
 				t.ok(template, name .. " is not in the fixture")
 				t.ok(template.max_stacks, name .. ": every source stacks, so current_stacks reads it")
+				t.eq(values[s].cap, template.max_stacks, name .. "'s cap")
 
 				-- An indicator with Time (s) has each source's duration, none where it has none.
 				if entry.text.time == "time" then
-					t.eq(source.duration, template.duration, name .. "'s duration")
+					t.eq(values[s].duration, template.duration or false, name .. "'s duration")
 				end
 			end
 
@@ -576,9 +582,14 @@ return {
 			{ "a rule", 1, function(e) e.rule = "sum" end, "unknown rule sum" },
 			{ "a text without _", 1, function(e) e.text._ = nil end, "text has no _" },
 			{ "a text kind", 1, function(e) e.text.stacks = "count" end, "unknown text kind count" },
-			{ "a rending cap", 8, function(e) e.sources[2].cap = nil end, "per and cap must be numbers" },
-			{ "a duration", 8, function(e) e.sources[1].duration = -5 end, "duration is not a positive number" },
-			{ "an op", 9, function(e) e.sources[6].op = "times" end, "unknown op times" },
+			{ "a stat", 8, function(e) e.stat = nil end, "stat is not a stat name" },
+			{ "a product's stats", 9, function(e) e.stat = "damage_taken_modifier" end, "stat is not a list of stat names" },
+			{ "a stat on stacks", 1, function(e) e.stat = "rending_multiplier" end, "stacks and active read no stat" },
+			{ "a literal", 8, function(e) e.sources[1].per = 2.5 end,
+				"source 1 has a field per; values come from BuffTemplates" },
+			{ "a duration", 8, function(e) e.sources[1].duration = 5 end, "source 1 has a field duration" },
+			{ "a group outside product", 13, function(e) e.sources[1].group = "enfeeble" end, "source 1 has a field group" },
+			{ "a time text on product", 9, function(e) e.text.time = "time" end, "the product rule has no Time (s)" },
 			{ "a keyword", 15, function(e) e.keyword = "jammed" end, "no keyword for jammed" },
 			{ "a provider", 7, function(e) e.provider = "sway" end, "no provider function sway" },
 			{ "a ladder", 8, function(e) e.color.ge[2] = "red" end, "colour ladder step 1" },
@@ -649,6 +660,177 @@ return {
 		engine:poll(st, fake)
 		t.same(engine:active(st), { "bleed", "weapon_malfunction" })
 		t.eq(#engine.logs, 1, "one line")
+	end },
+
+	{ "values from BuffTemplates: the registry against the fixture's templates equals the pinned values (UT-09)", function(t)
+		local engine = new_engine(t)
+		local values = engine.Status.source_values()
+
+		t.same(engine.logs, {}, "the default registry logs nothing")
+		t.same(values, dofile(t.root .. "tests/Healthbars/fixtures/status_values.lua"))
+
+		-- 26.10.24's literals, read from the templates bit for bit: x 100 for a percent, the
+		-- multiplier itself as a power's base (1.06 - 1 is not 0.06 in doubles).
+		local by_name = {}
+
+		for _, record in ipairs(values) do
+			by_name[record.name] = record
+		end
+
+		t.ok(by_name.rending_debuff.per == 2.5 and by_name.rending_burn_debuff.per == 1.0)
+		t.ok(by_name.ogryn_staggering_damage_taken_increase.per == 15.0)
+		t.ok(by_name.increase_damage_received_while_staggered.per == 10.0, "read from conditional_stat_buffs")
+		t.ok(by_name.veteran_improved_tag_debuff.base == 1 + 0.05)
+		t.ok(by_name.psyker_force_staff_quick_attack_debuff.base == 1 + 0.06)
+		t.ok(1.06 - 1 ~= 0.06, "why the base is the multiplier itself")
+	end },
+
+	{ "values from BuffTemplates: the registry against the game's own templates (UT-20, game source)", function(t)
+		t.need_game_source()
+
+		local function quote(text)
+			return '"' .. text:gsub('"', '\\"') .. '"'
+		end
+
+		local command = table.concat({ quote(t.interpreter), quote(t.root .. "tests/Healthbars/tools/status_values.lua"),
+			quote(t.Env.game_source()) }, " ") .. " 2>&1"
+
+		-- cmd.exe drops the outer quotes of a command line that starts with one.
+		if package.config:sub(1, 1) == "\\" then
+			command = '"' .. command .. '"'
+		end
+
+		local pipe = assert(io.popen(command, "r"))
+		local output = pipe:read("*a")
+
+		pipe:close()
+
+		local chunk = loadstring(output, "=status_values")
+
+		t.ok(chunk, output)
+
+		local result = chunk()
+
+		t.ok(result.templates > 2000, "templates: " .. tostring(result.templates))
+		t.same(result.logs, {}, "no source of the registry is off")
+		t.same(result.failures, {}, "every game file loaded")
+		t.same(result.sources, dofile(t.root .. "tests/Healthbars/fixtures/status_values.lua"))
+	end },
+
+	{ "values from BuffTemplates: a source whose template or stat is missing is off alone, with one log line (UT-09)",
+		function(t)
+		local base = support(t, "status_engine")
+		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+		local settings = dofile(t.root .. "tests/Healthbars/fixtures/buff_settings.lua")
+		local function brittleness(st, engine)
+			return st.percent[engine.index.brittleness]
+		end
+		local function damage_taken(st, engine)
+			return st.percent[engine.index.damage_taken]
+		end
+		local brittle_adds = { { "rending_debuff", 2 }, { "rending_debuff_medium", 2 } }
+		local taken_adds = { { "increase_damage_taken", 3 }, { "ogryn_recieve_damage_taken_increase_debuff", 1 } }
+		-- { name, entry id, template, edit(templates, buff_settings), reason, adds, read, the value without the source }
+		local cases = {
+			{ "a template missing", "brittleness", "rending_debuff_medium", function(all)
+				all.rending_debuff_medium = nil
+			end, "it is not in BuffTemplates", brittle_adds, brittleness, 5 },
+			{ "no max_stacks", "brittleness", "rending_debuff_medium", function(all)
+				all.rending_debuff_medium.max_stacks = nil
+			end, "it has no max_stacks", brittle_adds, brittleness, 5 },
+			{ "stacks offset", "brittleness", "rending_debuff_medium", function(all)
+				all.rending_debuff_medium.stack_offset = -1
+			end, "its stacks are offset (stack_offset)", brittle_adds, brittleness, 5 },
+			{ "a value scaled at runtime", "damage_taken", "increase_damage_taken", function(all)
+				all.increase_damage_taken.stat_buff_multiplier = 2
+			end, "its value is scaled at runtime (stat_buff_multiplier)", taken_adds, damage_taken, 14.999999999999991 },
+			{ "the stat missing", "damage_taken", "increase_damage_taken", function(all)
+				all.increase_damage_taken.stat_buffs = { damage = 0.1 }
+			end, "it carries none of damage_taken_modifier, damage_taken_multiplier", taken_adds, damage_taken,
+				14.999999999999991 },
+			{ "the stat not a number", "brittleness", "rending_debuff_medium", function(all)
+				all.rending_debuff_medium.stat_buffs = { rending_multiplier = "0.1" }
+			end, "rending_multiplier is not a number", brittle_adds, brittleness, 5 },
+			{ "a stat the rules do not combine", "thunderstrike", "increase_impact_received_while_staggered",
+				function(_, buff_settings)
+					buff_settings.stat_buff_types.impact_modifier = "max_value"
+				end, "impact_modifier is not an additive or multiplicative stat (max_value)",
+				{ { "increase_impact_received_while_staggered", 3 } }, function(st, engine)
+					return st.percent[engine.index.thunderstrike]
+				end, false },
+		}
+
+		for _, case in ipairs(cases) do
+			local templates = deep_copy(fixture.templates)
+			local buff_settings = settings({ enum = t.Env.enum })
+
+			case[4](templates, buff_settings)
+
+			-- Game data, not the registry: it never raises, also in strict mode.
+			local engine = base.new(t, { buff_templates = templates, buff_settings = buff_settings })
+
+			t.same(engine.logs, { string.format("Healthbars: the status indicator %s does not count %s: %s", case[2],
+				case[3], case[5]) }, case[1])
+
+			for _, record in ipairs(engine.Status.source_values()) do
+				t.eq(record.off, record.name == case[3] and case[5] or false, case[1] .. ": " .. record.name)
+			end
+
+			local fake = engine:fake({ expire = false })
+			local st = engine:state(engine.BREEDS.gunner)
+
+			for _, add in ipairs(case[6]) do
+				fake:add(add[1], 0, add[2])
+			end
+
+			fake:add("bleed", 0, 2)
+			fake:update(0.01)
+			engine:poll(st, fake)
+			t.eq(case[7](st, engine), case[8], case[1] .. ": the other sources still count")
+			t.eq(st.stacks[engine.index.bleed], 2, case[1] .. ": the other entries still show")
+		end
+
+		-- An entry none of whose sources counts is never enabled.
+		local only = { deep_copy(new_engine(t).Status.DEFAULT_REGISTRY[12]) }
+		local buff_settings = settings({ enum = t.Env.enum })
+
+		buff_settings.stat_buff_types.impact_modifier = "max_value"
+
+		local off = base.new(t, { registry = only, buff_settings = buff_settings })
+
+		off:refresh()
+		t.same(off.Status.ANY, { [0] = false, false, false, false }, "Thunderstrike without a source")
+		t.eq(#off.logs, 1)
+
+		local on = base.new(t, { registry = only })
+
+		on:refresh()
+		t.same(on.Status.ANY, { [0] = false, true, false, true }, "Thunderstrike with its source")
+	end },
+
+	{ "values from BuffTemplates: without them every buff indicator is off, with one log line", function(t)
+		local engine = new_engine(t, { buff_templates = false, settings = { stagger = true } })
+		local fake = engine:fake()
+		local st = engine:state(engine.BREEDS.gunner)
+
+		t.same(engine.logs, { "Healthbars: BuffTemplates is missing; the DoT and debuff indicators that read buffs are off" })
+
+		for _, record in ipairs(engine.Status.source_values()) do
+			t.eq(record.off, "BuffTemplates is missing", record.name)
+		end
+
+		for _, name in ipairs({ "bleed", "rending_debuff", "increase_damage_taken", "shock_effect",
+			"minion_weapon_malfunction" }) do
+			fake:add(name, 0, 2)
+		end
+
+		fake:update(0.01)
+		engine.stagger_active = true
+		engine:poll(st, fake)
+		t.same(engine:active(st), { "stagger", "electrocuted", "weapon_malfunction" }, "keywords and Stagger stay")
+		t.same(engine.Status.ANY, { [0] = false, true, false, true }, "no DoT can show")
+		t.eq(#engine.logs, 1)
+		t.ok(engine.Status.tracked_templates({}).bleed, "the registry's templates are still tracked")
 	end },
 
 	{ "values worked out by hand (UT-10)", function(t)
@@ -731,8 +913,8 @@ return {
 	{ "the strongest rule: the first source wins a tie; a stack rule's time as stacks x seconds", function(t)
 		local registry = {
 			{ id = "skullcrusher", category = "debuff", toggle = "skullcrusher", rule = "strongest",
-				sources = { { "increase_damage_received_while_staggered", per = 10.0, cap = 8 },
-					{ "increase_impact_received_while_staggered", per = 20.0, cap = 8 } },
+				stat = "damage_vs_staggered",
+				sources = { { "increase_damage_received_while_staggered" }, { "fixture_staggered_20" } },
 				text = { _ = "percent" }, color = { 255, 255, 255, 255 } },
 			-- Increment 13's Sanctification, on Bleed's settings.
 			{ id = "bleed", category = "dot", toggle = "bleed", rule = "stacks", sources = { { "holy" } },
@@ -743,11 +925,12 @@ return {
 		local fake = engine:fake({ expire = false })
 		local st = engine:state()
 
+		t.same(engine.logs, {})
 		fake:add("increase_damage_received_while_staggered", 0, 3)
-		fake:add("increase_impact_received_while_staggered", 0, 3)
+		fake:add("fixture_staggered_20", 0, 3)
 		engine:poll(st, fake)
 		t.eq(st.percent[1], 30, "a tie keeps the first source's 10 %")
-		fake:add("increase_impact_received_while_staggered", 0)
+		fake:add("fixture_staggered_20", 0)
 		engine:poll(st, fake)
 		t.eq(st.percent[1], 80, "4 stacks at 20 %")
 
