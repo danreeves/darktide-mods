@@ -1294,10 +1294,6 @@ local function _clear_estimated_stagger(unit)
 end
 
 local function _estimated_stagger_status(unit, t)
-	if mod._animation_events_available ~= true then
-		return nil
-	end
-
 	local start_times = mod._estimated_stagger_start_times
 	local started_at = start_times and start_times[unit]
 
@@ -1383,8 +1379,8 @@ local function _stagger_status(unit)
 		return {}
 	end
 
-	-- Public clients do not receive authoritative stagger state. Animation Events
-	-- provides the start; a base-layer state change or a short cap ends the estimate.
+	-- Public clients do not receive authoritative stagger state. The stagger animation event
+	-- gives the start; a base-layer state change or a short cap ends the estimate.
 	return _estimated_stagger_status(unit, t)
 end
 

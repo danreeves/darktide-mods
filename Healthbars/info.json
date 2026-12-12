@@ -10,9 +10,7 @@
   },
   "dependencies": {
     "required": [],
-    "self_after": [
-      "animation_events"
-    ],
+    "self_after": [],
     "self_before": []
   }
 }
