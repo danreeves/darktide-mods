@@ -40,6 +40,11 @@ return {
 	{ id = "brittleness", name = "saw_rending_debuff", rule = "rending", per = 2.5, cap = 15, duration = 5, off = false },
 	{ id = "brittleness", name = "hordes_buff_grenade_explosion_applies_rending_debuff_effect", rule = "rending",
 		per = 75.0, cap = 6, duration = false, off = false },
+	-- Increment 7: the Hive Scum passives' stacks.
+	{ id = "brittleness", name = "broker_passive_ranged_apply_brittleness_stack", rule = "rending", per = 10, cap = 2,
+		duration = 5, off = false },
+	{ id = "brittleness", name = "broker_passive_melee_apply_brittleness_stack", rule = "rending", per = 10, cap = 2,
+		duration = 5, off = false },
 
 	-- Increased damage taken.
 	{ id = "damage_taken", name = "ogryn_recieve_damage_taken_increase_debuff", rule = "product", op = "add", per = 0.15,

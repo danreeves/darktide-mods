@@ -52,6 +52,8 @@ local TRACKED = {
 	shotgun_special_rending_debuff = { "brittleness" },
 	saw_rending_debuff = { "brittleness" },
 	hordes_buff_grenade_explosion_applies_rending_debuff_effect = { "brittleness" },
+	broker_passive_ranged_apply_brittleness_stack = { "brittleness" },
+	broker_passive_melee_apply_brittleness_stack = { "brittleness" },
 	ogryn_recieve_damage_taken_increase_debuff = { "damage_taken" },
 	increase_damage_taken = { "damage_taken" },
 	broker_passive_toxin_infected_enemies_take_increased_damage_debuff = { "damage_taken" },
@@ -1043,6 +1045,24 @@ return {
 		t.eq(st.stacks[engine.index.brittleness], 40)
 		t.same(engine:present(st, "brittleness"), { text = "100%", color = MAGENTA, icon = engine.mod.textures.brittleness,
 			font_size = 9, centered = true, text_color = YELLOW })
+
+		-- The Hive Scum passives: 10 % a stack, at most 2 stacks each, in rending_debuff's 2.5 % units.
+		local ranged = "broker_passive_ranged_apply_brittleness_stack"
+		local melee = "broker_passive_melee_apply_brittleness_stack"
+
+		show({ { ranged, 3 } })
+		t.eq(percent_of("brittleness"), 20)
+		t.eq(st.stacks[engine.index.brittleness], 8)
+		t.same(engine:present(st, "brittleness").color, YELLOW)
+		show({ { ranged, 3 }, { melee, 2 } })
+		t.eq(percent_of("brittleness"), 40)
+		t.eq(st.stacks[engine.index.brittleness], 16)
+		t.same(engine:present(st, "brittleness").color, RED)
+		show({ { ranged, 3 }, { melee, 2 }, { "rending_debuff", 8 } })
+		t.eq(percent_of("brittleness"), 60)
+		t.eq(st.stacks[engine.index.brittleness], 24)
+		t.eq(engine:present(st, "brittleness").text, "60%")
+		t.same(engine:present(st, "brittleness").color, MAGENTA)
 
 		-- Empyric Shock: 1.06 to the power of 5 stacks, 33.82 %.
 		show({ { "psyker_force_staff_quick_attack_debuff", 7 } })

@@ -348,6 +348,14 @@ Mutants.ENGINE = {
 		scenarios = named("B Icon of Purity tiers"),
 	},
 	{
+		name = "engine: the Hive Scum stacks are not counted",
+		path = STATUS,
+		engine = true,
+		edits = { { '\t\t\t{ "broker_passive_ranged_apply_brittleness_stack" }, ' ..
+			'{ "broker_passive_melee_apply_brittleness_stack" },\n', "" } },
+		scenarios = named("B Hive Scum Brittleness"),
+	},
+	{
 		name = "engine: Chordclaw Bleed reads a display setting and keeps its icon with DoT numbers only",
 		path = STATUS,
 		engine = true,

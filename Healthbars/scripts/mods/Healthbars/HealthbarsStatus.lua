@@ -185,6 +185,8 @@ local REGISTRY = {
 			{ "shotgun_special_rending_debuff" }, { "saw_rending_debuff" },
 			-- No duration: with only this one, Time (s) shows "0", as in 26.10.24.
 			{ "hordes_buff_grenade_explosion_applies_rending_debuff_effect" },
+			-- Hive Scum's Crack Shot and Structural Damage; no talent tree of 1.14.2 places them.
+			{ "broker_passive_ranged_apply_brittleness_stack" }, { "broker_passive_melee_apply_brittleness_stack" },
 		},
 		mode = { "brittleness_indicator_display", "icon_text" },
 		text = { stacks = "decimal", icon_text = "percent", icon_only = "none", time = "time", _ = "none" },

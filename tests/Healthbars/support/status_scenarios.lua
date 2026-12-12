@@ -12,8 +12,9 @@
 --      late, the keyword's buff changing (also while both categories are off), Sanctification with
 --      and without Burn, Increased damage taken at its colour steps, at 26.4999...% and at a value
 --      whose addition order shows, with each source increment 7 corrected or added, the Icon of
---      Purity's two tiers through its template context, and a swap between two damage taken values
---      that print the same, inside a categories off/on cycle and before a death
+--      Purity's two tiers through its template context, the Hive Scum passives' Brittleness, and a
+--      swap between two damage taken values that print the same, inside a categories off/on cycle
+--      and before a death
 --   C  settings timing: a mode switch between polls, a toggle off mid-effect, per-enemy categories
 --      off and on with steady values, a full-debug flip without a settings revision, every toggle
 --      off and the categories on again with a stale signature, a settings reset (every setting back
@@ -66,7 +67,8 @@ local INDICATORS = {
 	{ id = "brittleness", toggle = "brittleness_indicator", mode = "brittleness_indicator_display",
 		templates = { "rending_debuff", "rending_debuff_medium", "rending_burn_debuff", "phosphor_rending_debuff",
 			"shotgun_special_rending_debuff", "saw_rending_debuff",
-			"hordes_buff_grenade_explosion_applies_rending_debuff_effect" } },
+			"hordes_buff_grenade_explosion_applies_rending_debuff_effect",
+			"broker_passive_ranged_apply_brittleness_stack", "broker_passive_melee_apply_brittleness_stack" } },
 	{ id = "skullcrusher", toggle = "skullcrusher", mode = "skullcrusher_display",
 		templates = { "increase_damage_received_while_staggered" } },
 	{ id = "thunderstrike", toggle = "thunderstrike", mode = "thunderstrike_display",
@@ -77,7 +79,8 @@ local INDICATORS = {
 		templates = { "ogryn_recieve_damage_taken_increase_debuff", "increase_damage_taken",
 			"broker_passive_toxin_infected_enemies_take_increased_damage_debuff",
 			"hordes_buff_broker_flash_grenade_increase_damage_taken_effect", "cryptic_servo_skull_debuff",
-			"hordes_buff_increase_next_hit_damage", "ogryn_taunt_increased_damage_taken_buff", "adamant_drone_enemy_debuff", "psyker_discharge_damage_debuff",
+			"hordes_buff_increase_next_hit_damage", "ogryn_taunt_increased_damage_taken_buff", "adamant_drone_enemy_debuff",
+			"psyker_discharge_damage_debuff",
 			"zealot_bled_enemies_take_more_damage_effect", "cryptic_overload_keystone_increase_damage_taken_debuff",
 			"veteran_improved_tag_debuff", "psyker_protectorate_spread_chain_lightning_interval_improved",
 			"psyker_protectorate_spread_charged_chain_lightning_interval_improved",
@@ -547,6 +550,56 @@ function Scenarios.group_b(t)
 				options = { breed = BREEDS.plague_ogryn, fake = { expire = false, variant = variant or nil },
 					bosses = { { 305, 0 } } }, frames = 240, events = events }
 		end
+	end
+
+	do
+		-- The Hive Scum passives' Brittleness on a Crusher (Carapace): Crack Shot's stacks past their cap
+		-- of 2 (20 %), Structural Damage's (40 %), rending_debuff's on top (60 %), in each of the four
+		-- display modes, then their time running down and the stacks going one by one.
+		local events, at = new_events()
+		local ranged = "broker_passive_ranged_apply_brittleness_stack"
+		local melee = "broker_passive_melee_apply_brittleness_stack"
+		local frame = 2
+
+		for _ = 1, 3 do
+			at(frame, { "add", ranged })
+			frame = frame + 3
+		end
+
+		frame = frame + 20
+
+		for _ = 1, 2 do
+			at(frame, { "add", melee })
+			frame = frame + 3
+		end
+
+		frame = frame + 20
+		at(frame, { "add", "rending_debuff", 8 })
+		frame = frame + 20
+
+		for _, mode in ipairs({ "stacks", "icon_only", "time", "icon_text" }) do
+			at(frame, { "set", "brittleness_indicator_display", mode })
+			frame = frame + 20
+		end
+
+		at(frame, { "set", "brittleness_indicator_display", "time" })
+
+		for _, progress in ipairs({ 0.8, 0.5, 0.2, 0 }) do
+			at(frame, { "progress", ranged, progress })
+			at(frame + 5, { "progress", melee, progress })
+			frame = frame + 20
+		end
+
+		for _ = 1, 2 do
+			at(frame, { "remove", ranged })
+			at(frame + 10, { "remove", melee })
+			frame = frame + 20
+		end
+
+		at(frame, { "clear" })
+		list[#list + 1] = { name = "B Hive Scum Brittleness", group = "B",
+			options = { breed = BREEDS.crusher, fake = { expire = false }, bosses = { { 305, 0 } } },
+			frames = frame + 20, events = events }
 	end
 
 	do

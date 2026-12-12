@@ -94,6 +94,22 @@ Corrections.LIST = {
 				"\tlocal percent = (total_multiplier - 1) * 100\n",
 		} },
 	},
+	-- Increment 7: the Hive Scum passives' Brittleness stacks (Crack Shot, Structural Damage), 10 % a
+	-- stack, 2 stacks, 5 s each, after the oracle's Brittleness sources.
+	{
+		name = "hive_scum",
+		commit = "7h",
+		scenarios = "B Hive Scum Brittleness",
+		edits = { {
+			"per_stack = 75.0, cap = 6 },\n}\n",
+			"per_stack = 75.0, cap = 6 },\n" ..
+				"\t{ name = \"broker_passive_ranged_apply_brittleness_stack\", " ..
+				"per_stack = 10.0, cap = 2, duration = 5 }, -- increment 7\n" ..
+				"\t{ name = \"broker_passive_melee_apply_brittleness_stack\", " ..
+				"per_stack = 10.0, cap = 2, duration = 5 },\n" ..
+				"}\n",
+		} },
+	},
 }
 
 -- support/status_mutants.lua, loaded on first use: it loads this file in turn.
