@@ -856,6 +856,115 @@ test("a record that comes back trails the ghost from its health before the hit",
 	t.near(e.fg, 0.4, 1e-12, "and drains over 0.08 s")
 end)
 
+-- Counts the updates of the bar logic, the world's own copy of the game's class. Returns a function
+-- that runs one frame and returns the updates in it.
+local function counting_logic_updates(w)
+	local Logic = w.st.HudHealthBarLogic
+	local update = Logic.update
+	local calls = 0
+
+	Logic.update = function(self, dt, t_, bar_progress, bar_max_progress)
+		calls = calls + 1
+
+		return update(self, dt, t_, bar_progress, bar_max_progress)
+	end
+
+	return function()
+		calls = 0
+		w:frame()
+
+		return calls
+	end
+end
+
+test("a settled bar logic is updated again only when the health changes", function(t)
+	local w = world(t, { settings = settings() })
+	local unit = w:spawn()
+	local e
+	local step = counting_logic_updates(w)
+
+	-- One update per frame while the logic gives fractions, until it settles.
+	local function settle(what)
+		local frames = 0
+
+		while not e.settled do
+			t.eq(step(), 1, what .. ": one update per frame while animating")
+			frames = frames + 1
+			t.ok(frames < 300, what .. ": settles")
+		end
+	end
+
+	-- No update for `frames` frames, and the same geometry.
+	local function quiet(what, frames)
+		local fh, fg, w_h, w_g, off_cap = e.fh, e.fg, e.w_h, e.w_g, e.off_cap
+
+		for _ = 1, frames do
+			t.eq(step(), 0, what .. ": settled at the same health")
+		end
+
+		t.eq(e.settled, true, what)
+		t.same({ e.fh, e.fg, e.w_h, e.w_g, e.off_cap }, { fh, fg, w_h, w_g, off_cap }, what)
+	end
+
+	w:frame()
+	w:hit(unit, 300)
+	t.eq(step(), 2, "promotion: the new logic's first update, then the records pass's")
+	e = w:entry(unit)
+	t.eq(e.state, w.Records.REC)
+	t.eq(e.settled, false)
+	settle("the first hit")
+	quiet("after the first hit", 60)
+
+	w:hit(unit, 100)
+	t.eq(step(), 1, "a hit")
+	t.eq(e.settled, false)
+	settle("the second hit")
+	quiet("after the second hit", 60)
+
+	w:heal(unit, 50)
+	t.eq(step(), 1, "a heal")
+	settle("the heal")
+	quiet("after the heal", 60)
+	t.near(e.fh, 0.65, 1e-12)
+
+	-- Back to the candidates; the logic stays and is given the new health at the next promotion.
+	w:run(7)
+	t.eq(e.state, w.Records.CAND)
+	w:hit(unit, 150)
+	t.eq(step(), 1, "a promotion with the logic kept")
+	t.eq(e.state, w.Records.REC)
+	settle("the hit that promoted")
+	quiet("after the hit that promoted", 30)
+
+	-- A death takes the health to 0.
+	w:kill(unit)
+	t.eq(step(), 1, "the death")
+	t.eq(e.dying, true)
+	settle("the death")
+	quiet("while dying", 30)
+	t.eq(e.fh, 0)
+end)
+
+test("a record promoted without a hit updates its new bar logic once more, then leaves it", function(t)
+	local w = world(t, { settings = settings() })
+	local unit = w:spawn()
+	local step = counting_logic_updates(w)
+
+	w:frame()
+	w.dev.force_visible = true
+	t.eq(step(), 2, "the new logic's first update, then the records pass's")
+
+	local e = w:entry(unit)
+
+	t.eq(e.state, w.Records.REC)
+	t.eq(e.settled, true, "the second update gave no fractions")
+	t.eq(e.fh, 1)
+
+	for _ = 1, 60 do
+		t.eq(step(), 0)
+	end
+end)
+
 test("records stay in spawn order through promotions and demotions", function(t)
 	local w = world(t, { settings = settings() })
 	local units = {}
