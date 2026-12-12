@@ -1,11 +1,12 @@
 -- The status engine, HealthbarsStatus.lua, on its own (support/status_engine.lua) and next to the
--- status indicators' oracle (support/status_probe.lua), before the marker file uses it.
+-- status indicators' oracle (support/status_probe.lua), as before the marker file used it.
 --
 -- The registry against the buff template fixture and the settings (UT-09), values worked out by
 -- hand (UT-10), how a poll reads the buff list and what it allocates and keeps (UT-11), the cached
 -- texts (UT-15), the signature's percent guard over every reachable Increased damage taken value,
--- the change detection's two baselines, settings resolution, state reuse, Status.step and the
--- schedule helpers. Then the engine polled in the oracle's poll frames over the parity scenarios
+-- the change detection's two baselines, settings resolution, state reuse, Status.step, the
+-- schedule helpers, and the marker template's function fields that hand out the engine. Then the
+-- engine polled in the oracle's poll frames over the parity scenarios
 -- (the oracle's entries, signature changes and slot contents), and planted defects in the engine
 -- (support/status_mutants.lua, Mutants.ENGINE) that this must catch.
 
@@ -1258,6 +1259,74 @@ return {
 		t.eq(Status.next_phase(), 0)
 		t.eq(Status.wrap_timer(0.1), 0)
 		t.eq(Status.wrap_timer(0.37), 0)
+	end },
+
+	{ "the marker template hands out the engine through functions only (template clone)", function(t)
+		local templates = {}
+
+		for i, path in ipairs({ ORACLE_PATH, "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua" }) do
+			local env = t.Env.new()
+
+			env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
+			templates[i] = { env = env, template = env:load(path) }
+		end
+
+		local function table_fields(template)
+			local keys = {}
+
+			for k, v in pairs(template) do
+				if type(v) == "table" then
+					keys[#keys + 1] = k
+				end
+			end
+
+			table.sort(keys)
+
+			return keys
+		end
+
+		-- The world-marker element deep-clones the template for every marker
+		-- (hud_element_world_markers.lua:76-78, 118-119): its table fields stay those of ddf28d8.
+		local env, template = templates[2].env, templates[2].template
+
+		t.same(table_fields(template), table_fields(templates[1].template))
+
+		local Status, Layout = template.get_status()
+
+		t.eq(type(Status.poll), "function")
+		t.eq(type(Layout.apply_overhead), "function")
+
+		local clone = env.G.table.clone(template)
+		local cloned_status, cloned_layout = clone.get_status()
+
+		t.eq(cloned_status, Status, "a clone hands out the same engine")
+		t.eq(cloned_layout, Layout)
+
+		-- Nothing of the engine or the layout is reachable through the template's tables.
+		local engine_tables = { [Status] = true, [Layout] = true, [Status.ANY] = true, [Status.IS_DOT] = true,
+			[Status.counters] = true, [Layout.ICON_IDS] = true }
+		local seen = {}
+
+		local function walk(value, path)
+			if type(value) ~= "table" or seen[value] then
+				return
+			end
+
+			seen[value] = true
+			t.ok(not engine_tables[value], path .. " is the engine's")
+
+			for k, v in pairs(value) do
+				walk(v, path .. "." .. tostring(k))
+			end
+		end
+
+		walk(template, "template")
+
+		local revision = template.get_settings_revision()
+
+		template.on_settings_changed()
+		t.eq(template.get_settings_revision(), revision + 1)
+		t.eq(clone.get_settings_revision(), revision + 1, "a clone reads the same revision")
 	end },
 
 	{ "before wiring: the engine against the oracle's polls, groups A to G", function(t)

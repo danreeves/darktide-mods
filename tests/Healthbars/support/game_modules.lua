@@ -183,9 +183,20 @@ return {
 	-- create_definition builds content and style from the passes like
 	-- UIWidget.add_definition_pass does (scripts/managers/ui/ui_widget.lua), without the
 	-- default pass styles: a pass's style is copied to style[style_id], its value to
-	-- content[value_id] and its content table to content[content_id].
+	-- content[value_id] and its content table to content[content_id]. A pass of a type with a
+	-- default value and none of its own gets that default (ui_widget.lua:203-224,
+	-- scripts/ui/default_pass_values.lua): a texture pass the placeholder material, which draws
+	-- until the code clears it.
 	["scripts/managers/ui/ui_widget"] = function(env)
 		local clone = env.deep_clone
+		local placeholder = "content/ui/materials/base/ui_default_base"
+		local default_values = {
+			texture = placeholder,
+			texture_uv = placeholder,
+			rotated_texture = placeholder,
+			multi_texture = placeholder,
+			text = "placeholder_text",
+		}
 
 		return {
 			create_definition = function(passes, scenegraph_id, content_overrides, size, style_overrides)
@@ -208,7 +219,9 @@ return {
 						style[style_id] = pass.style and clone(pass.style) or style[style_id] or {}
 					end
 
-					local value_id = pass.value_id or (pass.value ~= nil and "value_id_" .. i) or nil
+					local default_value = default_values[pass.pass_type]
+					local value_id = pass.value_id or ((pass.value ~= nil or default_value ~= nil) and "value_id_" .. i) or
+						nil
 
 					if value_id then
 						local target = content_id and content[content_id] or content
@@ -216,6 +229,10 @@ return {
 
 						if type(value) == "table" then
 							value = clone(value)
+						end
+
+						if default_value ~= nil and not value then
+							value = target[value_id] or default_value
 						end
 
 						if value ~= nil then

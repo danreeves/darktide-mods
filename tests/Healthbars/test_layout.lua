@@ -53,6 +53,148 @@ end
 local ENTRIES = 15
 local DOTS = 6
 
+-- Park-Miller, as the parity scenarios' generator.
+local function lcg(seed)
+	local state = seed % 2147483646 + 1
+
+	return function(n)
+		state = state * 48271 % 2147483647
+
+		return state % n
+	end
+end
+
+-- The marker file in its own environment, with the mod's default settings and the fixtures' icons
+-- and colours, and the status engine and layout it loaded (template.get_status).
+local function load_marker(t)
+	local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
+	local colors = dofile(t.root .. "tests/Healthbars/fixtures/status_colors.lua")
+	local settings = {}
+
+	for id, value in pairs(Parity.defaults(t)) do
+		settings[id] = value
+	end
+
+	local env = t.Env.new({ settings = settings })
+
+	env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
+	env.mod.textures = colors.textures
+	env.mod.colors = colors.colors(settings.warpfire_color_option)
+
+	for _, name in ipairs({ "_stagger_end_times", "_estimated_stagger_start_times", "_estimated_stagger_states" }) do
+		env.mod[name] = {}
+	end
+
+	local template = env:load(MARKER_PATH)
+	local Status, Layout = template.get_status()
+
+	return env, template, Status, Layout, colors
+end
+
+-- A widget built from a definition, as the world markers' and the boss element's do.
+local function new_widget(env, definition)
+	return {
+		visible = true,
+		content = env.deep_clone(definition.content),
+		style = env.deep_clone(definition.style),
+		passes = definition.passes,
+	}
+end
+
+local function copy4(color)
+	return { color[1], color[2], color[3], color[4] }
+end
+
+-- A renderer without widgets, as Path R's will be: it reads a state through the engine's and the
+-- layout's API alone (the amendment's 2.5, points 1 to 6) and keeps what it would draw per slot in
+-- `cache` (false: an empty slot), refilled only when the state says the slots are out of date.
+local function headless_overhead(cache, st, Status, Layout, grid, label_row, revision, entries, slots)
+	if not (st.dirty or st.applied_revision ~= revision or st.applied_label_row ~= label_row) then
+		return
+	end
+
+	st.applied_revision, st.applied_label_row = revision, label_row
+
+	if st.n == 0 and st.shown_n == 0 then
+		st.dirty = false
+
+		return
+	end
+
+	for slot = 1, Layout.SLOTS do
+		cache[slot] = false
+	end
+
+	local placed = Layout.pack_overhead(st.list, st.n, Status.IS_DOT, entries, slots)
+	local ys = label_row and grid.y_label or grid.y
+
+	for k = 1, placed do
+		local slot = slots[k]
+		local P = Status.present(st, entries[k])
+
+		cache[slot] = {
+			icon = P.icon,
+			color = copy4(P.color),
+			text = P.text,
+			font_size = P.font_size,
+			h = P.centered and "center" or "right",
+			v = P.centered and "center" or "bottom",
+			text_color = copy4(P.text_color),
+			x = grid.x[slot],
+			y = ys[slot],
+		}
+	end
+
+	Status.mark_shown(st)
+end
+
+-- The widget's slots against the headless cache; with `offsets`, the positions too.
+local function cache_differs(widget, cache, icon_ids, text_ids, offsets)
+	local content, style = widget.content, widget.style
+
+	for slot = 1, #icon_ids do
+		local icon_id, text_id = icon_ids[slot], text_ids[slot]
+		local c = cache[slot]
+		local where = "slot " .. slot .. " "
+
+		if not c then
+			if content[icon_id] ~= nil or content[text_id] ~= "" then
+				return where .. "is empty headless, the widget has " .. tostring(content[icon_id]) .. " " ..
+					tostring(content[text_id])
+			end
+		else
+			local icon_style, text_style = style[icon_id], style[text_id]
+
+			if content[icon_id] ~= c.icon then
+				return where .. "icon " .. tostring(c.icon) .. " vs " .. tostring(content[icon_id])
+			elseif content[text_id] ~= c.text then
+				return where .. "text " .. c.text .. " vs " .. tostring(content[text_id])
+			elseif text_style.font_size ~= c.font_size then
+				return where .. "font size " .. c.font_size .. " vs " .. tostring(text_style.font_size)
+			elseif text_style.text_horizontal_alignment ~= c.h or text_style.text_vertical_alignment ~= c.v then
+				return where .. "alignment " .. c.h .. "/" .. c.v
+			elseif text_style.size[1] ~= 25 or text_style.size[2] ~= 25 then
+				return where .. "text box"
+			end
+
+			for i = 1, 4 do
+				if icon_style.color[i] ~= c.color[i] then
+					return where .. "icon colour"
+				elseif text_style.text_color[i] ~= c.text_color[i] then
+					return where .. "text colour"
+				end
+			end
+
+			if offsets and not (same_number(icon_style.offset[1], c.x) and same_number(icon_style.offset[2], c.y) and
+				same_number(text_style.offset[1], c.x) and same_number(text_style.offset[2], c.y)) then
+				return where .. "offset"
+			end
+		end
+	end
+
+	return nil
+end
+
 -- The oracle's packing of the active entries (active[id] = true) into slot_of[slot] = id; both
 -- clear slot_of first.
 local function oracle_pack_overhead(active, slot_of)
@@ -362,6 +504,173 @@ return {
 		local after = collectgarbage("count")
 
 		collectgarbage("restart")
+		t.eq(after - before, 0, "KB allocated")
+	end },
+
+	{ "a renderer without widgets gets what the slot writer writes, through the engine's API alone", function(t)
+		local env, template, Status, Layout = load_marker(t)
+		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
+		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+		local Settings = dofile(t.root .. "tests/Healthbars/support/settings.lua")
+		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
+		local descriptions = Settings.describe(Settings.load(t.Env))
+		local choices = { { "dot_numbers_only", { true, false } }, { "dot_text_font_size", { 10, 14, 24 } },
+			{ "debuff_text_font_size", { 10, 14, 24 } }, { "stagger", { true, false } } }
+
+		for _, d in ipairs(descriptions) do
+			if d.options and d.id:find("_display$") then
+				choices[#choices + 1] = { d.id, d.options }
+			end
+		end
+
+		local names = fixture.names
+		local grid = Layout.overhead_grid(120, 6)
+		local entries, slots = {}, {}
+		local placed_slots = 0
+
+		for _, breed in ipairs({ Parity.BREEDS.gunner, Parity.BREEDS.executor, Parity.BREEDS.poxwalker }) do
+			for seed = 1, 4 do
+				local rnd = lcg(seed * 131 + #breed.name)
+				local fake = Fake.new({ templates = fixture.templates })
+				local widget = new_widget(env, template.create_widget_defintion(template, "pivot"))
+				local with_widget, headless = Status.new_state(breed, 0), Status.new_state(breed, 0)
+				local cache = {}
+				local revision, label_row = template.get_settings_revision(), false
+				local now = 0
+
+				for slot = 1, Layout.SLOTS do
+					cache[slot] = false
+				end
+
+				Layout.clear_overhead(widget.content, nil)
+
+				for step = 1, 400 do
+					now = now + 0.05
+					env.t = now
+
+					if rnd(3) == 0 then
+						fake:add(names[1 + rnd(#names)], now, 1 + rnd(4))
+					end
+
+					if rnd(6) == 0 then
+						fake:remove(names[1 + rnd(#names)], 1 + rnd(3))
+					end
+
+					if rnd(10) == 0 then
+						fake:set_progress(names[1 + rnd(#names)], rnd(101) / 100, now)
+					end
+
+					if rnd(25) == 0 then
+						env.mod._stagger_end_times.enemy = now + rnd(30) / 10
+					end
+
+					if rnd(12) == 0 then
+						local choice = choices[1 + rnd(#choices)]
+
+						env.settings[choice[1]] = choice[2][1 + rnd(#choice[2])]
+						template.on_settings_changed()
+						revision = template.get_settings_revision()
+					end
+
+					if rnd(15) == 0 then
+						label_row = not label_row
+					end
+
+					fake:update(now)
+					Status.refresh(revision, false)
+
+					if rnd(2) == 0 then
+						local combo = rnd(8) == 0 and 0 or 1 + rnd(3)
+
+						Status.step(with_widget, fake, "enemy", combo)
+						Status.step(headless, fake, "enemy", combo)
+					end
+
+					if rnd(40) == 0 then
+						Status.clear(with_widget)
+						Layout.clear_overhead(widget.content, with_widget)
+						Status.clear(headless)
+
+						for slot = 1, Layout.SLOTS do
+							cache[slot] = false
+						end
+
+						Status.mark_shown(headless)
+					end
+
+					if with_widget.dirty or with_widget.applied_revision ~= revision or
+						with_widget.applied_label_row ~= label_row then
+						placed_slots = placed_slots + Layout.apply_overhead(widget.content, widget.style, with_widget, grid,
+							label_row, revision)
+					end
+
+					headless_overhead(cache, headless, Status, Layout, grid, label_row, revision, entries, slots)
+
+					local problem = cache_differs(widget, cache, Layout.ICON_IDS, Layout.TEXT_IDS, true)
+
+					if problem then
+						t.fail(string.format("%s seed %d step %d: %s", breed.name, seed, step, problem))
+					end
+
+					for _, field in ipairs({ "n", "shown_n", "dirty", "applied_revision", "applied_label_row" }) do
+						t.eq(headless[field], with_widget[field], field)
+					end
+				end
+			end
+		end
+
+		t.ok(placed_slots > 2000, "slots written: " .. placed_slots)
+	end },
+
+	{ "the writers allocate nothing", function(t)
+		local env, template, Status, Layout = load_marker(t)
+		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
+		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
+		local fake = Fake.new({ templates = fixture.templates, expire = false })
+		local widget = new_widget(env, template.create_widget_defintion(template, "pivot"))
+		local st = Status.new_state(Parity.BREEDS.gunner, 0)
+		local grid = Layout.overhead_grid(120, 6)
+
+		for _, name in ipairs({ "bleed", "flamer_assault", "warp_fire", "rending_debuff", "increase_damage_taken",
+			"increase_damage_received_while_staggered", "shock_effect", "minion_weapon_malfunction" }) do
+			fake:add(name, 0, 3)
+		end
+
+		fake:update(0)
+		env.settings.dot_numbers_only = true
+		template.on_settings_changed()
+
+		local revision = template.get_settings_revision()
+
+		local function frame(i)
+			Status.refresh(revision, false)
+			Status.poll(st, fake, "enemy", 3)
+			Layout.apply_overhead(widget.content, widget.style, st, grid, i % 2 == 0, revision)
+
+			if i % 3 == 0 then
+				Status.clear(st)
+				Layout.clear_overhead(widget.content, st)
+			end
+		end
+
+		collectgarbage("collect")
+		collectgarbage("stop")
+
+		for i = 1, 10 do
+			frame(i)
+		end
+
+		local before = collectgarbage("count")
+
+		for i = 1, 1000 do
+			frame(i)
+		end
+
+		local after = collectgarbage("count")
+
+		collectgarbage("restart")
+		t.ok(st.n >= 7, "indicators: " .. st.n)
 		t.eq(after - before, 0, "KB allocated")
 	end },
 

@@ -6,7 +6,11 @@ local UIHudSettings = require("scripts/settings/ui/ui_hud_settings")
 local UIRenderer = require("scripts/managers/ui/ui_renderer")
 local UIWidget = require("scripts/managers/ui/ui_widget")
 local BuffSettings = require("scripts/settings/buff/buff_settings")
--- The indicator slots' ids, positions and packing, set up in the layout section below.
+-- The DoT and debuff indicators: which an enemy has and what each shows (the status engine, set up
+-- below the Stagger source), and the slots' ids, positions, packing and writers (set up in the
+-- layout section below). This file loads each once; other renderers get the same instances from
+-- template.get_status.
+local Status = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsStatus")
 local Layout = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsLayout")
 
 local math_abs = math.abs
@@ -30,6 +34,17 @@ local GameSession_game_object_field = GameSession.game_object_field
 local ScriptUnit_extension = ScriptUnit.extension
 local ScriptUnit_has_extension = ScriptUnit.has_extension
 local UIRenderer_draw_text = UIRenderer.draw_text
+local Status_refresh = Status.refresh
+local Status_new_state = Status.new_state
+local Status_next_phase = Status.next_phase
+local Status_wrap_timer = Status.wrap_timer
+local Status_step = Status.step
+local Status_clear = Status.clear
+local Layout_apply_overhead = Layout.apply_overhead
+local Layout_clear_overhead = Layout.clear_overhead
+-- Filled in place by Status.refresh; they exist before Status.init.
+local STATUS_ANY = Status.ANY
+local STATUS_POLL_INTERVAL = Status.POLL_INTERVAL
 local BUFF_KEYWORDS = BuffSettings.keywords
 local ELECTROCUTED_KEYWORD_GROUP = BuffSettings.group_keywords and BuffSettings.group_keywords.electrocuted
 local ELECTROCUTED_KEYWORD_LOOKUP = BuffSettings.group_to_keywords and ELECTROCUTED_KEYWORD_GROUP and
@@ -78,8 +93,25 @@ end
 template.on_settings_changed = function()
 	table_clear(settings_cache)
 
-	-- Markers rebuild their indicator slots when this changes.
+	-- The status engine resolves the settings again, and the markers rewrite their indicator slots,
+	-- when this changes.
 	settings_revision = settings_revision + 1
+end
+
+-- The key the status engine last resolved the settings with (Status.refresh): the settings revision
+-- and the Psykhanium's full-debug flag, which changes without a revision. Every caller of the
+-- engine passes this same key, so it resolves once per change.
+local status_revision, status_debug = -1, nil
+
+-- The status engine and the slot layout this file loaded, and the settings revision, for another
+-- renderer. Handed out by functions, as get_bar_style is (see there): the world-marker element's
+-- table.clone copies a function by reference, so no marker copies the engine.
+template.get_status = function()
+	return Status, Layout
+end
+
+template.get_settings_revision = function()
+	return settings_revision
 end
 
 -- The bar's look, in UI units before the HUD scale, with ARGB colours. The marker widget is built
@@ -310,6 +342,8 @@ Layout.init({
 	label_row_shift = 20,
 	boss_base_y = -61,
 	boss_z = 100,
+	-- The writers present the indicators through it.
+	status = Status,
 })
 
 local STATUS_ICON_IDS, STATUS_TEXT_IDS = Layout.ICON_IDS, Layout.TEXT_IDS
@@ -324,12 +358,16 @@ local function _hide_post_kill_ui(content, style, marker)
 	marker._had_active_debuff = false
 
 	table_clear(content.damage_numbers)
-	table_clear(marker.debuffs)
 
-	for i = 1, MAX_DEBUFF_SLOTS_ALLOC do
-		content[STATUS_ICON_IDS[i]] = nil
-		content[STATUS_TEXT_IDS[i]] = ""
+	-- The indicators go, and their slots empty. The signature stays, as it did when this emptied
+	-- the list of indicators.
+	local status = marker.healthbars_status
+
+	if status then
+		Status_clear(status)
 	end
+
+	Layout_clear_overhead(content, status)
 
 	style.bar.visible = false
 	style.ghost_bar.visible = false
@@ -337,22 +375,6 @@ local function _hide_post_kill_ui(content, style, marker)
 	style.bar_end.visible = false
 	style.background.visible = false
 	style.shield_bar.visible = false
-end
-
-local function _debuff_signature(debuffs)
-	if #debuffs == 0 then
-		return ""
-	end
-
-	local parts = {}
-	for i = 1, #debuffs do
-		local d = debuffs[i]
-		if d then
-			parts[#parts + 1] = string_format("%s:%s:%s:%s", d.type or "?", d.template_name or "",
-				tostring(d.stacks or ""), tostring(d.percent or ""))
-		end
-	end
-	return table.concat(parts, "|")
 end
 
 -- The unit's own max health, read once while it is alive and kept in the marker. It is set when
@@ -870,22 +892,17 @@ template.on_enter = function(widget, marker, template)
 	content.enemy_name_text = _localized_breed_name(breed)
 	content.weakspots = breed.hit_zone_weakspot_types
 
-	marker.debuff_check_timer = 0
-	marker.debuffs = {}
-	marker.brittleness_percent = 0
-
 	content.brittleness_show_icon = false
 	content.brittleness_show_text = false
 	content.brittleness_icon = nil
 	content.brittleness_text = ""
 
-	marker._debuff_sig = ""
+	-- The marker's status state (marker.healthbars_status) is made by its first update that has an
+	-- indicator to look for, so a marker without any never holds one. Its slots start empty: the
+	-- game gives a texture pass without a value its placeholder material (ui_widget.lua:203-224,
+	-- default_pass_values.lua), which would draw while no state writes them.
+	Layout_clear_overhead(content, nil)
 	marker._had_active_debuff = false
-	marker._active_by_type = {}
-	marker._active_debuffs = {}
-	marker._active_dots = {}
-	marker._placements = {}
-	marker._slots_dirty = true
 end
 
 -- Brittleness (enemy-side) is implemented via rending_multiplier statbuffs on the enemy.
@@ -1402,20 +1419,20 @@ end
 
 local function _estimated_stagger_status(unit, t)
 	if mod._animation_events_available ~= true then
-		return nil
+		return false
 	end
 
 	local start_times = mod._estimated_stagger_start_times
 	local started_at = start_times and start_times[unit]
 
 	if not started_at then
-		return nil
+		return false
 	end
 
 	if type(started_at) ~= "number" or not t then
 		_clear_estimated_stagger(unit)
 
-		return nil
+		return false
 	end
 
 	local elapsed = t - started_at
@@ -1423,15 +1440,15 @@ local function _estimated_stagger_status(unit, t)
 	if elapsed >= ESTIMATED_STAGGER_MAX_DURATION then
 		_clear_estimated_stagger(unit)
 
-		return nil
+		return false
 	elseif elapsed < ESTIMATED_STAGGER_CAPTURE_DELAY then
-		return {}
+		return true
 	end
 
 	if not Unit.has_animation_state_machine(unit) then
 		_clear_estimated_stagger(unit)
 
-		return nil
+		return false
 	end
 
 	local animation_states, num_layers = Unit.animation_get_state(unit)
@@ -1440,7 +1457,7 @@ local function _estimated_stagger_status(unit, t)
 	if current_state == nil then
 		_clear_estimated_stagger(unit)
 
-		return nil
+		return false
 	end
 
 	local estimated_states = mod._estimated_stagger_states
@@ -1449,19 +1466,19 @@ local function _estimated_stagger_status(unit, t)
 	if initial_state == nil then
 		estimated_states[unit] = current_state
 
-		return {}
+		return true
 	elseif initial_state ~= current_state then
 		_clear_estimated_stagger(unit)
 
-		return nil
+		return false
 	end
 
-	return {}
+	return true
 end
 
 local function _stagger_status(unit)
 	if not unit or _setting("stagger") ~= true then
-		return nil
+		return false
 	end
 
 	local stagger_end_times = mod._stagger_end_times
@@ -1471,10 +1488,10 @@ local function _stagger_status(unit)
 
 	if stagger_end_time then
 		if t and stagger_end_time > t then
+			-- The seconds left only in the "time" display mode, as the text shows them only there.
 			local mode = _setting("stagger_display") or "time"
-			local time_left = mode == "time" and stagger_end_time - t or nil
 
-			return { time_left = time_left }
+			return true, mode == "time" and stagger_end_time - t or nil
 		elseif t then
 			stagger_end_times[unit] = nil
 			_clear_estimated_stagger(unit)
@@ -1487,13 +1504,29 @@ local function _stagger_status(unit)
 	local num_triggered_staggers = stagger_component and stagger_component.num_triggered_staggers
 
 	if num_triggered_staggers and num_triggered_staggers > 0 then
-		return {}
+		return true
 	end
 
 	-- Public clients do not receive authoritative stagger state. Animation Events
 	-- provides the start; a base-layer state change or a short cap ends the estimate.
 	return _estimated_stagger_status(unit, t)
 end
+
+-- ---------------------------------------------------------------------------
+-- Status engine
+-- ---------------------------------------------------------------------------
+
+-- The indicators read the settings through the cache above; Stagger is not a buff and comes from
+-- the source above. A registry entry that fails validation is left out with one log line.
+Status.init({
+	setting = _setting,
+	mod = mod,
+	buff_settings = BuffSettings,
+	providers = { stagger = _stagger_status },
+	log = function(message)
+		mod:warning("%s", message)
+	end,
+})
 
 -- ---------------------------------------------------------------------------
 -- Debuff definitions
@@ -1505,8 +1538,16 @@ local DEBUFF_DEFS = {
 		setting = "stagger",
 		icon = function() return mod.textures and mod.textures.stagger end,
 		color = _stagger_color,
+		-- The Stagger source returns values for the status engine; the boss bar indicators below
+		-- still read a table.
 		poll = function(_buff_extension, _content, unit)
-			return _stagger_status(unit)
+			local active, time_left = _stagger_status(unit)
+
+			if active then
+				return { time_left = time_left }
+			end
+
+			return nil
 		end,
 		text = function(data)
 			if (_setting("stagger_display") or "time") ~= "time" or data.time_left == nil then
@@ -2283,9 +2324,6 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 	local use_armour_slot_offset = show_info_label
 	local needs_last_hit_zone = show_damage_numbers or _damage_label_uses_hit_zone(content)
 	local needs_hit_reaction_data = show_damage_numbers
-	local dot_text_font_size = _setting("dot_text_font_size") or DEFAULT_DOT_TEXT_FONT_SIZE
-	local debuff_text_font_size = _setting("debuff_text_font_size") or DEFAULT_DEBUFF_TEXT_FONT_SIZE
-	local dot_numbers_only = _setting("dot_numbers_only") == true
 
 	local health_extension = ScriptUnit_has_extension(unit, "health_system")
 	local is_dead = not health_extension or not health_extension:is_alive()
@@ -2318,196 +2356,50 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 	end
 
 	-- ----------------------------
-	-- Debuffs (polled via registry)
+	-- DoTs and debuffs (HealthbarsStatus.lua, HealthbarsLayout.lua)
 	-- ----------------------------
-	marker.debuff_check_timer = marker.debuff_check_timer + dt
+	if status_revision ~= settings_revision or status_debug ~= full_debug_display then
+		Status_refresh(settings_revision, full_debug_display)
+		status_revision, status_debug = settings_revision, full_debug_display
+	end
 
-	if marker.debuff_check_timer >= 0.1 then
-		marker.debuff_check_timer = 0
-		marker._slots_dirty = true
+	-- The categories shown on this enemy: 2 for the DoTs plus 1 for the debuffs.
+	local combo = (show_dots and 2 or 0) + (show_debuffs and 1 or 0)
+	local status = marker.healthbars_status
 
-		if show_dots or show_debuffs then
-			local buff_extension = ScriptUnit_extension(unit, "buff_system")
+	if status == nil and STATUS_ANY[combo] then
+		status = Status_new_state(breed, Status_next_phase())
+		marker.healthbars_status = status
+	end
 
-			if buff_extension then
-				_poll_status_indicators(marker.debuffs, content, buff_extension, unit, show_dots, show_debuffs)
+	if status ~= nil then
+		-- The poll timer runs while an indicator shows, one is enabled in the shown categories, or
+		-- the last signature still holds indicators to report as gone (Status.ANY). A due tick polls
+		-- the buffs, or clears the indicators when neither category is shown; without a buff
+		-- extension the last result stays.
+		if status.n > 0 or combo > 0 and (STATUS_ANY[combo] or status.sig_n > 0) then
+			local timer = status.timer + dt
 
-				-- Detect debuff changes (for “show when applied” even without damage)
-				local sig = _debuff_signature(marker.debuffs)
-				if sig ~= marker._debuff_sig then
-					marker._debuff_sig = sig
-					-- “Applied/changed”: force visibility window (like damage does)
+			if timer < STATUS_POLL_INTERVAL then
+				status.timer = timer
+			else
+				status.timer = Status_wrap_timer(timer)
+				status.polls = status.polls + 1
+
+				-- An indicator came, went or changed its value: open the visibility window, as
+				-- damage does.
+				if Status_step(status, combo > 0 and ScriptUnit_has_extension(unit, "buff_system") or nil, unit,
+					combo) then
 					content.visibility_delay = template.damage_number_settings.visibility_delay
 				end
 			end
-		else
-			table_clear(marker.debuffs)
-		end
-	end
-
-	-- ----------------------------
-	-- Render DoTs and Debuffs (grid, fixed ordering)
-	-- DoTs: bleed, Chordclaw bleed, burn, Phosphor burn, warpfire, toxin
-	-- Debuffs include electrocution and aggregate brittleness (including Phosphor rending).
-	-- If any debuff is active: debuffs occupy bottom row (slots 1..GRID_COLS),
-	-- and all DoTs are moved to the next row (slot + GRID_COLS).
-	-- ----------------------------
-
-	-- The slots only change when the poll above ran, a setting changed or the info label moved
-	-- the rows, so they are rebuilt then and otherwise keep what the last rebuild wrote.
-	if marker._slots_dirty or marker._slots_revision ~= settings_revision or
-		marker._slots_armour_offset ~= use_armour_slot_offset then
-		marker._slots_dirty = false
-		marker._slots_revision = settings_revision
-		marker._slots_armour_offset = use_armour_slot_offset
-
-		-- Clear all allocated slots first
-		for i = 1, MAX_DEBUFF_SLOTS_ALLOC do
-			content[STATUS_ICON_IDS[i]] = nil
-			content[STATUS_TEXT_IDS[i]] = ""
 		end
 
-		local active_by_type = marker._active_by_type
-		local active_debuffs = marker._active_debuffs
-		local active_dots = marker._active_dots
-		local placements = marker._placements
-
-		table_clear(active_by_type)
-		table_clear(active_debuffs)
-		table_clear(active_dots)
-		table_clear(placements)
-
-		for i = 1, #marker.debuffs do
-			local debuff = marker.debuffs[i]
-			if debuff then
-				active_by_type[debuff.type] = debuff
-			end
-		end
-
-		for i = 1, #DEBUFF_ORDER do
-			local debuff = active_by_type[DEBUFF_ORDER[i]]
-			if debuff then
-				active_debuffs[#active_debuffs + 1] = debuff
-			end
-		end
-
-		for i = 1, #DOT_ORDER do
-			local debuff = active_by_type[DOT_ORDER[i]]
-			if debuff then
-				active_dots[#active_dots + 1] = debuff
-			end
-		end
-
-		local has_any_debuff = #active_debuffs > 0
-
-		-- slot mapping we want to show; ensure at least 2 rows are available
-		local max_slots_used = math_min(GRID_COLS * 2, MAX_DEBUFF_SLOTS_ALLOC)
-
-		if has_any_debuff then
-			-- Debuffs in top row from slot 1
-			for i = 1, #active_debuffs do
-				if i > GRID_COLS then
-					break
-				end
-				placements[#placements + 1] = { slot = i, debuff = active_debuffs[i] }
-			end
-
-			-- DoTs compacted into second row (slot + GRID_COLS)
-			for i = 1, #active_dots do
-				if i > GRID_COLS then
-					break
-				end
-				placements[#placements + 1] = { slot = GRID_COLS + i, debuff = active_dots[i] }
-			end
-		else
-			-- Only DoTs: occupy top row in fixed order, compacted
-			for i = 1, #active_dots do
-				if i > GRID_COLS then
-					break
-				end
-				placements[#placements + 1] = { slot = i, debuff = active_dots[i] }
-			end
-		end
-
-		-- Apply placements to widget content/styles
-		for p = 1, #placements do
-			local slot = placements[p].slot
-			local debuff = placements[p].debuff
-
-			if slot <= max_slots_used and debuff then
-				local icon_id = STATUS_ICON_IDS[slot]
-				local stacks_id = STATUS_TEXT_IDS[slot]
-
-				local icon_style = style[icon_id]
-				local stacks_style = style[stacks_id]
-				local def = debuff.def
-				local is_dot = def and def.is_dot == true
-				local dot_display_mode = is_dot and def.display_setting and
-					(_setting(def.display_setting) or def.display_default) or nil
-				local force_dot_icon = def.always_show_icon or dot_display_mode == "icon_only"
-				local use_dot_numbers_only = is_dot and dot_numbers_only and not force_dot_icon
-				local debuff_color = def and def.color and def.color(debuff) or (mod.colors and mod.colors[debuff.type]) or
-					COLOR_WHITE
-				local rule = DEBUFF_RULES[debuff.type]
-				local mode = rule and (_setting(rule.setting) or rule.default) or nil
-				local status_text_font_size = nil
-				if is_dot then
-					status_text_font_size = dot_text_font_size
-				elseif mode == "stacks" or mode == "time" then
-					status_text_font_size = debuff_text_font_size
-				end
-
-				local x = OVERHEAD_GRID.x[slot]
-				local y = (use_armour_slot_offset and OVERHEAD_GRID.y_label or OVERHEAD_GRID.y)[slot]
-				if icon_style then
-					icon_style.offset[1], icon_style.offset[2] = x, y
-				end
-				if stacks_style then
-					stacks_style.offset[1], stacks_style.offset[2] = x, y
-					-- defaults: small number in bottom-right inside icon bounds
-					stacks_style.size[1], stacks_style.size[2] = ICON_SIZE, ICON_SIZE
-					stacks_style.text_horizontal_alignment = "right"
-					stacks_style.text_vertical_alignment = "bottom"
-					stacks_style.font_size = status_text_font_size or DEFAULT_DEBUFF_TEXT_FONT_SIZE
-					_set_style_color(stacks_style.text_color, DEFAULT_STATUS_TEXT_COLOR)
-
-					if use_dot_numbers_only then
-						stacks_style.text_horizontal_alignment = "center"
-						stacks_style.text_vertical_alignment = "center"
-						_set_style_color(stacks_style.text_color, debuff_color)
-					end
-				end
-
-				if use_dot_numbers_only then
-					content[icon_id] = nil
-				else
-					content[icon_id] = def and def.icon and def.icon() or (mod.textures and mod.textures[debuff.type])
-				end
-
-				-- icon color
-				if icon_style then
-					_set_style_color(icon_style.color, debuff_color)
-				end
-
-				-- text
-				if def and def.text then
-					content[stacks_id] = def.text(debuff) or ""
-				else
-					content[stacks_id] = tostring(debuff.stacks or "")
-				end
-
-				-- text for brittleness, skullcrusher, thunderstrike, melee_damage_taken and damage_taken debuffs
-				if rule then
-					if mode == rule.center_on then
-						_center_small_text(stacks_style, content[stacks_id])
-					end
-				end
-
-				-- Electrocution: no text
-				if debuff.type == "electrocuted" then
-					content[stacks_id] = ""
-				end
-			end
+		-- The slots are written again only when what they show changed, the settings changed or the
+		-- info label moved the rows.
+		if status.dirty or status.applied_revision ~= settings_revision or
+			status.applied_label_row ~= use_armour_slot_offset then
+			Layout_apply_overhead(content, style, status, OVERHEAD_GRID, use_armour_slot_offset, settings_revision)
 		end
 	end
 
@@ -2738,7 +2630,7 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 	local alpha_multiplier = line_of_sight_progress
 	content.line_of_sight_progress = line_of_sight_progress
 
-	local has_active_debuff = marker.debuffs and #marker.debuffs > 0
+	local has_active_debuff = status ~= nil and status.n > 0
 	content.has_active_debuff = has_active_debuff
 	local dps_report_visible = (content.dps_report_timer or 0) > 0
 	local post_kill_display_active = (content.post_kill_display_timer or 0) > 0

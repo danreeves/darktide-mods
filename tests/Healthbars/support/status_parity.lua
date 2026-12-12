@@ -20,12 +20,21 @@
 --               oracle, as up to increment 6c);
 --   "forced" -- step 4. The current marker reports a poll by counting it in
 --               marker.healthbars_status.polls, a boss bar's in its state's `polls`
---               (target.healthbars_vanilla_boss_indicator_state; each side has its own targets);
+--               (target.healthbars_vanilla_boss_indicator_state; each side has its own targets).
+--               A current boss state without `polls` (boss bars that still poll like the
+--               oracle's, as in increment 6d) leaves the oracle's boss timer free;
 --   "auto"   -- free until the current marker file shows a status engine (template.get_status) or
 --               a marker gets a healthbars_status, forced from then on (the default).
 -- The forced schedule proves that both show the same for any poll schedule, the staggered one
 -- included: content parity, not timing parity. A boss state polls in its first update on both
 -- sides, since the oracle's state does not exist before it.
+--
+-- The forcing cannot see a marker whose poll timer stops when it should run: the oracle is then
+-- not polled either. So in every frame in which the current marker's timer stood still (no state,
+-- or its timer and poll count unchanged), the oracle's poll is run dry (a function added to the
+-- oracle's text in memory; the file on disk is the oracle) with the categories its update saw,
+-- and it must change nothing: no indicator to clear, the same number found and the same
+-- signature.
 --
 -- Pair.new(t, options):
 --   breed        = a breed table (default Parity.BREEDS.executor)
@@ -50,11 +59,25 @@
 --   setup        = function(pair) called once the pair exists, before its first frame
 --
 -- pair:step(dt, events) returns nil, or a description of the first difference with the frame,
--- the path, both values, both sides' status lists and the replayable event log.
+-- the path, both values, both sides' status lists and the replayable event log. In a frame the
+-- current marker polled, its status engine's indicators are first compared with the oracle's list
+-- (stacks, percent, seconds left, a keyword's buff name), so a difference there is named as the
+-- engine's before the widgets are compared.
 
 local Parity = {}
 
 Parity.LEGACY_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
+
+-- The oracle's poll run dry: what its list and signature would be after a poll now, with nothing
+-- of the marker's written. Added to the oracle's text in memory, after the functions it calls.
+local DRY_POLL_PATCH = {
+	"template.update_vanilla_boss_indicator = function(widget, target, dt)\n",
+	"template.hb_dry_poll = function(content, buff_extension, unit, show_dots, show_debuffs)\n" ..
+	"\tlocal debuffs = {}\n\n" ..
+	"\t_poll_status_indicators(debuffs, content, buff_extension, unit, show_dots, show_debuffs)\n\n" ..
+	"\treturn debuffs, _debuff_signature(debuffs)\nend\n\n" ..
+	"template.update_vanilla_boss_indicator = function(widget, target, dt)\n",
+}
 Parity.LIVE_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
 -- A setting value that leaves the setting unset (mod:get returns nil). A string, so every copy of
 -- this file (each dofile) agrees on it.
@@ -283,10 +306,93 @@ local function status_list(marker)
 	local status = marker.healthbars_status
 
 	if type(status) == "table" then
-		return "healthbars_status " .. describe(status)
+		local get_status = marker.template and marker.template.get_status
+		local Status = type(get_status) == "function" and get_status() or nil
+		local parts = {}
+
+		if Status and type(status.list) == "table" then
+			for k = 1, status.n do
+				local i = status.list[k]
+
+				parts[k] = string.format("%s(stacks=%s,percent=%s,time=%s,name=%s)", tostring(Status.IDS[i]),
+					describe(status.stacks[i]), describe(status.percent[i]), describe(status.time[i]),
+					tostring(status.name[i]))
+			end
+		end
+
+		return "healthbars_status " .. describe(status) .. " {" .. table.concat(parts, " ") .. "}"
 	end
 
 	return "no status"
+end
+
+-- Nil and false alike (the oracle's nil is the engine's false); numbers bit for bit.
+local function same_value(a, b)
+	if a == nil then
+		a = false
+	end
+
+	if b == nil then
+		b = false
+	end
+
+	if a ~= b then
+		return false
+	end
+
+	return not (a == 0 and 1 / a ~= 1 / b)
+end
+
+-- On a frame the current marker polled, after both updates: its status engine's active indicators
+-- against the oracle's list (marker.debuffs), field by field, so a failure tells the engine from the
+-- slot writer. Returns nil, or the difference. Only for a current marker with a status engine.
+local function entries_differ(legacy_marker, new_marker)
+	local status = new_marker.healthbars_status
+	local get_status = new_marker.template.get_status
+
+	if type(get_status) ~= "function" or type(status) ~= "table" or type(status.list) ~= "table" then
+		return nil
+	end
+
+	local Status = get_status()
+	local debuffs = legacy_marker.debuffs
+	local by_type = {}
+
+	if #debuffs ~= status.n then
+		return string.format("engine: %d active indicators, the oracle has %d", status.n, #debuffs)
+	end
+
+	for k = 1, #debuffs do
+		by_type[debuffs[k].type] = debuffs[k]
+	end
+
+	for k = 1, status.n do
+		local i = status.list[k]
+		local id = Status.IDS[i]
+		local d = by_type[id]
+
+		if not d then
+			return "engine: " .. tostring(id) .. " is active, the oracle has no " .. tostring(id)
+		end
+
+		for _, field in ipairs({ { "stacks", "stacks" }, { "percent", "percent" }, { "time", "time_left" } }) do
+			local value = status[field[1]][i]
+
+			if not same_value(value, d[field[2]]) then
+				return string.format("engine: %s.%s is %s, the oracle has %s", id, field[1], describe(value),
+					describe(d[field[2]]))
+			end
+		end
+
+		-- Only a keyword indicator's buff name can change; the oracle also named the constant
+		-- template of Chordclaw Bleed and Phosphor Burn, which the engine leaves out.
+		if Status.REGISTRY[i].rule == "keyword" and not same_value(status.name[i], d.template_name) then
+			return string.format("engine: %s.name is %s, the oracle has %s", id, describe(status.name[i]),
+				describe(d.template_name))
+		end
+	end
+
+	return nil
 end
 
 local Pair = {}
@@ -348,7 +454,13 @@ function Parity.new(t, options)
 		})
 	end
 
-	local legacy = side(Parity.LEGACY_PATH, options.legacy_sources)
+	local Mutants = dofile(t.root .. "tests/Healthbars/support/status_mutants.lua")
+	local legacy_sources = merge(options.legacy_sources or {}, {})
+
+	legacy_sources[Parity.LEGACY_PATH] = Mutants.apply(legacy_sources[Parity.LEGACY_PATH] or
+		Mutants.text(t, Parity.LEGACY_PATH), { DRY_POLL_PATCH })
+
+	local legacy = side(Parity.LEGACY_PATH, legacy_sources)
 	local new = not options.single and side(options.new_path or Parity.LIVE_PATH, options.new_sources) or nil
 	local pair = setmetatable({
 		t = 0,
@@ -521,18 +633,27 @@ function Pair:step(dt, events)
 		new:skip(dt)
 	else
 		local state = new.marker.healthbars_status
-		local polls = state and state.polls
+		local polls, timer = state and state.polls, state and state.timer
+		-- The categories the oracle's update sees, before its post-kill hide can change them.
+		local features, visible = legacy.features, legacy.content.post_kill_ui_visible ~= false
+		local full_debug = legacy.env.mod._psykhanium_full_debug_display == true
+		local show_dots = visible and (full_debug or features.show_dots == true)
+		local show_debuffs = visible and (full_debug or features.show_debuffs == true)
 
 		new:update(dt)
+
+		local after = new.marker.healthbars_status
+		local still = after == nil or after == state and after.timer == timer and after.polls == polls
 
 		if self.schedule == "auto" and not self.forced and
 			(type(new.module.get_status) == "function" or new.marker.healthbars_status ~= nil) then
 			self.forced = true
 		end
 
-		if self.forced then
-			local due = polled(state, polls, new.marker.healthbars_status)
+		local due = false
 
+		if self.forced then
+			due = polled(state, polls, new.marker.healthbars_status)
 			legacy.marker.debuff_check_timer = due and 1e9 or -1e9
 
 			if due then
@@ -541,6 +662,16 @@ function Pair:step(dt, events)
 		end
 
 		legacy:update(dt)
+
+		local problem = due and entries_differ(legacy.marker, new.marker)
+
+		if not problem and still and self.forced and type(new.marker.template.get_status) == "function" then
+			problem = self:dry_poll_differs(show_dots, show_debuffs)
+		end
+
+		if problem then
+			return self:report(problem)
+		end
 	end
 
 	for i = 1, #self.bosses do
@@ -553,13 +684,15 @@ function Pair:step(dt, events)
 
 		new:update_boss(boss.new, new_target, dt)
 
-		if self.forced and legacy_target then
+		local new_state = new_target and new_target.healthbars_vanilla_boss_indicator_state
+
+		-- Only a boss state that counts its polls is followed; one that does not (a current file
+		-- whose boss bars still poll like the oracle's) runs free, like the oracle's.
+		if self.forced and legacy_target and new_state and new_state.polls ~= nil then
 			local legacy_state = legacy_target.healthbars_vanilla_boss_indicator_state
 
 			if legacy_state then
-				local due = polled(state, polls, new_target.healthbars_vanilla_boss_indicator_state)
-
-				legacy_state.debuff_check_timer = due and 1e9 or -1e9
+				legacy_state.debuff_check_timer = polled(state, polls, new_state) and 1e9 or -1e9
 			end
 		end
 
@@ -590,6 +723,40 @@ function Pair:step(dt, events)
 
 			break
 		end
+	end
+
+	return nil
+end
+
+-- In a frame the current marker's poll timer stood still: whether a poll of the oracle, with the
+-- categories its update saw, would have changed its list or its signature. Returns nil or the
+-- difference.
+function Pair:dry_poll_differs(show_dots, show_debuffs)
+	local legacy = self.legacy
+	local marker = legacy.marker
+	local debuffs = marker.debuffs
+
+	if not show_dots and not show_debuffs then
+		if #debuffs > 0 then
+			return string.format("gate: the poll timer stood still, and a poll would clear the oracle's %d indicators",
+				#debuffs)
+		end
+
+		return nil
+	end
+
+	local extension = legacy.env.units[legacy.unit].buff_system
+
+	if not extension then
+		return nil
+	end
+
+	local found, signature = marker.template.hb_dry_poll(legacy.content, extension, legacy.unit, show_dots,
+		show_debuffs)
+
+	if #found ~= #debuffs or signature ~= marker._debuff_sig then
+		return string.format("gate: the poll timer stood still, and a poll would change the oracle's %d indicators " ..
+			"(signature %q) to %d (signature %q)", #debuffs, tostring(marker._debuff_sig), #found, signature)
 	end
 
 	return nil

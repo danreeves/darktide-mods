@@ -1392,7 +1392,10 @@ for frame = 1, WARMUP + FRAMES do
 
 			if m.draw and content and content.has_active_debuff then
 				shown_debuff_bars = shown_debuff_bars + 1
-				shown_debuffs = shown_debuffs + (m.debuffs and #m.debuffs or 0)
+				-- The status engine's state; a tree before increment 6 kept a list of indicators.
+				local status = m.healthbars_status
+
+				shown_debuffs = shown_debuffs + (status and status.n or m.debuffs and #m.debuffs or 0)
 			end
 		end
 

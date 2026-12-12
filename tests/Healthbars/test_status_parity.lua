@@ -485,6 +485,25 @@ return {
 		end
 	end },
 
+	{ "every planted defect in the engine, the layout and the marker file's use of them is caught", function(t)
+		local Parity = support(t, "status_parity")
+		local Mutants = support(t, "status_mutants")
+		local Scenarios = scenarios_of(t)
+		local mutants = {}
+
+		for _, list in ipairs({ Mutants.ENGINE, Mutants.MARKER }) do
+			for _, mutant in ipairs(list) do
+				mutants[#mutants + 1] = mutant
+			end
+		end
+
+		t.ok(#Mutants.MARKER >= 4)
+
+		for _, mutant in ipairs(mutants) do
+			t.ok(Mutants.run(t, Parity, Scenarios, mutant), "survived: " .. mutant.name)
+		end
+	end },
+
 	{ "a mutant whose code is not there exactly once is an error", function(t)
 		local Mutants = support(t, "status_mutants")
 

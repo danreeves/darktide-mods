@@ -18,6 +18,11 @@
 -- The packers take the active indicators as entry ids in placement order (the DoTs, then the
 -- debuffs, each in their fixed order), with is_dot[id] telling them apart, and write the placements
 -- into the caller's arrays. They allocate nothing.
+--
+-- The writers put a status state (HealthbarsStatus.lua) into a marker widget's slots: what each
+-- placed indicator shows comes from Status.present, and Status.mark_shown records what was written,
+-- so the next write happens only when that changes (see Layout.apply_overhead). They allocate
+-- nothing either.
 
 local math_floor = math.floor
 
@@ -30,15 +35,24 @@ Layout.TEXT_Z = 11
 Layout.BOSS_Z = 100
 
 local SLOTS, COLS, ICON_SIZE, STRIDE_X, STRIDE_Y, BAR_MARGIN_Y, LABEL_ROW_SHIFT, BOSS_BASE_Y
+local ICON_IDS, TEXT_IDS
+
+-- The status engine the writers present through (deps.status). Its IS_DOT, present and mark_shown
+-- are read when a writer runs: Status.init, which builds IS_DOT, runs after Layout.init.
+local STATUS
 
 -- overhead_grid's results by bar width, then height.
 local OVERHEAD_GRIDS = {}
+
+-- The writers' placements (entry, slot), filled by the packers on every write.
+local PLACE_ENTRY, PLACE_SLOT = {}, {}
 
 -- deps (all optional; the defaults are the layout of 26.10.24):
 --   slots = 16, cols = 8, icon_size = 25 (the icon and its text box), gap_x = 4, gap_y = 4 (between
 --   slots), bar_margin_y = 5 (between the bar and the first row), label_row_shift = 20 (how much
 --   lower the rows sit when the info label takes the row below the bar), boss_base_y = -61 (the
---   boss row farther from the bar), boss_z = 100.
+--   boss row farther from the bar), boss_z = 100;
+--   status = the status engine, for the writers (without it only the ids, grids and packers work).
 function Layout.init(deps)
 	deps = deps or {}
 
@@ -52,18 +66,23 @@ function Layout.init(deps)
 	BAR_MARGIN_Y = deps.bar_margin_y or 5
 	LABEL_ROW_SHIFT = deps.label_row_shift or 20
 	BOSS_BASE_Y = deps.boss_base_y or -61
+	STATUS = deps.status
 	Layout.BOSS_Z = deps.boss_z or 100
 	Layout.SLOTS, Layout.COLS, Layout.ICON_SIZE = SLOTS, COLS, ICON_SIZE
 
 	local icon_ids, text_ids, boss_icon_ids, boss_text_ids = {}, {}, {}, {}
+
+	PLACE_ENTRY, PLACE_SLOT = {}, {}
 
 	for i = 1, slots do
 		icon_ids[i] = "status_icon_" .. i
 		text_ids[i] = "status_stacks_" .. i
 		boss_icon_ids[i] = "boss_status_icon_" .. i
 		boss_text_ids[i] = "boss_status_stacks_" .. i
+		PLACE_ENTRY[i], PLACE_SLOT[i] = 0, 0
 	end
 
+	ICON_IDS, TEXT_IDS = icon_ids, text_ids
 	Layout.ICON_IDS, Layout.TEXT_IDS = icon_ids, text_ids
 	Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS = boss_icon_ids, boss_text_ids
 	OVERHEAD_GRIDS = {}
@@ -216,6 +235,114 @@ function Layout.pack_boss(list, n, is_dot, single_row, out_entry, out_slot)
 	end
 
 	return placed
+end
+
+-- ---------------------------------------------------------------------------
+-- Writers
+-- ---------------------------------------------------------------------------
+
+local pack_overhead = Layout.pack_overhead
+
+local function copy_color(destination, source)
+	destination[1], destination[2], destination[3], destination[4] = source[1], source[2], source[3], source[4]
+end
+
+-- A placed slot's text style as 26.10.24 left it: the 25 x 25 box, the alignment (centred, or right
+-- and bottom), the font size and the text colour.
+local function write_text_style(text_style, p)
+	local size = text_style.size
+
+	size[1], size[2] = ICON_SIZE, ICON_SIZE
+
+	if p.centered then
+		text_style.text_horizontal_alignment = "center"
+		text_style.text_vertical_alignment = "center"
+	else
+		text_style.text_horizontal_alignment = "right"
+		text_style.text_vertical_alignment = "bottom"
+	end
+
+	text_style.font_size = p.font_size
+	copy_color(text_style.text_color, p.text_color)
+end
+
+-- Writes a marker's status state into its widget: every slot's content is emptied, the active
+-- indicators are packed, and each placed slot gets its icon, text, colours, font size, alignment and
+-- position (grid.x, and grid.y_label with the info label's row, else grid.y). The other slots'
+-- styles are left as they are; they draw nothing. Returns the number of placed slots.
+--
+-- Call it only when the slots can be out of date:
+--   state.dirty or state.applied_revision ~= revision or state.applied_label_row ~= label_row
+-- that is, a poll or a clear changed what they would show, the settings changed, or the label row
+-- moved. It records the revision and the row, and Status.mark_shown what it wrote. With nothing
+-- active and nothing shown the slots are empty already, and nothing is written.
+function Layout.apply_overhead(content, style, state, grid, label_row, revision)
+	state.applied_revision, state.applied_label_row = revision, label_row
+
+	local n = state.n
+
+	if n == 0 and state.shown_n == 0 then
+		state.dirty = false
+
+		return 0
+	end
+
+	local icon_ids, text_ids = ICON_IDS, TEXT_IDS
+
+	for slot = 1, SLOTS do
+		content[icon_ids[slot]] = nil
+		content[text_ids[slot]] = ""
+	end
+
+	local status = STATUS
+	local place_entry, place_slot = PLACE_ENTRY, PLACE_SLOT
+	local placed = pack_overhead(state.list, n, status.IS_DOT, place_entry, place_slot)
+	local present = status.present
+	local xs, ys = grid.x, label_row and grid.y_label or grid.y
+
+	for k = 1, placed do
+		local slot = place_slot[k]
+		local p = present(state, place_entry[k])
+		local icon_id, text_id = icon_ids[slot], text_ids[slot]
+		local icon_style, text_style = style[icon_id], style[text_id]
+		local x, y = xs[slot], ys[slot]
+
+		if icon_style then
+			local offset = icon_style.offset
+
+			offset[1], offset[2] = x, y
+			copy_color(icon_style.color, p.color)
+		end
+
+		if text_style then
+			local offset = text_style.offset
+
+			offset[1], offset[2] = x, y
+			write_text_style(text_style, p)
+		end
+
+		content[icon_id] = p.icon
+		content[text_id] = p.text
+	end
+
+	status.mark_shown(state)
+
+	return placed
+end
+
+-- The post-kill hide: every slot of a marker's widget emptied. With a state, which the caller has
+-- cleared (Status.clear) first, the shown baseline becomes that: nothing shown.
+function Layout.clear_overhead(content, state)
+	local icon_ids, text_ids = ICON_IDS, TEXT_IDS
+
+	for slot = 1, SLOTS do
+		content[icon_ids[slot]] = nil
+		content[text_ids[slot]] = ""
+	end
+
+	if state then
+		STATUS.mark_shown(state)
+	end
 end
 
 return Layout.init()

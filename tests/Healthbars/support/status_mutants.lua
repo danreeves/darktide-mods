@@ -9,9 +9,10 @@
 --
 -- Mutants of the status engine and the slot layout (Mutants.ENGINE, `engine = true`) change
 -- HealthbarsStatus.lua or HealthbarsLayout.lua instead; the marker file loads them, so the pair runs
--- them with the current marker file. Until the marker file uses the engine, support/
--- status_probe.lua runs them (Mutants.probe). A mutant with `check = function(t, sources) ->
--- problem or nil` is caught by that check instead of by scenarios.
+-- them with the current marker file. support/status_probe.lua also runs them against the engine
+-- alone (Mutants.probe); there a mutant with `check = function(t, sources) -> problem or nil` is
+-- caught by that check instead of by its scenarios. Mutants.MARKER change the current marker file's
+-- use of the engine.
 
 local Mutants = {}
 
@@ -89,6 +90,7 @@ function Mutants.run(t, Parity, Scenarios, mutant, options)
 end
 
 local LEGACY = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
+local LIVE = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
 local STATUS = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
 local LAYOUT = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
 
@@ -302,6 +304,7 @@ Mutants.ENGINE = {
 		engine = true,
 		edits = { { "\tif not st.dirty then\n\t\tif n ~= st.shown_n then", "\tif false then\n\t\tif n ~= st.shown_n then" } },
 		check = Mutants.shown_check,
+		scenarios = named("A bleed bleed_display=stacks"),
 	},
 	{
 		name = "engine: the signature leaves out the keyword's buff name",
@@ -342,6 +345,7 @@ Mutants.ENGINE = {
 		edits = { { "local function clear(st)\n\tif st.n > 0 then\n\t\tst.n = 0\n\t\tst.dirty = true\n",
 			"local function clear(st)\n\tif st.n > 0 then\n\t\tst.n = 0\n" } },
 		check = Mutants.shown_check,
+		scenarios = named("C categories off and on with steady values"),
 	},
 	{
 		name = "engine: Time (s) is computed in every mode",
@@ -349,6 +353,37 @@ Mutants.ENGINE = {
 		engine = true,
 		edits = { { "WANT_TIME[i] = kind == K_TIME", "WANT_TIME[i] = true" } },
 		scenarios = named("C mode switches between polls"),
+	},
+}
+
+-- Mutants of the marker file's use of the engine and the writers: the slots of a new marker, the
+-- rewrite when the info label moves the rows, the poll gate that reports a stale signature as gone,
+-- and the post-kill hide.
+Mutants.MARKER = {
+	{
+		name = "marker: a new marker's slots keep the game's placeholder material",
+		path = LIVE,
+		edits = { { "\tLayout_clear_overhead(content, nil)\n", "" } },
+		scenarios = named("A bleed bleed_display=stacks"),
+	},
+	{
+		name = "marker: the slots stay in their row when the info label moves the rows",
+		path = LIVE,
+		edits = { { " or\n\t\t\tstatus.applied_label_row ~= use_armour_slot_offset then", " then" } },
+		scenarios = named("A bleed bleed_display=stacks"),
+	},
+	{
+		name = "marker: the poll timer stops while only a stale signature is left",
+		path = LIVE,
+		edits = { { "if status.n > 0 or combo > 0 and (STATUS_ANY[combo] or status.sig_n > 0) then",
+			"if status.n > 0 or combo > 0 and STATUS_ANY[combo] then" } },
+		scenarios = named("C every toggle off, categories on with a stale signature"),
+	},
+	{
+		name = "marker: the post-kill hide leaves the indicators active",
+		path = LIVE,
+		edits = { { "\tif status then\n\t\tStatus_clear(status)\n\tend\n", "" } },
+		scenarios = named("D death with effects, post-kill 0 s, DPS true"),
 	},
 }
 
