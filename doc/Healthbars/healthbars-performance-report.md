@@ -403,7 +403,8 @@ Gate R decision: **Path R**, decided at checkpoint A (2026-12-11). R1 is measure
 |---|---|---|---|---|---|---|
 | 26.10.24, forced-visible | 5,936 | 5,939 | 6,246 | 6,443 | 0 KB | — |
 | #352, forced-visible | 2,681 | 2,650 | 2,916 | 3,076 | 0 KB | — |
-| R1 (Path R), forced-visible: the R1 gate, R-03 (expected ≈ 175, section 6); R1's own update and draw (7.10) | 310 (update 147, draw 163) | 323 | — | — | 0 KB | 889 in section 6's scene |
+| R1 (Path R), forced-visible: the R1 gate, R-03 (expected ≈ 175, section 6); R1's own update and draw (7.10), checkpoint B build | 310 (update 147, draw 163) | 323 | — | — | 0 KB | 889 in section 6's scene |
+| R1 after the optimizations (`8ea556e`), forced-visible: R-03 again (7.10) | **232** (update 89, draw 143) | 245 | — | — | 0 KB | — |
 | Final, forced-visible | Pending | Pending | Pending | Pending | Pending | Pending |
 | 26.10.24, mixed | Pending | Pending | Pending | Pending | Pending | Pending |
 | #352, mixed | Pending | Pending | Pending | Pending | Pending | Pending |
@@ -572,3 +573,20 @@ PR #360's bench at `3ef23e3`, the heavy fight (30 elites and specials, 120 horde
 - **The plan's fallback does not apply as written.** The gate rule sends a miss to Path M, but the world markers cost about 2,870 µs in this scene once the shared world-marker element is taken off, and Path M's floor alone was 404 µs at checkpoint A, so Path M cannot reach 250 µs with visible bars either. The choice between optimizing R1 and accepting it is the maintainer's.
 - **Levers** [expected, per frame at 80 records]: skip `HudHealthBarLogic:update` for a settled record whose health has not changed (exact, about 15-20 µs); test the screen rectangle in Lua after `world_to_screen` instead of `Camera.inside_frustum` (about 18 µs; the frustum's near and far planes play no part within 25 m [inferred]); find the rest of the 1.6 µs per record with a line profile offline at the game's ratio, because the game's sampling profiler shows every mod file as one anonymous chunk.
 
+**After the optimizations (2026-12-12).** An offline line profile of the 80-bar scene (LuaJIT's sampling profiler, which names the mod's files there but not in the game) found two thirds of R1's own time in three places: the game's `HudHealthBarLogic` updated every frame for bars that did not change (15 %), the records pass (20 %) and the bar functions of the draw with their small helpers (a fifth). Four commits followed, each with the draw's parity (0 differences in 127,582 calls), the twin test against the real marker and byte-identical markers recordings:
+
+- `c4e0deb`: a settled bar whose health did not change skips `HudHealthBarLogic:update`. Exact: such an update gives no fractions, and only a new value starts an animation (fuzzed offline against the game's class over 635,410 frames, 0 differences). `1b6b269` counts these updates in a test.
+- `bc5daa8`: the in-view test uses the pixel of `Camera.world_to_screen`, which the bar needs anyway, within `RESOLUTION_LOOKUP`'s size, and the depth past `Camera.near_range`, instead of `Camera.inside_frustum` (0.23 µs a bar); the draw reads its per-frame constants from upvalues and draws the fill and end cap without helper calls. `8ea556e` adds the near-plane tests and the `frustum_check` knob, which asks the engine as well and counts disagreements by side.
+
+Offline the heavy bench fight went from 48 to 40 µs for R1 and the 80-bar scene from 113 to about 78 µs [measured, offline].
+
+The same scene in the game, deployed after a restart, R1 against the world markers in ABBA order, all 80 bars visible and drawn in every frame [measured]:
+
+| | R1 update | R1 draw | R1 total, median | Mean | World markers, total with the element | Frame time |
+|---|---|---|---|---|---|---|
+| Checkpoint B build (`761a85c`) | 147 | 163 | 310 | 323 | 3,036 | 6.9 / 8.4 ms |
+| After the optimizations (`8ea556e`) | **89** | **143** | **232** | **245** | 3,122 | 7.1 / 8.9 ms |
+
+- **The R1 gate passes:** 232 µs against 250, 7 % under it; the mean, 245, is under it too. It is 92 % below the world markers in the same scene (3,122 − 165 µs for the shared element) and 96 % below 26.10.24's forced-visible cost at checkpoint A.
+- **The update fell by 40 %** (the skipped logic updates and the leaner records pass), the draw by 12 % (`inside_frustum`, about 18 µs at 80 bars, and the calls). Update p99 141 µs, draw p99 288 µs.
+- **The frustum test agrees with the engine [measured]:** with `frustum_check`, 346,560 checks over the 80-Rager grid and then 623,418 with a further row of 50 Ragers 8 m ahead reaching past both side edges (97-100 of 130 bars drawn, the count changing as heads at the edges moved), with 0 disagreements of either kind. Not yet covered: the top and bottom edges, aiming down sights with a zoom, upscaling below 100 %, and other resolutions and aspect ratios (R-02).
