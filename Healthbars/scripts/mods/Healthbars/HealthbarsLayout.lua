@@ -19,10 +19,11 @@
 -- debuffs, each in their fixed order), with is_dot[id] telling them apart, and write the placements
 -- into the caller's arrays. They allocate nothing.
 --
--- The writers put a status state (HealthbarsStatus.lua) into a marker widget's slots: what each
--- placed indicator shows comes from Status.present, and Status.mark_shown records what was written,
--- so the next write happens only when that changes (see Layout.apply_overhead). They allocate
--- nothing either.
+-- The writers put a status state (HealthbarsStatus.lua) into a widget's slots, what each placed
+-- indicator shows coming from Status.present: a marker's (Layout.apply_overhead, written again only
+-- when Status.mark_shown's record of the last write is out of date) and a boss bar's
+-- (Layout.apply_boss, every frame, with early returns while nothing changes; Layout.hide_boss).
+-- They allocate nothing either.
 
 local math_floor = math.floor
 
@@ -35,7 +36,7 @@ Layout.TEXT_Z = 11
 Layout.BOSS_Z = 100
 
 local SLOTS, COLS, ICON_SIZE, STRIDE_X, STRIDE_Y, BAR_MARGIN_Y, LABEL_ROW_SHIFT, BOSS_BASE_Y
-local ICON_IDS, TEXT_IDS
+local ICON_IDS, TEXT_IDS, BOSS_ICON_IDS, BOSS_TEXT_IDS
 
 -- The status engine the writers present through (deps.status). Its IS_DOT, present and mark_shown
 -- are read when a writer runs: Status.init, which builds IS_DOT, runs after Layout.init.
@@ -82,7 +83,7 @@ function Layout.init(deps)
 		PLACE_ENTRY[i], PLACE_SLOT[i] = 0, 0
 	end
 
-	ICON_IDS, TEXT_IDS = icon_ids, text_ids
+	ICON_IDS, TEXT_IDS, BOSS_ICON_IDS, BOSS_TEXT_IDS = icon_ids, text_ids, boss_icon_ids, boss_text_ids
 	Layout.ICON_IDS, Layout.TEXT_IDS = icon_ids, text_ids
 	Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS = boss_icon_ids, boss_text_ids
 	OVERHEAD_GRIDS = {}
@@ -241,7 +242,7 @@ end
 -- Writers
 -- ---------------------------------------------------------------------------
 
-local pack_overhead = Layout.pack_overhead
+local pack_overhead, pack_boss = Layout.pack_overhead, Layout.pack_boss
 
 local function copy_color(destination, source)
 	destination[1], destination[2], destination[3], destination[4] = source[1], source[2], source[3], source[4]
@@ -343,6 +344,107 @@ function Layout.clear_overhead(content, state)
 	if state then
 		STATUS.mark_shown(state)
 	end
+end
+
+-- A boss bar widget's slots emptied: no icon, no text, and the icon's and the text's colour at alpha
+-- 0. A widget may lack its styles (a stand-in of another HUD).
+local function clear_boss_slots(content, style)
+	local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
+
+	for slot = 1, SLOTS do
+		local icon_id, text_id = icon_ids[slot], text_ids[slot]
+		local icon_style = style and style[icon_id]
+		local icon_color = icon_style and icon_style.color
+		local text_style = style and style[text_id]
+		local text_color = text_style and text_style.text_color
+
+		content[icon_id] = nil
+		content[text_id] = ""
+
+		if icon_color then
+			icon_color[1] = 0
+		end
+
+		if text_color then
+			text_color[1] = 0
+		end
+	end
+end
+
+-- Writes a boss target's status state into a boss bar's indicator widget: the slots are emptied,
+-- and each placed indicator gets its icon, text, colours, font size and alignment (the positions
+-- are the definition's). single_row: another mod moved the bar into a lower row, so only the row
+-- nearest it is used. Returns the number of placed slots; the widget shows when it is above 0.
+--
+-- It runs every frame. With nothing active it returns at once when the last write found nothing
+-- either: then the widget is hidden and still marked active, which only this writer leaves (a hide
+-- marks it inactive, and the boss element writes neither), so its slots are empty already.
+function Layout.apply_boss(widget, state, single_row)
+	local content, n = widget.content, state.n
+
+	if n == 0 and widget.visible == false and content.healthbars_indicator_active == true then
+		return 0
+	end
+
+	local style = widget.style
+
+	content.healthbars_indicator_active = true
+	clear_boss_slots(content, style)
+
+	if n == 0 then
+		return 0
+	end
+
+	local status = STATUS
+	local place_entry, place_slot = PLACE_ENTRY, PLACE_SLOT
+	local placed = pack_boss(state.list, n, status.IS_DOT, single_row, place_entry, place_slot)
+	local present = status.present
+	local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
+
+	for k = 1, placed do
+		local slot = place_slot[k]
+		local p = present(state, place_entry[k])
+		local icon_id, text_id = icon_ids[slot], text_ids[slot]
+		local icon_style, text_style = style[icon_id], style[text_id]
+
+		if text_style then
+			write_text_style(text_style, p)
+		end
+
+		if icon_style then
+			copy_color(icon_style.color, p.color)
+		end
+
+		content[icon_id] = p.icon
+		content[text_id] = p.text
+	end
+
+	return placed
+end
+
+-- Hides a boss bar's indicator widget and empties its slots; nil, or a widget without content, is
+-- left as it is (but hidden). Returns at once when the last call hid it already: hidden and marked
+-- inactive, which only this leaves.
+function Layout.hide_boss(widget)
+	if not widget then
+		return
+	end
+
+	local content = widget.content
+
+	if not content then
+		widget.visible = false
+
+		return
+	end
+
+	if widget.visible == false and content.healthbars_indicator_active == false then
+		return
+	end
+
+	widget.visible = false
+	content.healthbars_indicator_active = false
+	clear_boss_slots(content, widget.style)
 end
 
 return Layout.init()

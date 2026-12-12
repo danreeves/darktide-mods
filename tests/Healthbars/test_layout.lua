@@ -148,8 +148,39 @@ local function headless_overhead(cache, st, Status, Layout, grid, label_row, rev
 	Status.mark_shown(st)
 end
 
--- The widget's slots against the headless cache; with `offsets`, the positions too.
-local function cache_differs(widget, cache, icon_ids, text_ids, offsets)
+-- The same for a boss bar, whose writer runs every frame: what it would draw per slot, from the
+-- packing and Status.present. Returns the number of placed slots.
+local function headless_boss(cache, st, Status, Layout, single_row, entries, slots)
+	for slot = 1, Layout.SLOTS do
+		cache[slot] = false
+	end
+
+	if st.n == 0 then
+		return 0
+	end
+
+	local placed = Layout.pack_boss(st.list, st.n, Status.IS_DOT, single_row, entries, slots)
+
+	for k = 1, placed do
+		local P = Status.present(st, entries[k])
+
+		cache[slots[k]] = {
+			icon = P.icon,
+			color = copy4(P.color),
+			text = P.text,
+			font_size = P.font_size,
+			h = P.centered and "center" or "right",
+			v = P.centered and "center" or "bottom",
+			text_color = copy4(P.text_color),
+		}
+	end
+
+	return placed
+end
+
+-- The widget's slots against the headless cache; with `offsets`, the positions too; with
+-- `empty_alpha`, an empty slot's colours must have alpha 0 (a boss bar's).
+local function cache_differs(widget, cache, icon_ids, text_ids, offsets, empty_alpha)
 	local content, style = widget.content, widget.style
 
 	for slot = 1, #icon_ids do
@@ -161,6 +192,8 @@ local function cache_differs(widget, cache, icon_ids, text_ids, offsets)
 			if content[icon_id] ~= nil or content[text_id] ~= "" then
 				return where .. "is empty headless, the widget has " .. tostring(content[icon_id]) .. " " ..
 					tostring(content[text_id])
+			elseif empty_alpha and (style[icon_id].color[1] ~= 0 or style[text_id].text_color[1] ~= 0) then
+				return where .. "is empty, but its colours are not transparent"
 			end
 		else
 			local icon_style, text_style = style[icon_id], style[text_id]
@@ -622,6 +655,167 @@ return {
 		t.ok(placed_slots > 2000, "slots written: " .. placed_slots)
 	end },
 
+	{ "a renderer without widgets gets what the boss bar writer writes, through the engine's API alone", function(t)
+		local env, template, Status, Layout = load_marker(t)
+		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
+		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
+		local names = fixture.names
+		local entries, slots = {}, {}
+		local placed_slots, early = 0, 0
+
+		for seed = 1, 6 do
+			local rnd = lcg(seed * 977)
+			local fake = Fake.new({ templates = fixture.templates })
+			local widget = new_widget(env, template.create_vanilla_boss_indicator_definition(305, 0))
+			-- Two targets whose states move between this widget and another, as the boss element
+			-- re-sorts its groups.
+			local states = { Status.new_state(Parity.BREEDS.plague_ogryn, 0), Status.new_state(Parity.BREEDS.captain, 0) }
+			local shown, single_row = 1, false
+			local cache = {}
+			local revision = template.get_settings_revision()
+			local now = 0
+
+			for step = 1, 400 do
+				now = now + 0.05
+				env.t = now
+
+				if rnd(3) == 0 then
+					fake:add(names[1 + rnd(#names)], now, 1 + rnd(4))
+				end
+
+				if rnd(5) == 0 then
+					fake:remove(names[1 + rnd(#names)], 1 + rnd(4))
+				end
+
+				if rnd(40) == 0 then
+					fake:clear()
+				end
+
+				if rnd(10) == 0 then
+					env.settings.dot_numbers_only = rnd(2) == 0
+					env.settings.skullcrusher_display = rnd(2) == 0 and "percent" or "stacks"
+					template.on_settings_changed()
+					revision = template.get_settings_revision()
+				end
+
+				if rnd(20) == 0 then
+					single_row = not single_row
+				end
+
+				if rnd(25) == 0 then
+					shown = 3 - shown
+				end
+
+				fake:update(now)
+				Status.refresh(revision, false)
+
+				if rnd(2) == 0 then
+					Status.poll(states[1], fake, "boss", 3)
+					Status.poll(states[2], fake, "boss", 3)
+				end
+
+				if rnd(30) == 0 then
+					Layout.hide_boss(widget)
+
+					for slot = 1, Layout.SLOTS do
+						cache[slot] = false
+					end
+				else
+					local st = states[shown]
+					local early_return = st.n == 0 and widget.visible == false and
+						widget.content.healthbars_indicator_active == true
+					local placed = Layout.apply_boss(widget, st, single_row)
+
+					widget.visible = placed > 0
+					placed_slots = placed_slots + placed
+					early = early + (early_return and 1 or 0)
+					t.eq(headless_boss(cache, st, Status, Layout, single_row, entries, slots), placed, "placed")
+					t.eq(widget.content.healthbars_indicator_active, true)
+				end
+
+				local problem = cache_differs(widget, cache, Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS, false, true)
+
+				if problem then
+					t.fail(string.format("seed %d step %d: %s", seed, step, problem))
+				end
+			end
+		end
+
+		t.ok(placed_slots > 2000, "slots written: " .. placed_slots)
+		t.ok(early > 50, "early returns: " .. early)
+	end },
+
+	{ "the boss bar writers skip a widget that holds what they would write, and take one without content", function(t)
+		local env, template, Status, Layout = load_marker(t)
+		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
+		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
+		local fake = Fake.new({ templates = fixture.templates, expire = false })
+		local widget = new_widget(env, template.create_vanilla_boss_indicator_definition(305, 0))
+		local content = widget.content
+		local st = Status.new_state(Parity.BREEDS.plague_ogryn, 0)
+
+		Status.refresh(template.get_settings_revision(), false)
+
+		-- A new widget holds the game's placeholder material until the first write empties it.
+		t.eq(content.boss_status_icon_1, "content/ui/materials/base/ui_default_base")
+		t.eq(Layout.apply_boss(widget, st, false), 0)
+		widget.visible = false
+		t.eq(content.boss_status_icon_1, nil)
+		t.eq(content.healthbars_indicator_active, true)
+
+		-- Hidden, active and nothing to show: written already, so nothing is written again.
+		content.boss_status_stacks_3 = "sentinel"
+		t.eq(Layout.apply_boss(widget, st, false), 0)
+		t.eq(content.boss_status_stacks_3, "sentinel", "no write")
+
+		-- Shown (another target was) or marked inactive (a hide): written again.
+		widget.visible = true
+		t.eq(Layout.apply_boss(widget, st, false), 0)
+		t.eq(content.boss_status_stacks_3, "")
+		content.healthbars_indicator_active = false
+		widget.visible = false
+		content.boss_status_stacks_3 = "sentinel"
+		t.eq(Layout.apply_boss(widget, st, false), 0)
+		t.eq(content.boss_status_stacks_3, "")
+
+		-- Something to show: written.
+		fake:add("bleed", 0, 3)
+		fake:update(0)
+		Status.poll(st, fake, "boss", 3)
+		t.eq(Layout.apply_boss(widget, st, false), 1)
+		t.eq(content.boss_status_stacks_9, "3", "a DoT alone takes the row nearest the bar")
+		widget.visible = true
+
+		-- A hide empties the slots and marks the widget inactive; a second hide writes nothing.
+		Layout.hide_boss(widget)
+		t.eq(widget.visible, false)
+		t.eq(content.healthbars_indicator_active, false)
+		t.eq(content.boss_status_stacks_9, "")
+		t.eq(widget.style.boss_status_stacks_9.text_color[1], 0)
+		content.boss_status_stacks_9 = "sentinel"
+		Layout.hide_boss(widget)
+		t.eq(content.boss_status_stacks_9, "sentinel", "no write")
+
+		-- Healthbars.lua hides the widgets of the boss element's groups, which may be missing or a
+		-- stand-in: nil, one without content, and one without styles.
+		Layout.hide_boss(nil)
+
+		local bare = { visible = true }
+
+		Layout.hide_boss(bare)
+		t.eq(bare.visible, false)
+
+		local stub = { visible = true, content = { healthbars_indicator_active = true }, style = {} }
+
+		Layout.hide_boss(stub)
+		t.eq(stub.visible, false)
+		t.eq(stub.content.healthbars_indicator_active, false)
+		t.eq(stub.content.boss_status_stacks_1, "")
+		t.eq(template.hide_vanilla_boss_indicator, Layout.hide_boss)
+	end },
+
 	{ "the writers allocate nothing", function(t)
 		local env, template, Status, Layout = load_marker(t)
 		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
@@ -643,14 +837,22 @@ return {
 
 		local revision = template.get_settings_revision()
 
+		local boss = new_widget(env, template.create_vanilla_boss_indicator_definition(305, 0))
+		local empty = Status.new_state(Parity.BREEDS.plague_ogryn, 0)
+
 		local function frame(i)
 			Status.refresh(revision, false)
 			Status.poll(st, fake, "enemy", 3)
 			Layout.apply_overhead(widget.content, widget.style, st, grid, i % 2 == 0, revision)
+			boss.visible = Layout.apply_boss(boss, i % 5 == 0 and empty or st, i % 2 == 0) > 0
 
 			if i % 3 == 0 then
 				Status.clear(st)
 				Layout.clear_overhead(widget.content, st)
+			end
+
+			if i % 7 == 0 then
+				Layout.hide_boss(boss)
 			end
 		end
 

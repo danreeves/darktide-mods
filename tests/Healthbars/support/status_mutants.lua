@@ -12,7 +12,7 @@
 -- them with the current marker file. support/status_probe.lua also runs them against the engine
 -- alone (Mutants.probe); there a mutant with `check = function(t, sources) -> problem or nil` is
 -- caught by that check instead of by its scenarios. Mutants.MARKER change the current marker file's
--- use of the engine.
+-- use of the engine, and Mutants.BOSS the boss bar indicators; only the pair runs those.
 
 local Mutants = {}
 
@@ -387,7 +387,25 @@ Mutants.MARKER = {
 	},
 }
 
--- Runs an engine mutant through the probe (support/status_probe.lua) on its scenarios, or its
+-- Mutants of the boss bar indicators, which only the pair runs (the probe has no boss bars): the
+-- boss packing, and the poll that clears a boss bar's indicators once every indicator is off.
+Mutants.BOSS = {
+	{
+		name = "layout: a boss bar's DoTs stay in the upper row without debuffs",
+		path = LAYOUT,
+		engine = true,
+		edits = { { "local next_dot = debuffs > 0 and 1 or cols + 1", "local next_dot = 1" } },
+		scenarios = named("G one bar, offset nil"),
+	},
+	{
+		name = "marker: a boss bar stops polling once every indicator is off",
+		path = LIVE,
+		edits = { { "if STATUS_ANY[3] or state.n > 0 then", "if STATUS_ANY[3] then" } },
+		scenarios = named("C full debug without a settings revision"),
+	},
+}
+
+-- Runs an engine mutant through the probe-- Runs an engine mutant through the probe (support/status_probe.lua) on its scenarios, or its
 -- check. Returns the first failure, or nil if the mutant survived.
 function Mutants.probe(t, Probe, Scenarios, mutant)
 	local sources = Mutants.sources(t, mutant)

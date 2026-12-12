@@ -60,9 +60,9 @@
 --
 -- pair:step(dt, events) returns nil, or a description of the first difference with the frame,
 -- the path, both values, both sides' status lists and the replayable event log. In a frame the
--- current marker polled, its status engine's indicators are first compared with the oracle's list
--- (stacks, percent, seconds left, a keyword's buff name), so a difference there is named as the
--- engine's before the widgets are compared.
+-- current marker or a current boss state polled, the status engine's indicators are first compared
+-- with the oracle's list (stacks, percent, seconds left, a keyword's buff name), so a difference
+-- there is named as the engine's before the widgets are compared.
 
 local Parity = {}
 
@@ -343,23 +343,21 @@ local function same_value(a, b)
 	return not (a == 0 and 1 / a ~= 1 / b)
 end
 
--- On a frame the current marker polled, after both updates: its status engine's active indicators
--- against the oracle's list (marker.debuffs), field by field, so a failure tells the engine from the
--- slot writer. Returns nil, or the difference. Only for a current marker with a status engine.
-local function entries_differ(legacy_marker, new_marker)
-	local status = new_marker.healthbars_status
-	local get_status = new_marker.template.get_status
-
-	if type(get_status) ~= "function" or type(status) ~= "table" or type(status.list) ~= "table" then
+-- In a frame the current side polled, after both updates: the status engine's active indicators
+-- (`status`, a state of the engine `get_status` hands out) against the oracle's list (`debuffs`, a
+-- marker's or a boss state's), field by field, so a failure tells the engine from the slot writer.
+-- Returns nil, or the difference. Only for a current side with a status engine.
+local function entries_differ(debuffs, status, get_status, label)
+	if type(get_status) ~= "function" or type(status) ~= "table" or type(status.list) ~= "table" or
+		type(debuffs) ~= "table" then
 		return nil
 	end
 
 	local Status = get_status()
-	local debuffs = legacy_marker.debuffs
 	local by_type = {}
 
 	if #debuffs ~= status.n then
-		return string.format("engine: %d active indicators, the oracle has %d", status.n, #debuffs)
+		return string.format("%s: %d active indicators, the oracle has %d", label, status.n, #debuffs)
 	end
 
 	for k = 1, #debuffs do
@@ -372,14 +370,14 @@ local function entries_differ(legacy_marker, new_marker)
 		local d = by_type[id]
 
 		if not d then
-			return "engine: " .. tostring(id) .. " is active, the oracle has no " .. tostring(id)
+			return label .. ": " .. tostring(id) .. " is active, the oracle has no " .. tostring(id)
 		end
 
 		for _, field in ipairs({ { "stacks", "stacks" }, { "percent", "percent" }, { "time", "time_left" } }) do
 			local value = status[field[1]][i]
 
 			if not same_value(value, d[field[2]]) then
-				return string.format("engine: %s.%s is %s, the oracle has %s", id, field[1], describe(value),
+				return string.format("%s: %s.%s is %s, the oracle has %s", label, id, field[1], describe(value),
 					describe(d[field[2]]))
 			end
 		end
@@ -387,7 +385,7 @@ local function entries_differ(legacy_marker, new_marker)
 		-- Only a keyword indicator's buff name can change; the oracle also named the constant
 		-- template of Chordclaw Bleed and Phosphor Burn, which the engine leaves out.
 		if Status.REGISTRY[i].rule == "keyword" and not same_value(status.name[i], d.template_name) then
-			return string.format("engine: %s.name is %s, the oracle has %s", id, describe(status.name[i]),
+			return string.format("%s: %s.name is %s, the oracle has %s", label, id, describe(status.name[i]),
 				describe(d.template_name))
 		end
 	end
@@ -663,7 +661,8 @@ function Pair:step(dt, events)
 
 		legacy:update(dt)
 
-		local problem = due and entries_differ(legacy.marker, new.marker)
+		local problem = due and entries_differ(legacy.marker.debuffs, new.marker.healthbars_status,
+			new.marker.template.get_status, "engine")
 
 		if not problem and still and self.forced and type(new.marker.template.get_status) == "function" then
 			problem = self:dry_poll_differs(show_dots, show_debuffs)
@@ -688,15 +687,27 @@ function Pair:step(dt, events)
 
 		-- Only a boss state that counts its polls is followed; one that does not (a current file
 		-- whose boss bars still poll like the oracle's) runs free, like the oracle's.
+		local boss_due = false
+
 		if self.forced and legacy_target and new_state and new_state.polls ~= nil then
 			local legacy_state = legacy_target.healthbars_vanilla_boss_indicator_state
 
+			boss_due = polled(state, polls, new_state)
+
 			if legacy_state then
-				legacy_state.debuff_check_timer = polled(state, polls, new_state) and 1e9 or -1e9
+				legacy_state.debuff_check_timer = boss_due and 1e9 or -1e9
 			end
 		end
 
 		legacy:update_boss(boss.legacy, legacy_target, dt)
+
+		local legacy_state = boss_due and legacy_target.healthbars_vanilla_boss_indicator_state
+		local problem = legacy_state and entries_differ(legacy_state.debuffs, new_state, new.module.get_status,
+			"engine, boss " .. i)
+
+		if problem then
+			return self:report(problem)
+		end
 	end
 
 	local problem = self:compare()
