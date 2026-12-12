@@ -1378,8 +1378,25 @@ mod:hook_require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_de
 	end
 end)
 
+-- A boss bar's indicators. HealthbarMarker.lua is loaded once per load of this file (at its top) and
+-- nothing replaces its functions within a load (a reload runs this file again, so the new hook gets
+-- the new load's function), so the hook reads it from an upvalue instead of the template per bar.
+local update_vanilla_boss_indicator = MarkerTemplate.update_vanilla_boss_indicator
+
 mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
-	mod._boss_health_element = self
+	-- An inactive element shows no bar: vanilla's update returned at once and its draw draws nothing
+	-- (hud_element_boss_health.lua:76-81, 259-264). It is inactive from its init and after its last
+	-- target ended, active from a start (:37, 161, 213). Compared with false, so the indicators keep
+	-- working should a patch rename the field.
+	if self._is_active == false then
+		return
+	end
+
+	-- The element the teardown also reaches (hide_existing_boss_indicators): the last active one
+	-- updated, which an inactive element never replaces. Written only when it changes.
+	if mod._boss_health_element ~= self then
+		mod._boss_health_element = self
+	end
 
 	local widget_groups = self._widget_groups
 	local active_targets_array = self._active_targets_array
@@ -1397,7 +1414,7 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
 		local widget = widget_group and widget_group.healthbars_indicators
 
 		if widget then
-			MarkerTemplate.update_vanilla_boss_indicator(widget, active_targets_array[i], dt)
+			update_vanilla_boss_indicator(widget, active_targets_array[i], dt)
 		end
 	end
 end)

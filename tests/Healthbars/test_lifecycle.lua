@@ -601,6 +601,38 @@ return {
 		t.eq(next(env.mod._custom_marker_units), nil)
 	end },
 
+	{ "a reload hides a boss element that showed indicators and then went inactive", function(t)
+		local game = new_game()
+		local env = load_healthbars(t, game, {})
+		local update = find_hook(env, "hook_safe", "HudElementBossHealth", "update")
+		-- An element no HUD hands out (nor the spectator HUD): only the tracked reference reaches it.
+		-- Its widget holds a write (new_boss_health).
+		local stray = new_boss_health()
+
+		stray._is_active, stray._active_targets_array = true, {}
+		update(stray, 1 / 60)
+		t.eq(env.mod._boss_health_element, stray)
+
+		-- Its last target ended, and the HUD's own element has no boss: both inactive
+		-- (hud_element_boss_health.lua:37, 212-213), and updated on.
+		stray._is_active = false
+		game.boss_health._is_active = false
+
+		for _ = 1, 3 do
+			update(stray, 1 / 60)
+			update(game.boss_health, 1 / 60)
+		end
+
+		t.eq(env.mod._boss_health_element, stray, "an inactive element does not replace the tracked one")
+		t.eq(stray.widget.visible, true, "an inactive element's widget is left as it is")
+
+		env.mod.on_unload(false)
+		t.eq(stray.widget.visible, false, "hidden by the reload's teardown")
+		t.eq(stray.widget.content.healthbars_indicator_active, false)
+		t.eq(game.boss_health.widget.visible, false)
+		t.eq(env.mod._boss_health_element, nil)
+	end },
+
 	{ "unloading for a reload tears down; unloading at game exit doesn't", function(t)
 		local game = new_game()
 

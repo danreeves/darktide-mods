@@ -226,6 +226,45 @@ return {
 		-- (test_hooks.lua).
 	end },
 
+	{ "the boss bar update hook returns at once for an inactive element, which it does not track", function(t)
+		local env = t.Env.new()
+
+		load_main(env)
+
+		local update
+
+		for i = 1, #env.calls do
+			local call = env.calls[i]
+
+			if call.kind == "hook_safe" and call.args[1] == "HudElementBossHealth" and call.args[2] == "update" then
+				update = call.args[3]
+			end
+		end
+
+		-- Inactive: nothing but the flag is read (any other read raises).
+		local inactive = setmetatable({ _is_active = false }, {
+			__index = function(_, key)
+				error("read of " .. tostring(key), 2)
+			end,
+		})
+
+		update(inactive, 1 / 60)
+		t.eq(env.mod._boss_health_element, nil)
+
+		local active = { _is_active = true, _widget_groups = {}, _active_targets_array = {} }
+
+		update(active, 1 / 60)
+		t.eq(env.mod._boss_health_element, active)
+		update(inactive, 1 / 60)
+		t.eq(env.mod._boss_health_element, active, "an inactive element keeps the tracked one")
+
+		-- Without the field (a patch that renamed it) the element is updated as before.
+		local renamed = { _widget_groups = {}, _active_targets_array = {} }
+
+		update(renamed, 1 / 60)
+		t.eq(env.mod._boss_health_element, renamed)
+	end },
+
 	{ "the main file registers Path R's element once, which the world markers keep out of every HUD", function(t)
 		local env = t.Env.new()
 

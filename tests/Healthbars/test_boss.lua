@@ -370,6 +370,58 @@ return {
 		t.eq(world.mod._boss_health_element, world.element)
 	end },
 
+	{ "an inactive element writes nothing and is not tracked", function(t)
+		local world = world_of(t)
+		local u = bosses(world, 2)
+		local element = world.element
+
+		run(t, world)
+
+		local widgets, before, states, polls = {}, {}, {}, {}
+
+		for i, bar in ipairs(world:mapping()) do
+			local widget = bar.group.healthbars_indicators
+
+			widgets[i] = widget
+			before[i] = world.env.deep_clone({ visible = widget.visible, content = widget.content, style = widget.style })
+			states[i] = bar.target.healthbars_vanilla_boss_indicator_state
+			polls[i] = states[i].polls
+		end
+
+		-- Inactive with its targets still in the array (vanilla's update and draw return at once,
+		-- hud_element_boss_health.lua:76-81, 259-264), while the bosses' effects change: the hook writes
+		-- nothing, polls nothing and does not track the element.
+		element._is_active = false
+		world.mod._boss_health_element = nil
+		world:add_buff(u[1], "rending_debuff", 3)
+		world:add_buff(u[2], "bleed", 4)
+		world:frames(30)
+
+		for i = 1, #widgets do
+			local widget = widgets[i]
+
+			t.same({ visible = widget.visible, content = widget.content, style = widget.style }, before[i], "bar " .. i)
+			t.eq(states[i].polls, polls[i], "bar " .. i .. " polled")
+			t.ok(not world:was_drawn(widget), "bar " .. i .. " drawn")
+		end
+
+		t.eq(world.mod._boss_health_element, nil)
+
+		-- Active again: written in the next update.
+		element._is_active = true
+		run(t, world, 12, "active again")
+		t.eq(world.mod._boss_health_element, element)
+
+		-- Both encounters end: inactive the game's way (:212-213), nothing drawn or written.
+		world:finish(u[1])
+		world:finish(u[2])
+		t.eq(element._is_active, false)
+		world.mod._boss_health_element = nil
+		world:frames(12)
+		t.eq(#world.drawn, 0)
+		t.eq(world.mod._boss_health_element, nil)
+	end },
+
 	{ "groups 4 and up carry no indicator widget today, and nothing errors", function(t)
 		local world = world_of(t)
 		local u = bosses(world, 7)
