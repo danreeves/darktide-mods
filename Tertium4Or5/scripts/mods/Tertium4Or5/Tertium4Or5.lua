@@ -141,13 +141,26 @@ mod:hook("PlayerUnitSpawnManager", "_num_available_bot_slots", function(func, se
 	return func(self, ...) + mod:get("num_bots") - VANILLA_NUM_BOTS
 end)
 
--- Vanilla gives each initial bot one of its 6 bot profiles and errors past 6,
--- so leave the rest queued for _handle_bot_spawning, which spawns one per frame
-mod:hook("PlayerUnitSpawnManager", "_handle_initial_bot_spawning", function(func, self)
-	local num_overflow_bots = math.max(self._queued_bots_n - NUM_VANILLA_BOT_PROFILES, 0)
-	self._queued_bots_n = self._queued_bots_n - num_overflow_bots
+-- Vanilla gives each initial bot one of its 6 bot profiles and errors past 6, and so does
+-- SoloPlay's replacement of _handle_initial_bot_spawning. Hide the extra bots from the queue
+-- between _validate_bot_backfill and the end of init, which wraps _handle_initial_bot_spawning
+-- whatever the hook order, then queue them for _handle_bot_spawning, which spawns one per frame.
+-- _validate_bot_backfill only runs in init.
+local num_overflow_bots = 0
+
+mod:hook("PlayerUnitSpawnManager", "_validate_bot_backfill", function(func, self)
 	func(self)
-	self._queued_bots_n = self._queued_bots_n + num_overflow_bots
+	num_overflow_bots = math.max(self._queued_bots_n - NUM_VANILLA_BOT_PROFILES, 0)
+	self._queued_bots_n = self._queued_bots_n - num_overflow_bots
+end)
+
+mod:hook("PlayerUnitSpawnManager", "init", function(func, self, ...)
+	num_overflow_bots = 0
+	func(self, ...)
+	if num_overflow_bots > 0 then
+		self._queued_bots_n = self._queued_bots_n + num_overflow_bots
+		num_overflow_bots = 0
+	end
 end)
 
 -- _handle_bot_spawning passes nil once all 6 vanilla bot profiles are in use; reuse one of them
