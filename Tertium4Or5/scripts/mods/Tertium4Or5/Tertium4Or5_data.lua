@@ -3,13 +3,16 @@ local Archetypes = require("scripts/settings/archetype/archetypes")
 
 mod.max_bots = table.size(Archetypes)
 
+-- Placeholders until fetch_all_profiles lists the operatives; DMF needs at least two options.
+-- localize = false, because DMF localizes options in place and every dropdown shares this table.
 mod.character_options = {
+	localize = false,
 	{
-		text = "None",
+		text = mod:localize("none_option"),
 		value = "none",
 	},
 	{
-		text = "None",
+		text = mod:localize("none_option"),
 		value = "none2",
 	},
 }
