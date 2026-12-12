@@ -6,6 +6,8 @@ local UIHudSettings = require("scripts/settings/ui/ui_hud_settings")
 local UIRenderer = require("scripts/managers/ui/ui_renderer")
 local UIWidget = require("scripts/managers/ui/ui_widget")
 local BuffSettings = require("scripts/settings/buff/buff_settings")
+-- The indicator slots' ids, positions and packing, set up in the layout section below.
+local Layout = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsLayout")
 
 local math_abs = math.abs
 local math_ceil = math.ceil
@@ -297,40 +299,23 @@ local COLOR_MAGENTA = { 255, 255, 0, 255 }
 local COLOR_STAGGER = { 255, 95, 152, 180 }
 local DEFAULT_STATUS_TEXT_COLOR = COLOR_YELLOW
 
-local SLOT_CACHE = {}
-local DEFAULT_SLOT_BASE_Y = -((template.size[2] * 0.5) + BAR_TO_DEBUFF_MARGIN_Y + (ICON_SIZE * 0.5))
-local ARMOUR_TYPE_SLOT_BASE_Y = DEFAULT_SLOT_BASE_Y - 20
-local BOSS_INDICATOR_BASE_Y = -61
-local BOSS_INDICATOR_Z = 100
-local BOSS_INDICATOR_SLOT_CACHE = {}
+Layout.init({
+	slots = MAX_DEBUFF_SLOTS_ALLOC,
+	cols = GRID_COLS,
+	icon_size = ICON_SIZE,
+	gap_x = GRID_GAP_X,
+	gap_y = GRID_GAP_Y,
+	bar_margin_y = BAR_TO_DEBUFF_MARGIN_Y,
+	-- The info label takes the row below the bar, so the indicators sit this much lower.
+	label_row_shift = 20,
+	boss_base_y = -61,
+	boss_z = 100,
+})
 
-for i = 1, MAX_DEBUFF_SLOTS_ALLOC do
-	local col = (i - 1) % GRID_COLS
-	local row = math_floor((i - 1) / GRID_COLS)
-	local x = -(template.size[1] * 0.5) + (ICON_SIZE * 0.5) + col * (ICON_SIZE + GRID_GAP_X)
-	local row_y_offset = row * (ICON_SIZE + GRID_GAP_Y)
-
-	SLOT_CACHE[i] = {
-		icon_id = "status_icon_" .. i,
-		stacks_id = "status_stacks_" .. i,
-		x = x,
-		y = DEFAULT_SLOT_BASE_Y - row_y_offset,
-		y_armour = ARMOUR_TYPE_SLOT_BASE_Y - row_y_offset,
-	}
-
-	BOSS_INDICATOR_SLOT_CACHE[i] = {
-		icon_id = "boss_status_icon_" .. i,
-		stacks_id = "boss_status_stacks_" .. i,
-		row = row,
-		col = col,
-	}
-end
-
-local function _slot_pos(slot_index, use_armour_offset)
-	local slot = SLOT_CACHE[slot_index]
-
-	return slot.x, use_armour_offset and slot.y_armour or slot.y
-end
+local STATUS_ICON_IDS, STATUS_TEXT_IDS = Layout.ICON_IDS, Layout.TEXT_IDS
+local BOSS_STATUS_ICON_IDS, BOSS_STATUS_TEXT_IDS = Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS
+-- The slots' positions below the bar: x, and y or, with the info label's row, y_label.
+local OVERHEAD_GRID = Layout.overhead_grid(template.size[1], template.size[2])
 
 local function _hide_post_kill_ui(content, style, marker)
 	content.post_kill_ui_visible = false
@@ -342,9 +327,8 @@ local function _hide_post_kill_ui(content, style, marker)
 	table_clear(marker.debuffs)
 
 	for i = 1, MAX_DEBUFF_SLOTS_ALLOC do
-		local slot = SLOT_CACHE[i]
-		content[slot.icon_id] = nil
-		content[slot.stacks_id] = ""
+		content[STATUS_ICON_IDS[i]] = nil
+		content[STATUS_TEXT_IDS[i]] = ""
 	end
 
 	style.bar.visible = false
@@ -634,16 +618,13 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 	local header_font_setting_name = "nameplates"
 	local header_font_settings = UIFontSettings[header_font_setting_name]
 	local passes = {}
-	local row_stride_y = ICON_SIZE + GRID_GAP_Y
-	local col_stride_x = ICON_SIZE + GRID_GAP_X
-	local left_x = center_x - bar_width * 0.5 + ICON_SIZE * 0.5
+	local grid = Layout.boss_grid(bar_width, center_x)
+	local icon_z = Layout.BOSS_Z
 
 	for i = 1, MAX_DEBUFF_SLOTS_ALLOC do
-		local slot = BOSS_INDICATOR_SLOT_CACHE[i]
-		local icon_id = slot.icon_id
-		local stacks_id = slot.stacks_id
-		local x = left_x + slot.col * col_stride_x
-		local y = BOSS_INDICATOR_BASE_Y + slot.row * row_stride_y
+		local icon_id = BOSS_STATUS_ICON_IDS[i]
+		local stacks_id = BOSS_STATUS_TEXT_IDS[i]
+		local x, y = grid.x[i], grid.y[i]
 
 		passes[#passes + 1] = {
 			pass_type = "texture",
@@ -652,7 +633,7 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 			style = {
 				vertical_alignment = "center",
 				horizontal_alignment = "center",
-				offset = { x, y, BOSS_INDICATOR_Z },
+				offset = { x, y, icon_z },
 				size = { ICON_SIZE, ICON_SIZE },
 				color = _transparent_color(ICON_DEFAULT_COLORS[i] or COLOR_WHITE),
 			},
@@ -671,7 +652,7 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 				horizontal_alignment = "center",
 				text_vertical_alignment = "bottom",
 				text_horizontal_alignment = "right",
-				offset = { x, y, BOSS_INDICATOR_Z + 1 },
+				offset = { x, y, icon_z + 1 },
 				size = { ICON_SIZE, ICON_SIZE },
 				font_type = header_font_settings.font_type,
 				font_size = DEFAULT_DOT_TEXT_FONT_SIZE,
@@ -797,11 +778,12 @@ template.create_widget_defintion = function(template, scenegraph_id)
 	}
 
 	-- Debuff slots (1..MAX_DEBUFF_SLOTS_ALLOC) in a centered grid (max 8 per row)
+	local icon_z, text_z = Layout.ICON_Z, Layout.TEXT_Z
+
 	for i = 1, MAX_DEBUFF_SLOTS_ALLOC do
-		local slot = SLOT_CACHE[i]
-		local icon_id = slot.icon_id
-		local stacks_id = slot.stacks_id
-		local x, y = _slot_pos(i, false)
+		local icon_id = STATUS_ICON_IDS[i]
+		local stacks_id = STATUS_TEXT_IDS[i]
+		local x, y = OVERHEAD_GRID.x[i], OVERHEAD_GRID.y[i]
 
 		passes[#passes + 1] = {
 			pass_type = "texture",
@@ -810,7 +792,7 @@ template.create_widget_defintion = function(template, scenegraph_id)
 			style = {
 				vertical_alignment = "center",
 				horizontal_alignment = "center",
-				offset = { x, y, 10 },
+				offset = { x, y, icon_z },
 				size = { ICON_SIZE, ICON_SIZE },
 				color = ICON_DEFAULT_COLORS[i] or COLOR_WHITE,
 			},
@@ -829,7 +811,7 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				horizontal_alignment = "center",
 				text_vertical_alignment = "bottom",
 				text_horizontal_alignment = "right",
-				offset = { x, y, 11 },
+				offset = { x, y, text_z },
 				size = { ICON_SIZE, ICON_SIZE },
 
 				font_type = header_font_settings.font_type,
@@ -1943,14 +1925,14 @@ end
 
 local function _clear_boss_indicator_slots(content, style)
 	for i = 1, MAX_DEBUFF_SLOTS_ALLOC do
-		local slot = BOSS_INDICATOR_SLOT_CACHE[i]
-		local icon_style = style and style[slot.icon_id]
+		local icon_id, stacks_id = BOSS_STATUS_ICON_IDS[i], BOSS_STATUS_TEXT_IDS[i]
+		local icon_style = style and style[icon_id]
 		local icon_color = icon_style and icon_style.color
-		local stacks_style = style and style[slot.stacks_id]
+		local stacks_style = style and style[stacks_id]
 		local text_color = stacks_style and stacks_style.text_color
 
-		content[slot.icon_id] = nil
-		content[slot.stacks_id] = ""
+		content[icon_id] = nil
+		content[stacks_id] = ""
 
 		if icon_color then
 			icon_color[1] = 0
@@ -2137,9 +2119,8 @@ local function _apply_boss_indicator_placements(widget, state)
 		local debuff = placement_debuffs[p]
 
 		if slot <= max_slots_used and debuff then
-			local slot_data = BOSS_INDICATOR_SLOT_CACHE[slot]
-			local icon_id = slot_data.icon_id
-			local stacks_id = slot_data.stacks_id
+			local icon_id = BOSS_STATUS_ICON_IDS[slot]
+			local stacks_id = BOSS_STATUS_TEXT_IDS[slot]
 			local icon_style = style[icon_id]
 			local stacks_style = style[stacks_id]
 			local def = debuff.def
@@ -2382,9 +2363,8 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 
 		-- Clear all allocated slots first
 		for i = 1, MAX_DEBUFF_SLOTS_ALLOC do
-			local slot = SLOT_CACHE[i]
-			content[slot.icon_id] = nil
-			content[slot.stacks_id] = ""
+			content[STATUS_ICON_IDS[i]] = nil
+			content[STATUS_TEXT_IDS[i]] = ""
 		end
 
 		local active_by_type = marker._active_by_type
@@ -2455,9 +2435,8 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 			local debuff = placements[p].debuff
 
 			if slot <= max_slots_used and debuff then
-				local slot_data = SLOT_CACHE[slot]
-				local icon_id = slot_data.icon_id
-				local stacks_id = slot_data.stacks_id
+				local icon_id = STATUS_ICON_IDS[slot]
+				local stacks_id = STATUS_TEXT_IDS[slot]
 
 				local icon_style = style[icon_id]
 				local stacks_style = style[stacks_id]
@@ -2478,7 +2457,8 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 					status_text_font_size = debuff_text_font_size
 				end
 
-				local x, y = _slot_pos(slot, use_armour_slot_offset)
+				local x = OVERHEAD_GRID.x[slot]
+				local y = (use_armour_slot_offset and OVERHEAD_GRID.y_label or OVERHEAD_GRID.y)[slot]
 				if icon_style then
 					icon_style.offset[1], icon_style.offset[2] = x, y
 				end

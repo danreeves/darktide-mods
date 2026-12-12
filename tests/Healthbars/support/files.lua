@@ -8,6 +8,7 @@ return {
 		"Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua",
+		"Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsSight.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsDraw.lua",

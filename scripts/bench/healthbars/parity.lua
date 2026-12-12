@@ -224,6 +224,13 @@ end
 
 function mod.get(_, id) return settings[id] end
 function mod.localize(_, id) return id end
+function mod.warning() end
+function mod.info() end
+
+-- DMF's io_dofile with a path under the mod's folder ("Healthbars/scripts/..."), as bench.lua maps it.
+function mod.io_dofile(_, path)
+	return dofile(MOD_ROOT:gsub("[/\\]+$", "") .. "/" .. path:match("^[^/]+/(.*)$") .. ".lua")
+end
 
 get_mod = function(name)
 	return name == "Healthbars" and mod or nil
