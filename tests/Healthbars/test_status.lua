@@ -2493,7 +2493,7 @@ return {
 		t.eq(clone.get_settings_revision(), revision + 1, "a clone reads the same revision")
 	end },
 
-	{ "before wiring: the engine against the oracle's polls, groups A to G", function(t)
+	{ "before wiring: the engine against the oracle's polls, groups A to H", function(t)
 		local Probe = support(t, "status_probe")
 		local polls, shown = 0, 0
 

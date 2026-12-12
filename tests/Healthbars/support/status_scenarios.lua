@@ -30,7 +30,13 @@
 --   G  boss bars: the setting off and on, a non-boss breed, a dead unit, no buff extension, a target
 --      moved to another widget, a moved bar, three bars, a state from an older load, widgets without
 --      styles
---   H  seeded random runs (Scenarios.fuzz)
+--   H  boss targets of their own (boss_units): two to six targets with different effects trading the
+--      boss bars of Darktide 1.14 (the single bar, the two double bars, a Recolor-like lower row and
+--      228-wide bars at the on-demand bars' offsets): swaps every 20 frames, an end that shifts the
+--      later targets down, 2 -> 1 -> 2 bars, a hide while the target shows elsewhere and comes back
+--      changed, a settings change while a target is on no widget, a Time (s) countdown, moved bars,
+--      stacks that change while the target shows on another widget and then come back
+--   R  seeded random runs (Scenarios.fuzz)
 
 local Scenarios = {}
 
@@ -950,6 +956,146 @@ function Scenarios.group_g()
 	return list
 end
 
+-- The boss bars of Darktide 1.14 (Healthbars.lua's definitions hook: the single bar 640 wide, the
+-- double bars 305 wide at -/+167.5), a Recolor-like bar on a lower row, and two 228-wide bars where
+-- vanilla lays out the on-demand bars 4 and 5 (hud_element_boss_health.lua:463-482: x -/+170, y 180).
+local H_BARS = {
+	{ 640, 0 },
+	{ 305, -167.5 },
+	{ 305, 167.5 },
+	{ 305, -167.5, offset = { -335, 55, 0 } },
+	{ 228, 0, offset = { -170, 180, 0 } },
+	{ 228, 0, offset = { 170, 180, 0 } },
+}
+
+-- Six bosses' effects, one set per unit, each telling its unit apart.
+local H_EFFECTS = {
+	{ { "bleed", 1 } },
+	{ { "bleed", 2 }, { "rending_debuff", 2 } },
+	{ { "flamer_assault", 3 } },
+	{ { "bleed", 4 }, { "increase_damage_taken", 1 } },
+	{ { "neurotoxin_interval_buff", 2 }, { "rending_debuff", 5 } },
+	{ { "warp_fire", 1 }, { "bleed", 6 }, { "phosphor_burn", 1 } },
+}
+
+function Scenarios.group_h()
+	local list = {}
+	local BREEDS = Parity.BREEDS
+	local breeds = { BREEDS.plague_ogryn, BREEDS.beast_of_nurgle, BREEDS.chaos_spawn, BREEDS.captain,
+		BREEDS.plague_ogryn, BREEDS.beast_of_nurgle }
+
+	-- The first `count` targets' breeds, one unit each.
+	local function targets(count)
+		return { unpack(breeds, 1, count) }
+	end
+
+	local function effects(at, frame, count)
+		for j = 1, count do
+			for _, effect in ipairs(H_EFFECTS[j]) do
+				at(frame, { "add", effect[1], effect[2], unit = j })
+			end
+		end
+	end
+
+	-- Widget i shows target order[i] (false: none) from `frame` on.
+	local function show(at, frame, order)
+		for i = 1, #order do
+			at(frame, { "boss_target", i, order[i] })
+		end
+	end
+
+	do
+		local events, at = new_events()
+
+		effects(at, 2, 6)
+
+		-- Every 20 frames the targets move one widget on, as a re-sort moves them.
+		for k = 1, 8 do
+			local order = {}
+
+			for i = 1, 6 do
+				order[i] = (i + k - 1) % 6 + 1
+			end
+
+			show(at, 20 * k, order)
+		end
+
+		-- Stacks change on targets while they show elsewhere.
+		at(50, { "add", "bleed", 3, unit = 1 })
+		at(90, { "remove", "rending_debuff", 2, unit = 5 })
+		at(130, { "stacks", "bleed", 9, unit = 6 })
+		list[#list + 1] = { name = "H six targets trade the bars every 20 frames", group = "H",
+			options = { fake = { expire = false }, bosses = H_BARS, boss_targets = targets(6), boss_units = 6 },
+			frames = 180, events = events }
+	end
+
+	do
+		local events, at = new_events()
+
+		effects(at, 2, 5)
+		show(at, 1, { 1, 2, 3, 4, 5, false })
+		-- Target 2 ends: every later target moves down one bar.
+		show(at, 40, { 1, 3, 4, 5, false, false })
+		-- Down to one bar: the remaining target moves to the single bar; then two again.
+		show(at, 70, { 3, false, false, false, false, false })
+		show(at, 100, { false, 3, 1, false, false, false })
+		show(at, 130, { 1, false, false, false, false, false })
+		show(at, 160, { false, 4, 1, 5, false, false })
+		list[#list + 1] = { name = "H an end shifts the targets down, 2 -> 1 -> 2 bars", group = "H",
+			options = { fake = { expire = false }, bosses = H_BARS, boss_targets = targets(5), boss_units = 5 },
+			frames = 200, events = events }
+	end
+
+	do
+		local events, at = new_events()
+
+		effects(at, 2, 4)
+		show(at, 1, { 1, 2, 3, 4, false, false })
+		-- Widget 2 is hidden while its target shows on widget 5; the target changes there and comes
+		-- back to widget 2.
+		show(at, 30, { 1, false, 3, 4, 2, false })
+		at(35, { "boss_hide", 2 })
+		at(50, { "add", "flamer_assault", 2, unit = 2 })
+		show(at, 70, { 1, 2, 3, 4, false, false })
+		-- Target 4 is on no widget while a setting changes, and comes back.
+		show(at, 90, { 1, 2, 3, false, false, false })
+		at(100, { "set", "bleed_display", "icon_only" })
+		at(105, { "set", "dot_numbers_only", true })
+		show(at, 120, { 1, 2, 3, false, 4, false })
+		-- A widget moved by another mod, and back.
+		at(140, { "boss_offset", 1, { 0, 50, 0 } })
+		at(150, { "boss_offset", 3, { 0, 55, 0 } })
+		at(170, { "boss_offset", 1, false })
+		at(180, { "boss_offset", 3, false })
+		list[#list + 1] = { name = "H a hide, a target away while settings change, moved bars", group = "H",
+			options = { fake = { expire = false }, bosses = H_BARS, boss_targets = targets(4), boss_units = 4 },
+			frames = 200, events = events }
+	end
+
+	do
+		local events, at = new_events()
+
+		-- Brittleness as Time (s) on two targets that trade bars while it counts down (rending_debuff
+		-- lasts 5 s), applied again later.
+		at(2, { "add", "rending_debuff", 3, unit = 1 })
+		at(2, { "add", "bleed", 2, unit = 2 })
+		at(60, { "add", "rending_debuff", 1, unit = 2 })
+
+		for k = 1, 10 do
+			show(at, 30 * k, k % 2 == 0 and { false, 1, 2, false, false, false } or
+				{ false, 2, 1, false, false, false })
+		end
+
+		at(200, { "add", "rending_debuff", 2, unit = 1 })
+		list[#list + 1] = { name = "H a Time (s) countdown while the targets trade bars", group = "H",
+			options = { settings = { brittleness_indicator_display = "time" }, bosses = H_BARS,
+				boss_targets = targets(2), boss_units = 2 },
+			frames = 330, events = events }
+	end
+
+	return list
+end
+
 -- Park-Miller: every product stays below 2^53.
 local function lcg(seed)
 	local state = seed % 2147483646 + 1
@@ -961,7 +1107,7 @@ local function lcg(seed)
 	end
 end
 
--- Group H: `count` seeded runs of `frames` frames each, from seed `first` (default 1).
+-- Group R: `count` seeded runs of `frames` frames each, from seed `first` (default 1).
 function Scenarios.fuzz(t, count, frames, first)
 	local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 	local names = fixture.names
@@ -1077,9 +1223,9 @@ function Scenarios.fuzz(t, count, frames, first)
 		end
 
 		list[#list + 1] = {
-			name = "H fuzz",
+			name = "R fuzz",
 			seed = seed,
-			group = "H",
+			group = "R",
 			options = {
 				breed = Parity.BREEDS[breeds[1 + seed % #breeds]],
 				settings = { stagger = seed % 2 == 0, post_kill_display_duration = seed % 3, dot_numbers_only = seed % 7 == 0 },
@@ -1102,12 +1248,12 @@ end
 
 Scenarios.lcg = lcg
 
--- Every fixed scenario (groups A to G).
+-- Every fixed scenario (groups A to H).
 function Scenarios.fixed(t)
 	local list = {}
 
 	for _, group in ipairs({ Scenarios.group_a(t), Scenarios.group_b(t), Scenarios.group_c(t), Scenarios.group_d(t),
-		Scenarios.group_e(t), Scenarios.group_f(t), Scenarios.group_g(t) }) do
+		Scenarios.group_e(t), Scenarios.group_f(t), Scenarios.group_g(t), Scenarios.group_h(t) }) do
 		for i = 1, #group do
 			list[#list + 1] = group[i]
 		end

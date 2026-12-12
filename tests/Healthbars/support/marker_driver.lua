@@ -379,6 +379,36 @@ function Driver:stagger(kind, value)
 	return env
 end
 
+-- Another unit of `breed` with the buff extension `extension`, alive, for a boss target of its own
+-- (support/status_parity.lua's boss_units). It has no marker.
+function Driver:add_unit(unit, breed, extension)
+	self.env.units[unit] = {
+		unit_data_system = {
+			breed = function()
+				return breed
+			end,
+		},
+		buff_system = extension,
+	}
+	self.G.ALIVE[unit] = 1
+	self.G.HEALTH_ALIVE[unit] = true
+end
+
+-- An add_unit unit dies ("kill": HEALTH_ALIVE cleared), leaves the game ("despawn": ALIVE too) or
+-- gets the buff extension `extension` or none ("buff_extension").
+function Driver:unit_event(unit, kind, extension)
+	if kind == "kill" then
+		self.G.HEALTH_ALIVE[unit] = nil
+	elseif kind == "despawn" then
+		self.G.HEALTH_ALIVE[unit] = nil
+		self.G.ALIVE[unit] = nil
+	elseif kind == "buff_extension" then
+		self.env.units[unit].buff_system = extension
+	else
+		error("Driver:unit_event: unknown kind " .. tostring(kind), 2)
+	end
+end
+
 -- The unit leaves the game: it is no longer ALIVE (kill only ends its health).
 function Driver:despawn()
 	self.G.ALIVE[self.unit] = nil

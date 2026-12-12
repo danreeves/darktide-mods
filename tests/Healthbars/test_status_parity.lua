@@ -7,7 +7,7 @@
 -- frame, the schedules and what is compared. support/status_scenarios.lua has the scenarios and
 -- support/status_mutants.lua the planted defects that the scenarios must catch.
 --
--- The seeded runs (group H) run 40 seeds of 600 frames; HB_PARITY_SEEDS=600 runs 600, as each
+-- The seeded runs (group R) run 40 seeds of 600 frames; HB_PARITY_SEEDS=600 runs 600, as each
 -- increment-6 commit from 6d on does before it is made.
 
 local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
@@ -443,7 +443,7 @@ return {
 
 			t.ok(#scenarios > 0, correction.name .. ": no scenarios named " .. correction.scenarios)
 
-			-- With the correction they pass (groups A to G run them); without it one of them fails.
+			-- With the correction they pass (groups A to H run them); without it one of them fails.
 			local failed = false
 
 			for _, scenario in ipairs(scenarios) do
@@ -555,7 +555,51 @@ return {
 		all_shown(t, run_all(t, scenarios_of(t).group_g(t)))
 	end },
 
-	{ "group H: seeded random runs", function(t)
+	{ "group H: boss targets of their own trading the boss bars", function(t)
+		local Parity = support(t, "status_parity")
+		local scenarios = scenarios_of(t).group_h(t)
+
+		t.ok(#scenarios >= 4)
+
+		for _, scenario in ipairs(scenarios) do
+			local problem, pair = Parity.run(t, scenario)
+
+			if problem then
+				t.fail(problem)
+			end
+
+			t.eq(#pair.unit_fakes, scenario.options.boss_units, scenario.name)
+			t.ok(pair.boss_shown_frames > scenario.frames / 2, scenario.name .. " showed its boss bars in " ..
+				pair.boss_shown_frames .. " frames")
+		end
+	end },
+
+	{ "the pair's boss units: each target on its own unit, events reach only theirs", function(t)
+		local Parity = support(t, "status_parity")
+		local pair = Parity.new(t, { bosses = { { 640, 0 }, { 305, -167.5 } }, boss_units = 2,
+			boss_targets = { Parity.BREEDS.plague_ogryn, Parity.BREEDS.captain }, fake = { expire = false } })
+
+		t.eq(pair.targets.legacy[1].unit, "boss_unit_1")
+		t.eq(pair.targets.new[2].unit, "boss_unit_2")
+		t.eq(pair.new.env.units.boss_unit_2.buff_system, pair.unit_fakes[2])
+		t.eq(pair.legacy.env.units.boss_unit_1.unit_data_system.breed(), Parity.BREEDS.plague_ogryn)
+
+		t.eq(pair:step(1 / 60, { { "add", "bleed", 3, unit = 2 } }), nil)
+		t.eq(pair.unit_fakes[2]:current_stacks("bleed"), 3)
+		t.eq(pair.unit_fakes[1]:current_stacks("bleed"), 0)
+		t.eq(pair.fake:current_stacks("bleed"), 0, "the marker's unit")
+
+		t.eq(pair:step(1 / 60, { { "despawn", unit = 1 } }), nil)
+		t.eq(pair.new.G.ALIVE.boss_unit_1, nil)
+		t.eq(pair.legacy.G.ALIVE.boss_unit_1, nil)
+		t.eq(pair.new.G.ALIVE.boss_unit_2, 1)
+		t.ok(pair:replay():find("unit = 1", 1, true), "the replay names the unit")
+		t.raises(function()
+			pair:apply({ "set", "bleed", true, unit = 1 })
+		end, "takes no unit")
+	end },
+
+	{ "group R: seeded random runs", function(t)
 		local seeds = tonumber(os.getenv("HB_PARITY_SEEDS") or "") or 40
 
 		all_shown(t, run_all(t, scenarios_of(t).fuzz(t, seeds, 600)))

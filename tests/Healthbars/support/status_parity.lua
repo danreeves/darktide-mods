@@ -62,6 +62,12 @@
 --   bosses       = { { width, center_x, offset = , styles = false }, ... } boss indicator widgets
 --   boss_targets = { breed, ... } the boss targets (default one Plague Ogryn); widget i shows
 --                  target i at first (Pair:apply's "boss_target" moves them)
+--   boss_units   = k: k units of their own (each side has them, named "boss_unit_<j>"), each with a
+--                  buff extension of its own (the same fake options); boss target j is on unit j
+--                  instead of the marker's unit, so targets with different effects can trade
+--                  widgets. An event with `unit = j` (add, remove, stacks, progress, condition,
+--                  context, clear, kill, despawn, buff_extension) applies to unit j and its
+--                  extension instead of the marker's
 --   exclude      = { content_key = true } content keys left out of the comparison, each with a
 --                  reason where it is set; always with LEGACY_ONLY_CONTENT
 --   setup        = function(pair) called once the pair exists, before its first frame
@@ -118,6 +124,9 @@ Parity.BREEDS = {
 	plague_ogryn = breed("chaos_plague_ogryn", "resistant", { minion = true, monster = true }),
 	-- A captain without armour type data here.
 	captain = breed("renegade_captain", "resistant", { minion = true, captain = true }),
+	-- Monsters, for boss targets of their own (group H).
+	beast_of_nurgle = breed("chaos_beast_of_nurgle", "resistant", { minion = true, monster = true }),
+	chaos_spawn = breed("chaos_spawn", "resistant", { minion = true, monster = true }),
 }
 
 local DEFAULT_FEATURES = {
@@ -505,9 +514,29 @@ function Parity.new(t, options)
 		end
 	end
 
+	-- Units of their own for the boss targets, each with its own buff extension.
+	pair.unit_fakes, pair.unit_names = {}, {}
+
+	for j = 1, options.boss_units or 0 do
+		local unit_fake = Fake.new(fake_options)
+		local unit = "boss_unit_" .. j
+
+		pair.unit_fakes[j], pair.unit_names[j] = unit_fake, unit
+	end
+
 	for i, target_breed in ipairs(options.boss_targets or { Parity.BREEDS.plague_ogryn }) do
-		pair.targets.legacy[i] = { unit = legacy.unit, breed = target_breed }
-		pair.targets.new[i] = new and { unit = new.unit, breed = target_breed } or nil
+		local unit = pair.unit_names[i]
+
+		assert(unit or not options.boss_units, "status_parity: boss target " .. i .. " has no unit of its own")
+
+		for _, side_ in ipairs(pair.sides) do
+			if unit then
+				side_:add_unit(unit, target_breed, pair.unit_fakes[i])
+			end
+		end
+
+		pair.targets.legacy[i] = { unit = unit or legacy.unit, breed = target_breed }
+		pair.targets.new[i] = new and { unit = unit or new.unit, breed = target_breed } or nil
 	end
 
 	for i, spec in ipairs(not options.single and options.bosses or {}) do
@@ -528,11 +557,30 @@ function Parity.new(t, options)
 	return pair
 end
 
--- Applies one event to the shared buff extension and to both sides.
+-- Applies one event to the shared buff extension and to both sides; with `unit = j`, to boss unit
+-- j's buff extension or to that unit on both sides.
 function Pair:apply(event)
 	local kind = event[1]
 	local fake, t = self.fake, self.t
 	local sides = self.sides
+	local unit_index = event.unit
+
+	if unit_index then
+		local unit = assert(self.unit_names[unit_index], "status_parity: no boss unit " .. tostring(unit_index))
+
+		fake = self.unit_fakes[unit_index]
+
+		if kind == "kill" or kind == "despawn" or kind == "buff_extension" then
+			for i = 1, #sides do
+				sides[i]:unit_event(unit, kind, event[2] and fake or nil)
+			end
+
+			return
+		end
+
+		assert(kind == "add" or kind == "remove" or kind == "stacks" or kind == "progress" or kind == "condition" or
+			kind == "context" or kind == "clear", "status_parity: event " .. tostring(kind) .. " takes no unit")
+	end
 
 	if kind == "add" then
 		fake:add(event[2], t, event[3])
@@ -650,6 +698,10 @@ function Pair:step(dt, events)
 	end
 
 	self.fake:update(self.t)
+
+	for j = 1, #self.unit_fakes do
+		self.unit_fakes[j]:update(self.t)
+	end
 
 	local legacy, new = self.legacy, self.new
 	local marker_done = legacy.marker.remove == true and new.marker.remove == true
@@ -844,6 +896,10 @@ function Pair:replay()
 
 				fields[k] = type(v) == "string" and string.format("%q", v) or type(v) == "table" and describe(v) or
 					tostring(v)
+			end
+
+			if event.unit then
+				fields[#fields + 1] = "unit = " .. tostring(event.unit)
 			end
 
 			parts[j] = "{ " .. table.concat(fields, ", ") .. " }"

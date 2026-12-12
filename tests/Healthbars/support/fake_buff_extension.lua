@@ -16,7 +16,8 @@
 --   and, while its condition holds, its conditional ones (_update_stat_buffs_and_keywords,
 --   buff_extension_base.lua:380-404; buff.lua:869-902).
 -- * The getters: buffs, keywords, current_stacks, buff_duration_progress, has_keyword,
---   has_any_keyword (buff_extension_base.lua:659-675, 954-994) and the buff's template_name,
+--   has_any_keyword, has_buff_using_buff_template (buff_extension_base.lua:659-675, 818-831,
+--   954-994) and the buff's template_name,
 --   template, stack_count, duration_progress, start_time, template_data, template_context
 --   (buff.lua:448-453, 637-674, 915-921). A proc buff overrides duration_progress
 --   (proc_buff.lua:107-118): its stand-in returns the real progress while its raw _duration_progress
@@ -246,6 +247,22 @@ function Ext:has_keyword(keyword)
 	count(self.calls, "has_keyword")
 
 	return not not self.__keywords[keyword]
+end
+
+-- Whether a buff of the template is on (buff_extension_base.lua:818-831); the boss element scans its
+-- grudge mark templates with it on every bar in every frame (hud_element_boss_health.lua:595-604).
+function Ext:has_buff_using_buff_template(name)
+	count(self.calls, "has_buff_using_buff_template")
+
+	local buffs = self.__buffs
+
+	for i = 1, #buffs do
+		if buffs[i].__d.template.name == name then
+			return true
+		end
+	end
+
+	return false
 end
 
 function Ext:has_any_keyword(keywords)
