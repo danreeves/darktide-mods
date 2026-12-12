@@ -120,9 +120,10 @@ end
 
 -- Mutants of the oracle itself, so the framework and the scenarios are proven before the status
 -- engine exists: the same kinds of defect the design lists for the engine (a colour threshold, a
--- per-stack value, Enfeeble once, Chordclaw's display rule, rounding, packing, the rebuild after a
--- poll, keyword names and printed percents in the signature, the order of the additions), written
--- against the oracle's code. The engine's own mutants come with the engine.
+-- per-stack value, Enfeeble per stack, Chordclaw's display rule, rounding, packing, the rebuild after
+-- a poll, keyword names and printed percents in the signature, the order of the additions), written
+-- against the oracle's code as the pair runs it, with the intended corrections. The engine's own
+-- mutants come with the engine.
 Mutants.LEGACY = {
 	{
 		name = "Increased damage taken turns yellow at 16 % instead of 15 %",
@@ -138,11 +139,11 @@ Mutants.LEGACY = {
 		scenarios = named("A brittleness brittleness_indicator_display=icon_text"),
 	},
 	{
-		name = "Enfeeble multiplies once per buff instead of once",
+		name = "Enfeeble counts each stack of a template",
 		path = LEGACY,
-		edits = { { "\t\ttotal_multiplier = total_multiplier * 1.10 -- enfeeble electrocuted damage taken multiplier",
-			"\t\tfor _, name in ipairs(ENFEEBLE_SMITE_TARGET_BUFFS) do if buff_extension:current_stacks(name) > 0 then " ..
-			"total_multiplier = total_multiplier * 1.10 end end" } },
+		edits = { { "total_multiplier * 1.10 -- increment 7: each Enfeeble template",
+			"total_multiplier * math_pow(1.10, buff_extension:current_stacks(ENFEEBLE_SMITE_TARGET_BUFFS[hb_k])) " ..
+			"-- increment 7: each Enfeeble template" } },
 		scenarios = named("B damage taken values, icon_text"),
 	},
 	{
@@ -259,12 +260,12 @@ function Mutants.shown_check(t, sources)
 end
 
 -- Mutants of the status engine and the slot packing: the defects the increment-6 design lists
--- (a colour threshold, Enfeeble once, Chordclaw's display rule, rounding, the DoT row, the shown
--- baseline, keyword names and printed percents in the signature, the order of the additions), a
--- few more (Melee damage taken's unset text, a clear that does not mark the slots, Time (s)
--- computed in every mode), and since the values come from BuffTemplates, the ways of reading them
--- wrong: a percent per stack without the x 100, only stat_buffs, no stack cap, and a power's base
--- as 1 + its multiplier.
+-- (a colour threshold, Chordclaw's display rule, rounding, the DoT row, the shown baseline, keyword
+-- names and printed percents in the signature, the order of the additions), a few more (Melee
+-- damage taken's unset text, a clear that does not mark the slots, Time (s) computed in every
+-- mode), since the values come from BuffTemplates the ways of reading them wrong (a percent per
+-- stack without the x 100, only stat_buffs, no stack cap, a power's base as 1 + its multiplier),
+-- and for each source increment 7 corrects or adds, the source not counted or counted wrong.
 Mutants.ENGINE = {
 	{
 		name = "engine: Increased damage taken turns yellow at 16 % instead of 15 %",
@@ -305,10 +306,18 @@ Mutants.ENGINE = {
 		scenarios = named("B damage taken values, icon_text"),
 	},
 	{
-		name = "engine: Enfeeble multiplies once per buff instead of once",
+		name = "engine: Enfeeble counts once (two of its templates are left out of the registry)",
 		path = STATUS,
 		engine = true,
-		edits = { { "if GROUP_DONE[group] ~= gen then", "if true then" } },
+		edits = { { '\t\t\t{ "psyker_protectorate_spread_charged_chain_lightning_interval_improved" },\n' ..
+			'\t\t\t{ "psyker_heavy_swings_shock_improved" },\n', "" } },
+		scenarios = named("B damage taken values, icon_text"),
+	},
+	{
+		name = "engine: a multiplier counts each of its stacks",
+		path = STATUS,
+		engine = true,
+		edits = { { "total = total * S_VALUE[s]", "total = total * math_pow(S_VALUE[s], s_stacks[s])" } },
 		scenarios = named("B damage taken values, icon_text"),
 	},
 	{

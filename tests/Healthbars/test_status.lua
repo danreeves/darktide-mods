@@ -129,9 +129,10 @@ local function allocated(fn)
 	return after - before
 end
 
--- Every Increased damage taken percent the oracle can show, computed as it does (additions from 0
+-- Every Increased damage taken percent the engine can show, computed as it does (additions from 0
 -- in its list order with their caps, 1 + that, the five multipliers, Focus Target's power, then
--- Enfeeble), without the value below 0.01 %.
+-- the three Enfeeble templates, each x1.10), without the values below 0.01 %. The Enfeeble
+-- templates are adjacent and equal, so k of them multiply the same doubles whichever they are.
 local function damage_taken_values()
 	local adds = { { 0.15, 1 }, { 0.10, 8 }, { 0.10, 1 }, { 2.00, 6 }, { 0.15, 1 } }
 	local multipliers = { 1.20, 1.15, 1.10, 1.15, 1.15 }
@@ -149,10 +150,13 @@ local function damage_taken_values()
 				end
 
 				for tag = 0, 6 do
-					local tagged = tag > 0 and total * math.pow(1 + 0.05, tag) or total
+					local value = tag > 0 and total * math.pow(1 + 0.05, tag) or total
 
-					for enfeeble = 0, 1 do
-						local value = enfeeble == 1 and tagged * 1.10 or tagged
+					for enfeeble = 0, 3 do
+						if enfeeble > 0 then
+							value = value * 1.10
+						end
+
 						local percent = (value - 1) * 100
 
 						if percent >= 0.01 then
@@ -588,7 +592,7 @@ return {
 			{ "a literal", 8, function(e) e.sources[1].per = 2.5 end,
 				"source 1 has a field per; values come from BuffTemplates" },
 			{ "a duration", 8, function(e) e.sources[1].duration = 5 end, "source 1 has a field duration" },
-			{ "a group outside product", 13, function(e) e.sources[1].group = "enfeeble" end, "source 1 has a field group" },
+			{ "a group", 9, function(e) e.sources[12].group = "enfeeble" end, "source 12 has a field group" },
 			{ "a time text on product", 9, function(e) e.text.time = "time" end, "the product rule has no Time (s)" },
 			{ "a keyword", 15, function(e) e.keyword = "jammed" end, "no keyword for jammed" },
 			{ "a provider", 7, function(e) e.provider = "sway" end, "no provider function sway" },
@@ -865,11 +869,28 @@ return {
 		t.eq(engine:present(st, "damage_taken").text, "38%")
 		t.same(engine:present(st, "damage_taken").color, ORANGE)
 
-		-- Enfeeble: x1.10 once, however many of its buffs.
-		show({ { "psyker_protectorate_spread_chain_lightning_interval_improved", 1 }, { "psyker_heavy_swings_shock_improved", 1 } })
-		t.eq(percent_of("damage_taken"), (1 * 1.10 - 1) * 100)
+		-- Enfeeble: x1.10 per template present, as the game multiplies every instance's stat.
+		local smite, charged, strike = "psyker_protectorate_spread_chain_lightning_interval_improved",
+			"psyker_protectorate_spread_charged_chain_lightning_interval_improved", "psyker_heavy_swings_shock_improved"
+
+		show({ { smite, 1 } })
+		t.eq(string.format("%.17g", percent_of("damage_taken")), "10.000000000000009")
 		t.eq(engine:present(st, "damage_taken").text, "10%")
 		t.same(engine:present(st, "damage_taken").color, WHITE)
+		show({ { smite, 1 }, { strike, 1 } })
+		t.eq(string.format("%.17g", percent_of("damage_taken")), "21.000000000000018")
+		t.eq(engine:present(st, "damage_taken").text, "21%")
+		t.same(engine:present(st, "damage_taken").color, YELLOW)
+		show({ { smite, 1 }, { charged, 1 }, { strike, 1 } })
+		t.eq(string.format("%.17g", percent_of("damage_taken")), "33.100000000000037")
+		t.eq(engine:present(st, "damage_taken").text, "33%")
+		t.same(engine:present(st, "damage_taken").color, ORANGE)
+		-- One template from two Psykers is one instance at 2 stacks, its stat counted once (max_stacks 1).
+		show({})
+		fake:set_stacks(smite, 2, 0)
+		engine:poll(st, fake)
+		t.eq(string.format("%.17g", percent_of("damage_taken")), "10.000000000000009")
+		t.eq(engine:present(st, "damage_taken").text, "10%")
 
 		-- Focus Target: 1.05 to the power of its stacks, at most 6.
 		show({ { "veteran_improved_tag_debuff", 8 } })
@@ -1624,7 +1645,7 @@ return {
 
 		t.eq(text("chordclaw_bleed", "time", false), "")
 
-		for k = 0, 4103 * 8 do
+		for k = 0, 4985 * 8 do
 			local v = k / 8
 
 			t.eq(text("damage_taken", "percent", v), string.format("%d%%", math.floor(v + 0.5)))
@@ -1644,14 +1665,20 @@ return {
 		local Status = engine.Status
 		local values = damage_taken_values()
 
-		t.eq(#values, 225791)
+		t.eq(#values, 451583)
 		table.sort(values)
 
-		local mismatches, formatted = 0, 0
+		local mismatches, formatted, outside = 0, 0, 0
 
+		-- The guard's argument needs the percents below 1e4; the string caches' comment names the bound.
 		for i = 1, #values do
-			t.ok(values[i] == values[i] and values[i] < 4103, "finite and below 4,103 %")
+			if not (values[i] == values[i] and values[i] < 4985) then
+				outside = outside + 1
+			end
 		end
+
+		t.eq(outside, 0, "values not finite or not below 4,985 %")
+		t.ok(values[#values] > 4984, "the highest value: " .. values[#values])
 
 		for i = 2, #values do
 			for j = math.max(1, i - 3), i - 1 do
@@ -1716,9 +1743,12 @@ return {
 				total = total * math.pow(1 + 0.05, tag)
 			end
 
-			if rnd(2) == 1 then
-				fake:add("psyker_heavy_swings_shock_improved", 0)
-				total = total * 1.10
+			for _, name in ipairs({ "psyker_protectorate_spread_chain_lightning_interval_improved",
+				"psyker_protectorate_spread_charged_chain_lightning_interval_improved", "psyker_heavy_swings_shock_improved" }) do
+				if rnd(2) == 1 then
+					fake:add(name, 0)
+					total = total * 1.10
+				end
 			end
 
 			engine:poll(st, fake)

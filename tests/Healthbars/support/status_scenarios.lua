@@ -458,7 +458,13 @@ function Scenarios.group_b(t)
 			{ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { "ogryn_taunt_increased_damage_taken_buff", 1 } }, -- 38
 			{ { "veteran_improved_tag_debuff", 8 } },                                      -- 1.05^6
 			{ { "psyker_protectorate_spread_chain_lightning_interval_improved", 1 },
-				{ "psyker_heavy_swings_shock_improved", 1 } },                              -- Enfeeble once
+				{ "psyker_heavy_swings_shock_improved", 1 } },                              -- Enfeeble x1.21
+			{ { "psyker_protectorate_spread_chain_lightning_interval_improved", 1 },
+				{ "psyker_protectorate_spread_charged_chain_lightning_interval_improved", 1 },
+				{ "psyker_heavy_swings_shock_improved", 1 } },                              -- Enfeeble x1.331
+			-- One Enfeeble template from two Psykers: one instance at 2 stacks (an externally controlled
+			-- add passes the cap), still x1.10.
+			{ { "psyker_protectorate_spread_chain_lightning_interval_improved", 2, "stacks" } },
 			{ { "hordes_buff_broker_flash_grenade_increase_damage_taken_effect", 8 }, { "increase_damage_taken", 10 } },
 			-- (1 + (0.2 + 0.15)) * 1.1: 48.500000000000028 % shows "49%", where (1 + 0.2 + 0.15) * 1.1
 			-- would show "48%".
@@ -471,7 +477,14 @@ function Scenarios.group_b(t)
 
 			for i = 1, #values do
 				for j = 1, #values[i] do
-					at(frame + j, { "add", values[i][j][1], values[i][j][2] })
+					local row = values[i][j]
+
+					-- { name, n }: n applications; { name, n, "stacks" }: its stack count set to n.
+					if row[3] == "stacks" then
+						at(frame + j, { "stacks", row[1], row[2] })
+					else
+						at(frame + j, { "add", row[1], row[2] })
+					end
 				end
 
 				frame = frame + 30

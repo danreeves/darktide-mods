@@ -406,6 +406,43 @@ return {
 		end, "oracle correction twice")
 	end },
 
+	{ "each intended correction applies exactly once and is needed: without it its scenarios fail", function(t)
+		local Corrections = support(t, "oracle_corrections")
+		local Parity = support(t, "status_parity")
+		local fixed = scenarios_of(t).fixed(t)
+		local names = {}
+
+		t.eq(type(Corrections.text(t)), "string", "every correction applies exactly once")
+
+		for _, correction in ipairs(Corrections.LIST) do
+			t.eq(names[correction.name], nil, "a second correction named " .. correction.name)
+			names[correction.name] = true
+
+			local scenarios = {}
+
+			for _, scenario in ipairs(fixed) do
+				if scenario.name:sub(1, #correction.scenarios) == correction.scenarios then
+					scenarios[#scenarios + 1] = scenario
+				end
+			end
+
+			t.ok(#scenarios > 0, correction.name .. ": no scenarios named " .. correction.scenarios)
+
+			-- With the correction they pass (groups A to G run them); without it one of them fails.
+			local failed = false
+
+			for _, scenario in ipairs(scenarios) do
+				if Parity.run(t, scenario, { skip_correction = correction.name }) then
+					failed = true
+
+					break
+				end
+			end
+
+			t.ok(failed, correction.name .. " is not needed: its scenarios pass without it")
+		end
+	end },
+
 	{ "the test env: ScriptUnit.extension returns nil, and sources replace a file", function(t)
 		local env = t.Env.new({ sources = { ["Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures.lua"] =
 			"return 'replaced'" } })

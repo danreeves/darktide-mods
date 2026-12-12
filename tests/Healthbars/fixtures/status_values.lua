@@ -10,8 +10,10 @@
 -- showed).
 --
 -- per: a percent per stack (rending, strongest, sources) or the value per stack (product's add);
--- base: the base of a power (product's pow, compound); value: a multiplier (product's mul and
--- once); cap: the stacks counted at most; duration: seconds, or false.
+-- base: the base of a power (product's pow, compound); value: a multiplier (product's mul); cap:
+-- the stacks counted at most; duration: seconds, or false. Increment 7 changed how some of them
+-- count, not their values: the three Enfeeble templates are each a mul (26.10.24 counted x1.10 once
+-- while any was there).
 
 return {
 	-- DoTs: only Chordclaw Bleed's and Phosphor Burn's durations show (in Time (s)).
@@ -62,10 +64,10 @@ return {
 	{ id = "damage_taken", name = "veteran_improved_tag_debuff", rule = "product", op = "pow", base = 1 + 0.05, cap = 6,
 		duration = false, off = false },
 	{ id = "damage_taken", name = "psyker_protectorate_spread_chain_lightning_interval_improved", rule = "product",
-		op = "once", value = 1.10, cap = 1, duration = false, off = false },
+		op = "mul", value = 1.10, cap = 1, duration = false, off = false },
 	{ id = "damage_taken", name = "psyker_protectorate_spread_charged_chain_lightning_interval_improved",
-		rule = "product", op = "once", value = 1.10, cap = 1, duration = false, off = false },
-	{ id = "damage_taken", name = "psyker_heavy_swings_shock_improved", rule = "product", op = "once", value = 1.10,
+		rule = "product", op = "mul", value = 1.10, cap = 1, duration = false, off = false },
+	{ id = "damage_taken", name = "psyker_heavy_swings_shock_improved", rule = "product", op = "mul", value = 1.10,
 		cap = 1, duration = 2, off = false },
 
 	-- Melee damage taken, Skullcrusher, Thunderstrike, Empyric Shock.

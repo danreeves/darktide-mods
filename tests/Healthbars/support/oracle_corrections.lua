@@ -16,7 +16,25 @@ local Corrections = {}
 Corrections.LEGACY_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
 
 -- In the order they apply.
-Corrections.LIST = {}
+Corrections.LIST = {
+	-- Increment 7: each Enfeeble template multiplies, as the game does (two of them x1.21), where the
+	-- oracle counted x1.10 once while any of them was there.
+	{
+		name = "enfeeble_per_template",
+		commit = "7d",
+		scenarios = "B damage taken values, icon_text",
+		edits = { {
+			"\tif _has_any_named_buff(buff_extension, ENFEEBLE_SMITE_TARGET_BUFFS) then\n" ..
+				"\t\ttotal_multiplier = total_multiplier * 1.10 -- enfeeble electrocuted damage taken multiplier\n" ..
+				"\tend\n",
+			"\tfor hb_k = 1, #ENFEEBLE_SMITE_TARGET_BUFFS do\n" ..
+				"\t\tif (buff_extension:current_stacks(ENFEEBLE_SMITE_TARGET_BUFFS[hb_k]) or 0) > 0 then\n" ..
+				"\t\t\ttotal_multiplier = total_multiplier * 1.10 -- increment 7: each Enfeeble template\n" ..
+				"\t\tend\n" ..
+				"\tend\n",
+		} },
+	},
+}
 
 -- support/status_mutants.lua, loaded on first use: it loads this file in turn.
 local Mutants
