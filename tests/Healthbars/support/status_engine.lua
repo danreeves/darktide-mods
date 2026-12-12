@@ -8,6 +8,7 @@
 --   full_debug = the Psykhanium's full-debug flag
 --   sources    = { path = text } text that runs instead of a file (mutants)
 --   registry   = another registry (Status.init's deps.registry)
+--   buff_settings = another BuffSettings (default: the fixture's, through the game module stand-in)
 --   strict     = false: a bad registry entry is logged (engine.logs) instead of raising
 --   providers  = Status.init's providers (default: Stagger from engine.stagger_active and
 --                engine.stagger_left)
@@ -72,7 +73,7 @@ function Engine.new(t, options)
 			return env.mod:get(id)
 		end,
 		mod = env.mod,
-		buff_settings = env.G.require("scripts/settings/buff/buff_settings"),
+		buff_settings = options.buff_settings or env.G.require("scripts/settings/buff/buff_settings"),
 		providers = options.providers or {
 			stagger = function()
 				engine.stagger_calls = engine.stagger_calls + 1

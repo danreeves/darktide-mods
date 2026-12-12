@@ -32,7 +32,8 @@ local IDS = { "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "warpfire", "
 	"damage_taken", "melee_damage_taken", "skullcrusher", "thunderstrike", "empyric_shock", "electrocuted",
 	"weapon_malfunction" }
 
--- Every template (and the two stat names) the oracle's indicators read, and which indicator reads it.
+-- Every template the indicators read, and which indicator reads it: the oracle's, without the two
+-- stat names it also listed (damage_vs_staggered, impact_modifier), which no template has.
 local TRACKED = {
 	bleed = { "bleed" },
 	bleed_long = { "chordclaw_bleed" },
@@ -67,13 +68,9 @@ local TRACKED = {
 	ogryn_staggering_damage_taken_increase = { "melee_damage_taken" },
 	adamant_staggering_enemies_take_more_damage = { "melee_damage_taken" },
 	increase_damage_received_while_staggered = { "skullcrusher" },
-	damage_vs_staggered = { "skullcrusher" },
 	increase_impact_received_while_staggered = { "thunderstrike" },
-	impact_modifier = { "thunderstrike" },
 	psyker_force_staff_quick_attack_debuff = { "empyric_shock" },
 }
-
-local DEAD = { damage_vs_staggered = true, impact_modifier = true }
 
 local WHITE = { 255, 255, 255, 255 }
 local YELLOW = { 255, 255, 255, 0 }
@@ -506,18 +503,12 @@ return {
 				local template = templates[name]
 
 				t.ok(oracle:find('"' .. name .. '"', 1, true), name .. " is not in the oracle")
+				t.ok(template, name .. " is not in the fixture")
+				t.ok(template.max_stacks, name .. ": every source stacks, so current_stacks reads it")
 
-				if DEAD[name] then
-					t.eq(source.dead, true, name)
-					t.eq(template, nil, name .. " is a stat name, not a template")
-				else
-					t.ok(template, name .. " is not in the fixture")
-					t.ok(template.max_stacks, name .. ": every source stacks, so current_stacks reads it")
-
-					-- An indicator with Time (s) has each source's duration, none where it has none.
-					if entry.text.time == "time" then
-						t.eq(source.duration, template.duration, name .. "'s duration")
-					end
+				-- An indicator with Time (s) has each source's duration, none where it has none.
+				if entry.text.time == "time" then
+					t.eq(source.duration, template.duration, name .. "'s duration")
 				end
 			end
 
@@ -613,9 +604,7 @@ return {
 			local st = engine:state(engine.BREEDS.gunner)
 
 			for name in pairs(TRACKED) do
-				if not DEAD[name] then
-					fake:add(name, 0, 2)
-				end
+				fake:add(name, 0, 2)
 			end
 
 			fake:add("shock_effect", 0)
@@ -634,6 +623,32 @@ return {
 			t.eq(active[case[2]], nil, case[1] .. ": the broken entry is off")
 			t.eq(st.n, engine.Status.COUNT - 1, case[1] .. ": every other entry is active")
 		end
+	end },
+
+	{ "without the game's electrocuted keyword group, Electrocuted alone is off, with one log line", function(t)
+		local base = support(t, "status_engine")
+		local buff_settings = dofile(t.root .. "tests/Healthbars/fixtures/buff_settings.lua")({ enum = t.Env.enum })
+
+		-- The plain electrocuted keyword is still there: it no longer stands in for the group.
+		rawset(buff_settings.group_keywords, "electrocuted", nil)
+		t.eq(rawget(buff_settings.keywords, "electrocuted"), "electrocuted")
+		t.raises(function()
+			base.new(t, { buff_settings = buff_settings })
+		end, "no keyword for electrocuted")
+
+		local engine = base.new(t, { buff_settings = buff_settings, strict = false })
+		local fake = engine:fake()
+		local st = engine:state(engine.BREEDS.gunner)
+
+		t.same(engine.logs, { "Healthbars: status indicator 14 (electrocuted) is disabled: no keyword for electrocuted" })
+		fake:add("shock_effect", 0)
+		fake:add("psyker_protectorate_spread_chain_lightning_interval", 0)
+		fake:add("minion_weapon_malfunction", 0)
+		fake:add("bleed", 0, 2)
+		fake:update(0.01)
+		engine:poll(st, fake)
+		t.same(engine:active(st), { "bleed", "weapon_malfunction" })
+		t.eq(#engine.logs, 1, "one line")
 	end },
 
 	{ "values worked out by hand (UT-10)", function(t)
@@ -715,7 +730,7 @@ return {
 
 	{ "the strongest rule: the first source wins a tie; a stack rule's time as stacks x seconds", function(t)
 		local registry = {
-			{ id = "skullcrusher", category = "debuff", toggle = "skullcrusher", rule = "strongest", default_per = 10.0,
+			{ id = "skullcrusher", category = "debuff", toggle = "skullcrusher", rule = "strongest",
 				sources = { { "increase_damage_received_while_staggered", per = 10.0, cap = 8 },
 					{ "increase_impact_received_while_staggered", per = 20.0, cap = 8 } },
 				text = { _ = "percent" }, color = { 255, 255, 255, 255 } },

@@ -115,8 +115,8 @@ return {
 
 		t.ok(files > 100, "files: " .. files)
 		t.ok(count(templates) > 2000, "templates: " .. count(templates))
-		-- 35 templates and the two stat names the registry keeps as dead sources.
-		t.eq(count(tracked), 37)
+		-- The registry's 35 templates.
+		t.eq(count(tracked), 35)
 
 		for name in pairs(tracked) do
 			t.eq(by_name[name], nil, name .. " is tracked and listed")
@@ -166,7 +166,7 @@ return {
 		pipe:close()
 		t.ok(output:find("EXIT_OK", 1, true), output)
 		t.ok(output:find("\ndot\tholy\tscripts/settings/buff/weapon_buff_templates.lua:%d+\tkeyword burning\n"), output)
-		t.ok(output:find("\naudit: files=%d+ templates=%d+ tracked=37 candidates=%d+ dot=%d+ damage_taken=%d+ rending=%d+"),
+		t.ok(output:find("\naudit: files=%d+ templates=%d+ tracked=35 candidates=%d+ dot=%d+ damage_taken=%d+ rending=%d+"),
 			output)
 	end },
 }

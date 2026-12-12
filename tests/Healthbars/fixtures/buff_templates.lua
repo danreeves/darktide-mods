@@ -18,8 +18,8 @@
 -- (a shared keyword, a similar name), with the reason. `synthetic` marks a stand-in for a buff class
 -- or keyword source that no tracked template has today; it is not a game template.
 --
--- Not here, on purpose: `damage_vs_staggered` and `impact_modifier`, which are stat names that the
--- indicators also list but no buff template has.
+-- Not here, on purpose: `damage_vs_staggered` and `impact_modifier`, stat names that the oracle's
+-- indicators also listed as templates; no buff template has them.
 --
 -- support/fake_buff_extension.lua builds its buffs from these entries; each entry's `name` is the
 -- template name.

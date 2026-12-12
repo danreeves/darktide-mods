@@ -118,12 +118,12 @@ Status.counters = counters
 --   relevance   nil, "armoured" (Brittleness: armoured breeds only) or "malfunction_breeds"
 --   rule        how its sources combine, see combine(): stacks, active, rending, strongest,
 --               sources, product, compound, keyword, provider
---   sources     { template_name, per =, cap =, duration =, op =, value =, group =, dead = }
+--   sources     { template_name, per =, cap =, duration =, op =, value =, group = }
 --               per: value per stack; cap: stacks counted at most; duration: seconds, for Time (s);
 --               op (product): add, mul, pow or once (one multiplier per `group`, however many of
---               its templates are present); dead: a name no buff template has (kept as 26.10.24
---               listed it; increment 7 removes it)
---   keyword_group / keyword   the keyword rule's BuffSettings group or single keyword
+--               its templates are present)
+--   keyword_group / keyword   the keyword rule's BuffSettings group (its group_to_keywords set)
+--               or single keyword (BuffSettings.keywords); without it the entry is off
 --   provider    the provider rule's deps.providers key
 --   mode        { setting, default }: the display mode, which picks the text and whether Time (s)
 --               is computed at a poll
@@ -136,8 +136,8 @@ Status.counters = counters
 --   color       a mod.colors key, a constant colour, or a ladder { by = "stacks" | "percent",
 --               ge = { threshold, colour, ... } or le = { ... }, default =, bias = }
 --   time = "per_stack", seconds_per_stack   Time (s) as stacks x seconds (increment 13)
---   Rule parameters: max_percent, percent_per_stack, max_stacks (rending); default_per
---   (strongest); percent_per_source (sources); min_percent (product).
+--   Rule parameters: max_percent, percent_per_stack, max_stacks (rending); percent_per_source
+--   (sources); min_percent (product).
 --
 -- The modes and defaults are 26.10.24's, quirks included: Melee damage taken's text falls back to
 -- "icon_text" and its layout to "icon_only" when the setting is unset; Chordclaw Bleed and
@@ -218,15 +218,13 @@ local REGISTRY = {
 		text = { icon_text = "percent", icon_only = "none", _ = "none" },
 		layout = { "melee_damage_taken_display", "icon_only", center = "icon_text" },
 		color = { by = "stacks", ge = { 2, RED }, default = WHITE } },
-	{ id = "skullcrusher", category = "debuff", toggle = "skullcrusher", rule = "strongest", default_per = 10.0,
-		sources = { { "increase_damage_received_while_staggered", per = 10.0, cap = 8, duration = 5 },
-			{ "damage_vs_staggered", per = 10.0, cap = 8, duration = 5, dead = true } },
+	{ id = "skullcrusher", category = "debuff", toggle = "skullcrusher", rule = "strongest",
+		sources = { { "increase_damage_received_while_staggered", per = 10.0, cap = 8, duration = 5 } },
 		mode = { "skullcrusher_display", "stacks" },
 		text = { stacks = "stacks", percent = "percent", icon_only = "none", time = "time", _ = "stacks" },
 		layout = { "skullcrusher_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
-	{ id = "thunderstrike", category = "debuff", toggle = "thunderstrike", rule = "strongest", default_per = 10.0,
-		sources = { { "increase_impact_received_while_staggered", per = 10.0, cap = 8, duration = 5 },
-			{ "impact_modifier", per = 10.0, cap = 8, duration = 5, dead = true } },
+	{ id = "thunderstrike", category = "debuff", toggle = "thunderstrike", rule = "strongest",
+		sources = { { "increase_impact_received_while_staggered", per = 10.0, cap = 8, duration = 5 } },
 		mode = { "thunderstrike_display", "stacks" },
 		text = { stacks = "stacks", percent = "percent", icon_only = "none", time = "time", _ = "stacks" },
 		layout = { "thunderstrike_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
@@ -289,7 +287,7 @@ local COUNT, NUM_SOURCES, NUM_GROUPS = 0, 0, 0
 
 -- Per entry.
 local E_ID, IS_DOT, VALID, E_TOGGLE, E_RELEVANCE, E_RULE, E_FIRST, E_LAST = {}, {}, {}, {}, {}, {}, {}, {}
-local E_MAX_PERCENT, E_PER_STACK, E_MAX_STACKS, E_DEFAULT_PER, E_PER_SOURCE, E_MIN_PERCENT = {}, {}, {}, {}, {}, {}
+local E_MAX_PERCENT, E_PER_STACK, E_MAX_STACKS, E_PER_SOURCE, E_MIN_PERCENT = {}, {}, {}, {}, {}
 local E_MODE_SETTING, E_MODE_DEFAULT, E_TEXT = {}, {}, {}
 local E_LAYOUT_SETTING, E_LAYOUT_DEFAULT, E_LAYOUT_CENTER = {}, {}, {}
 local E_DOT_SETTING, E_DOT_DEFAULT, E_ALWAYS_ICON = {}, {}, {}
@@ -360,26 +358,18 @@ local function new_array()
 	return filled(COUNT, false)
 end
 
--- The keywords that make a keyword entry active, as a set, or nil.
+-- The keywords that make a keyword entry active, as a set, or nil: the game's set for the entry's
+-- group, or its single keyword. A patch without them turns the entry off (check_entry).
 local function keyword_lookup(entry, buff_settings)
-	local keywords = buff_settings and buff_settings.keywords
-
 	if entry.keyword_group then
 		local groups = buff_settings and buff_settings.group_keywords
 		local group = groups and rawget(groups, entry.keyword_group)
 		local to_keywords = buff_settings and buff_settings.group_to_keywords
-		local lookup = group and to_keywords and to_keywords[group]
 
-		if lookup then
-			return lookup
-		end
-
-		-- 26.10.24's fallback without the group: the keyword named like the group.
-		local keyword = keywords and rawget(keywords, entry.keyword_group)
-
-		return keyword and { [keyword] = true } or nil
+		return group and to_keywords and to_keywords[group] or nil
 	end
 
+	local keywords = buff_settings and buff_settings.keywords
 	local keyword = keywords and entry.keyword and rawget(keywords, entry.keyword)
 
 	return keyword and { [keyword] = true } or nil
@@ -485,8 +475,7 @@ local function check_entry(entry, ids, providers, buff_settings)
 	end
 
 	local number_fields = rule == R_RENDING and { "max_percent", "percent_per_stack", "max_stacks" } or
-		rule == R_STRONGEST and { "default_per" } or rule == R_SOURCES and { "percent_per_source" } or
-		rule == R_PRODUCT and { "min_percent" } or {}
+		rule == R_SOURCES and { "percent_per_source" } or rule == R_PRODUCT and { "min_percent" } or {}
 
 	for _, field in pairs(number_fields) do
 		if type(entry[field]) ~= "number" then
@@ -536,7 +525,7 @@ end
 -- Fresh per-entry and per-source tables.
 local function new_compiled_tables()
 	E_ID, IS_DOT, VALID, E_TOGGLE, E_RELEVANCE, E_RULE, E_FIRST, E_LAST = {}, {}, {}, {}, {}, {}, {}, {}
-	E_MAX_PERCENT, E_PER_STACK, E_MAX_STACKS, E_DEFAULT_PER, E_PER_SOURCE, E_MIN_PERCENT = {}, {}, {}, {}, {}, {}
+	E_MAX_PERCENT, E_PER_STACK, E_MAX_STACKS, E_PER_SOURCE, E_MIN_PERCENT = {}, {}, {}, {}, {}
 	E_MODE_SETTING, E_MODE_DEFAULT, E_TEXT = {}, {}, {}
 	E_LAYOUT_SETTING, E_LAYOUT_DEFAULT, E_LAYOUT_CENTER = {}, {}, {}
 	E_DOT_SETTING, E_DOT_DEFAULT, E_ALWAYS_ICON = {}, {}, {}
@@ -560,7 +549,6 @@ local function compile_entry(i, entry, valid, providers)
 	E_MAX_PERCENT[i] = entry.max_percent or 0
 	E_PER_STACK[i] = entry.percent_per_stack or 1
 	E_MAX_STACKS[i] = entry.max_stacks or 0
-	E_DEFAULT_PER[i] = entry.default_per or 0
 	E_PER_SOURCE[i] = entry.percent_per_source or 0
 	E_MIN_PERCENT[i] = entry.min_percent or 0
 	E_MODE_SETTING[i] = valid and entry.mode and entry.mode[1] or false
@@ -1217,7 +1205,7 @@ local function combine(i, gen)
 		NEW_STACKS[i] = math_min(percent / E_PER_STACK[i], E_MAX_STACKS[i])
 	elseif rule == R_STRONGEST then
 		-- Skullcrusher, Thunderstrike: the source with the most (capped) stacks; the first wins a tie.
-		local best, per = 0, E_DEFAULT_PER[i]
+		local best, per = 0, 0
 
 		for s = first, last do
 			if s_gen[s] == gen then
