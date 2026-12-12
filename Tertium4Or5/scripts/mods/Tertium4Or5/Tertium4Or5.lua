@@ -74,7 +74,7 @@ mod:hook("ProfilesService", "fetch_all_profiles", function(func, ...)
 	profiles_promise:next(function(data)
 		table.clear(mod.character_options)
 		table.insert(mod.character_options, {
-			text = "None",
+			text = mod:localize("none_option"),
 			value = "none",
 		})
 		for _, profile in pairs(data.profiles) do
@@ -165,12 +165,3 @@ mod:hook_require(
 		settings.max_panels = mod.max_bots + 1
 	end
 )
-
--- mod:hook("HudElementTeamPanelHandler", "_setup_position_scenegraphs", function(func, self)
--- 	if mod:get("four_bots") then
--- 		self._max_panels = 4
--- 	else
--- 		self._max_panels = 3
--- 	end
--- 	return func(self)
--- end)
