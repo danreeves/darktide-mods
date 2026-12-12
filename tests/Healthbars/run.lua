@@ -30,6 +30,7 @@ local TEST_FILES = {
 	"test_element",
 	"test_alloc",
 	"test_layout",
+	"test_status",
 	"test_status_parity",
 }
 

@@ -1,0 +1,1759 @@
+-- The DoT and debuff indicators' status engine: which indicators an enemy has, with which values,
+-- and what each one shows (text, colour, icon, font size, alignment). It knows nothing of widgets or
+-- markers. HealthbarsLayout.lua places the indicators in their slots, and a renderer writes them.
+-- One file load is one engine, with its own settings resolution and caches, and mod:io_dofile runs
+-- the file again on every call: so the mod loads it once (the marker file) and hands that instance
+-- to the other renderers.
+--
+-- It reads only Lua's built-ins and requires nothing; what it needs arrives through Status.init.
+--
+-- The indicators are data: one REGISTRY entry each, in placement order (the DoTs, then the
+-- debuffs). An entry names the buff templates it reads (`sources`), the rule that combines them
+-- into a value, the text each display mode shows, its font and alignment rules and its colour.
+-- Every rule reproduces the 26.10.24 code's arithmetic in its order, so each value is the same
+-- double as before. The values are those of 26.10.24 (increment 7 changes them).
+--
+-- Use:
+--   Status.init(deps)                     once, before anything else below
+--   Status.refresh(revision, full_debug)  at the top of every update that polls or presents;
+--                                         resolves the settings when the key changed (see there)
+--   st = Status.new_state(breed, timer)   a target's state, a plain table its caller owns (a
+--                                         marker, a boss bar's target, a pooled Path R entry)
+--   Status.step(st, ext, unit, combo)     a due poll tick: poll, or clear when nothing is shown
+--   Status.poll(st, ext, unit, combo)     one poll: returns true when the visibility signature
+--                                         changed (the caller opens the visibility window)
+--   Status.clear(st)                      the list empties, the signature stays
+--   Status.present(st, i)                 what entry i shows, in a shared scratch record
+--   Status.mark_shown(st)                 the writer has written every active entry
+--   Status.reset_state(st, breed, timer)  reuse a state for another target
+--
+-- Polls never nest, and neither the providers nor the per-access fallbacks call back into the
+-- engine, so the module's scratch arrays are shared by every poll. A poll creates no table, string
+-- or closure once the string caches hold the values it shows; it stores no buff or extension.
+
+local Status = {}
+
+local bit_band = bit.band
+local bit_bor = bit.bor
+local bit_lshift = bit.lshift
+local error = error
+local math_ceil = math.ceil
+local math_floor = math.floor
+local math_huge = math.huge
+local math_min = math.min
+local math_pow = math.pow
+local next = next
+local pairs = pairs
+local rawget = rawget
+local string_format = string.format
+local table_clear = table.clear
+local table_sort = table.sort
+local tostring = tostring
+local type = type
+-- The game has table.new (scripts/foundation/utilities/table.lua:16-21); an offline harness that
+-- did not require it gets plain tables.
+local table_new = table.new or function()
+	return {}
+end
+
+-- Seconds between two polls of a target.
+local POLL_INTERVAL = 0.1
+-- At most this many buffs are read per poll; the list ends at its first nil.
+local MAX_BUFFS = 512
+local DEFAULT_FONT_SIZE = 14
+-- A centred debuff text: 11 px, or 9 px with 4 characters or more ("100%").
+local CENTER_FONT_SIZE = 11
+local CENTER_FONT_SIZE_LONG = 9
+
+-- Colours, ARGB. The engine hands these out and never writes them; neither may a caller.
+local WHITE = { 255, 255, 255, 255 }
+local YELLOW = { 255, 255, 255, 0 }
+local ORANGE = { 255, 255, 165, 0 }
+local RED = { 255, 255, 0, 0 }
+local MAGENTA = { 255, 255, 0, 255 }
+local STAGGER_BLUE = { 255, 95, 152, 180 }
+local BY_STACKS_OF_8 = { by = "stacks", le = { 2, WHITE, 4, YELLOW, 6, ORANGE }, default = RED }
+
+Status.POLL_INTERVAL = POLL_INTERVAL
+
+-- A table unique to this load. States are stamped with it, so a caller can tell a state made by an
+-- older load (a hot reload) and replace it.
+local VERSION = {}
+
+Status.VERSION = VERSION
+
+-- ANY[combo]: whether any indicator is enabled in the categories of `combo`, for combo 0 to 3 =
+-- (show_dots and 2 or 0) + (show_debuffs and 1 or 0). Filled in place by refresh.
+--
+-- The gate every caller inlines, so all of them tick alike: a state ticks (its timer runs and its
+-- due ticks call Status.step) while
+--   st.n > 0 or combo > 0 and (ANY[combo] or st.sig_n > 0)
+-- that is, while it shows something, or something is enabled here, or its signature still holds
+-- indicators to report as gone. A new state is created only when ANY[combo].
+local ANY = { [0] = false, false, false, false }
+
+Status.ANY = ANY
+
+-- Counters for the benchmark harness and the tests: `resolves` counts settings resolutions
+-- (refresh with a new key); `percent_formats` counts the two-number formats of the signature's
+-- percent guard (same_percent), which happen only when a percent changed by float noise.
+local counters = { resolves = 0, percent_formats = 0 }
+
+Status.counters = counters
+
+-- ---------------------------------------------------------------------------
+-- Registry
+-- ---------------------------------------------------------------------------
+--
+-- Fields of an entry:
+--   id          key into mod.textures (the icon); also the indicator's name in this file
+--   category    "dot" or "debuff"
+--   toggle      the setting that enables it (or the Psykhanium's full-debug display)
+--   relevance   nil, "armoured" (Brittleness: armoured breeds only) or "malfunction_breeds"
+--   rule        how its sources combine, see combine(): stacks, active, rending, strongest,
+--               sources, product, compound, keyword, provider
+--   sources     { template_name, per =, cap =, duration =, op =, value =, group =, dead = }
+--               per: value per stack; cap: stacks counted at most; duration: seconds, for Time (s);
+--               op (product): add, mul, pow or once (one multiplier per `group`, however many of
+--               its templates are present); dead: a name no buff template has (kept as 26.10.24
+--               listed it; increment 7 removes it)
+--   keyword_group / keyword   the keyword rule's BuffSettings group or single keyword
+--   provider    the provider rule's deps.providers key
+--   mode        { setting, default }: the display mode, which picks the text and whether Time (s)
+--               is computed at a poll
+--   text        mode -> text kind (stacks, none, percent, time, decimal); `_` for any other value
+--   layout      { setting, default, center = mode }: the debuff's font and alignment (26.10.24's
+--               DEBUFF_RULES); `center` is the mode that centres a small text
+--   dot_display { setting, default }: a DoT whose mode "icon_only" keeps its icon with DoT numbers
+--               only
+--   always_icon a DoT that keeps its icon with DoT numbers only in every mode
+--   color       a mod.colors key, a constant colour, or a ladder { by = "stacks" | "percent",
+--               ge = { threshold, colour, ... } or le = { ... }, default =, bias = }
+--   time = "per_stack", seconds_per_stack   Time (s) as stacks x seconds (increment 13)
+--   Rule parameters: max_percent, percent_per_stack, max_stacks (rending); default_per
+--   (strongest); percent_per_source (sources); min_percent (product).
+--
+-- The modes and defaults are 26.10.24's, quirks included: Melee damage taken's text falls back to
+-- "icon_text" and its layout to "icon_only" when the setting is unset; Chordclaw Bleed and
+-- Warpfire have no dot_display, so DoT numbers only hides their icons in every mode.
+local REGISTRY = {
+	{ id = "bleed", category = "dot", toggle = "bleed", rule = "stacks", sources = { { "bleed" } },
+		mode = { "bleed_display", "stacks" }, text = { stacks = "stacks", icon_only = "none", _ = "stacks" },
+		dot_display = { "bleed_display", "stacks" }, color = "bleed" },
+	{ id = "chordclaw_bleed", category = "dot", toggle = "chordclaw_bleed", rule = "stacks",
+		sources = { { "bleed_long", duration = 9.5 } },
+		mode = { "chordclaw_bleed_display", "stacks" }, text = { stacks = "stacks", time = "time", _ = "stacks" },
+		color = "chordclaw_bleed" },
+	-- Only flamer_assault: Sanctification (holy), Warpfire and Phosphor Burn share its burning
+	-- keyword but are never Burn.
+	{ id = "burn", category = "dot", toggle = "burn", rule = "stacks", sources = { { "flamer_assault" } },
+		mode = { "burn_display", "stacks" }, text = { stacks = "stacks", icon_only = "none", _ = "stacks" },
+		dot_display = { "burn_display", "stacks" }, color = "burn" },
+	{ id = "phosphor_burn", category = "dot", toggle = "phosphor_burn", rule = "active",
+		sources = { { "phosphor_burn", duration = 20 } },
+		mode = { "phosphor_burn_display", "icon_only" }, text = { icon_only = "none", time = "time", _ = "none" },
+		dot_display = { "phosphor_burn_display", "icon_only" }, always_icon = true, color = "phosphor_burn" },
+	{ id = "warpfire", category = "dot", toggle = "warpfire", rule = "stacks", sources = { { "warp_fire" } },
+		text = { _ = "stacks" }, color = "warpfire" },
+	-- exploding_toxin_interval_buff has no toxin keyword: only its name finds it.
+	{ id = "toxin", category = "dot", toggle = "toxin", rule = "stacks",
+		sources = { { "neurotoxin_interval_buff" }, { "neurotoxin_interval_buff2" }, { "neurotoxin_interval_buff3" },
+			{ "exploding_toxin_interval_buff" } },
+		mode = { "toxin_display", "stacks" }, text = { stacks = "stacks", icon_only = "none", _ = "stacks" },
+		dot_display = { "toxin_display", "stacks" }, color = "toxin" },
+
+	{ id = "stagger", category = "debuff", toggle = "stagger", rule = "provider", provider = "stagger",
+		mode = { "stagger_display", "time" }, text = { icon_only = "none", time = "time", _ = "none" },
+		layout = { "stagger_display", "time" }, color = STAGGER_BLUE },
+	{ id = "brittleness", category = "debuff", toggle = "brittleness_indicator", relevance = "armoured",
+		rule = "rending", max_percent = 100, percent_per_stack = 2.5, max_stacks = 40,
+		sources = {
+			{ "rending_debuff", per = 2.5, cap = 16, duration = 5 },
+			{ "rending_debuff_medium", per = 10.0, cap = 2, duration = 5 },
+			{ "rending_burn_debuff", per = 1.0, cap = 20, duration = 5 },
+			{ "phosphor_rending_debuff", per = 15.0, cap = 1, duration = 20 },
+			{ "shotgun_special_rending_debuff", per = 25.0, cap = 1, duration = 8 },
+			{ "saw_rending_debuff", per = 2.5, cap = 15, duration = 5 },
+			-- No duration: with only this one, Time (s) shows "0", as in 26.10.24.
+			{ "hordes_buff_grenade_explosion_applies_rending_debuff_effect", per = 75.0, cap = 6 },
+		},
+		mode = { "brittleness_indicator_display", "icon_text" },
+		text = { stacks = "decimal", icon_text = "percent", icon_only = "none", time = "time", _ = "none" },
+		layout = { "brittleness_indicator_display", "icon_text", center = "icon_text" },
+		color = { by = "percent", ge = { 60, MAGENTA, 40, RED, 30, ORANGE, 20, YELLOW }, default = WHITE } },
+	{ id = "damage_taken", category = "debuff", toggle = "damage_taken", rule = "product", min_percent = 0.01,
+		sources = {
+			{ "ogryn_recieve_damage_taken_increase_debuff", op = "add", per = 0.15, cap = 1 },
+			{ "increase_damage_taken", op = "add", per = 0.10, cap = 8 },
+			{ "broker_passive_toxin_infected_enemies_take_increased_damage_debuff", op = "add", per = 0.10, cap = 1 },
+			{ "hordes_buff_broker_flash_grenade_increase_damage_taken_effect", op = "add", per = 2.00, cap = 6 },
+			{ "cryptic_servo_skull_debuff", op = "add", per = 0.15, cap = 1 },
+			{ "ogryn_taunt_increased_damage_taken_buff", op = "mul", value = 1.20 },
+			{ "adamant_drone_enemy_debuff", op = "mul", value = 1.15 },
+			{ "psyker_discharge_damage_debuff", op = "mul", value = 1.10 },
+			{ "zealot_bled_enemies_take_more_damage_effect", op = "mul", value = 1.15 },
+			{ "cryptic_overload_keystone_increase_damage_taken_debuff", op = "mul", value = 1.15 },
+			{ "veteran_improved_tag_debuff", op = "pow", per = 0.05, cap = 6 },
+			-- Enfeeble: x1.10 once while any of its three buffs is there (present, any stacks).
+			{ "psyker_protectorate_spread_chain_lightning_interval_improved", op = "once", group = "enfeeble", value = 1.10 },
+			{ "psyker_protectorate_spread_charged_chain_lightning_interval_improved", op = "once", group = "enfeeble",
+				value = 1.10 },
+			{ "psyker_heavy_swings_shock_improved", op = "once", group = "enfeeble", value = 1.10 },
+		},
+		mode = { "damage_taken_display", "icon_text" },
+		text = { icon_text = "percent", icon_only = "none", _ = "none" },
+		layout = { "damage_taken_display", "icon_text", center = "icon_text" },
+		-- The bias absorbs float error: Soften Them Up alone is 14.999999999999991 %, yellow.
+		color = { by = "percent", bias = 1e-6, ge = { 60, MAGENTA, 45, RED, 30, ORANGE, 15, YELLOW }, default = WHITE } },
+	{ id = "melee_damage_taken", category = "debuff", toggle = "melee_damage_taken", rule = "sources",
+		percent_per_source = 15.0,
+		sources = { { "ogryn_staggering_damage_taken_increase" }, { "adamant_staggering_enemies_take_more_damage" } },
+		mode = { "melee_damage_taken_display", "icon_text" },
+		text = { icon_text = "percent", icon_only = "none", _ = "none" },
+		layout = { "melee_damage_taken_display", "icon_only", center = "icon_text" },
+		color = { by = "stacks", ge = { 2, RED }, default = WHITE } },
+	{ id = "skullcrusher", category = "debuff", toggle = "skullcrusher", rule = "strongest", default_per = 10.0,
+		sources = { { "increase_damage_received_while_staggered", per = 10.0, cap = 8, duration = 5 },
+			{ "damage_vs_staggered", per = 10.0, cap = 8, duration = 5, dead = true } },
+		mode = { "skullcrusher_display", "stacks" },
+		text = { stacks = "stacks", percent = "percent", icon_only = "none", time = "time", _ = "stacks" },
+		layout = { "skullcrusher_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
+	{ id = "thunderstrike", category = "debuff", toggle = "thunderstrike", rule = "strongest", default_per = 10.0,
+		sources = { { "increase_impact_received_while_staggered", per = 10.0, cap = 8, duration = 5 },
+			{ "impact_modifier", per = 10.0, cap = 8, duration = 5, dead = true } },
+		mode = { "thunderstrike_display", "stacks" },
+		text = { stacks = "stacks", percent = "percent", icon_only = "none", time = "time", _ = "stacks" },
+		layout = { "thunderstrike_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
+	{ id = "empyric_shock", category = "debuff", toggle = "empyric_shock", rule = "compound",
+		sources = { { "psyker_force_staff_quick_attack_debuff", per = 0.06, cap = 5, duration = 10 } },
+		mode = { "empyric_shock_display", "stacks" },
+		text = { stacks = "stacks", percent = "percent", time = "time", _ = "stacks" },
+		layout = { "empyric_shock_display", "stacks", center = "percent" },
+		color = { by = "stacks", le = { 2, WHITE, 3, YELLOW, 4, ORANGE }, default = RED } },
+	-- The keyword rules read the extension's active keywords (constant, conditional and proc ones);
+	-- the signature also names the first buff whose template has such a keyword.
+	{ id = "electrocuted", category = "debuff", toggle = "electrocuted", rule = "keyword",
+		keyword_group = "electrocuted", text = { _ = "none" }, color = "electrocuted" },
+	{ id = "weapon_malfunction", category = "debuff", toggle = "weapon_malfunction", relevance = "malfunction_breeds",
+		rule = "keyword", keyword = "weapon_malfunction", text = { _ = "none" }, color = "weapon_malfunction" },
+}
+
+Status.DEFAULT_REGISTRY = REGISTRY
+
+-- Brittleness applies to these armour types: Flak, Carapace, Maniac, Unyielding.
+local ARMOURED = { armored = true, super_armor = true, berserker = true, resistant = true }
+
+-- The breeds whose guns Weapon Malfunction jams.
+local MALFUNCTION_BREEDS = {
+	chaos_ogryn_gunner = true,
+	cultist_assault = true,
+	cultist_flamer = true,
+	cultist_gunner = true,
+	cultist_shocktrooper = true,
+	renegade_assault = true,
+	renegade_flamer = true,
+	renegade_flamer_mutator = true,
+	renegade_gunner = true,
+	renegade_netgunner = true,
+	renegade_plasma_gunner = true,
+	renegade_radio_operator = true,
+	renegade_rifleman = true,
+	renegade_shocktrooper = true,
+	renegade_sniper = true,
+}
+
+local RULES = { stacks = 1, active = 2, rending = 3, strongest = 4, sources = 5, product = 6, compound = 7,
+	keyword = 8, provider = 9 }
+local R_STACKS, R_ACTIVE, R_RENDING, R_STRONGEST, R_SOURCES, R_PRODUCT, R_COMPOUND, R_KEYWORD = 1, 2, 3, 4, 5, 6, 7, 8
+local OPS = { add = 1, mul = 2, pow = 3, once = 4 }
+local OP_ADD, OP_MUL, OP_POW = 1, 2, 3
+local TEXT_KINDS = { stacks = 1, none = 2, percent = 3, time = 4, decimal = 5 }
+local K_STACKS, K_NONE, K_PERCENT, K_TIME = 1, 2, 3, 4
+local C_MOD, C_CONST, C_LADDER = 1, 2, 3
+local REL_NONE, REL_ARMOURED, REL_MALFUNCTION = 0, 1, 2
+local RELEVANCES = { armoured = REL_ARMOURED, malfunction_breeds = REL_MALFUNCTION }
+
+-- ---------------------------------------------------------------------------
+-- Compiled tables (built by Status.init)
+-- ---------------------------------------------------------------------------
+
+local SETTING, MOD, LOG, STRICT
+
+local COUNT, NUM_SOURCES, NUM_GROUPS = 0, 0, 0
+
+-- Per entry.
+local E_ID, IS_DOT, VALID, E_TOGGLE, E_RELEVANCE, E_RULE, E_FIRST, E_LAST = {}, {}, {}, {}, {}, {}, {}, {}
+local E_MAX_PERCENT, E_PER_STACK, E_MAX_STACKS, E_DEFAULT_PER, E_PER_SOURCE, E_MIN_PERCENT = {}, {}, {}, {}, {}, {}
+local E_MODE_SETTING, E_MODE_DEFAULT, E_TEXT = {}, {}, {}
+local E_LAYOUT_SETTING, E_LAYOUT_DEFAULT, E_LAYOUT_CENTER = {}, {}, {}
+local E_DOT_SETTING, E_DOT_DEFAULT, E_ALWAYS_ICON = {}, {}, {}
+local E_TIME_PER_STACK, E_SECONDS_PER_STACK = {}, {}
+local E_PROVIDER, KW_LIST, KW_N, KW_GROUP = {}, {}, {}, {}
+local C_KIND, C_KEY, C_BY_PERCENT, C_BIAS, C_GE, C_STEPS, C_N, C_DEFAULT = {}, {}, {}, {}, {}, {}, {}, {}
+
+-- Per source.
+local S_ENTRY, S_NAME, S_OP, S_PER, S_BASE, S_CAP, S_VALUE, S_GROUP, S_DURATION = {}, {}, {}, {}, {}, {}, {}, {}, {}
+
+-- Keyword groups (one per keyword entry): the keywords that count, and the bit of a template's
+-- keyword mask.
+local GROUP_LOOKUP, GROUP_BIT = {}, {}
+
+-- Breed name -> relevance array (shared by every state of that breed), built on first use; and the
+-- all-false array of a state without a breed.
+local RELEVANCE = {}
+local NO_RELEVANCE = {}
+
+-- Template name -> mask of the keyword groups its constant keywords belong to, learnt once per
+-- name from the template (static data).
+local KW_MASK = {}
+
+-- Poll scratch: a source or entry counts in a poll only when its stamp is that poll's generation,
+-- so nothing is cleared between polls.
+local GEN = 0
+local S_GEN, S_STACKS, S_PROGRESS, E_HIT, GROUP_DONE = {}, {}, {}, {}, {}
+local G_NAME = {}
+local NEW_LIST, NEW_STACKS, NEW_PERCENT, NEW_TIME, NEW_NAME = {}, {}, {}, {}, {}
+
+-- Resolved per (revision, full_debug) by Status.refresh.
+local resolved_revision, resolved_full_debug
+local ENABLED, MODE, TEXT_KIND, WANT_TIME, LAYOUT_MODE, CENTER, DOT_MODE = {}, {}, {}, {}, {}, {}, {}
+local S_WANT_PROGRESS = {}
+-- Per combo 1 to 3: the enabled entries of its categories in registry order, the routes (template
+-- name -> its first source among them, then ROUTE_NEXT[source] -> the next source with the same
+-- name, or false), and whether a keyword entry is among them (the scan then names keyword buffs).
+local LIST, LIST_N, ROUTE, ROUTE_NEXT, WANT_NAMES = {}, {}, {}, {}, {}
+local ROUTE_TAIL = {}
+local DOT_FONT, DEBUFF_FONT, NUMBERS_ONLY = DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE, false
+
+-- String caches: each value's text is made once. Stacks reach about 124, seconds 20, percents
+-- 4,103 and Brittleness's decimal stacks are multiples of 0.2 up to 40.
+local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
+
+-- ---------------------------------------------------------------------------
+-- Init and validation
+-- ---------------------------------------------------------------------------
+
+local function filled(n, value)
+	local array = table_new(n, 0)
+
+	for i = 1, n do
+		array[i] = value
+	end
+
+	return array
+end
+
+local function new_array()
+	return filled(COUNT, false)
+end
+
+-- The keywords that make a keyword entry active, as a set, or nil.
+local function keyword_lookup(entry, buff_settings)
+	local keywords = buff_settings and buff_settings.keywords
+
+	if entry.keyword_group then
+		local groups = buff_settings and buff_settings.group_keywords
+		local group = groups and rawget(groups, entry.keyword_group)
+		local to_keywords = buff_settings and buff_settings.group_to_keywords
+		local lookup = group and to_keywords and to_keywords[group]
+
+		if lookup then
+			return lookup
+		end
+
+		-- 26.10.24's fallback without the group: the keyword named like the group.
+		local keyword = keywords and rawget(keywords, entry.keyword_group)
+
+		return keyword and { [keyword] = true } or nil
+	end
+
+	local keyword = keywords and entry.keyword and rawget(keywords, entry.keyword)
+
+	return keyword and { [keyword] = true } or nil
+end
+
+local function is_color(value)
+	return type(value) == "table" and type(value[1]) == "number" and type(value[2]) == "number" and
+		type(value[3]) == "number" and type(value[4]) == "number"
+end
+
+-- Why `entry` cannot be compiled, or nil.
+local function check_entry(entry, ids, providers, buff_settings)
+	if type(entry) ~= "table" then
+		return "not a table"
+	end
+
+	local id = entry.id
+
+	if type(id) ~= "string" then
+		return "no id"
+	elseif ids[id] then
+		return "a second entry with id " .. id
+	elseif entry.category ~= "dot" and entry.category ~= "debuff" then
+		return "category is not dot or debuff"
+	elseif type(entry.toggle) ~= "string" then
+		return "no toggle setting"
+	elseif entry.relevance ~= nil and not RELEVANCES[entry.relevance] then
+		return "unknown relevance " .. tostring(entry.relevance)
+	end
+
+	local rule = RULES[entry.rule]
+
+	if not rule then
+		return "unknown rule " .. tostring(entry.rule)
+	end
+
+	local text = entry.text
+
+	if type(text) ~= "table" or text._ == nil then
+		return "text has no _ (the kind for any other mode)"
+	end
+
+	for mode, kind in pairs(text) do
+		if not TEXT_KINDS[kind] then
+			return "unknown text kind " .. tostring(kind) .. " for mode " .. tostring(mode)
+		end
+	end
+
+	for _, field in pairs({ "mode", "dot_display", "layout" }) do
+		local value = entry[field]
+
+		if value ~= nil and (type(value) ~= "table" or type(value[1]) ~= "string" or value[2] == nil) then
+			return field .. " is not { setting, default }"
+		end
+	end
+
+	local color = entry.color
+
+	if type(color) == "table" and not is_color(color) then
+		local steps = color.ge or color.le
+
+		if (color.by ~= "stacks" and color.by ~= "percent") or type(steps) ~= "table" or #steps == 0 or
+			#steps % 2 ~= 0 or not is_color(color.default) or (color.bias ~= nil and type(color.bias) ~= "number") then
+			return "colour ladder needs by, ge or le with threshold/colour pairs, and a default"
+		end
+
+		for k = 1, #steps, 2 do
+			if type(steps[k]) ~= "number" or not is_color(steps[k + 1]) then
+				return "colour ladder step " .. (k + 1) / 2 .. " is not a threshold and a colour"
+			end
+		end
+	elseif type(color) ~= "string" and not is_color(color) then
+		return "colour is not a mod.colors key, a colour or a ladder"
+	end
+
+	if entry.time ~= nil and (entry.time ~= "per_stack" or type(entry.seconds_per_stack) ~= "number" or
+		entry.seconds_per_stack <= 0) then
+		return "time must be \"per_stack\" with seconds_per_stack > 0"
+	end
+
+	if rule == R_KEYWORD then
+		local lookup = keyword_lookup(entry, buff_settings)
+
+		if not lookup or next(lookup) == nil then
+			return "no keyword for " .. tostring(entry.keyword_group or entry.keyword)
+		end
+
+		return nil
+	elseif rule == RULES.provider then
+		if type(providers[entry.provider]) ~= "function" then
+			return "no provider function " .. tostring(entry.provider)
+		end
+
+		return nil
+	end
+
+	local sources = entry.sources
+
+	if type(sources) ~= "table" or #sources == 0 then
+		return "a buff rule without sources"
+	elseif rule == R_COMPOUND and #sources ~= 1 then
+		return "compound takes exactly one source"
+	end
+
+	local number_fields = rule == R_RENDING and { "max_percent", "percent_per_stack", "max_stacks" } or
+		rule == R_STRONGEST and { "default_per" } or rule == R_SOURCES and { "percent_per_source" } or
+		rule == R_PRODUCT and { "min_percent" } or {}
+
+	for _, field in pairs(number_fields) do
+		if type(entry[field]) ~= "number" then
+			return field .. " is not a number"
+		end
+	end
+
+	for k = 1, #sources do
+		local source = sources[k]
+		local where = "source " .. k .. " "
+
+		if type(source) ~= "table" or type(source[1]) ~= "string" then
+			return where .. "has no template name"
+		elseif source.duration ~= nil and (type(source.duration) ~= "number" or source.duration <= 0) then
+			return where .. "duration is not a positive number"
+		elseif source.cap ~= nil and type(source.cap) ~= "number" then
+			return where .. "cap is not a number"
+		end
+
+		local op = source.op
+
+		if rule == R_PRODUCT then
+			op = OPS[op]
+
+			if not op then
+				return where .. "unknown op " .. tostring(source.op)
+			elseif (op == OP_ADD or op == OP_POW) and type(source.per) ~= "number" then
+				return where .. "per is not a number"
+			elseif op ~= OP_ADD and op ~= OP_POW and type(source.value) ~= "number" then
+				return where .. "value is not a number"
+			elseif op ~= OP_ADD and op ~= OP_MUL and op ~= OP_POW and type(source.group) ~= "string" then
+				return where .. "once needs a group"
+			end
+		elseif op ~= nil then
+			return where .. "op outside the product rule"
+		elseif (rule == R_RENDING or rule == R_STRONGEST or rule == R_COMPOUND) and
+			(type(source.per) ~= "number" or type(source.cap) ~= "number") then
+			return where .. "per and cap must be numbers"
+		end
+	end
+
+	return nil
+end
+
+-- compile() is split in parts, each under LuaJIT's 60 upvalues per function.
+
+-- Fresh per-entry and per-source tables.
+local function new_compiled_tables()
+	E_ID, IS_DOT, VALID, E_TOGGLE, E_RELEVANCE, E_RULE, E_FIRST, E_LAST = {}, {}, {}, {}, {}, {}, {}, {}
+	E_MAX_PERCENT, E_PER_STACK, E_MAX_STACKS, E_DEFAULT_PER, E_PER_SOURCE, E_MIN_PERCENT = {}, {}, {}, {}, {}, {}
+	E_MODE_SETTING, E_MODE_DEFAULT, E_TEXT = {}, {}, {}
+	E_LAYOUT_SETTING, E_LAYOUT_DEFAULT, E_LAYOUT_CENTER = {}, {}, {}
+	E_DOT_SETTING, E_DOT_DEFAULT, E_ALWAYS_ICON = {}, {}, {}
+	E_TIME_PER_STACK, E_SECONDS_PER_STACK = {}, {}
+	E_PROVIDER, KW_LIST, KW_N, KW_GROUP = {}, {}, {}, {}
+	C_KIND, C_KEY, C_BY_PERCENT, C_BIAS, C_GE, C_STEPS, C_N, C_DEFAULT = {}, {}, {}, {}, {}, {}, {}, {}
+	S_ENTRY, S_NAME, S_OP, S_PER, S_BASE, S_CAP, S_VALUE, S_GROUP, S_DURATION = {}, {}, {}, {}, {}, {}, {}, {}, {}
+	GROUP_LOOKUP, GROUP_BIT = {}, {}
+	NUM_SOURCES, NUM_GROUPS = 0, 0
+end
+
+-- Entry i's own fields. An invalid entry keeps its id and category, and nothing else of it is
+-- read: it is never enabled.
+local function compile_entry(i, entry, valid, providers)
+	VALID[i] = valid
+	E_ID[i] = type(entry.id) == "string" and entry.id or "invalid_" .. i
+	IS_DOT[i] = entry.category == "dot"
+	E_TOGGLE[i] = entry.toggle or false
+	E_RELEVANCE[i] = RELEVANCES[entry.relevance] or REL_NONE
+	E_RULE[i] = valid and RULES[entry.rule] or R_STACKS
+	E_MAX_PERCENT[i] = entry.max_percent or 0
+	E_PER_STACK[i] = entry.percent_per_stack or 1
+	E_MAX_STACKS[i] = entry.max_stacks or 0
+	E_DEFAULT_PER[i] = entry.default_per or 0
+	E_PER_SOURCE[i] = entry.percent_per_source or 0
+	E_MIN_PERCENT[i] = entry.min_percent or 0
+	E_MODE_SETTING[i] = valid and entry.mode and entry.mode[1] or false
+	E_MODE_DEFAULT[i] = valid and entry.mode and entry.mode[2] or false
+	E_LAYOUT_SETTING[i] = valid and entry.layout and entry.layout[1] or false
+	E_LAYOUT_DEFAULT[i] = valid and entry.layout and entry.layout[2] or false
+	E_LAYOUT_CENTER[i] = valid and entry.layout and entry.layout.center or false
+	E_DOT_SETTING[i] = valid and entry.dot_display and entry.dot_display[1] or false
+	E_DOT_DEFAULT[i] = valid and entry.dot_display and entry.dot_display[2] or false
+	E_ALWAYS_ICON[i] = entry.always_icon == true
+	E_TIME_PER_STACK[i] = valid and entry.time == "per_stack"
+	E_SECONDS_PER_STACK[i] = entry.seconds_per_stack or 0
+	E_PROVIDER[i] = valid and entry.provider and providers[entry.provider] or false
+
+	local text = {}
+
+	if valid then
+		for mode, kind in pairs(entry.text) do
+			text[mode] = TEXT_KINDS[kind]
+		end
+	else
+		text._ = K_NONE
+	end
+
+	E_TEXT[i] = text
+end
+
+local function compile_color(i, color)
+	if type(color) == "string" then
+		C_KIND[i], C_KEY[i] = C_MOD, color
+	elseif is_color(color) then
+		C_KIND[i], C_KEY[i] = C_CONST, color
+	else
+		local steps = color.ge or color.le
+
+		C_KIND[i], C_KEY[i] = C_LADDER, false
+		C_BY_PERCENT[i] = color.by == "percent"
+		C_BIAS[i] = color.bias or 0
+		C_GE[i] = color.ge ~= nil
+		C_STEPS[i], C_N[i] = steps, #steps
+		C_DEFAULT[i] = color.default
+	end
+end
+
+-- A keyword entry's keywords, and its group (shared by entries with the same group or keyword).
+local function compile_keywords(i, entry, buff_settings, group_of_key)
+	KW_LIST[i], KW_N[i], KW_GROUP[i] = false, 0, 0
+
+	if not VALID[i] or E_RULE[i] ~= R_KEYWORD then
+		return
+	end
+
+	local key = entry.keyword_group and "group:" .. entry.keyword_group or "keyword:" .. entry.keyword
+	local g = group_of_key[key]
+	local lookup = keyword_lookup(entry, buff_settings)
+
+	if not g then
+		g = NUM_GROUPS + 1
+		NUM_GROUPS = g
+		group_of_key[key] = g
+		GROUP_LOOKUP[g] = lookup
+		GROUP_BIT[g] = bit_lshift(1, g - 1)
+	end
+
+	local list = {}
+
+	for keyword in pairs(lookup) do
+		list[#list + 1] = keyword
+	end
+
+	table_sort(list)
+	KW_LIST[i], KW_N[i], KW_GROUP[i] = list, #list, g
+end
+
+-- A buff entry's sources, numbered on from NUM_SOURCES; `once_groups` numbers the once groups.
+local function compile_sources(i, entry, once_groups)
+	E_FIRST[i] = NUM_SOURCES + 1
+
+	if VALID[i] and E_RULE[i] < R_KEYWORD then
+		local sources = entry.sources
+
+		for k = 1, #sources do
+			local source = sources[k]
+			local s = NUM_SOURCES + 1
+
+			NUM_SOURCES = s
+			S_ENTRY[s] = i
+			S_NAME[s] = source[1]
+			S_OP[s] = OPS[source.op] or 0
+			S_PER[s] = source.per or 0
+			S_BASE[s] = 1 + (source.per or 0)
+			S_CAP[s] = source.cap or false
+			S_VALUE[s] = source.value or 1
+			S_DURATION[s] = source.duration or false
+
+			local group = 0
+
+			if source.group then
+				group = once_groups[source.group]
+
+				if not group then
+					group = once_groups.count + 1
+					once_groups.count = group
+					once_groups[source.group] = group
+				end
+			end
+
+			S_GROUP[s] = group
+		end
+	end
+
+	E_LAST[i] = NUM_SOURCES
+end
+
+-- The scratch, the resolved tables and the caches, sized for the compiled registry.
+local function new_scratch(count, once_count)
+	local sources = NUM_SOURCES
+
+	S_GEN, S_STACKS, S_PROGRESS = filled(sources, 0), filled(sources, 0), filled(sources, 0)
+	S_WANT_PROGRESS = filled(sources, false)
+	E_HIT, GROUP_DONE = filled(count, 0), filled(once_count, 0)
+	G_NAME = filled(NUM_GROUPS, false)
+	NEW_LIST, NEW_STACKS, NEW_PERCENT = filled(count, 0), filled(count, false), filled(count, false)
+	NEW_TIME, NEW_NAME = filled(count, false), filled(count, false)
+	ENABLED, MODE, TEXT_KIND, WANT_TIME = filled(count, false), filled(count, false), filled(count, K_NONE),
+		filled(count, false)
+	LAYOUT_MODE, CENTER, DOT_MODE = filled(count, false), filled(count, false), filled(count, false)
+
+	for c = 1, 3 do
+		LIST[c], LIST_N[c] = filled(count, 0), 0
+		ROUTE[c], ROUTE_NEXT[c] = {}, filled(sources, false)
+		WANT_NAMES[c] = false
+		ANY[c] = false
+	end
+
+	ROUTE_TAIL = {}
+	NO_RELEVANCE = filled(count, false)
+	RELEVANCE = {}
+	KW_MASK = {}
+	GEN = 0
+	resolved_revision, resolved_full_debug = nil, nil
+end
+
+local function compile(registry, providers, buff_settings)
+	local count = #registry
+	local ids, group_of_key, once_groups = {}, {}, { count = 0 }
+
+	COUNT = count
+	new_compiled_tables()
+
+	for i = 1, count do
+		local entry = registry[i]
+		local problem = check_entry(entry, ids, providers, buff_settings)
+
+		if problem then
+			local message = string_format("Healthbars: status indicator %d (%s) is disabled: %s", i,
+				tostring(type(entry) == "table" and entry.id), problem)
+
+			if STRICT then
+				error(message, 0)
+			elseif LOG then
+				LOG(message)
+			end
+
+			entry = type(entry) == "table" and entry or {}
+		end
+
+		local valid = problem == nil
+
+		compile_entry(i, entry, valid, providers)
+		ids[E_ID[i]] = true
+		compile_color(i, valid and entry.color or WHITE)
+		compile_keywords(i, entry, buff_settings, group_of_key)
+		compile_sources(i, entry, once_groups)
+	end
+
+	new_scratch(count, once_groups.count)
+
+	Status.COUNT = count
+	Status.REGISTRY = registry
+	Status.IDS = E_ID
+	Status.IS_DOT = IS_DOT
+end
+
+-- deps:
+--   setting(id) -> value or nil   the settings as the caller reads them (HealthbarMarker's cached
+--                                 _setting); read only when refresh resolves
+--   mod                           its `textures` and `colors` are read whenever an entry is
+--                                 presented, never cached: Healthbars.lua replaces mod.colors on
+--                                 every setting change
+--   buff_settings                 the game's BuffSettings (keywords, group_keywords,
+--                                 group_to_keywords)
+--   providers = { stagger = fn }  fn(unit) -> active, seconds_left or nil (the provider rule)
+--   log(message)                  where a disabled registry entry is reported (once per entry)
+--   strict                        tests: a registry entry that fails validation raises instead
+--   registry                      tests: another registry
+function Status.init(deps)
+	if type(deps) ~= "table" or type(deps.setting) ~= "function" or type(deps.mod) ~= "table" then
+		error("Status.init: deps.setting (a function) and deps.mod are required", 2)
+	end
+
+	SETTING = deps.setting
+	MOD = deps.mod
+	LOG = deps.log
+	STRICT = deps.strict == true
+	compile(deps.registry or REGISTRY, deps.providers or {}, deps.buff_settings)
+
+	return Status
+end
+
+-- ---------------------------------------------------------------------------
+-- Settings resolution
+-- ---------------------------------------------------------------------------
+
+-- Resolves the settings for the key (revision, full_debug); does nothing while the key is
+-- unchanged. It is lazy, at the first update after a change: Healthbars.lua bumps the revision
+-- before it rebuilds mod.colors and the Psykhanium flags, and the full-debug flag also changes
+-- without a revision.
+--
+-- Every caller passes the same key: HealthbarMarker's settings revision and the live flag
+-- `mod._psykhanium_full_debug_display == true`. Two callers with different keys in one frame
+-- would resolve twice a frame.
+--
+-- A resolution refills the route tables in place, so it allocates nothing once they have held the
+-- same names. A DMF slider drag bumps the revision every frame and costs one resolution a frame.
+function Status.refresh(revision, full_debug)
+	if revision == resolved_revision and full_debug == resolved_full_debug then
+		return
+	end
+
+	resolved_revision, resolved_full_debug = revision, full_debug
+	counters.resolves = counters.resolves + 1
+
+	local setting = SETTING
+
+	for i = 1, COUNT do
+		ENABLED[i] = VALID[i] and (full_debug or setting(E_TOGGLE[i]) == true)
+
+		local mode = false
+		local mode_setting = E_MODE_SETTING[i]
+
+		if mode_setting then
+			mode = setting(mode_setting) or E_MODE_DEFAULT[i]
+		end
+
+		MODE[i] = mode
+
+		local text = E_TEXT[i]
+		local kind = mode and text[mode] or text._
+
+		TEXT_KIND[i] = kind
+		-- 26.10.24 computed the time left only while the mode was "time" at the poll.
+		WANT_TIME[i] = kind == K_TIME
+
+		local layout_setting = E_LAYOUT_SETTING[i]
+		local layout_mode = false
+
+		if layout_setting then
+			layout_mode = setting(layout_setting) or E_LAYOUT_DEFAULT[i]
+		end
+
+		LAYOUT_MODE[i] = layout_mode
+		CENTER[i] = E_LAYOUT_CENTER[i] ~= false and layout_mode == E_LAYOUT_CENTER[i]
+
+		local dot_setting = E_DOT_SETTING[i]
+
+		DOT_MODE[i] = dot_setting and (setting(dot_setting) or E_DOT_DEFAULT[i]) or false
+	end
+
+	for s = 1, NUM_SOURCES do
+		local i = S_ENTRY[s]
+
+		S_WANT_PROGRESS[s] = WANT_TIME[i] and S_DURATION[s] ~= false and not E_TIME_PER_STACK[i]
+	end
+
+	local tail = ROUTE_TAIL
+
+	for combo = 1, 3 do
+		local dots, debuffs = combo >= 2, combo ~= 2
+		local list, route, route_next = LIST[combo], ROUTE[combo], ROUTE_NEXT[combo]
+		local n, want_names = 0, false
+
+		table_clear(route)
+		table_clear(tail)
+
+		for i = 1, COUNT do
+			if ENABLED[i] and (dots and IS_DOT[i] or debuffs and not IS_DOT[i]) then
+				n = n + 1
+				list[n] = i
+
+				if E_RULE[i] == R_KEYWORD then
+					want_names = true
+				end
+
+				for s = E_FIRST[i], E_LAST[i] do
+					local name = S_NAME[s]
+					local last = tail[name]
+
+					route_next[s] = false
+
+					if last then
+						route_next[last] = s
+					else
+						route[name] = s
+					end
+
+					tail[name] = s
+				end
+			end
+		end
+
+		LIST_N[combo] = n
+		WANT_NAMES[combo] = want_names
+		ANY[combo] = n > 0
+	end
+
+	DOT_FONT = setting("dot_text_font_size") or DEFAULT_FONT_SIZE
+	DEBUFF_FONT = setting("debuff_text_font_size") or DEFAULT_FONT_SIZE
+	NUMBERS_ONLY = setting("dot_numbers_only") == true
+end
+
+-- ---------------------------------------------------------------------------
+-- Per-target state
+-- ---------------------------------------------------------------------------
+
+local function relevance_of(breed)
+	if breed == nil then
+		return NO_RELEVANCE
+	end
+
+	local name = breed.name
+	local relevance = name ~= nil and RELEVANCE[name]
+
+	if relevance then
+		return relevance
+	end
+
+	relevance = table_new(COUNT, 0)
+
+	for i = 1, COUNT do
+		local kind = E_RELEVANCE[i]
+
+		relevance[i] = kind == REL_NONE or kind == REL_ARMOURED and ARMOURED[breed.armor_type] == true or
+			kind == REL_MALFUNCTION and MALFUNCTION_BREEDS[name] == true
+	end
+
+	if name ~= nil then
+		RELEVANCE[name] = relevance
+	end
+
+	return relevance
+end
+
+-- A target's state. Its fields:
+--   version, timer, polls   the load that made it; the caller's poll timer and due-tick count
+--   relevance               which entries apply to the breed (shared, read only)
+--   n                       active entries now, list[1..n]; 0 after Status.clear
+--   sig_n, list, on         the visibility signature: its entries in registry order, and a flag
+--                           per entry; list[1..n] is the active list whenever n > 0
+--   stacks, name            exact values, the same in the signature and in the last poll
+--   sig_percent, percent    the percent the signature holds; the last poll's
+--   time                    the last poll's seconds left, false when not computed or unknown
+--   dirty, shown_n, shown_on, shown_text, shown_color
+--                           the shown baseline: what the writer last wrote, and whether a poll or
+--                           a clear changed what it would write
+--   applied_revision, applied_label_row   the settings revision and label row of the last write
+-- About 2 KB with 15 entries. It references no buff, extension, widget or marker.
+function Status.new_state(breed, timer)
+	return {
+		version = VERSION,
+		timer = timer,
+		polls = 0,
+		relevance = relevance_of(breed),
+		n = 0,
+		sig_n = 0,
+		list = new_array(),
+		on = new_array(),
+		stacks = new_array(),
+		name = new_array(),
+		sig_percent = new_array(),
+		percent = new_array(),
+		time = new_array(),
+		dirty = false,
+		shown_n = 0,
+		shown_on = new_array(),
+		shown_text = new_array(),
+		shown_color = new_array(),
+		applied_revision = -1,
+		applied_label_row = false,
+	}
+end
+
+-- Makes a state of this load as new for another target (a pooled entry reused), without
+-- allocating once the breed's relevance exists. Without a breed (a released entry) it references
+-- only the engine's constants.
+function Status.reset_state(st, breed, timer)
+	local list, on, stacks, name, sig_percent = st.list, st.on, st.stacks, st.name, st.sig_percent
+	local percent, time, shown_on, shown_text, shown_color = st.percent, st.time, st.shown_on, st.shown_text,
+		st.shown_color
+
+	for i = 1, COUNT do
+		list[i], on[i], stacks[i], name[i], sig_percent[i] = false, false, false, false, false
+		percent[i], time[i], shown_on[i], shown_text[i], shown_color[i] = false, false, false, false, false
+	end
+
+	st.version, st.timer, st.polls = VERSION, timer, 0
+	st.relevance = relevance_of(breed)
+	st.n, st.sig_n, st.shown_n = 0, 0, 0
+	st.dirty = false
+	st.applied_revision, st.applied_label_row = -1, false
+
+	return st
+end
+
+-- ---------------------------------------------------------------------------
+-- Text and colour
+-- ---------------------------------------------------------------------------
+
+local function int_text(value)
+	local text = INT_TEXT[value]
+
+	if text == nil then
+		text = tostring(value)
+		INT_TEXT[value] = text
+	end
+
+	return text
+end
+
+-- What entry i shows as text, from the state's last poll and the resolved mode. Cached strings,
+-- equal to 26.10.24's tostring, "%d%%" of the rounded percent and "%g".
+local function text_of(st, i)
+	local kind = TEXT_KIND[i]
+
+	if kind == K_STACKS then
+		local stacks = st.stacks[i]
+
+		if not stacks then
+			return ""
+		end
+
+		return int_text(stacks)
+	elseif kind == K_NONE then
+		return ""
+	elseif kind == K_PERCENT then
+		-- Rounded half up: 0.1-0.4 down, 0.5-0.9 up.
+		local rounded = math_floor((st.percent[i] or 0) + 0.5)
+		local text = PERCENT_TEXT[rounded]
+
+		if text == nil then
+			text = string_format("%d%%", rounded)
+			PERCENT_TEXT[rounded] = text
+		end
+
+		return text
+	elseif kind == K_TIME then
+		local time = st.time[i]
+
+		if time == false then
+			return ""
+		end
+
+		local seconds = math_ceil(time)
+
+		if seconds > 0 then
+			return int_text(seconds)
+		end
+
+		return "0"
+	end
+
+	local value = st.stacks[i] or 0
+	local text = DECIMAL_TEXT[value]
+
+	if text == nil then
+		text = string_format("%g", value)
+		DECIMAL_TEXT[value] = text
+	end
+
+	return text
+end
+
+local function color_of(st, i)
+	local kind = C_KIND[i]
+
+	if kind == C_MOD then
+		local colors = MOD.colors
+		local color = colors and colors[C_KEY[i]]
+
+		return color or WHITE
+	elseif kind == C_CONST then
+		return C_KEY[i]
+	end
+
+	local value
+
+	if C_BY_PERCENT[i] then
+		value = (st.percent[i] or 0) + C_BIAS[i]
+	else
+		value = st.stacks[i] or 0
+	end
+
+	local steps = C_STEPS[i]
+
+	if C_GE[i] then
+		for k = 1, C_N[i], 2 do
+			if value >= steps[k] then
+				return steps[k + 1]
+			end
+		end
+	else
+		for k = 1, C_N[i], 2 do
+			if value <= steps[k] then
+				return steps[k + 1]
+			end
+		end
+	end
+
+	return C_DEFAULT[i]
+end
+
+-- ---------------------------------------------------------------------------
+-- Poll
+-- ---------------------------------------------------------------------------
+
+local function learn_mask(buff, name)
+	local template = buff._template
+
+	if template == nil then
+		template = buff:template()
+	end
+
+	local keywords = template and template.keywords
+	local mask = 0
+
+	if keywords then
+		for k = 1, #keywords do
+			local keyword = keywords[k]
+
+			for g = 1, NUM_GROUPS do
+				if GROUP_LOOKUP[g][keyword] then
+					mask = bit_bor(mask, GROUP_BIT[g])
+				end
+			end
+		end
+	end
+
+	KW_MASK[name] = mask
+
+	return mask
+end
+
+-- Seconds left of entry i's sources, as 26.10.24's _min_remaining_time_for_templates: the smallest
+-- positive (duration x progress) of its timed sources with stacks; false if one has stacks but no
+-- progress left; 0 when none of them has stacks (Brittleness from the grenade alone shows "0").
+local function min_time(i, gen)
+	if E_TIME_PER_STACK[i] then
+		local stacks = NEW_STACKS[i]
+
+		return stacks and stacks * E_SECONDS_PER_STACK[i] or false
+	end
+
+	local best, saw = math_huge, false
+
+	for s = E_FIRST[i], E_LAST[i] do
+		local duration = S_DURATION[s]
+
+		if duration and S_GEN[s] == gen and S_STACKS[s] > 0 then
+			saw = true
+
+			local progress = S_PROGRESS[s]
+
+			if type(progress) == "number" and progress > 0 then
+				local left = duration * progress
+
+				if left > 0 and left < best then
+					best = left
+				end
+			end
+		end
+	end
+
+	if best ~= math_huge then
+		return best
+	elseif saw then
+		return false
+	end
+
+	return 0
+end
+
+-- Combines buff entry i's sources stamped in this poll into NEW_STACKS, NEW_PERCENT, NEW_TIME and
+-- NEW_NAME; returns whether the entry is active. Two ways to read a source: its stacks, as
+-- current_stacks gives them (0 for a template that does not stack), or its presence (stamped).
+-- Each rule keeps 26.10.24's operations in their order.
+local function combine(i, gen)
+	local rule = E_RULE[i]
+	local first, last = E_FIRST[i], E_LAST[i]
+	local s_gen, s_stacks = S_GEN, S_STACKS
+
+	if rule <= R_ACTIVE then
+		-- stacks: the sum of the stacks (Bleed, Burn, Warpfire, Toxin); active: the same, without a
+		-- value (Phosphor Burn).
+		local sum = 0
+
+		for s = first, last do
+			if s_gen[s] == gen then
+				sum = sum + s_stacks[s]
+			end
+		end
+
+		if sum <= 0 then
+			return false
+		end
+
+		NEW_STACKS[i] = rule == R_STACKS and sum or false
+		NEW_PERCENT[i] = false
+	elseif rule == R_RENDING then
+		-- Brittleness: capped stacks x percent per stack, summed, at most max_percent; its stacks are
+		-- that percent in rending_debuff's stacks, at most max_stacks.
+		local total = 0
+
+		for s = first, last do
+			if s_gen[s] == gen then
+				local stacks = s_stacks[s]
+
+				if stacks > 0 then
+					local cap = S_CAP[s]
+
+					if stacks > cap then
+						stacks = cap
+					end
+
+					total = total + stacks * S_PER[s]
+				end
+			end
+		end
+
+		local percent = math_min(total, E_MAX_PERCENT[i])
+
+		if percent <= 0 then
+			return false
+		end
+
+		NEW_PERCENT[i] = percent
+		NEW_STACKS[i] = math_min(percent / E_PER_STACK[i], E_MAX_STACKS[i])
+	elseif rule == R_STRONGEST then
+		-- Skullcrusher, Thunderstrike: the source with the most (capped) stacks; the first wins a tie.
+		local best, per = 0, E_DEFAULT_PER[i]
+
+		for s = first, last do
+			if s_gen[s] == gen then
+				local stacks = s_stacks[s]
+
+				if stacks > 0 then
+					local cap = S_CAP[s]
+
+					if cap and stacks > cap then
+						stacks = cap
+					end
+
+					if stacks > best then
+						best, per = stacks, S_PER[s]
+					end
+				end
+			end
+		end
+
+		if best <= 0 then
+			return false
+		end
+
+		NEW_STACKS[i], NEW_PERCENT[i] = best, best * per
+	elseif rule == R_SOURCES then
+		-- Melee damage taken: the number of sources present, each worth percent_per_source.
+		local present = 0
+
+		for s = first, last do
+			if s_gen[s] == gen then
+				present = present + 1
+			end
+		end
+
+		if present <= 0 then
+			return false
+		end
+
+		NEW_STACKS[i], NEW_PERCENT[i] = present, present * E_PER_SOURCE[i]
+	elseif rule == R_PRODUCT then
+		-- Increased damage taken: the additions from 0, then 1 + that, then in list order the
+		-- multipliers, the powers and the once-per-group multipliers.
+		local add = 0
+
+		for s = first, last do
+			if S_OP[s] == OP_ADD and s_gen[s] == gen then
+				local stacks = s_stacks[s]
+
+				if stacks > 0 then
+					local cap = S_CAP[s]
+
+					if cap and stacks > cap then
+						stacks = cap
+					end
+
+					add = add + stacks * S_PER[s]
+				end
+			end
+		end
+
+		local total = 1 + add
+
+		for s = first, last do
+			local op = S_OP[s]
+
+			if op ~= OP_ADD and s_gen[s] == gen then
+				if op == OP_MUL then
+					if s_stacks[s] > 0 then
+						total = total * S_VALUE[s]
+					end
+				elseif op == OP_POW then
+					local stacks = s_stacks[s]
+
+					if stacks > 0 then
+						local cap = S_CAP[s]
+
+						if cap and stacks > cap then
+							stacks = cap
+						end
+
+						total = total * math_pow(S_BASE[s], stacks)
+					end
+				else
+					local group = S_GROUP[s]
+
+					if GROUP_DONE[group] ~= gen then
+						GROUP_DONE[group] = gen
+						total = total * S_VALUE[s]
+					end
+				end
+			end
+		end
+
+		local percent = (total - 1) * 100
+
+		if percent < E_MIN_PERCENT[i] then
+			return false
+		end
+
+		NEW_STACKS[i], NEW_PERCENT[i] = false, percent
+	else
+		-- compound, Empyric Shock: (1 + per) ^ capped stacks, as a percent.
+		if s_gen[first] ~= gen then
+			return false
+		end
+
+		local stacks = s_stacks[first]
+
+		if stacks <= 0 then
+			return false
+		end
+
+		local cap = S_CAP[first]
+
+		if stacks > cap then
+			stacks = cap
+		end
+
+		NEW_STACKS[i], NEW_PERCENT[i] = stacks, (math_pow(S_BASE[first], stacks) - 1) * 100
+	end
+
+	NEW_NAME[i] = false
+	NEW_TIME[i] = WANT_TIME[i] and min_time(i, gen) or false
+
+	return true
+end
+
+-- Whether two signature percents print alike, as 26.10.24's signature compared tostring(percent):
+-- equal for every reachable value pair (the tests check all Increased damage taken compositions).
+-- Different values only print alike within 1e-9 of each other (%.14g resolves 1e-10 below 1e4,
+-- and the percents stay below 4,103), so only float noise from equal-valued sources is formatted.
+local function same_percent(a, b)
+	if a == b then
+		return true
+	elseif a == false or b == false then
+		return false
+	end
+
+	local difference = a - b
+
+	if difference > 1e-9 or difference < -1e-9 then
+		return false
+	end
+
+	counters.percent_formats = counters.percent_formats + 1
+
+	return tostring(a) == tostring(b)
+end
+
+Status.same_percent = same_percent
+
+-- The poll's new active list NEW_LIST[1..n] against the state's two baselines.
+--
+-- 1. The visibility signature (26.10.24's _debuff_signature): which entries, and per entry its
+--    template name, stacks and percent, not its time. Only keyword entries carry a name that can
+--    change; the constant names of Chordclaw Bleed and Phosphor Burn compare equal anyway.
+-- 2. The shown baseline: whether the slots still hold what this poll would show (set, text and
+--    colour per entry). Every other slot input comes from the settings or the label row, which the
+--    caller compares with applied_revision and applied_label_row. A new slot input (a later
+--    increment) must be added to text_of or color_of, or to that comparison.
+local function commit(st, n)
+	local list, on, stacks, name, sig_percent = st.list, st.on, st.stacks, st.name, st.sig_percent
+	local new_list, new_stacks, new_name, new_percent = NEW_LIST, NEW_STACKS, NEW_NAME, NEW_PERCENT
+	local changed = n ~= st.sig_n
+
+	if not changed then
+		for k = 1, n do
+			local i = new_list[k]
+
+			if not on[i] or new_stacks[i] ~= stacks[i] or new_name[i] ~= name[i] or
+				not same_percent(new_percent[i], sig_percent[i]) then
+				changed = true
+
+				break
+			end
+		end
+	end
+
+	if changed then
+		for k = 1, st.sig_n do
+			on[list[k]] = false
+		end
+
+		for k = 1, n do
+			local i = new_list[k]
+
+			list[k] = i
+			on[i] = true
+			stacks[i], name[i], sig_percent[i] = new_stacks[i], new_name[i], new_percent[i]
+		end
+
+		st.sig_n = n
+	end
+
+	local percent, time, new_time = st.percent, st.time, NEW_TIME
+
+	for k = 1, n do
+		local i = new_list[k]
+
+		percent[i], time[i] = new_percent[i], new_time[i]
+	end
+
+	st.n = n
+
+	if not st.dirty then
+		if n ~= st.shown_n then
+			st.dirty = true
+		else
+			local shown_on, shown_text, shown_color = st.shown_on, st.shown_text, st.shown_color
+
+			for k = 1, n do
+				local i = list[k]
+
+				if not shown_on[i] or text_of(st, i) ~= shown_text[i] or color_of(st, i) ~= shown_color[i] then
+					st.dirty = true
+
+					break
+				end
+			end
+		end
+	end
+
+	return changed
+end
+
+-- One poll of a target with buff extension `ext` and unit `unit`, for the categories of `combo`
+-- (1 to 3, see Status.ANY; Status.step handles 0); refresh must have run. One pass over the buff list: each buff costs one route
+-- lookup by template name, and only tracked buffs are read further. Then each enabled entry of the
+-- combo that applies to the breed combines its sources (registry order is placement order).
+-- Returns true when the visibility signature changed.
+--
+-- Raw fields first (_buffs, _template_name, _template, _template_context.stack_count, _keywords),
+-- with the getter for a missing one; duration_progress is always the method, which proc buffs
+-- override.
+local function poll(st, ext, unit, combo)
+	local gen = GEN + 1
+
+	GEN = gen
+
+	local g_name = G_NAME
+
+	for g = 1, NUM_GROUPS do
+		g_name[g] = false
+	end
+
+	local buffs = ext._buffs
+
+	if buffs == nil then
+		buffs = ext:buffs()
+	end
+
+	local buff = buffs[1]
+
+	if buff ~= nil then
+		local route, route_next = ROUTE[combo], ROUTE_NEXT[combo]
+		local s_gen, s_stacks, s_progress, s_want, s_entry, e_hit = S_GEN, S_STACKS, S_PROGRESS, S_WANT_PROGRESS,
+			S_ENTRY, E_HIT
+		local names_left = WANT_NAMES[combo] and NUM_GROUPS or 0
+
+		for b = 2, MAX_BUFFS + 1 do
+			local name = buff._template_name
+
+			if name == nil then
+				name = buff:template_name()
+			end
+
+			local s = route[name]
+
+			if s then
+				local template = buff._template
+
+				if template == nil then
+					template = buff:template()
+				end
+
+				local stacks = 0
+
+				if template.max_stacks then
+					local context = buff._template_context
+
+					stacks = context ~= nil and context.stack_count or nil
+
+					if stacks == nil then
+						stacks = buff:stack_count() or 0
+					end
+				end
+
+				repeat
+					s_gen[s], s_stacks[s] = gen, stacks
+
+					if s_want[s] then
+						local method = buff.duration_progress
+
+						if method ~= nil then
+							s_progress[s] = method(buff)
+						else
+							s_progress[s] = buff._duration_progress
+						end
+					end
+
+					e_hit[s_entry[s]] = gen
+					s = route_next[s]
+				until not s
+			end
+
+			if names_left > 0 then
+				local mask = KW_MASK[name]
+
+				if mask == nil then
+					mask = learn_mask(buff, name)
+				end
+
+				if mask ~= 0 then
+					for g = 1, NUM_GROUPS do
+						if g_name[g] == false and bit_band(mask, GROUP_BIT[g]) ~= 0 then
+							g_name[g] = name
+							names_left = names_left - 1
+						end
+					end
+				end
+			end
+
+			buff = buffs[b]
+
+			if buff == nil then
+				break
+			end
+		end
+	end
+
+	local list, relevance, e_rule, e_hit = LIST[combo], st.relevance, E_RULE, E_HIT
+	local n = 0
+
+	for k = 1, LIST_N[combo] do
+		local i = list[k]
+
+		if relevance[i] then
+			local rule = e_rule[i]
+			local on = false
+
+			if rule < R_KEYWORD then
+				on = e_hit[i] == gen and combine(i, gen)
+			elseif rule == R_KEYWORD then
+				-- Read in every poll, buffs or not, as 26.10.24 did.
+				local keywords = ext._keywords
+				local keyword_list = KW_LIST[i]
+
+				if keywords ~= nil then
+					for k2 = 1, KW_N[i] do
+						if keywords[keyword_list[k2]] then
+							on = true
+
+							break
+						end
+					end
+				else
+					on = ext:has_any_keyword(keyword_list) and true or false
+				end
+
+				if on then
+					NEW_STACKS[i], NEW_PERCENT[i], NEW_TIME[i], NEW_NAME[i] = false, false, false, g_name[KW_GROUP[i]]
+				end
+			else
+				-- Stagger: also on enemies without buffs.
+				local active, seconds_left = E_PROVIDER[i](unit)
+
+				if active then
+					on = true
+					NEW_STACKS[i], NEW_PERCENT[i], NEW_NAME[i] = false, false, false
+					NEW_TIME[i] = seconds_left or false
+				end
+			end
+
+			if on then
+				n = n + 1
+				NEW_LIST[n] = i
+			end
+		end
+	end
+
+	return commit(st, n)
+end
+
+Status.poll = poll
+
+-- The list empties (categories off, or the post-kill hide), the signature stays, as 26.10.24's
+-- table_clear(marker.debuffs) kept _debuff_sig: the next poll that finds the same effects reports
+-- no visibility change, but the slots are written again.
+local function clear(st)
+	if st.n > 0 then
+		st.n = 0
+		st.dirty = true
+	end
+end
+
+Status.clear = clear
+
+-- A due poll tick: a poll while `combo` shows a category and there is a buff extension (without
+-- one the last result stays, as 26.10.24 did), a clear when it shows none. Returns true when the
+-- visibility signature changed. The caller counts the tick in st.polls.
+function Status.step(st, ext, unit, combo)
+	if combo > 0 then
+		if ext then
+			return poll(st, ext, unit, combo)
+		end
+
+		return false
+	end
+
+	clear(st)
+
+	return false
+end
+
+-- ---------------------------------------------------------------------------
+-- Presentation
+-- ---------------------------------------------------------------------------
+
+-- What Status.present returns: one shared record, valid until the next call, so a writer copies
+-- its fields.
+--   text        a cached string; "" draws no text
+--   color       the icon's colour (and the text's with DoT numbers only), ARGB, read only
+--   icon        a material path, or nil when DoT numbers only hides the icon
+--   font_size   the text's size
+--   centered    true: the text is centred in the 25 x 25 box; false: right and bottom
+--   text_color  ARGB, read only
+local P = { text = "", color = WHITE, icon = false, font_size = DEFAULT_FONT_SIZE, centered = false,
+	text_color = YELLOW }
+
+local function texture_of(i)
+	local textures = MOD.textures
+
+	if textures then
+		return textures[E_ID[i]]
+	end
+
+	return nil
+end
+
+-- What active entry i of `st` shows, with the resolved settings.
+function Status.present(st, i)
+	local text = text_of(st, i)
+	local color = color_of(st, i)
+	local p = P
+
+	p.text, p.color = text, color
+
+	if IS_DOT[i] then
+		-- DoT numbers only: the number in the effect's colour instead of the icon, unless the DoT
+		-- keeps its icon.
+		local numbers_only = NUMBERS_ONLY and not (E_ALWAYS_ICON[i] or DOT_MODE[i] == "icon_only")
+
+		p.font_size, p.centered = DOT_FONT, numbers_only
+
+		if numbers_only then
+			p.text_color, p.icon = color, nil
+		else
+			p.text_color, p.icon = YELLOW, texture_of(i)
+		end
+	else
+		if CENTER[i] then
+			p.font_size = #text >= 4 and CENTER_FONT_SIZE_LONG or CENTER_FONT_SIZE
+			p.centered = true
+		else
+			local layout_mode = LAYOUT_MODE[i]
+
+			p.font_size = (layout_mode == "stacks" or layout_mode == "time") and DEBUFF_FONT or DEFAULT_FONT_SIZE
+			p.centered = false
+		end
+
+		p.text_color, p.icon = YELLOW, texture_of(i)
+	end
+
+	return p
+end
+
+-- The writer has written every active entry (placed or not): the shown baseline becomes what
+-- this state shows now.
+function Status.mark_shown(st)
+	local shown_on, shown_text, shown_color, list = st.shown_on, st.shown_text, st.shown_color, st.list
+
+	for i = 1, COUNT do
+		shown_on[i] = false
+	end
+
+	local n = st.n
+
+	for k = 1, n do
+		local i = list[k]
+
+		shown_on[i] = true
+		shown_text[i] = text_of(st, i)
+		shown_color[i] = color_of(st, i)
+	end
+
+	st.shown_n = n
+	st.dirty = false
+end
+
+-- ---------------------------------------------------------------------------
+-- Poll schedule
+-- ---------------------------------------------------------------------------
+
+-- Helpers for callers that tick a timer per state; the engine itself is schedule-agnostic. Only
+-- "legacy" exists so far: every state starts at 0 and a due tick resets its timer to 0, the
+-- cadence of 26.10.24.
+local SCHEDULES = { legacy = true }
+local schedule = "legacy"
+
+-- A development switch, never saved. Returns false for an unknown schedule, which is ignored.
+function Status.set_schedule(name)
+	if SCHEDULES[name] ~= true then
+		return false
+	end
+
+	schedule = name
+
+	return true
+end
+
+-- The schedule in use.
+function Status.get_schedule()
+	return schedule
+end
+
+-- The timer of a new overhead state.
+function Status.next_phase()
+	return 0
+end
+
+-- The timer after a due tick (the timer has reached POLL_INTERVAL).
+function Status.wrap_timer(_)
+	return 0
+end
+
+-- ---------------------------------------------------------------------------
+-- Tooling
+-- ---------------------------------------------------------------------------
+
+-- Fills out[template_name] with the ids of the entries that read it (an array per name, in
+-- registry order) and returns out. Allocates; for tests and the buff audit, not for a hot path.
+function Status.tracked_templates(out)
+	out = out or {}
+
+	for s = 1, NUM_SOURCES do
+		local name = S_NAME[s]
+		local ids = out[name]
+
+		if not ids then
+			ids = {}
+			out[name] = ids
+		end
+
+		ids[#ids + 1] = E_ID[S_ENTRY[s]]
+	end
+
+	return out
+end
+
+return Status

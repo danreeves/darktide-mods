@@ -1,0 +1,1310 @@
+-- The status engine, HealthbarsStatus.lua, on its own (support/status_engine.lua) and next to the
+-- status indicators' oracle (support/status_probe.lua), before the marker file uses it.
+--
+-- The registry against the buff template fixture and the settings (UT-09), values worked out by
+-- hand (UT-10), how a poll reads the buff list and what it allocates and keeps (UT-11), the cached
+-- texts (UT-15), the signature's percent guard over every reachable Increased damage taken value,
+-- the change detection's two baselines, settings resolution, state reuse, Status.step and the
+-- schedule helpers. Then the engine polled in the oracle's poll frames over the parity scenarios
+-- (the oracle's entries, signature changes and slot contents), and planted defects in the engine
+-- (support/status_mutants.lua, Mutants.ENGINE) that this must catch.
+
+local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
+
+local function support(t, name)
+	return dofile(t.root .. "tests/Healthbars/support/" .. name .. ".lua")
+end
+
+local function new_engine(t, options)
+	return support(t, "status_engine").new(t, options)
+end
+
+local function scenarios_of(t)
+	return support(t, "status_scenarios").load(t)
+end
+
+-- The entries in placement order: 26.10.24's DOT_ORDER, then its DEBUFF_ORDER.
+local IDS = { "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "warpfire", "toxin", "stagger", "brittleness",
+	"damage_taken", "melee_damage_taken", "skullcrusher", "thunderstrike", "empyric_shock", "electrocuted",
+	"weapon_malfunction" }
+
+-- Every template (and the two stat names) the oracle's indicators read, and which indicator reads it.
+local TRACKED = {
+	bleed = { "bleed" },
+	bleed_long = { "chordclaw_bleed" },
+	flamer_assault = { "burn" },
+	phosphor_burn = { "phosphor_burn" },
+	warp_fire = { "warpfire" },
+	neurotoxin_interval_buff = { "toxin" },
+	neurotoxin_interval_buff2 = { "toxin" },
+	neurotoxin_interval_buff3 = { "toxin" },
+	exploding_toxin_interval_buff = { "toxin" },
+	rending_debuff = { "brittleness" },
+	rending_debuff_medium = { "brittleness" },
+	rending_burn_debuff = { "brittleness" },
+	phosphor_rending_debuff = { "brittleness" },
+	shotgun_special_rending_debuff = { "brittleness" },
+	saw_rending_debuff = { "brittleness" },
+	hordes_buff_grenade_explosion_applies_rending_debuff_effect = { "brittleness" },
+	ogryn_recieve_damage_taken_increase_debuff = { "damage_taken" },
+	increase_damage_taken = { "damage_taken" },
+	broker_passive_toxin_infected_enemies_take_increased_damage_debuff = { "damage_taken" },
+	hordes_buff_broker_flash_grenade_increase_damage_taken_effect = { "damage_taken" },
+	cryptic_servo_skull_debuff = { "damage_taken" },
+	ogryn_taunt_increased_damage_taken_buff = { "damage_taken" },
+	adamant_drone_enemy_debuff = { "damage_taken" },
+	psyker_discharge_damage_debuff = { "damage_taken" },
+	zealot_bled_enemies_take_more_damage_effect = { "damage_taken" },
+	cryptic_overload_keystone_increase_damage_taken_debuff = { "damage_taken" },
+	veteran_improved_tag_debuff = { "damage_taken" },
+	psyker_protectorate_spread_chain_lightning_interval_improved = { "damage_taken" },
+	psyker_protectorate_spread_charged_chain_lightning_interval_improved = { "damage_taken" },
+	psyker_heavy_swings_shock_improved = { "damage_taken" },
+	ogryn_staggering_damage_taken_increase = { "melee_damage_taken" },
+	adamant_staggering_enemies_take_more_damage = { "melee_damage_taken" },
+	increase_damage_received_while_staggered = { "skullcrusher" },
+	damage_vs_staggered = { "skullcrusher" },
+	increase_impact_received_while_staggered = { "thunderstrike" },
+	impact_modifier = { "thunderstrike" },
+	psyker_force_staff_quick_attack_debuff = { "empyric_shock" },
+}
+
+local DEAD = { damage_vs_staggered = true, impact_modifier = true }
+
+local WHITE = { 255, 255, 255, 255 }
+local YELLOW = { 255, 255, 255, 0 }
+local ORANGE = { 255, 255, 165, 0 }
+local RED = { 255, 255, 0, 0 }
+local MAGENTA = { 255, 255, 0, 255 }
+
+local function deep_copy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+
+	local result = {}
+
+	for k, v in pairs(value) do
+		result[k] = deep_copy(v)
+	end
+
+	return result
+end
+
+local function contains(list, value)
+	for i = 1, #list do
+		if list[i] == value then
+			return true
+		end
+	end
+
+	return false
+end
+
+-- Every toggle of the registry.
+local function toggles(engine)
+	local list = {}
+
+	for i = 1, engine.Status.COUNT do
+		list[#list + 1] = engine.Status.REGISTRY[i].toggle
+	end
+
+	return list
+end
+
+-- The bytes a call allocates with the collector stopped, in KB (0 when nothing is allocated).
+local function allocated(fn)
+	collectgarbage("collect")
+	collectgarbage("stop")
+
+	local before = collectgarbage("count")
+
+	fn()
+
+	local after = collectgarbage("count")
+
+	collectgarbage("restart")
+
+	return after - before
+end
+
+-- Every Increased damage taken percent the oracle can show, computed as it does (additions from 0
+-- in its list order with their caps, 1 + that, the five multipliers, Focus Target's power, then
+-- Enfeeble), without the value below 0.01 %.
+local function damage_taken_values()
+	local adds = { { 0.15, 1 }, { 0.10, 8 }, { 0.10, 1 }, { 2.00, 6 }, { 0.15, 1 } }
+	local multipliers = { 1.20, 1.15, 1.10, 1.15, 1.15 }
+	local values = {}
+
+	local function walk(k, add)
+		if k > #adds then
+			for mask = 0, 31 do
+				local total = 1 + add
+
+				for m = 1, 5 do
+					if bit.band(mask, bit.lshift(1, m - 1)) ~= 0 then
+						total = total * multipliers[m]
+					end
+				end
+
+				for tag = 0, 6 do
+					local tagged = tag > 0 and total * math.pow(1 + 0.05, tag) or total
+
+					for enfeeble = 0, 1 do
+						local value = enfeeble == 1 and tagged * 1.10 or tagged
+						local percent = (value - 1) * 100
+
+						if percent >= 0.01 then
+							values[#values + 1] = percent
+						end
+					end
+				end
+			end
+
+			return
+		end
+
+		for stacks = 0, adds[k][2] do
+			walk(k + 1, stacks > 0 and add + stacks * adds[k][1] or add)
+		end
+	end
+
+	walk(1, 0)
+
+	return values
+end
+
+-- Field by field, the arrays slot by slot (numbers bit for bit).
+local function states_differ(a, b)
+	for key, value in pairs(a) do
+		local other = b[key]
+
+		if type(value) == "table" and type(other) == "table" and key ~= "version" then
+			for i = 1, math.max(#value, #other) do
+				local x, y = value[i], other[i]
+
+				if x ~= y or (x == 0 and 1 / x ~= 1 / y) then
+					return string.format("%s[%d]: %s vs %s", key, i, tostring(x), tostring(y))
+				end
+			end
+		elseif value ~= other then
+			return string.format("%s: %s vs %s", key, tostring(value), tostring(other))
+		end
+	end
+
+	for key in pairs(b) do
+		if a[key] == nil then
+			return key .. " only on one side"
+		end
+	end
+
+	return nil
+end
+
+return {
+	{ "the engine loads with Lua's built-ins only, and ANY, VERSION and POLL_INTERVAL exist before init", function(t)
+		local chunk = assert(loadfile(t.root .. "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"))
+		local G = {
+			math = math, string = string, bit = bit, pairs = pairs, rawget = rawget, tostring = tostring, type = type,
+			error = error, next = next,
+			table = { clear = require("table.clear"), new = require("table.new"), sort = table.sort },
+		}
+
+		setfenv(chunk, setmetatable(G, { __index = function(_, key)
+			error("read of the global " .. tostring(key), 2)
+		end }))
+
+		local Status = chunk()
+
+		t.same(Status.ANY, { [0] = false, false, false, false })
+		t.eq(type(Status.VERSION), "table")
+		t.eq(Status.POLL_INTERVAL, 0.1)
+		t.eq(Status.counters.resolves, 0)
+
+		for _, name in ipairs({ "init", "refresh", "new_state", "reset_state", "poll", "step", "clear", "present",
+			"mark_shown", "set_schedule", "get_schedule", "next_phase", "wrap_timer", "tracked_templates", "same_percent" }) do
+			t.eq(type(Status[name]), "function", name)
+		end
+
+		local any, version = Status.ANY, Status.VERSION
+		local engine = new_engine(t)
+
+		t.ok(engine.Status ~= Status, "every load is its own engine")
+		t.ok(engine.Status.VERSION ~= version)
+		engine:refresh()
+		t.ok(Status.ANY == any and Status.VERSION == version)
+		t.same(engine.Status.ANY, { [0] = false, true, true, true }, "ANY with the default settings")
+	end },
+
+	{ "the registry: placement order, categories, and the templates each indicator reads (UT-09)", function(t)
+		local engine = new_engine(t)
+		local Status = engine.Status
+		local templates = engine.fixture.templates
+		local oracle = support(t, "status_mutants").text(t, ORACLE_PATH)
+
+		t.same(Status.IDS, IDS)
+		t.eq(Status.COUNT, #IDS)
+
+		for i = 1, #IDS do
+			t.eq(Status.IS_DOT[i], i <= 6, IDS[i])
+		end
+
+		-- 26.10.24's DOT_ORDER and DEBUFF_ORDER, from the oracle's text.
+		local dot_order = oracle:match("local DOT_ORDER = (%b{})")
+		local debuff_order = oracle:match("local DEBUFF_ORDER = (%b{})")
+		local order = {}
+
+		for id in (dot_order .. debuff_order):gmatch('"([%w_]+)"') do
+			order[#order + 1] = id
+		end
+
+		t.same(order, IDS, "the oracle's order")
+		t.same(Status.tracked_templates({}), TRACKED)
+
+		for i = 1, Status.COUNT do
+			local entry = Status.REGISTRY[i]
+
+			for _, source in ipairs(entry.sources or {}) do
+				local name = source[1]
+				local template = templates[name]
+
+				t.ok(oracle:find('"' .. name .. '"', 1, true), name .. " is not in the oracle")
+
+				if DEAD[name] then
+					t.eq(source.dead, true, name)
+					t.eq(template, nil, name .. " is a stat name, not a template")
+				else
+					t.ok(template, name .. " is not in the fixture")
+					t.ok(template.max_stacks, name .. ": every source stacks, so current_stacks reads it")
+
+					-- An indicator with Time (s) has each source's duration, none where it has none.
+					if entry.text.time == "time" then
+						t.eq(source.duration, template.duration, name .. "'s duration")
+					end
+				end
+			end
+
+			-- No DoT comes from a keyword: holy, warp_fire and phosphor_burn share Burn's.
+			if Status.IS_DOT[i] then
+				t.ok(entry.rule ~= "keyword", entry.id)
+			end
+		end
+
+		t.same(Status.REGISTRY[3].sources, { { "flamer_assault" } }, "Burn reads flamer_assault only")
+		t.eq(Status.tracked_templates({}).holy, nil, "Sanctification counts for no indicator")
+	end },
+
+	{ "the registry's display modes: every dropdown value has its own text, defaults as 26.10.24 (UT-09)", function(t)
+		local engine = new_engine(t)
+		local Status = engine.Status
+		local Settings = support(t, "settings")
+		local described = {}
+
+		for _, d in ipairs(Settings.describe(Settings.load(t.Env))) do
+			described[d.id] = d
+		end
+
+		for i = 1, Status.COUNT do
+			local entry = Status.REGISTRY[i]
+
+			t.ok(described[entry.toggle] and described[entry.toggle].type == "checkbox", entry.id .. "'s toggle")
+
+			for _, field in ipairs({ "mode", "layout", "dot_display" }) do
+				local spec = entry[field]
+
+				if spec then
+					local d = described[spec[1]]
+
+					t.ok(d and d.type == "dropdown", entry.id .. "." .. field)
+
+					if field == "mode" then
+						for _, value in ipairs(d.options) do
+							t.ok(entry.text[value], entry.id .. ": no text for " .. value .. ", only the fallback")
+						end
+					end
+
+					-- Melee damage taken's text falls back to the percent, as 26.10.24's text did, and
+					-- everything else to the dropdown's default.
+					if entry.id == "melee_damage_taken" and field == "mode" then
+						t.eq(spec[2], "icon_text")
+						t.eq(d.default, "icon_only")
+					else
+						t.eq(spec[2], d.default, entry.id .. "." .. field .. " default")
+					end
+				end
+			end
+		end
+
+		-- The DoTs without a display rule: DoT numbers only hides their icons in every mode.
+		t.eq(Status.REGISTRY[2].dot_display, nil, "Chordclaw Bleed")
+		t.eq(Status.REGISTRY[5].dot_display, nil, "Warpfire")
+	end },
+
+	{ "a registry entry that fails validation raises in tests, and otherwise only it is off and logged", function(t)
+		local base = support(t, "status_engine")
+		local defaults = new_engine(t).Status.DEFAULT_REGISTRY
+		local cases = {
+			{ "a second id", 2, function(e) e.id = "bleed" end, "a second entry with id bleed" },
+			{ "a rule", 1, function(e) e.rule = "sum" end, "unknown rule sum" },
+			{ "a text without _", 1, function(e) e.text._ = nil end, "text has no _" },
+			{ "a text kind", 1, function(e) e.text.stacks = "count" end, "unknown text kind count" },
+			{ "a rending cap", 8, function(e) e.sources[2].cap = nil end, "per and cap must be numbers" },
+			{ "a duration", 8, function(e) e.sources[1].duration = -5 end, "duration is not a positive number" },
+			{ "an op", 9, function(e) e.sources[6].op = "times" end, "unknown op times" },
+			{ "a keyword", 15, function(e) e.keyword = "jammed" end, "no keyword for jammed" },
+			{ "a provider", 7, function(e) e.provider = "sway" end, "no provider function sway" },
+			{ "a ladder", 8, function(e) e.color.ge[2] = "red" end, "colour ladder step 1" },
+			{ "a time kind", 1, function(e) e.time = "per_stack" end, "time must be" },
+			{ "no sources", 3, function(e) e.sources = {} end, "a buff rule without sources" },
+		}
+
+		for _, case in ipairs(cases) do
+			local registry = deep_copy(defaults)
+
+			case[3](registry[case[2]])
+			t.raises(function()
+				base.new(t, { registry = registry })
+			end, case[4], case[1])
+
+			local engine = base.new(t, { registry = registry, strict = false })
+
+			t.eq(#engine.logs, 1, case[1] .. ": one line")
+			t.ok(engine.logs[1]:find(case[4], 1, true), engine.logs[1])
+
+			-- Every other entry still shows; the broken one never does.
+			local fake = engine:fake()
+			local st = engine:state(engine.BREEDS.gunner)
+
+			for name in pairs(TRACKED) do
+				if not DEAD[name] then
+					fake:add(name, 0, 2)
+				end
+			end
+
+			fake:add("shock_effect", 0)
+			fake:add("minion_weapon_malfunction", 0)
+			fake:update(0.01)
+			engine.stagger_active = true
+			engine:set("stagger", true)
+			engine:poll(st, fake)
+
+			local active = {}
+
+			for k = 1, st.n do
+				active[st.list[k]] = true
+			end
+
+			t.eq(active[case[2]], nil, case[1] .. ": the broken entry is off")
+			t.eq(st.n, engine.Status.COUNT - 1, case[1] .. ": every other entry is active")
+		end
+	end },
+
+	{ "values worked out by hand (UT-10)", function(t)
+		local engine = new_engine(t, { settings = { skullcrusher_display = "percent", empyric_shock_display = "percent" } })
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+
+		local function show(adds)
+			fake:clear()
+
+			for _, add in ipairs(adds) do
+				fake:add(add[1], 0, add[2])
+			end
+
+			fake:update(0.01)
+			engine:poll(st, fake)
+		end
+
+		local function percent_of(id)
+			return st.percent[engine.index[id]]
+		end
+
+		-- Soften Them Up.
+		show({ { "ogryn_recieve_damage_taken_increase_debuff", 1 } })
+		t.eq(string.format("%.17g", percent_of("damage_taken")), "14.999999999999991")
+		t.same(engine:present(st, "damage_taken"), { text = "15%", color = YELLOW, icon = engine.mod.textures.damage_taken,
+			font_size = 11, centered = true, text_color = YELLOW })
+
+		-- Soften Them Up and Valuable Distraction: 1.15 x 1.2.
+		show({ { "ogryn_recieve_damage_taken_increase_debuff", 1 }, { "ogryn_taunt_increased_damage_taken_buff", 1 } })
+		t.eq(percent_of("damage_taken"), ((1 + 0.15) * 1.2 - 1) * 100)
+		t.eq(engine:present(st, "damage_taken").text, "38%")
+		t.same(engine:present(st, "damage_taken").color, ORANGE)
+
+		-- Enfeeble: x1.10 once, however many of its buffs.
+		show({ { "psyker_protectorate_spread_chain_lightning_interval_improved", 1 }, { "psyker_heavy_swings_shock_improved", 1 } })
+		t.eq(percent_of("damage_taken"), (1 * 1.10 - 1) * 100)
+		t.eq(engine:present(st, "damage_taken").text, "10%")
+		t.same(engine:present(st, "damage_taken").color, WHITE)
+
+		-- Focus Target: 1.05 to the power of its stacks, at most 6.
+		show({ { "veteran_improved_tag_debuff", 8 } })
+		t.eq(percent_of("damage_taken"), (math.pow(1.05, 6) - 1) * 100)
+		t.eq(engine:present(st, "damage_taken").text, "34%")
+
+		-- Brittleness: capped per source, at most 100 % and 40 stacks.
+		show({ { "rending_debuff", 20 }, { "rending_debuff_medium", 3 }, { "rending_burn_debuff", 25 },
+			{ "phosphor_rending_debuff", 1 }, { "shotgun_special_rending_debuff", 1 } })
+		t.eq(percent_of("brittleness"), 100)
+		t.eq(st.stacks[engine.index.brittleness], 40)
+		t.same(engine:present(st, "brittleness"), { text = "100%", color = MAGENTA, icon = engine.mod.textures.brittleness,
+			font_size = 9, centered = true, text_color = YELLOW })
+
+		-- Empyric Shock: 1.06 to the power of 5 stacks, 33.82 %.
+		show({ { "psyker_force_staff_quick_attack_debuff", 7 } })
+		t.eq(st.stacks[engine.index.empyric_shock], 5)
+		t.eq(percent_of("empyric_shock"), (math.pow(1.06, 5) - 1) * 100)
+		t.eq(engine:present(st, "empyric_shock").text, "34%")
+		t.same(engine:present(st, "empyric_shock").color, RED)
+
+		-- Skullcrusher: 10 % a stack, coloured by stacks.
+		show({ { "increase_damage_received_while_staggered", 3 } })
+		t.eq(engine:present(st, "skullcrusher").text, "30%")
+		t.same(engine:present(st, "skullcrusher").color, YELLOW)
+
+		-- Melee damage taken: 15 % a source present, red from two.
+		show({ { "ogryn_staggering_damage_taken_increase", 1 } })
+		t.eq(percent_of("melee_damage_taken"), 15)
+		t.same(engine:present(st, "melee_damage_taken").color, WHITE)
+		show({ { "ogryn_staggering_damage_taken_increase", 1 }, { "adamant_staggering_enemies_take_more_damage", 1 } })
+		t.eq(percent_of("melee_damage_taken"), 30)
+		t.same(engine:present(st, "melee_damage_taken").color, RED)
+
+		-- Toxin: the stacks of its four templates added up.
+		show({ { "neurotoxin_interval_buff", 2 }, { "neurotoxin_interval_buff3", 3 }, { "exploding_toxin_interval_buff", 4 } })
+		t.eq(st.stacks[engine.index.toxin], 9)
+		t.eq(engine:present(st, "toxin").text, "9")
+	end },
+
+	{ "the strongest rule: the first source wins a tie; a stack rule's time as stacks x seconds", function(t)
+		local registry = {
+			{ id = "skullcrusher", category = "debuff", toggle = "skullcrusher", rule = "strongest", default_per = 10.0,
+				sources = { { "increase_damage_received_while_staggered", per = 10.0, cap = 8 },
+					{ "increase_impact_received_while_staggered", per = 20.0, cap = 8 } },
+				text = { _ = "percent" }, color = { 255, 255, 255, 255 } },
+			-- Increment 13's Sanctification, on Bleed's settings.
+			{ id = "bleed", category = "dot", toggle = "bleed", rule = "stacks", sources = { { "holy" } },
+				mode = { "bleed_display", "stacks" }, text = { time = "time", icon_only = "none", _ = "stacks" },
+				time = "per_stack", seconds_per_stack = 1, color = "bleed" },
+		}
+		local engine = new_engine(t, { registry = registry })
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+
+		fake:add("increase_damage_received_while_staggered", 0, 3)
+		fake:add("increase_impact_received_while_staggered", 0, 3)
+		engine:poll(st, fake)
+		t.eq(st.percent[1], 30, "a tie keeps the first source's 10 %")
+		fake:add("increase_impact_received_while_staggered", 0)
+		engine:poll(st, fake)
+		t.eq(st.percent[1], 80, "4 stacks at 20 %")
+
+		fake:add("holy", 0, 4)
+		engine:poll(st, fake)
+		t.eq(st.time[2], false, "no time while the mode is stacks")
+		t.eq(engine:present(st, "bleed").text, "4")
+		engine:set("bleed_display", "time")
+		engine:poll(st, fake)
+		t.eq(st.time[2], 4)
+		t.eq(engine:present(st, "bleed").text, "4")
+		fake:add("holy", 0, 3)
+		engine:poll(st, fake)
+		t.eq(engine:present(st, "bleed").text, "7")
+	end },
+
+	{ "Time (s): the soonest timed source, empty without progress, 0 from untimed sources alone", function(t)
+		local engine = new_engine(t, { settings = { brittleness_indicator_display = "time", chordclaw_bleed_display = "time",
+			stagger = true } })
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+		local i = engine.index.brittleness
+
+		fake:add("rending_debuff", 0, 2)
+		fake:add("shotgun_special_rending_debuff", 0)
+		fake:set_progress("rending_debuff", 0.5, 0)
+		fake:set_progress("shotgun_special_rending_debuff", 0.25, 0)
+		engine:poll(st, fake)
+		t.eq(st.time[i], 2, "min(5 x 0.5, 8 x 0.25)")
+		t.eq(engine:present(st, "brittleness").text, "2")
+		t.eq(engine:present(st, "brittleness").font_size, 14, "the debuff font in Time (s)")
+
+		fake:set_progress("rending_debuff", 0, 0)
+		fake:set_progress("shotgun_special_rending_debuff", 0, 0)
+		engine:poll(st, fake)
+		t.eq(st.time[i], false)
+		t.eq(engine:present(st, "brittleness").text, "")
+
+		fake:clear()
+		fake:add("hordes_buff_grenade_explosion_applies_rending_debuff_effect", 0)
+		engine:poll(st, fake)
+		t.eq(st.time[i], 0)
+		t.eq(engine:present(st, "brittleness").text, "0", "the grenade's rending alone")
+
+		fake:add("bleed_long", 0)
+		fake:set_progress("bleed_long", 0.5, 0)
+		engine:poll(st, fake)
+		t.eq(engine:present(st, "chordclaw_bleed").text, "5", "ceil(9.5 x 0.5)")
+
+		-- Not computed outside Time (s): no duration_progress call.
+		engine:set("chordclaw_bleed_display", "stacks")
+		engine:set("brittleness_indicator_display", "icon_text")
+		fake:reset_calls()
+		engine:poll(st, fake)
+		t.eq(fake.calls["buff:duration_progress"], nil)
+		t.eq(st.time[engine.index.chordclaw_bleed], false)
+
+		-- Stagger's seconds come from its source, shown in Time (s) only.
+		engine.stagger_active, engine.stagger_left = true, 1.2
+		engine:poll(st, fake)
+		t.eq(st.time[engine.index.stagger], 1.2)
+		t.eq(engine:present(st, "stagger").text, "2")
+		engine:set("stagger_display", "icon_only")
+		t.eq(engine:present(st, "stagger").text, "")
+		t.eq(engine:present(st, "stagger").font_size, 14)
+	end },
+
+	{ "keywords: active from the extension's keywords, named after the first buff with such a keyword", function(t)
+		local engine = new_engine(t)
+		local fake = engine:fake({ variant = "methods_only" })
+		local st = engine:state(engine.BREEDS.gunner)
+		local i = engine.index.electrocuted
+
+		fake:add("psyker_protectorate_spread_chain_lightning_interval", 0)
+		fake:add("shock_effect", 0)
+		engine:poll(st, fake)
+		t.eq(st.n, 0, "the keywords wait for the extension's update")
+		fake:update(0.01)
+		t.eq(engine:poll(st, fake), true)
+		t.same(engine:active(st), { "electrocuted" })
+		t.eq(st.name[i], "psyker_protectorate_spread_chain_lightning_interval")
+
+		-- Each template's keywords are read once.
+		local template_reads = fake.calls["buff:template"]
+
+		engine:poll(st, fake)
+		t.eq(fake.calls["buff:template"], template_reads)
+
+		fake:remove("psyker_protectorate_spread_chain_lightning_interval")
+		t.eq(engine:poll(st, fake), true, "another buff name is a visibility change")
+		t.eq(st.name[i], "shock_effect")
+		t.eq(engine:poll(st, fake), false)
+
+		-- A conditional keyword: active, without a name.
+		fake:clear()
+		fake:add("fixture_conditional_electrocuted", 0)
+		fake:set_condition("fixture_conditional_electrocuted", true)
+		fake:update(0.02)
+		engine:poll(st, fake)
+		t.same(engine:active(st), { "electrocuted" })
+		t.eq(st.name[i], false)
+
+		-- Weapon Malfunction on the breeds it jams only.
+		fake:add("minion_weapon_malfunction", 0)
+		fake:update(0.03)
+		engine:poll(st, fake)
+		t.same(engine:active(st), { "electrocuted", "weapon_malfunction" })
+		t.eq(st.name[engine.index.weapon_malfunction], "minion_weapon_malfunction")
+
+		local executor = engine:state(engine.BREEDS.executor)
+
+		engine:poll(executor, fake)
+		t.same(engine:active(executor), { "electrocuted" })
+
+		-- Without the raw fields the getters answer the same.
+		local hidden = engine:fake({ hide_fields = true })
+		local other = engine:state(engine.BREEDS.gunner)
+
+		hidden:add("fixture_conditional_electrocuted", 0)
+		hidden:set_condition("fixture_conditional_electrocuted", true)
+		hidden:add("minion_weapon_malfunction", 0)
+		hidden:add("bleed", 0, 2)
+		hidden:update(0.03)
+		engine:poll(other, hidden)
+		t.same(engine:active(other), { "bleed", "electrocuted", "weapon_malfunction" })
+		t.ok(hidden.calls.buffs > 0 and hidden.calls.has_any_keyword > 0)
+	end },
+
+	{ "relevance by breed: Brittleness on armoured enemies, Weapon Malfunction on the listed ones", function(t)
+		local engine = new_engine(t)
+		local BREEDS = engine.BREEDS
+		local Status = engine.Status
+		local fake = engine:fake()
+
+		fake:add("rending_debuff", 0, 4)
+		fake:add("minion_weapon_malfunction", 0)
+		fake:add("bleed", 0)
+		fake:update(0.01)
+
+		local expected = {
+			executor = { "bleed", "brittleness" },
+			gunner = { "bleed", "brittleness", "weapon_malfunction" },
+			poxwalker = { "bleed" },
+			crusher = { "bleed", "brittleness" },
+			plague_ogryn = { "bleed", "brittleness" },
+		}
+
+		for key, ids in pairs(expected) do
+			local st = engine:state(BREEDS[key])
+
+			engine:poll(st, fake)
+			t.same(engine:active(st), ids, key)
+			t.ok(st.relevance == engine:state(BREEDS[key]).relevance, key .. ": one relevance array per breed")
+		end
+
+		local none = engine:state(false)
+
+		engine:poll(none, fake)
+		t.eq(none.n, 0, "a state without a breed applies to nothing")
+		t.ok(none.relevance == Status.reset_state(engine:state(), nil, 0).relevance)
+	end },
+
+	{ "categories and settings: combos, ANY filled in place, one resolution per key", function(t)
+		local engine = new_engine(t)
+		local Status = engine.Status
+		local any = Status.ANY
+		local fake = engine:fake()
+		local st = engine:state()
+
+		fake:add("bleed", 0, 2)
+		fake:add("rending_debuff", 0, 2)
+		engine:poll(st, fake, 2)
+		t.same(engine:active(st), { "bleed" })
+		engine:poll(st, fake, 1)
+		t.same(engine:active(st), { "brittleness" })
+		engine:poll(st, fake, 3)
+		t.same(engine:active(st), { "bleed", "brittleness" })
+
+		for _, id in ipairs(toggles(engine)) do
+			engine:set(id, false)
+		end
+
+		engine:refresh()
+		t.same(any, { [0] = false, false, false, false })
+		engine:set("bleed", true)
+		engine:refresh()
+		t.same(any, { [0] = false, false, true, true })
+		t.ok(Status.ANY == any)
+		engine.full_debug = true
+		engine:refresh()
+		t.same(any, { [0] = false, true, true, true }, "full debug shows every indicator")
+
+		-- Two callers with the same key resolve once; a new revision or flag resolves again.
+		local counters = Status.counters
+		local before = counters.resolves
+
+		Status.refresh(100, false)
+		Status.refresh(100, false)
+		t.eq(counters.resolves, before + 1)
+		Status.refresh(100, true)
+		Status.refresh(101, true)
+		Status.refresh(101, true)
+		t.eq(counters.resolves, before + 3)
+
+		-- A slider drag resolves every frame without allocating.
+		for k = 1, 10 do
+			Status.refresh(200 + k, false)
+		end
+
+		t.eq(allocated(function()
+			for k = 1, 200 do
+				Status.refresh(300 + k, k % 2 == 0)
+			end
+		end), 0, "KB allocated by 200 resolutions")
+	end },
+
+	{ "a poll reads the buff list once and the raw fields, and getters only where a field is missing (UT-11)", function(t)
+		local engine = new_engine(t)
+		local fake = engine:fake()
+		local st = engine:state(engine.BREEDS.gunner)
+		local names = { "bleed", "taunted", "rending_debuff", "shock_effect", "minion_weapon_malfunction", "holy",
+			"increase_damage_taken", "fixture_proc_buff" }
+
+		for _, name in ipairs(names) do
+			fake:add(name, 0, 2)
+		end
+
+		fake:update(0.01)
+
+		local real, reads = fake._buffs, 0
+
+		fake._buffs = setmetatable({}, { __index = function(_, k)
+			reads = reads + 1
+
+			return real[k]
+		end })
+		fake:reset_calls()
+		engine:poll(st, fake)
+		t.eq(reads, #real + 1, "each buff once and the end of the list")
+		t.same(fake.calls, {}, "no getter")
+		t.same(engine:active(st), { "bleed", "brittleness", "damage_taken", "electrocuted", "weapon_malfunction" })
+
+		-- Time (s): duration_progress is the method (a proc buff overrides it), for timed sources only.
+		engine:set("brittleness_indicator_display", "time")
+		engine:set("bleed_display", "time")
+		fake:reset_calls()
+		engine:poll(st, fake)
+		t.same(fake.calls, { ["buff:duration_progress"] = 1 })
+
+		-- Without the raw buff fields, the getters.
+		local methods = engine:fake({ variant = "methods_only" })
+
+		for _, name in ipairs(names) do
+			methods:add(name, 0, 2)
+		end
+
+		methods:update(0.01)
+		methods:reset_calls()
+		engine:poll(engine:state(engine.BREEDS.gunner), methods)
+		t.eq(methods.calls["buff:template_name"], #methods._buffs, "one per buff")
+		t.eq(methods.calls["buff:stack_count"], 3, "bleed, rending_debuff and increase_damage_taken")
+	end },
+
+	{ "raw fields only, getters only and hidden extension fields give the same states (UT-11)", function(t)
+		local engine = new_engine(t)
+		local Scenarios = scenarios_of(t)
+		local names = engine.fixture.names
+		local variants = { {}, { variant = "raw_only" }, { variant = "methods_only" }, { hide_fields = true } }
+		local fakes, states = {}, {}
+		local rnd = Scenarios.lcg(4242)
+		local modes = { "brittleness_indicator_display", "skullcrusher_display", "chordclaw_bleed_display",
+			"phosphor_burn_display", "empyric_shock_display" }
+
+		for k, options in ipairs(variants) do
+			fakes[k] = engine:fake(options)
+			states[k] = engine:state(engine.BREEDS.gunner)
+		end
+
+		engine:set("stagger", true)
+
+		for step = 1, 1500 do
+			local now = step / 60
+			local name = names[1 + rnd(#names)]
+			local roll = rnd(10)
+
+			for k = 1, #fakes do
+				local fake = fakes[k]
+
+				if roll < 4 then
+					fake:add(name, now, 1 + step % 3)
+				elseif roll < 6 then
+					fake:remove(name)
+				elseif roll == 6 then
+					fake:set_condition("fixture_conditional_electrocuted", step % 2 == 0)
+				end
+
+				fake:update(now)
+			end
+
+			if step % 50 == 0 then
+				engine:set(modes[1 + rnd(#modes)], rnd(2) == 0 and "time" or "stacks")
+			end
+
+			engine.stagger_active, engine.stagger_left = step % 7 < 3, step % 5 * 0.3
+
+			for k = 1, #fakes do
+				engine:poll(states[k], fakes[k])
+			end
+
+			for k = 2, #fakes do
+				local problem = states_differ(states[k], states[1])
+
+				if problem then
+					t.fail(string.format("step %d, variant %d: %s", step, k, problem))
+				end
+			end
+		end
+
+		t.ok(states[1].sig_n > 0)
+	end },
+
+	{ "a poll allocates nothing, and keeps no buff or extension (UT-11)", function(t)
+		local engine = new_engine(t, { settings = { chordclaw_bleed_display = "time", stagger = true } })
+		local Status, Layout = engine.Status, engine.env:load("Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua")
+		local fake = engine:fake({ expire = false })
+		local st = engine:state(engine.BREEDS.gunner)
+		local entries, slots = {}, {}
+
+		for _, name in ipairs({ "bleed", "bleed_long", "flamer_assault", "warp_fire", "rending_debuff", "increase_damage_taken",
+			"adamant_drone_enemy_debuff", "psyker_heavy_swings_shock_improved", "increase_damage_received_while_staggered",
+			"shock_effect", "minion_weapon_malfunction", "taunted", "holy" }) do
+			fake:add(name, 0, 2)
+		end
+
+		fake:update(0.01)
+		engine.stagger_active, engine.stagger_left = true, 2.5
+
+		-- The buffs change through their fields, as the game writes them (the fake's helpers allocate).
+		local bleed, rending, long = fake:instance("bleed"), fake:instance("rending_debuff"), fake:instance("bleed_long")
+
+		local function set_stacks(buff, stacks)
+			buff.__d.stacks, buff._template_context.stack_count = stacks, stacks
+		end
+
+		local function run(polls)
+			for k = 1, polls do
+				local progress = 1 - (k % 100) / 100
+
+				set_stacks(bleed, 1 + k % 8)
+				set_stacks(rending, 1 + k % 5)
+				long.__d.progress, long._duration_progress = progress, progress
+				engine.stagger_left = 3 - (k % 30) / 10
+				engine:poll(st, fake)
+
+				if st.dirty then
+					local placed = Layout.pack_overhead(st.list, st.n, Status.IS_DOT, entries, slots)
+
+					for p = 1, placed do
+						Status.present(st, entries[p])
+					end
+
+					Status.mark_shown(st)
+				end
+			end
+		end
+
+		run(1000)
+		t.eq(allocated(function()
+			run(1000)
+		end), 0, "KB allocated by 1,000 polls")
+
+		local weak = setmetatable({}, { __mode = "k" })
+		local kept = engine:state(engine.BREEDS.gunner)
+
+		engine.stagger_active = false
+
+		local function poll_and_drop()
+			local other = engine:fake()
+
+			other:add("bleed", 0, 3)
+			other:add("shock_effect", 0)
+			other:add("bleed_long", 0)
+			other:update(0.01)
+			engine:poll(kept, other)
+			weak[other] = true
+
+			for i = 1, #other._buffs do
+				weak[other._buffs[i]] = true
+			end
+		end
+
+		poll_and_drop()
+		collectgarbage("collect")
+		collectgarbage("collect")
+		t.eq(kept.n, 3)
+		t.eq(next(weak), nil, "a buff or the extension survived")
+	end },
+
+	{ "the shown baseline: unchanged polls leave the slots, a countdown changes them once a second (UT-11)", function(t)
+		local engine = new_engine(t)
+		local Status = engine.Status
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+
+		t.eq(support(t, "status_mutants").shown_check(t), nil)
+
+		fake:add("bleed", 0, 3)
+		fake:add("rending_debuff", 0, 3)
+		engine:poll(st, fake)
+		Status.mark_shown(st)
+
+		for _ = 1, 300 do
+			engine:poll(st, fake)
+			t.eq(st.dirty, false)
+		end
+
+		-- Chordclaw Bleed's 9.5 s in Time (s), polled every 0.1 s: a new text about once a second.
+		local function writes(mode)
+			local counted = engine:fake()
+			local state = engine:state()
+			local count = 0
+
+			engine:set("chordclaw_bleed_display", mode)
+			counted:add("bleed_long", 0, 2)
+
+			for frame = 1, 660 do
+				counted:update(frame / 60)
+
+				if frame % 6 == 0 then
+					engine:poll(state, counted)
+
+					if state.dirty then
+						count = count + 1
+						Status.mark_shown(state)
+					end
+				end
+			end
+
+			return count
+		end
+
+		local countdown = writes("time")
+
+		t.ok(countdown >= 10 and countdown <= 12, "writes in Time (s): " .. countdown)
+		t.eq(writes("stacks"), 2, "writes with a steady stack count: it appears and goes")
+	end },
+
+	{ "the signature: a clear keeps it, a stale one is reported gone, Status.step", function(t)
+		local engine = new_engine(t)
+		local Status = engine.Status
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+
+		fake:add("bleed", 0, 2)
+		t.eq(engine:poll(st, fake), true)
+		Status.mark_shown(st)
+
+		-- Categories off: the list empties, the signature stays; the same effects again are no
+		-- visibility change, but the slots are written again.
+		t.eq(Status.step(st, fake, "unit", 0), false)
+		t.eq(st.n, 0)
+		t.eq(st.sig_n, 1)
+		t.eq(st.dirty, true)
+		Status.mark_shown(st)
+		t.eq(Status.step(st, fake, "unit", 3), false)
+		t.eq(st.n, 1)
+		t.eq(st.dirty, true)
+		Status.mark_shown(st)
+
+		-- No buff extension: the last result stays.
+		fake:clear()
+		t.eq(Status.step(st, nil, "unit", 3), false)
+		t.eq(st.n, 1)
+
+		-- Every toggle off with an indicator in the signature: the next poll reports it gone.
+		fake:add("bleed", 0, 2)
+		engine:poll(st, fake)
+
+		for _, id in ipairs(toggles(engine)) do
+			engine:set(id, false)
+		end
+
+		engine:refresh()
+		t.eq(Status.ANY[3], false)
+		t.eq(engine:poll(st, fake), true)
+		t.eq(st.sig_n, 0)
+		t.eq(engine:poll(st, fake), false)
+	end },
+
+	{ "the cached texts equal tostring and string.format over their ranges (UT-15)", function(t)
+		local engine = new_engine(t, { settings = { chordclaw_bleed_display = "time", brittleness_indicator_display = "stacks" } })
+		local Status = engine.Status
+		local st = engine:state()
+
+		local function text(id, field, value)
+			local i = engine.index[id]
+
+			st.n, st.list[1] = 1, i
+			st[field][i] = value
+
+			return engine:present(st, id).text
+		end
+
+		for v = 0, 124 do
+			t.eq(text("bleed", "stacks", v), tostring(v))
+		end
+
+		for k = 0, 2000 do
+			local v = k / 100
+
+			t.eq(text("chordclaw_bleed", "time", v), math.ceil(v) > 0 and tostring(math.ceil(v)) or "0")
+		end
+
+		t.eq(text("chordclaw_bleed", "time", false), "")
+
+		for k = 0, 4103 * 8 do
+			local v = k / 8
+
+			t.eq(text("damage_taken", "percent", v), string.format("%d%%", math.floor(v + 0.5)))
+		end
+
+		for k = 1, 200 do
+			local v = math.min(k * 0.5 / 2.5, 40)
+
+			t.eq(text("brittleness", "stacks", v), string.format("%g", v))
+		end
+
+		t.eq(Status.counters.percent_formats, 0)
+	end },
+
+	{ "the signature's percent guard prints like tostring over every reachable damage taken value", function(t)
+		local engine = new_engine(t)
+		local Status = engine.Status
+		local values = damage_taken_values()
+
+		t.eq(#values, 225791)
+		table.sort(values)
+
+		local mismatches, formatted = 0, 0
+
+		for i = 1, #values do
+			t.ok(values[i] == values[i] and values[i] < 4103, "finite and below 4,103 %")
+		end
+
+		for i = 2, #values do
+			for j = math.max(1, i - 3), i - 1 do
+				local a, b = values[i], values[j]
+
+				if Status.same_percent(a, b) ~= (tostring(a) == tostring(b)) then
+					mismatches = mismatches + 1
+				end
+
+				if a ~= b and math.abs(a - b) <= 1e-9 then
+					formatted = formatted + 1
+				end
+			end
+		end
+
+		t.eq(mismatches, 0)
+		t.ok(formatted > 0, "pairs within the guard's band")
+		t.eq(Status.same_percent(false, false), true)
+		t.eq(Status.same_percent(false, 0.5), false)
+
+		-- The engine's value for a composition is the one enumerated: the same operations in the same
+		-- order.
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+		local rnd = scenarios_of(t).lcg(77)
+		local adds = { "ogryn_recieve_damage_taken_increase_debuff", "increase_damage_taken",
+			"broker_passive_toxin_infected_enemies_take_increased_damage_debuff",
+			"hordes_buff_broker_flash_grenade_increase_damage_taken_effect", "cryptic_servo_skull_debuff" }
+		local caps = { 1, 8, 1, 6, 1 }
+		local multipliers = { "ogryn_taunt_increased_damage_taken_buff", "adamant_drone_enemy_debuff",
+			"psyker_discharge_damage_debuff", "zealot_bled_enemies_take_more_damage_effect",
+			"cryptic_overload_keystone_increase_damage_taken_debuff" }
+		local factors = { 1.20, 1.15, 1.10, 1.15, 1.15 }
+
+		for _ = 1, 400 do
+			fake:clear()
+
+			local add, total = 0, nil
+
+			for k = 1, 5 do
+				local stacks = rnd(caps[k] + 1)
+
+				if stacks > 0 then
+					fake:add(adds[k], 0, stacks)
+					add = add + stacks * ({ 0.15, 0.10, 0.10, 2.00, 0.15 })[k]
+				end
+			end
+
+			total = 1 + add
+
+			for k = 1, 5 do
+				if rnd(2) == 1 then
+					fake:add(multipliers[k], 0)
+					total = total * factors[k]
+				end
+			end
+
+			local tag = rnd(7)
+
+			if tag > 0 then
+				fake:add("veteran_improved_tag_debuff", 0, tag)
+				total = total * math.pow(1 + 0.05, tag)
+			end
+
+			if rnd(2) == 1 then
+				fake:add("psyker_heavy_swings_shock_improved", 0)
+				total = total * 1.10
+			end
+
+			engine:poll(st, fake)
+
+			local expected = (total - 1) * 100
+			local i = engine.index.damage_taken
+
+			t.eq(contains(engine:active(st), "damage_taken"), expected >= 0.01)
+
+			if expected >= 0.01 then
+				t.eq(st.percent[i], expected)
+			end
+		end
+
+		-- Unchanged values never format.
+		fake:clear()
+		fake:add("adamant_drone_enemy_debuff", 0)
+		fake:add("veteran_improved_tag_debuff", 0)
+		fake:add("psyker_heavy_swings_shock_improved", 0)
+		engine:poll(st, fake)
+
+		local formats = Status.counters.percent_formats
+
+		for _ = 1, 300 do
+			engine:poll(st, fake)
+		end
+
+		t.eq(Status.counters.percent_formats, formats)
+	end },
+
+	{ "a reset state equals a new one, now and after the same polls, without allocating", function(t)
+		local engine = new_engine(t, { settings = { stagger = true, brittleness_indicator_display = "time" } })
+		local Status = engine.Status
+		local BREEDS = engine.BREEDS
+		local names = engine.fixture.names
+		local rnd = scenarios_of(t).lcg(9001)
+		local fake = engine:fake()
+
+		local function churn(states, steps, seed_time)
+			for step = 1, steps do
+				local now = seed_time + step / 30
+				local name = names[1 + rnd(#names)]
+				local roll = rnd(8)
+
+				if roll < 3 then
+					fake:add(name, now, 1 + rnd(3))
+				elseif roll < 5 then
+					fake:remove(name)
+				end
+
+				fake:update(now)
+				engine.stagger_active, engine.stagger_left = roll == 7, roll * 0.25
+
+				local combo = rnd(4)
+
+				for k = 1, #states do
+					Status.step(states[k], fake, "unit", combo)
+
+					if step % 3 == 0 then
+						Status.mark_shown(states[k])
+					end
+				end
+
+				if #states == 2 then
+					local problem = states_differ(states[1], states[2])
+
+					if problem then
+						t.fail("step " .. step .. ": " .. problem)
+					end
+				end
+			end
+		end
+
+		engine:refresh()
+
+		local used = engine:state(BREEDS.executor, 0.25)
+
+		churn({ used }, 400, 0)
+		t.ok(states_differ(used, Status.new_state(BREEDS.gunner, 0.05)), "the history left something to reset")
+		used.polls, used.applied_revision, used.applied_label_row = 17, 4, true
+		engine:state(BREEDS.gunner)
+
+		t.eq(allocated(function()
+			Status.reset_state(used, BREEDS.gunner, 0.05)
+		end), 0, "KB allocated by a reset")
+
+		local fresh = Status.new_state(BREEDS.gunner, 0.05)
+
+		t.eq(states_differ(used, fresh), nil)
+		churn({ used, fresh }, 600, 20)
+
+		Status.reset_state(used, nil, 0)
+
+		for k = 1, Status.COUNT do
+			t.eq(used.shown_text[k], false)
+			t.eq(used.shown_color[k], false)
+		end
+	end },
+
+	{ "present: fonts, alignment, DoT numbers only and icons", function(t)
+		local engine = new_engine(t, { settings = { dot_numbers_only = true, dot_text_font_size = 18,
+			debuff_text_font_size = 20, skullcrusher_display = "stacks" } })
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+		local textures, colors = engine.mod.textures, engine.mod.colors
+
+		for _, name in ipairs({ "bleed", "phosphor_burn", "warp_fire", "increase_damage_received_while_staggered",
+			"shock_effect" }) do
+			fake:add(name, 0, 3)
+		end
+
+		fake:update(0.01)
+		engine:poll(st, fake)
+
+		t.same(engine:present(st, "bleed"), { text = "3", color = colors.bleed, font_size = 18, centered = true,
+			text_color = colors.bleed }, "numbers only: no icon, the number in the effect's colour")
+		t.same(engine:present(st, "phosphor_burn"), { text = "", color = colors.phosphor_burn, icon = textures.phosphor_burn,
+			font_size = 18, centered = false, text_color = YELLOW }, "Phosphor Burn keeps its icon")
+		t.same(engine:present(st, "skullcrusher"), { text = "3", color = YELLOW, icon = textures.skullcrusher, font_size = 20,
+			centered = false, text_color = YELLOW })
+		t.same(engine:present(st, "electrocuted"), { text = "", color = { 255, 255, 235, 245 }, icon = textures.electrocuted,
+			font_size = 14, centered = false, text_color = YELLOW })
+
+		engine:set("bleed_display", "icon_only")
+		t.same(engine:present(st, "bleed"), { text = "", color = colors.bleed, icon = textures.bleed, font_size = 18,
+			centered = false, text_color = YELLOW }, "icon only keeps the icon")
+
+		-- The colours are read when presented: refresh_colors replaces mod.colors.
+		engine:set("warpfire_color_option", "warpfire_color_option_five")
+		t.same(engine:present(st, "warpfire").color, { 255, 138, 43, 226 })
+		t.ok(engine:present(st, "warpfire").color == engine.mod.colors.warpfire)
+
+		engine:set("skullcrusher_display", "percent")
+		t.same(engine:present(st, "skullcrusher"), { text = "30%", color = YELLOW, icon = textures.skullcrusher, font_size = 11,
+			centered = true, text_color = YELLOW })
+
+		engine.mod.textures = nil
+		t.eq(engine:present(st, "skullcrusher").icon, nil)
+		engine.mod.colors = nil
+		t.same(engine:present(st, "warpfire").color, WHITE)
+	end },
+
+	{ "the poll schedule: only the legacy one so far", function(t)
+		local Status = new_engine(t).Status
+
+		t.eq(Status.get_schedule(), "legacy")
+		t.eq(Status.set_schedule("staggered"), false)
+		t.eq(Status.get_schedule(), "legacy")
+		t.eq(Status.set_schedule("legacy"), true)
+		t.eq(Status.next_phase(), 0)
+		t.eq(Status.wrap_timer(0.1), 0)
+		t.eq(Status.wrap_timer(0.37), 0)
+	end },
+
+	{ "before wiring: the engine against the oracle's polls, groups A to G", function(t)
+		local Probe = support(t, "status_probe")
+		local polls, shown = 0, 0
+
+		for _, scenario in ipairs(scenarios_of(t).fixed(t)) do
+			local problem, probe = Probe.run(t, scenario)
+
+			if problem then
+				t.fail(problem)
+			end
+
+			polls, shown = polls + probe.polls, shown + probe.shown_frames
+		end
+
+		t.ok(polls > 3000, "polls: " .. polls)
+		t.ok(shown > 15000, "frames with an indicator: " .. shown)
+	end },
+
+	{ "before wiring: the engine against the oracle's polls, seeded random runs", function(t)
+		local Probe = support(t, "status_probe")
+		local seeds = tonumber(os.getenv("HB_PARITY_SEEDS") or "") or 40
+		local polls = 0
+
+		for _, scenario in ipairs(scenarios_of(t).fuzz(t, seeds, 600)) do
+			local problem, probe = Probe.run(t, scenario)
+
+			if problem then
+				t.fail(problem)
+			end
+
+			polls = polls + probe.polls
+		end
+
+		t.ok(polls > seeds * 50, "polls: " .. polls)
+	end },
+
+	{ "every planted defect in the engine and the packing is caught", function(t)
+		local Probe = support(t, "status_probe")
+		local Mutants = support(t, "status_mutants")
+		local Scenarios = scenarios_of(t)
+
+		t.ok(#Mutants.ENGINE >= 13)
+
+		for _, mutant in ipairs(Mutants.ENGINE) do
+			t.ok(Mutants.probe(t, Probe, Scenarios, mutant), "survived: " .. mutant.name)
+		end
+	end },
+}

@@ -6,6 +6,12 @@
 -- { { find, replace }, ... }, scenarios = function(t, Scenarios) -> the scenarios that must catch
 -- it }. Each `find` is plain text that must occur exactly once in the file (with LF line ends), so
 -- a mutant whose code moved fails loudly instead of testing nothing.
+--
+-- Mutants of the status engine and the slot layout (Mutants.ENGINE, `engine = true`) change
+-- HealthbarsStatus.lua or HealthbarsLayout.lua instead; the marker file loads them, so the pair runs
+-- them with the current marker file. Until the marker file uses the engine, support/
+-- status_probe.lua runs them (Mutants.probe). A mutant with `check = function(t, sources) ->
+-- problem or nil` is caught by that check instead of by scenarios.
 
 local Mutants = {}
 
@@ -61,7 +67,7 @@ end
 -- one fails. Returns that failure, or nil if the mutant survived all of them.
 function Mutants.run(t, Parity, Scenarios, mutant, options)
 	local sources = Mutants.sources(t, mutant)
-	local overrides = { new_path = mutant.path, new_sources = sources }
+	local overrides = { new_path = not mutant.engine and mutant.path or nil, new_sources = sources }
 
 	for k, v in pairs(options or {}) do
 		overrides[k] = v
@@ -83,6 +89,8 @@ function Mutants.run(t, Parity, Scenarios, mutant, options)
 end
 
 local LEGACY = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
+local STATUS = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
+local LAYOUT = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
 
 local function named(prefix)
 	return function(t, Scenarios)
@@ -189,6 +197,184 @@ Mutants.LEGACY = {
 		scenarios = named("A melee_damage_taken melee_damage_taken_display=<unset>"),
 	},
 }
+
+-- The shown baseline of an engine loaded with `sources` (nil: the real one): a poll that changes what
+-- an entry shows, and a clear, mark the slots for writing; an unchanged poll does not. Returns nil or
+-- the first problem.
+function Mutants.shown_check(t, sources)
+	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+	local engine = Engine.new(t, { sources = sources })
+	local Status = engine.Status
+	local fake = engine:fake()
+	local st = engine:state()
+
+	fake:add("bleed", 0, 2)
+	engine:poll(st, fake)
+
+	if not st.dirty then
+		return "a first poll that found an indicator did not mark the slots"
+	end
+
+	Status.mark_shown(st)
+	engine:poll(st, fake)
+
+	if st.dirty then
+		return "an unchanged poll marked the slots"
+	end
+
+	fake:add("bleed", 0)
+	engine:poll(st, fake)
+
+	if not st.dirty then
+		return "a poll with another stack count did not mark the slots"
+	end
+
+	Status.mark_shown(st)
+	Status.clear(st)
+
+	if not st.dirty then
+		return "a clear did not mark the slots"
+	end
+
+	Status.mark_shown(st)
+	engine:poll(st, fake)
+
+	if not st.dirty then
+		return "the poll after a clear did not mark the slots"
+	end
+
+	return nil
+end
+
+-- Mutants of the status engine and the slot packing: the defects the increment-6 design lists
+-- (a colour threshold, a per-stack value, Enfeeble once, Chordclaw's display rule, rounding, the
+-- DoT row, the shown baseline, keyword names and printed percents in the signature, the order of
+-- the additions), and a few more: Melee damage taken's unset text, a clear that does not mark the
+-- slots, and Time (s) computed in every mode.
+Mutants.ENGINE = {
+	{
+		name = "engine: Increased damage taken turns yellow at 16 % instead of 15 %",
+		path = STATUS,
+		engine = true,
+		edits = { { "ge = { 60, MAGENTA, 45, RED, 30, ORANGE, 15, YELLOW }", "ge = { 60, MAGENTA, 45, RED, 30, ORANGE, 16, YELLOW }" } },
+		scenarios = named("B damage taken values, icon_text"),
+	},
+	{
+		name = "engine: rending_debuff counts 2.4 % per stack instead of 2.5 %",
+		path = STATUS,
+		engine = true,
+		edits = { { '{ "rending_debuff", per = 2.5, cap = 16, duration = 5 }', '{ "rending_debuff", per = 2.4, cap = 16, duration = 5 }' } },
+		scenarios = named("A brittleness brittleness_indicator_display=icon_text"),
+	},
+	{
+		name = "engine: Enfeeble multiplies once per buff instead of once",
+		path = STATUS,
+		engine = true,
+		edits = { { "if GROUP_DONE[group] ~= gen then", "if true then" } },
+		scenarios = named("B damage taken values, icon_text"),
+	},
+	{
+		name = "engine: Chordclaw Bleed reads a display setting and keeps its icon with DoT numbers only",
+		path = STATUS,
+		engine = true,
+		edits = { { '{ id = "chordclaw_bleed", category = "dot", toggle = "chordclaw_bleed", rule = "stacks",',
+			'{ id = "chordclaw_bleed", category = "dot", toggle = "chordclaw_bleed", rule = "stacks", ' ..
+			'dot_display = { "chordclaw_bleed_display", "stacks" },' } },
+		scenarios = named("A chordclaw_bleed chordclaw_bleed_display=icon_only"),
+	},
+	{
+		name = "engine: percents round down",
+		path = STATUS,
+		engine = true,
+		edits = { { "local rounded = math_floor((st.percent[i] or 0) + 0.5)", "local rounded = math_floor(st.percent[i] or 0)" } },
+		scenarios = named("B damage taken values, icon_text"),
+	},
+	{
+		name = "layout: DoTs below the debuffs start in slot 8 instead of 9",
+		path = LAYOUT,
+		engine = true,
+		edits = { { "local next_dot = debuffs > 0 and cols + 1 or 1", "local next_dot = debuffs > 0 and cols or 1" } },
+		scenarios = named("B rows"),
+	},
+	{
+		name = "engine: the shown baseline is gone",
+		path = STATUS,
+		engine = true,
+		edits = { { "\tif not st.dirty then\n\t\tif n ~= st.shown_n then", "\tif false then\n\t\tif n ~= st.shown_n then" } },
+		check = Mutants.shown_check,
+	},
+	{
+		name = "engine: the signature leaves out the keyword's buff name",
+		path = STATUS,
+		engine = true,
+		edits = { { "if not on[i] or new_stacks[i] ~= stacks[i] or new_name[i] ~= name[i] or",
+			"if not on[i] or new_stacks[i] ~= stacks[i] or" } },
+		scenarios = named("B Electrocuted keywords, late=false"),
+	},
+	{
+		name = "engine: the signature compares percents exactly instead of as printed",
+		path = STATUS,
+		engine = true,
+		edits = { { "not same_percent(new_percent[i], sig_percent[i]) then", "new_percent[i] ~= sig_percent[i] then" } },
+		scenarios = named("B equal-printing damage taken swap"),
+	},
+	{
+		name = "engine: Increased damage taken sums its additions starting from 1",
+		path = STATUS,
+		engine = true,
+		edits = {
+			{ "\t\tlocal add = 0\n", "\t\tlocal add = 1\n" },
+			{ "local total = 1 + add", "local total = add" },
+		},
+		scenarios = named("B damage taken values, icon_text"),
+	},
+	{
+		name = "engine: Melee damage taken's text falls back to icon only when unset",
+		path = STATUS,
+		engine = true,
+		edits = { { 'mode = { "melee_damage_taken_display", "icon_text" },', 'mode = { "melee_damage_taken_display", "icon_only" },' } },
+		scenarios = named("A melee_damage_taken melee_damage_taken_display=<unset>"),
+	},
+	{
+		name = "engine: a clear does not mark the slots for writing",
+		path = STATUS,
+		engine = true,
+		edits = { { "local function clear(st)\n\tif st.n > 0 then\n\t\tst.n = 0\n\t\tst.dirty = true\n",
+			"local function clear(st)\n\tif st.n > 0 then\n\t\tst.n = 0\n" } },
+		check = Mutants.shown_check,
+	},
+	{
+		name = "engine: Time (s) is computed in every mode",
+		path = STATUS,
+		engine = true,
+		edits = { { "WANT_TIME[i] = kind == K_TIME", "WANT_TIME[i] = true" } },
+		scenarios = named("C mode switches between polls"),
+	},
+}
+
+-- Runs an engine mutant through the probe (support/status_probe.lua) on its scenarios, or its
+-- check. Returns the first failure, or nil if the mutant survived.
+function Mutants.probe(t, Probe, Scenarios, mutant)
+	local sources = Mutants.sources(t, mutant)
+
+	if mutant.check then
+		return mutant.check(t, sources)
+	end
+
+	local scenarios = mutant.scenarios(t, Scenarios)
+
+	assert(#scenarios > 0, mutant.name .. ": no scenarios")
+
+	for i = 1, #scenarios do
+		local problem = Probe.run(t, scenarios[i], { status_sources = sources })
+
+		if problem then
+			return problem
+		end
+	end
+
+	return nil
+end
 
 -- The oracle with its poll timer replaced by a schedule the test sets (the env's global
 -- HB_TEST_SCHEDULE(marker) and HB_TEST_BOSS_SCHEDULE(state), true to poll), counting its polls

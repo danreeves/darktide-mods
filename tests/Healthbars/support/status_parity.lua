@@ -34,6 +34,9 @@
 --   full_debug   = the Psykhanium's full-debug flag
 --   new_path     = the current side's marker file (default the mod's)
 --   new_sources  = text that runs instead of a file on the current side (mutants)
+--   legacy_sources = the same for the oracle's side (support/status_probe.lua)
+--   single       = true: the oracle's side only, without boss widgets (support/status_probe.lua
+--                  runs it next to a standalone status engine); Pair:apply works, Pair:step does not
 --   schedule     = "auto" (default) | "free" | "forced"
 --   fake         = options of the buff extension (variant, delay_keywords)
 --   before       = function(fake) that adds buffs before the markers exist
@@ -345,8 +348,8 @@ function Parity.new(t, options)
 		})
 	end
 
-	local legacy = side(Parity.LEGACY_PATH)
-	local new = side(options.new_path or Parity.LIVE_PATH, options.new_sources)
+	local legacy = side(Parity.LEGACY_PATH, options.legacy_sources)
+	local new = not options.single and side(options.new_path or Parity.LIVE_PATH, options.new_sources) or nil
 	local pair = setmetatable({
 		t = 0,
 		frame = 0,
@@ -354,6 +357,7 @@ function Parity.new(t, options)
 		fixture = fixture,
 		legacy = legacy,
 		new = new,
+		sides = new and { legacy, new } or { legacy },
 		schedule = options.schedule or "auto",
 		forced = options.schedule == "forced",
 		exclude = options.exclude,
@@ -367,10 +371,10 @@ function Parity.new(t, options)
 
 	for i, target_breed in ipairs(options.boss_targets or { Parity.BREEDS.plague_ogryn }) do
 		pair.targets.legacy[i] = { unit = legacy.unit, breed = target_breed }
-		pair.targets.new[i] = { unit = new.unit, breed = target_breed }
+		pair.targets.new[i] = new and { unit = new.unit, breed = target_breed } or nil
 	end
 
-	for i, spec in ipairs(options.bosses or {}) do
+	for i, spec in ipairs(not options.single and options.bosses or {}) do
 		local widget_options = { offset = spec.offset, styles = spec.styles }
 
 		pair.bosses[i] = {
@@ -392,7 +396,7 @@ end
 function Pair:apply(event)
 	local kind = event[1]
 	local fake, t = self.fake, self.t
-	local sides = { self.legacy, self.new }
+	local sides = self.sides
 
 	if kind == "add" then
 		fake:add(event[2], t, event[3])
@@ -413,64 +417,68 @@ function Pair:apply(event)
 			value = nil
 		end
 
-		for i = 1, 2 do
+		for i = 1, #sides do
 			sides[i]:set(event[2], value)
 		end
 	elseif kind == "revision" then
 		-- A settings revision without a setting change: Healthbars.lua's on_settings_reset and
 		-- on_game_state_changed.
-		for i = 1, 2 do
+		for i = 1, #sides do
 			sides[i].module.on_settings_changed()
 		end
 	elseif kind == "feature" then
-		for i = 1, 2 do
+		for i = 1, #sides do
 			sides[i]:set_feature(event[2], event[3])
 		end
 	elseif kind == "full_debug" then
-		for i = 1, 2 do
+		for i = 1, #sides do
 			sides[i]:set_full_debug(event[2])
 		end
 	elseif kind == "stagger" then
-		for i = 1, 2 do
+		for i = 1, #sides do
 			sides[i]:stagger(event[2], event[3])
 		end
 	elseif kind == "damage" then
-		for i = 1, 2 do
+		for i = 1, #sides do
 			sides[i]:damage(event[2])
 		end
 	elseif kind == "shield" then
-		for i = 1, 2 do
+		for i = 1, #sides do
 			sides[i]:set_shield(event[2])
 		end
 	elseif kind == "kill" then
-		for i = 1, 2 do
+		for i = 1, #sides do
 			sides[i]:kill()
 		end
 	elseif kind == "despawn" then
-		for i = 1, 2 do
+		for i = 1, #sides do
 			sides[i]:despawn()
 		end
 	elseif kind == "buff_extension" then
-		for i = 1, 2 do
+		for i = 1, #sides do
 			sides[i]:set_buff_extension(event[2] and fake or nil)
 		end
 	elseif kind == "reload" then
-		for i = 1, 2 do
+		for i = 1, #sides do
 			sides[i]:reload_module()
 		end
-	elseif kind == "boss_offset" then
-		local boss = self.bosses[event[2]]
-		local offset = event[3]
-
-		boss.legacy.offset = offset and { offset[1], offset[2], offset[3] } or nil
-		boss.new.offset = offset and { offset[1], offset[2], offset[3] } or nil
-	elseif kind == "boss_hide" then
+	elseif kind == "boss_offset" or kind == "boss_hide" or kind == "boss_target" then
+		-- A single side has no boss widgets.
 		local boss = self.bosses[event[2]]
 
-		self.legacy.module.hide_vanilla_boss_indicator(boss.legacy)
-		self.new.module.hide_vanilla_boss_indicator(boss.new)
-	elseif kind == "boss_target" then
-		self.bosses[event[2]].target = event[3]
+		if not boss then
+			assert(not self.new, "status_parity: no boss widget " .. tostring(event[2]))
+		elseif kind == "boss_offset" then
+			local offset = event[3]
+
+			boss.legacy.offset = offset and { offset[1], offset[2], offset[3] } or nil
+			boss.new.offset = offset and { offset[1], offset[2], offset[3] } or nil
+		elseif kind == "boss_hide" then
+			self.legacy.module.hide_vanilla_boss_indicator(boss.legacy)
+			self.new.module.hide_vanilla_boss_indicator(boss.new)
+		else
+			boss.target = event[3]
+		end
 	else
 		error("status_parity: unknown event " .. tostring(kind), 2)
 	end
