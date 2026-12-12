@@ -1,5 +1,13 @@
 # Tertium4Or5 Changelog
 
+## 26.12.12
+
+Replaced `Enable 4 bots` with `Number of bots`, from 3 up to one bot per class (8 bots), each with its own operative dropdown. If you had `Enable 4 bots` on, it is set to 4.
+Added translations for every language the game supports.
+Renamed the mod to Tertium 5... Give or Take.
+Fixed a bot having no team panel after you changed the bot count without restarting the game.
+Fixed the bot dropdowns showing `<<<<None>>>>` until your operatives were listed.
+
 ## 26.10.12
 
 Fixed an error message when the mod loads.
