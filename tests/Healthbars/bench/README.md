@@ -23,7 +23,9 @@ and can't be removed. A replaced function is restored only while it still holds 
 | `calc` | `HudElementWorldMarkers._calculate_markers` |
 | `fn`, `fn_calls` | Healthbars marker update functions, only after `wrap_fn` |
 | `drw` | `HudElementWorldMarkers._draw_markers` |
-| `boss` | `HudElementBossHealth.update` and `draw` |
+| `boss` | `HudElementBossHealth.update` and `draw`: `boss_upd + boss_drw` |
+| `boss_upd`, `boss_drw` | `HudElementBossHealth.update` (Healthbars' hook on it included, and DMF's dispatch of it) and `HudElementBossHealth.draw` |
+| `boss_kb` | Lua memory allocated inside `boss_upd` and `boss_drw`, DMF's dispatch of the hooked update included |
 | `atk` | `AttackReportManager.add_attack_result`, timed on the attack-report manager instance: Healthbars registers and switches its own hook on the class at runtime, and DMF finds a hook by the class field's current value |
 | `r_upd`, `r_drw` | Path R's update and draw: the `update` and `draw` of its runtime table, `get_mod("Healthbars")._hb_runtime`. Its HUD element (`HudElementHealthbarsOverhead`) calls them through the table at every call, and the table stays the same across HUDs and renderer switches, so the swaps go there. 0 while the world markers draw the bars |
 | `r_drawn` | Bars Path R drew in the frame (the runtime's `n_drawn`) |
@@ -74,6 +76,11 @@ R, or Healthbars off, no marker template is registered, so they are left out, al
 `status_engine.schedule` is the poll schedule, `staggered` unless the session flag
 `persistent_table("dev").status_schedule` was `legacy` at the mod's load.
 
+The boss bar writes come from the layout's counters the same way (`HealthbarsLayout.lua`'s `Layout.counters`, the
+second value of `template.get_status()`): `boss_writes`, the boss bar indicator widgets written. A block gives them at
+its recording's start and end (`boss_at_start`, `boss_at_end`) and per recorded frame (`boss_writes_per_frame`); they are
+left out for a Healthbars without the counters, and while the status engine is.
+
 ## Rules
 
 - Run `{ op = "remove" }` before any mod reload. A swapped field left in place during a reload confuses DMF's hook
@@ -91,7 +98,7 @@ R, or Healthbars off, no marker template is registered, so they are left out, al
 | `op` | Does |
 |---|---|
 | `probe` | LuaJIT version and JIT state, `jit.profile` availability, clock resolution and cost, `Profiler.lua_stats()`, Lua heap, game mode, host or client, Healthbars and UIThrottle state, Healthbars' renderer and whether it has Path R, markers by type; engine call costs, the 1-px floor and the HUD render pass (see below) |
-| `status` | Installed swaps, Healthbars' renderer, Healthbars markers alive, drawn and visible, Path R's knobs, the mode UIThrottle gave its element (`exempt` expected) and its counters (`dev_snapshot`), the status engine's poll schedule and counters (`status_engine`, below), spawned units, knobs, changed settings, the run's progress |
+| `status` | Installed swaps, Healthbars' renderer, Healthbars markers alive, drawn and visible, Path R's knobs, the mode UIThrottle gave its element (`exempt` expected) and its counters (`dev_snapshot`), the status engine's poll schedule and counters (`status_engine`, below), the boss bars (`boss`: `force_writes`, whether a renderer is kept for `boss_names`, the boss bar writes so far), spawned units, knobs, changed settings, the run's progress |
 | `install`, `remove` | Install or remove the timing wrappers (Path R's two only with a Healthbars that has it) and the `UIManager.update` swap that applies the conditions; `start` refuses to run without that swap. `remove` also ends a run, drops a condition not yet applied, restores the knobs (Path R's too, once the harness set them), turns Healthbars back on if the harness turned it off, and switches back to the renderer from before the harness's first switch. |
 | `wrap_fn`, `unwrap_fn` | Time every Healthbars marker update |
 | `start` | Start a run: `pattern` (condition names in order) or `a`, `b` and `repeats` for ABBA, plus `conditions`, `frames` (300) and `drop` (60) |
@@ -99,6 +106,10 @@ R, or Healthbars off, no marker template is registered, so they are left out, al
 | `spawn` | Queue `count` enemies of `breed`, passive with perception off, on a grid `min_distance` to `max_distance` m (10-20) ahead of the camera, `spacing` m apart (1.5) |
 | `despawn`, `despawn_all` | Despawn the harness's enemies, or every minion |
 | `show_boss_bars`, `hide_boss_bars` | Start or end a boss health bar for each spawned enemy that has one. The boss HUD ignores encounters in the Psykhanium, so the harness hides the game mode from that check during the call only. |
+| `boss_dump` | Per boss health element (the HUD's and the spectator HUD's): its bars (group, unit, breed, encounter, alive, the indicators its state holds) and every group (its widgets, and Healthbars' indicator widget: name, node, `healthbars_dynamic`, `visible`, active flag, slot count, offset, and each placed slot's icon, text and position), which element Healthbars tracks, and `boss_force_writes`. Reads only. |
+| `boss_names` | Per bar of the HUD's boss element: the name as drawn (the health widget's text, the target's name with the leading space vanilla adds) and its width and height from `UIRenderer.text_size` with the name style's own font, size and text options, in the box of the widget's node, with the renderer the boss update was last given (after `install` and a frame). Widths only: where the glyphs start vertically comes from screenshots. Reads only. |
+| `boss_grudge` | Adds the buffs of the first `count` (1 to 3) base grudge mark templates in use (`base_grudge_marks_templates.lua`) to the boss of bar `bar` (1), through its buff extension's `add_internally_controlled_buff` as the game applies them, so the bar shows that many grudge marks. For screenshots in the Psykhanium, as host: the buffs act as in a mission. |
+| `boss_force_writes` | `{ on = true }`: before every timed boss update (outside `boss_upd`), every boss bar indicator widget is marked unwritten (`content.healthbars_indicator_active = false`), so Healthbars writes each shown one again in every frame, as before increment 8: PF-17's A/B on one build without a reload. `{ on = false }` stops it; `remove` turns it off. It works through the boss update swap, so `install` first. |
 | `stop_enemies_loop`, `start_enemies_loop` | Stop or restart the Psykhanium's own respawning enemies |
 | `settings_apply`, `settings_restore` | Set Healthbars settings (`values = { id = value }`) with notification, keeping each first old value; restore them all |
 | `collect_garbage` | Two full collections, with the heap size before and after |

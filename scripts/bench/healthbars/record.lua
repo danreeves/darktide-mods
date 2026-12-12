@@ -10,6 +10,8 @@
 -- pixel on screen; the world markers draw such rects every frame, Path R never does). Without
 -- --compare the file is as it always was.
 -- Usage: luajit -joff record.lua [--compare] <out file> <game source> <Healthbars folder> [scenario] [config] [frames] [options]
+-- The options are bench.lua's (renderer=, los=, peer=, schedule=, boss=) and go to it as they are;
+-- with boss=N the boss health element's draws are recorded with the rest, sorted (see boss_lines).
 local COMPARE = false
 local args = {}
 
@@ -45,6 +47,33 @@ local N = require("natives")
 local out = assert(io.open(out_path, "wb"))
 local format, concat, sort, tostring, type = string.format, table.concat, table.sort, tostring, type
 local recorded, left_out, zero_area = 0, 0, 0
+
+-- The boss health element (boss=N) draws each bar's widgets in `pairs` order
+-- (hud_element_boss_health.lua:401-405), and current LuaJIT 2.1 builds seed their string hashes in
+-- every process, so that order can change from one run to the next. bench.lua marks the element's
+-- draw; its lines are kept and written sorted at its end, so that a recording with boss=N is the
+-- same in every run. Without boss=N nothing changes.
+local boss_lines
+
+N.boss_draw_hook = function(starting)
+	if starting then
+		boss_lines = {}
+
+		return
+	end
+
+	local lines = boss_lines
+
+	boss_lines = nil
+
+	if lines then
+		sort(lines)
+
+		for i = 1, #lines do
+			out:write(lines[i], "\n")
+		end
+	end
+end
 
 if COMPARE then
 	-- bench.lua calls it at the start of every frame, and has set bench_info by then.
@@ -144,7 +173,12 @@ for _, name in ipairs({ "rect", "bitmap", "bitmap_uv", "slug_text" }) do
 			end
 
 			recorded = recorded + 1
-			out:write(concat(parts, " "), "\n")
+
+			if boss_lines then
+				boss_lines[#boss_lines + 1] = concat(parts, " ")
+			else
+				out:write(concat(parts, " "), "\n")
+			end
 		end
 
 		return original(...)

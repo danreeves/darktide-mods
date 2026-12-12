@@ -16,6 +16,8 @@
 --     peer=default | client: client takes away what only a host knows (see README.md)
 --     schedule=staggered (default) | legacy: the DoT and debuff indicators' poll schedule, through the
 --       mod's session flag (see README.md); a tree without the flag ignores it
+--     boss=N (default 0): N Plague Ogryns with boss health bars, drawn by the game's own
+--       HudElementBossHealth (see README.md)
 -- The fight is the same in every config: enemies carry debuffs whether or not the mod shows them.
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
 local POSITIONAL, OPTIONS = {}, {}
@@ -37,10 +39,11 @@ local RENDERER = OPTIONS.renderer or "markers"
 local LOS = OPTIONS.los or "default"
 local PEER = OPTIONS.peer or "default"
 local SCHEDULE = OPTIONS.schedule or "staggered"
+local BOSS = tonumber(OPTIONS.boss or "0")
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 
 if not SOURCE_ROOT or not MOD_ROOT then
-	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy]\n")
+	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy] [boss=N]\n")
 	os.exit(1)
 end
 
@@ -53,7 +56,7 @@ for name in pairs(RENDER_CONFIGS) do
 	KNOWN_CONFIGS[name] = true
 end
 
-local KNOWN_OPTIONS = { renderer = true, los = true, peer = true, schedule = true }
+local KNOWN_OPTIONS = { renderer = true, los = true, peer = true, schedule = true, boss = true }
 local bad_option
 
 for key in pairs(OPTIONS) do
@@ -64,8 +67,9 @@ end
 
 if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (MODE ~= "time" and MODE ~= "count")
 	or bad_option or (RENDERER ~= "markers" and RENDERER ~= "r") or (LOS ~= "default" and LOS ~= "assume_clear")
-	or (PEER ~= "default" and PEER ~= "client") or (SCHEDULE ~= "staggered" and SCHEDULE ~= "legacy") then
-	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy\n")
+	or (PEER ~= "default" and PEER ~= "client") or (SCHEDULE ~= "staggered" and SCHEDULE ~= "legacy")
+	or not BOSS or BOSS < 0 or BOSS > 12 or BOSS % 1 ~= 0 then
+	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12\n")
 	os.exit(1)
 end
 
@@ -363,6 +367,20 @@ function BuffExtension.has_any_keyword(self, keywords)
 	return false
 end
 
+-- buff_extension_base.lua:818-831; the boss health element scans its grudge mark templates with it
+-- on every bar in every frame (hud_element_boss_health.lua:595-604).
+function BuffExtension.has_buff_using_buff_template(self, name)
+	local buffs = self._buffs
+
+	for i = 1, #buffs do
+		if buffs[i]._template.name == name then
+			return true
+		end
+	end
+
+	return false
+end
+
 function BuffExtension.current_stacks(self, name)
 	local buff = self._stacking_buffs[name]
 
@@ -571,10 +589,14 @@ Managers.event = {
 
 local raycasts = {}
 local raycast_count = 0
+local NO_HAVOC_GAME_MODE = { extension = function() return nil end }
 
 Managers.state = {
 	game_mode = {
 		game_mode_name = function() return "coop_complete_objective" end,
+		-- No Havoc: the boss health element asks for its extension at an encounter's start
+		-- (hud_element_boss_health.lua:516).
+		game_mode = function() return NO_HAVOC_GAME_MODE end,
 		create_safe_raycast_object = function() return {} end,
 		add_safe_raycast = function(_, obj, from, dir, len, cb, ...)
 			if N.counting then
@@ -706,6 +728,28 @@ WorldMarkersSettings.marker_templates = {}
 local HudElementWorldMarkers = require("scripts/ui/hud/elements/world_markers/hud_element_world_markers")
 
 require("scripts/ui/hud/elements/hud_health_bar_logic")
+
+-- The boss health element (boss=N), required before the mod loads, so that the fake DMF hooks the
+-- game's class and the mod's hook_require finds its definitions loaded. The grudge mark templates
+-- stand in for the game's 35 (grudge_marks_templates.lua builds them from
+-- base_grudge_marks_templates.lua and live_event_saints_grudge_grudge_marks_templates.lua, whose
+-- settings pull in the whole breed tree): 35 names no buff has, so the element's scan per bar per
+-- frame (hud_element_boss_health.lua:595-604) costs what it costs in a mission without grudge marks.
+local HudElementBossHealth
+
+if BOSS > 0 then
+	package.preload["scripts/settings/boss/grudge_marks/grudge_marks_templates"] = function()
+		local templates = {}
+
+		for i = 1, 35 do
+			templates[i] = { name = "bench_grudge_mark_" .. i, buff_name = "bench_grudge_mark_" .. i,
+				loc_string = "loc_bench_grudge_mark_" .. i }
+		end
+
+		return templates
+	end
+	HudElementBossHealth = require("scripts/ui/hud/elements/boss_health/hud_element_boss_health")
+end
 
 -- Fake DMF ------------------------------------------------------------------------------------------
 local mods = {}
@@ -943,6 +987,10 @@ local render_settings = {
 local input_service = setmetatable({}, { __index = function() return function() return false end end })
 local elements = {}
 local world_markers
+-- The boss health element (boss=N) and its update (with begin_update and end_update) and draw time
+-- in the frame, in ticks.
+local boss_element
+local boss_update_ticks, boss_draw_ticks = 0, 0
 -- A player HUD's parameters have no renderer name (ui_manager.lua:464-477).
 local hud_params = {}
 
@@ -967,6 +1015,13 @@ local function create_hud()
 	world_markers = HudElementWorldMarkers:new(hud_parent, DRAW_LAYER, HUD_SCALE)
 	world_markers._player_camera = camera
 	elements[#elements + 1] = world_markers
+
+	-- The boss health element uses the HUD scale (hud_elements_player.lua:37-48).
+	if HudElementBossHealth then
+		boss_element = HudElementBossHealth:new(hud_parent, DRAW_LAYER, HUD_SCALE)
+		elements[#elements + 1] = boss_element
+	end
+
 	Managers._hud = {
 		element = function(_, name)
 			for _, e in ipairs(elements) do
@@ -986,8 +1041,12 @@ end
 -- where the element has them, the render settings' alpha back after each draw and the start
 -- layer after the last.
 local function hud_frame(dt, t)
+	boss_update_ticks, boss_draw_ticks = 0, 0
+
 	for i = 1, #elements do
 		local e = elements[i]
+		local boss = e == boss_element
+		local b0 = boss and now_ticks()
 
 		if e.begin_update then
 			e:begin_update(dt, t, ui_renderer, render_settings, input_service)
@@ -998,13 +1057,38 @@ local function hud_frame(dt, t)
 		if e.end_update then
 			e:end_update(dt, t, ui_renderer, render_settings, input_service)
 		end
+
+		if boss then
+			boss_update_ticks = boss_update_ticks + (now_ticks() - b0)
+		end
 	end
 
 	local alpha_multiplier = render_settings.alpha_multiplier
 	local start_layer = render_settings.start_layer
 
 	for i = 1, #elements do
-		elements[i]:draw(dt, t, ui_renderer, render_settings, input_service)
+		local e = elements[i]
+
+		if e == boss_element then
+			-- record.lua's marks around the boss element's draw (see there), outside the timed span.
+			local hook = N.boss_draw_hook
+
+			if hook then
+				hook(true)
+			end
+
+			local b0 = now_ticks()
+
+			e:draw(dt, t, ui_renderer, render_settings, input_service)
+			boss_draw_ticks = boss_draw_ticks + (now_ticks() - b0)
+
+			if hook then
+				hook(false)
+			end
+		else
+			e:draw(dt, t, ui_renderer, render_settings, input_service)
+		end
+
 		render_settings.alpha_multiplier = alpha_multiplier
 	end
 
@@ -1197,6 +1281,105 @@ local function populate()
 	end
 end
 
+-- Boss bars (boss=N) --------------------------------------------------------------------------------
+-- N Plague Ogryns start boss encounters in the first frame. They are not in the fight's unit list:
+-- no world marker, no Path R record, no place in the hordes' count, and a generator of their own,
+-- so the rest of the fight is the same with and without them. Each is hit like an elite (the same
+-- debuff schedule, at the same rate) and loses 1-4% of its health per hit down to 10%. From N = 2
+-- on, every 6 s the first boss ends (it dies and leaves) and a new one starts: the bars shift down,
+-- and the new boss comes last; with N = 7 the seventh waits in the element's queue and is promoted
+-- at each end. What the element calls on a boss: its breed (hud_element_boss_health.lua:99), its
+-- boss extension's display name, is_empowered (no) and boss_is_depleted_interrupter (no)
+-- (:137-158, 325), its health extension's max health, the difficulty's for its breed, so the name
+-- is not "weakened" (:140-146), and its current health percent (:291), its buff extension (:179,
+-- 596); no toughness (:171, 326).
+local BOSS_BREED = breeds.chaos_plague_ogryn
+local BOSS_CYCLE_FRAMES = 360
+local boss_active = {}
+local boss_started = 0
+local boss_rng = 97531
+
+local function boss_rand()
+	boss_rng = boss_rng * 16807 % 2147483647
+
+	return boss_rng / 2147483647
+end
+
+local function new_boss()
+	local max_health = Managers.state.difficulty:get_minion_max_health(BOSS_BREED.name)
+	local boss = { breed = BOSS_BREED, health = 1, boss = true }
+
+	boss.boss_extension = {
+		display_name = function() return BOSS_BREED.display_name end,
+		is_empowered = function() return false end,
+		boss_is_depleted_interrupter = function() return false end,
+	}
+	boss.extensions = {
+		unit_data_system = { breed = function() return BOSS_BREED end },
+		boss_system = boss.boss_extension,
+		health_system = {
+			max_health = function() return max_health end,
+			current_health_percent = function() return boss.health end,
+		},
+		buff_system = buff_extension(),
+	}
+	ALIVE[boss] = true
+	HEALTH_ALIVE[boss] = true
+	boss_started = boss_started + 1
+
+	return boss
+end
+
+local function start_boss()
+	local boss = new_boss()
+
+	boss_active[#boss_active + 1] = boss
+	Managers.event:trigger("boss_encounter_start", boss, boss.boss_extension)
+end
+
+local function boss_hit(boss)
+	boss.health = math.max(0.1, boss.health - (0.01 + boss_rand() * 0.03))
+
+	local ext = boss.extensions.buff_system
+
+	for i = 1, #DEBUFF_ON_HIT do
+		local d = DEBUFF_ON_HIT[i]
+
+		if boss_rand() < d[2] then
+			ext:_add(d[1], d[3] + math.floor(boss_rand() * (d[4] - d[3] + 1)), d[5])
+		end
+	end
+end
+
+local function boss_step(frame, dt, t)
+	if frame == 1 then
+		for _ = 1, BOSS do
+			start_boss()
+		end
+	elseif BOSS >= 2 and frame % BOSS_CYCLE_FRAMES == 0 then
+		local first = table.remove(boss_active, 1)
+
+		HEALTH_ALIVE[first] = nil
+		Managers.event:trigger("boss_encounter_end", first, first.boss_extension)
+		ALIVE[first] = nil
+		start_boss()
+	end
+
+	for i = 1, #boss_active do
+		local boss = boss_active[i]
+
+		if boss_rand() < ELITE_HIT_RATE * dt then
+			boss_hit(boss)
+		end
+
+		local ext = boss.extensions.buff_system
+
+		if #ext._buffs > 0 then
+			ext:_expire(t)
+		end
+	end
+end
+
 local function world_step(dt, t)
 	N.now = t
 
@@ -1336,6 +1519,26 @@ local function status_counters()
 
 	return nil
 end
+
+-- The boss bar writes so far, from the layout's counters (HealthbarsLayout.lua's Layout.counters,
+-- the second value of the marker template's get_status); nil for a tree without them.
+local function boss_writes_counter()
+	for _, m in ipairs(world_markers and world_markers._markers or {}) do
+		local get_status = m.template and m.template.get_status
+
+		if type(get_status) == "function" then
+			local _, layout = get_status()
+			local counters = type(layout) == "table" and layout.counters
+
+			return type(counters) == "table" and counters.boss_writes or nil
+		end
+	end
+
+	return nil
+end
+
+local boss_writes_at_start
+local boss_update_total, boss_draw_total = 0, 0
 -- Path R's counters, from its runtime's dev_snapshot.
 local snapshot = {}
 local r_records, r_candidates, r_bars_drawn = 0, 0, 0
@@ -1352,11 +1555,16 @@ for frame = 1, WARMUP + FRAMES do
 
 	if frame == WARMUP + 1 then
 		status_at_start = status_counters()
+		boss_writes_at_start = boss_writes_counter()
 	end
 
 	hook_ticks = 0
 	N.counting = MODE == "count" and measuring
 	world_step(DT, t)
+
+	if BOSS > 0 then
+		boss_step(frame, DT, t)
+	end
 
 	if LOS == "assume_clear" and RENDERER == "markers" then
 		N.counting = false
@@ -1380,6 +1588,8 @@ for frame = 1, WARMUP + FRAMES do
 		counted_frames = counted_frames + 1
 		frame_ticks[counted_frames] = spent
 		total_ticks = total_ticks + spent
+		boss_update_total = boss_update_total + tonumber(boss_update_ticks)
+		boss_draw_total = boss_draw_total + tonumber(boss_draw_ticks)
 		marker_samples = marker_samples + #world_markers._markers
 
 		local drawn = 0
@@ -1454,6 +1664,7 @@ local function pct(p)
 end
 
 local status_at_end = status_at_start and status_counters()
+local boss_writes_at_end = boss_writes_at_start and boss_writes_counter()
 
 local result = {
 	mod = WITH_MOD and "Healthbars" or "none",
@@ -1464,6 +1675,7 @@ local result = {
 	los = LOS ~= "default" and LOS or nil,
 	peer = CLIENT and PEER or nil,
 	schedule = OPTIONS.schedule,
+	boss = OPTIONS.boss,
 	frames = counted_frames,
 	mean_us = total_ticks * TICK_US / counted_frames,
 	median_us = pct(0.5),
@@ -1481,6 +1693,10 @@ local result = {
 	status_polls = status_at_end and status_at_end.polls and (status_at_end.polls - status_at_start.polls) / counted_frames or nil,
 	status_buffs = status_at_end and status_at_end.buffs_scanned and
 		(status_at_end.buffs_scanned - status_at_start.buffs_scanned) / counted_frames or nil,
+	boss_us = BOSS > 0 and (boss_update_total + boss_draw_total) * TICK_US / counted_frames or nil,
+	boss_update_us = BOSS > 0 and boss_update_total * TICK_US / counted_frames or nil,
+	boss_draw_us = BOSS > 0 and boss_draw_total * TICK_US / counted_frames or nil,
+	boss_writes = BOSS > 0 and boss_writes_at_end and (boss_writes_at_end - boss_writes_at_start) / counted_frames or nil,
 	r_records = runtime and r_records / counted_frames or nil,
 	r_candidates = runtime and r_candidates / counted_frames or nil,
 	r_bars_drawn = runtime and r_bars_drawn / counted_frames or nil,
@@ -1511,7 +1727,7 @@ if MODE == "count" then
 	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "schedule", "frames", "mean_us", "median_us", "p95_us", "p99_us", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "schedule", "boss", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_draw_us", "boss_writes", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do

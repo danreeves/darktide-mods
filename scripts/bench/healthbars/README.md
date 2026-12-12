@@ -16,7 +16,7 @@ It is a model, not an in-game measurement. Read "What it is not" before quoting 
 
 ## What runs
 
-- **Real code:** the mod's own files, unmodified, and the game's own HUD code from your source copy (`HudElementBase`, `HudElementWorldMarkers`, `UIWidget`, `UIPasses`, `UIRenderer`, `UIScenegraph`, `HuskHealthExtension`, `HudHealthBarLogic`, `class`).
+- **Real code:** the mod's own files, unmodified, and the game's own HUD code from your source copy (`HudElementBase`, `HudElementWorldMarkers`, `UIWidget`, `UIPasses`, `UIRenderer`, `UIScenegraph`, `HuskHealthExtension`, `HudHealthBarLogic`, `class`; with `boss=N` also `HudElementBossHealth` with its definitions and settings).
 - **Stand-ins:** every engine native (`Unit`, `Camera`, `Vector3`, `Gui2`, ...) is a small Lua function in `natives.lua` that can count its calls. DMF, the managers, the camera, the buff extension and the fight are fakes in `bench.lua`. The fake's buff templates also stand in for the game's `BuffTemplates`, from which the mod's status engine reads its values, stack caps and durations at load: they hold the debuffs the fight applies (Brittleness's `rending_debuff` with the game's value and 5 s), and the indicators' other sources are off. `parity.lua` hands the mod no templates at all.
 - **The HUD:** the world-marker element, then the HUD elements the mod registers, as DMF injects them into a new HUD: each one's validation, then its file (run again for every HUD, as DMF's `require` does), then the class's `new` with the draw layer and the scale. The HUD updates and draws its elements as `UIHud` does, `begin_update` and `end_update` only where an element has them.
 - **Interpreter:** LuaJIT with the JIT off (`-joff`), as the game runs Lua.
@@ -34,6 +34,8 @@ Seeded, so every run and every version of the mod sees the same one. Enemies sta
 Every hit can leave debuffs, whether or not the mod shows them: bleed (50%), brittleness (50%), burn (30%), soulblaze (15%), toxin (15%) and electrocution (15%), lasting 4 to 8 s unless applied again.
 
 What the game hands a HUD element is there too: every hit writes an attack report into the attack report manager's ring as the game's `add_attack_result` does, before the mod's attack-report hooks run; a death triggers `unit_died` before `HEALTH_ALIVE` is cleared, as the health system does for a client's enemy; and the health system's map of extensions holds every enemy from its spawn until it is removed.
+
+With `boss=N` there are boss health bars too (see "Boss bars").
 
 The session says it is a client (`is_server` is false), so health is read from game objects. By default a hit still records on the enemy's health extension what only the host knows, the attacker, hit zone and critical hit, as the recordings of the world markers have always had it; `peer=client` takes that away (see "Options").
 
@@ -70,7 +72,22 @@ Options are `key=value` arguments anywhere after the Healthbars folder; the othe
 | `renderer` | `markers` (default), `r` | Which renderer draws the bars: the world-marker template, or Path R's HUD element (`HudElementHealthbarsOverhead`), through the mod's session flag (`persistent_table("dev").renderer`) set before the mod loads. |
 | `los` | `default`, `assume_clear` | `assume_clear`: new bars start in clear view. Path R's new records start at line of sight 1 (its `los_assume_clear` knob) instead of hiding until their first ray's result ("settle"); a new marker starts as if its first ray had come back clear. By default a marker's line of sight stays at 0 until the world-marker element casts its first ray, which it does only once the marker is in view, and then fades in over 0.1 s. Use it to compare the two renderers' drawing apart from their first line of sight. |
 | `peer` | `default`, `client` | `client`: hits record nothing on the enemy's health extension (only the host sets the last damaging unit), a killing blow's attack report names no unit (the host leaves it out, `attack_report_manager.lua:211-226`), and one in ten other reports names none either, a stand-in for reports that come late or not at all, so that Path R has to find those changes with its sweep. |
+| `boss` | `0` (default) to `12` | `N` Plague Ogryns with boss health bars, drawn by the game's own boss health element (see "Boss bars"). `0` runs exactly as before the option existed. |
 | `schedule` | `staggered` (default), `legacy` | The DoT and debuff indicators' poll schedule, through the mod's session flag (`persistent_table("dev").status_schedule`) set before the mod loads. `staggered` gives each marker its own poll phase and polls every 0.1 s exactly; `legacy` is the cadence from before the status engine: every marker's timer starts at 0 and goes back to 0 at each poll, so a marker polls in the first frame that ends 0.1 s or more after its last poll, which is every 7th frame at 60 fps, and markers made in the same frame poll together. With `legacy` the status engine records the same `debuffs`, `full` and `full_alt` draw calls as the code before it, so the default schedule changes only the frames in which the indicators update. A tree without the flag ignores it. |
+
+## Boss bars
+
+With `boss=N` the game's `HudElementBossHealth` (from your source copy) is required before the mod loads, so the fake DMF hooks the game's class and the mod's `hook_require` finds its definitions loaded, and the element is added to the HUD after the world markers, with the HUD scale, updated (with its `begin_update` and `end_update`) and drawn as `UIHud` does. Healthbars' boss bar indicators run on it as in the game.
+
+- **The scene:** `N` Plague Ogryns start boss encounters in the first frame. They stand outside the fight: no world marker, no Path R record, no place in the hordes' count, and their own random generator, so the rest of the fight is the same as without them. Each is hit like an elite, with the same debuff schedule, and loses 1 to 4% of its health per hit down to 10%. From `N = 2` on, every 6 s the first boss ends (it dies and leaves) and a new one starts: the bars shift down and the new boss comes last. With `N = 7` the seventh waits in the element's queue and is promoted at each end; up to 6 bars show, bars 3 to 6 on vanilla's on-demand groups 4 to 7 of Darktide 1.14.
+- **Stand-ins:** the event manager, the game mode without Havoc (`game_mode():extension()` is nil), the difficulty's max health for the breed (the bosses have the same, so no name is "weakened"), each boss's breed, boss extension (display name, `is_empowered` false, `boss_is_depleted_interrupter` false), health (max and current), the bench's buff extension (with `has_buff_using_buff_template`) and no Toughness; 35 grudge mark templates no buff uses, so the element's grudge mark scan costs what it costs in a mission without grudge marks; `Localize`.
+- **Output:** `boss` (N), `boss_us`, `boss_update_us` and `boss_draw_us`: Lua microseconds per measured frame, the mean, of the boss element's update and draw (Healthbars' hook on the update included; also part of `mean_us` and the other frame numbers); `boss_writes`: the boss bar indicator widgets written per frame, from the layout's counters (`HealthbarsLayout.lua`'s `Layout.counters`, through the marker template's `get_status`), left out for a tree without them.
+- **Recordings:** `record.lua` passes the option to the bench and records the boss element's draw calls with the rest, each frame's boss draw calls sorted: the element draws a bar's widgets in `pairs` order, and current LuaJIT 2.1 builds seed their string hashes in every process, so that order can change from one run to the next. Sorted, a recording with `boss=N` is the same in every run. `boss=0` records exactly what the bench recorded before the option existed.
+- The fight applies at most 6 effect types (bleed, brittleness, burn, soulblaze, toxin, electrocution), so no recording reaches the indicators' caps (16 slots, a ninth debuff); the parity scenarios (group H) and `test_layout.lua` cover those.
+
+```sh
+luajit -joff scripts/bench/healthbars/bench.lua ../Darktide-Source-Code Healthbars heavy debuffs 3600 time boss=6
+```
 
 ## Measure
 
@@ -94,10 +111,11 @@ One line comes back:
 - With `renderer=r`: `r_records`, `r_candidates` and `r_bars_drawn`, per frame, from Path R's counters (`dev_snapshot`): enemies with a bar that may show, enemies tracked without one, and bars drawn.
 - `truth_*`: what the fight held per frame (elites and specials on screen within 25 m, how many of them damaged, how many with debuffs, how many debuffs), and `shown_debuff_bars` and `shown_debuffs`: what the mod showed. Compare them before trusting a number: they prove the display was on.
 - `status_polls`, `status_buffs`: the status engine's polls and the buffs they read, per measured frame, from its counters (`HealthbarsStatus.lua`, through the marker template's `get_status`); left out for a tree without the engine.
+- With `boss=N`: `boss`, `boss_us`, `boss_update_us`, `boss_draw_us` and `boss_writes` (see "Boss bars").
 - `raycasts`: line-of-sight rays cast in the whole run.
 - With `count`: `natives_per_frame`, and every engine call by name per frame. Draw calls are `Gui2.rect`, `Gui2.bitmap` and `Gui2.slug_text` (text). `bars_shown` is the bars on screen per frame (end caps drawn with an alpha above 0, either renderer), and `natives_per_bar` is the engine calls per frame for each of them. Both include the world-marker element's own calls, which it makes with no marker at all: subtract `natives_per_frame` of the `none` run (11) from the total before dividing for what the mod's bars cost.
 
-Time a cell three times or more and take the median; close other programs first. The line `[dmf] placeholder hook target HudElementBossHealth` is expected: the bench has no boss bar.
+Time a cell three times or more and take the median; close other programs first. Without `boss=N` the line `[dmf] placeholder hook target HudElementBossHealth` is expected: the bench then has no boss bar.
 
 ## Compare two versions
 
@@ -149,7 +167,8 @@ That `HealthbarsRecords.lua` gives each record the same bar the template's updat
 
 - **Not engine time.** The renderer, text layout, raycasts and every other native cost nothing here. A change that removes engine calls saves more in the game than the Lua time says.
 - **Not a frame rate.** It says how many microseconds of Lua the mod adds to a frame on your PC, not what the game's FPS becomes.
-- **Not the whole mod.** There is no boss bar, so the vanilla boss bar indicators do not run. Nothing staggers, so the stagger indicator never shows. Animation Events is absent.
+- **Not the whole mod.** Without `boss=N` there is no boss bar, so the vanilla boss bar indicators do not run. Nothing staggers, so the stagger indicator never shows. Animation Events is absent.
+- **Not DMF's dispatch.** The fake DMF calls a hook's handler directly. DMF itself allocates a table and a closure on every call of a hooked function (its argument list and forwarding function), the boss element's update included; the bench does not count that.
 - **Not every setting.** One fight shape, one resolution (1920x1080), and the configs above.
 - **Not proof of what the player sees.** The same draw calls mean the same picture only as far as the stand-ins carry the arguments. Look at a change in the game as well.
 

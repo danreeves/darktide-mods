@@ -5,9 +5,81 @@
 -- options.path_r the fake Healthbars has Path R too: a runtime table whose update and draw the
 -- frame calls through the table, as the element does, a dev table of knobs, dev_snapshot, and a
 -- dev_set_renderer that moves the bars between the renderers. With options.status the marker
--- template hands out a status engine (get_status) whose counters each marker update raises.
+-- template hands out a status engine (get_status) whose counters each marker update raises, and
+-- with options.layout_counters also the layout's counters (boss_writes). With options.boss the HUD
+-- has a boss health element after the world markers (new_boss_element).
 
 local HB_TYPE = "custom_healthbar"
+
+-- A boss health element (an instance of the fake class `Boss`) as the game's has it after three
+-- encounters: targets boss_1-3 on groups 2, 3 and 4 (hud_element_boss_health.lua:266-273); groups
+-- 1-3 with Healthbars' indicator widget of 16 slots, group 4 an on-demand group without one. Each
+-- indicator widget shows its target's Bleed (icon and stack count) in slot 1 and, on group 2, a
+-- debuff in slot 9. A write of false to an indicator widget's content costs 0.5 ms on the fake
+-- clock, so a boss_force_writes inside the timed update would show in boss_upd.
+local function new_boss_element(game, Boss)
+	local function indicators(name, stacks, debuff)
+		local backing = {
+			healthbars_indicator_active = true,
+			boss_status_icon_1 = "icon_bleed",
+			boss_status_stacks_1 = tostring(stacks),
+			boss_status_icon_9 = debuff and "icon_brittleness" or nil,
+			boss_status_stacks_9 = debuff and "5" or "",
+		}
+		local content = setmetatable({}, {
+			__index = backing,
+			__newindex = function(_, key, value)
+				if value == false then
+					game.spend(0.5)
+				end
+
+				backing[key] = value
+			end,
+		})
+		local style = {}
+
+		for slot = 1, 16 do
+			style["boss_status_icon_" .. slot] = { offset = { -307.5 + (slot - 1) % 8 * 29, slot > 8 and -32 or -61, 100 } }
+			style["boss_status_stacks_" .. slot] = { offset = { 0, 0, 101 } }
+		end
+
+		return { name = name, visible = true, content = content, style = style, offset = { 0, 0, 0 },
+			scenegraph_id = "health_bar" }
+	end
+
+	local function health(text, scenegraph_id, font_size)
+		return {
+			scenegraph_id = scenegraph_id,
+			content = { text = text },
+			style = { text = { font_type = "machine_medium", font_size = font_size, text_horizontal_alignment = "center",
+				text_vertical_alignment = "center", offset = { 0, -48, 2 } } },
+		}
+	end
+
+	local groups = {
+		{ health = health("", "health_bar", 22), toughness = {}, healthbars_indicators = indicators("healthbars_indicators_1", 1) },
+		{ health = health(" Plague Ogryn", "health_bar", 22), toughness = {},
+			healthbars_indicators = indicators("healthbars_indicators_2", 1, true) },
+		{ health = health(" Beast of Nurgle", "health_bar", 22), toughness = {},
+			healthbars_indicators = indicators("healthbars_indicators_3", 2) },
+		{ health = health(" Chaos Spawn", "extra_anchor_center", 16), toughness = {} },
+	}
+	local targets = {}
+
+	for k = 1, 3 do
+		targets[k] = { unit = "boss_" .. k, breed = { name = "breed_" .. k }, encounter_id = k,
+			healthbars_vanilla_boss_indicator_state = { n = k } }
+	end
+
+	return setmetatable({
+		_is_active = true,
+		_max_health_bars = 6,
+		_active_targets_array = targets,
+		_queued_targets = {},
+		_widget_groups = groups,
+		_ui_scenegraph = { health_bar = { size = { 640, 8 } }, extra_anchor_center = { size = { 228, 6 } } },
+	}, { __index = Boss })
+end
 
 local function new_game(t, options)
 	options = options or {}
@@ -45,9 +117,12 @@ local function new_game(t, options)
 			return "staggered"
 		end
 
+		local layout = options.layout_counters and { counters = { boss_writes = 0 } } or {}
+
 		master.get_status = function()
-			return status, {}
+			return status, layout
 		end
+		game.layout = options.layout_counters and layout or nil
 		master.update_function = function(parent, ui_renderer, widget, marker, template, dt, t)
 			status.counters.polls = status.counters.polls + 1
 			status.counters.buffs_scanned = status.counters.buffs_scanned + 3
@@ -233,9 +308,37 @@ local function new_game(t, options)
 
 	local Boss, Attack = {}, {}
 
-	function Boss.update() end
+	-- The boss health element's class (see new_boss_element): its update records the indicator
+	-- widgets' active flags it finds (boss_force_writes sets them false before it), marks them
+	-- written again, allocates a table (boss_kb), counts two boss writes in the layout's counters
+	-- (options.layout_counters) and spends 20 µs; its draw spends 10 µs.
+	function Boss.update(self)
+		local seen = {}
+		local groups = self._widget_groups
 
-	function Boss.draw() end
+		for i = 1, #groups do
+			local widget = groups[i].healthbars_indicators
+
+			if widget then
+				seen[#seen + 1] = widget.content.healthbars_indicator_active
+				widget.content.healthbars_indicator_active = true
+			end
+		end
+
+		game.boss_seen = seen
+
+		if game.layout then
+			game.layout.counters.boss_writes = game.layout.counters.boss_writes + 2
+		end
+
+		spend(0.02)
+	end
+
+	function Boss.draw(self)
+		spend(0.01)
+	end
+
+	game.Boss = Boss
 
 	function Attack.add_attack_result()
 		game.attack_calls = (game.attack_calls or 0) + 1
@@ -289,6 +392,10 @@ local function new_game(t, options)
 				get_hud = function()
 					return {
 						element = function(_, name)
+							if name == "HudElementBossHealth" then
+								return game.boss
+							end
+
 							return name == "HudElementWorldMarkers" and element or nil
 						end,
 					}
@@ -346,7 +453,7 @@ local function new_game(t, options)
 			local hud_element = array[i]
 			local _ = hud_element.__class_name
 
-			hud_element[method](hud_element, 0.016, 0, nil, {}, nil)
+			hud_element[method](hud_element, 0.016, 0, game.ui_renderer, {}, nil)
 		end
 	end
 
@@ -362,6 +469,14 @@ local function new_game(t, options)
 
 	game.WM, game.healthbars, game.spend = WM, healthbars, spend
 	sync_markers()
+
+	if options.boss then
+		game.boss = new_boss_element(game, Boss)
+		elements_array[#elements_array + 1] = game.boss
+		healthbars._boss_health_element = game.boss
+		G.ALIVE = { boss_1 = 1, boss_2 = 1, boss_3 = 1 }
+		game.ui_renderer = { scale = 1, gui = "hud gui" }
+	end
 
 	return game
 end
@@ -1357,5 +1472,240 @@ return {
 		game.exec({ op = "remove" })
 		t.eq(game.healthbars._renderer, "markers")
 		t.eq(#game.elements_array, 1)
+	end },
+
+	{ "the boss element: update and draw timed apart, their sum as boss, its memory and its writes", function(t)
+		local game = new_game(t, { boss = true, status = true, layout_counters = true })
+
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "on" }, conditions = { on = {} }, frames = 5, drop = 2 })
+
+		for _ = 1, 20 do
+			game.frame()
+		end
+
+		local block = game.exec({ op = "results" }).blocks[1]
+		local stats = block.stats
+
+		t.near(stats.boss_upd.median, 20, 1e-6)
+		t.near(stats.boss_drw.median, 10, 1e-6)
+		t.near(stats.boss.median, 30, 1e-6)
+		t.ok(stats.boss_kb.min > 0, "the update's table is counted: " .. stats.boss_kb.min)
+		-- total_us still holds the boss element's time once.
+		t.near(stats.total_us.median, stats.upd.median + stats.drw.median + 30, 1e-6)
+		t.eq(block.boss_writes_per_frame, 2)
+		t.eq(block.boss_at_end.boss_writes - block.boss_at_start.boss_writes, 10)
+		t.eq(game.exec({ op = "status" }).boss.writes, game.layout.counters.boss_writes)
+		game.exec({ op = "remove" })
+
+		-- Without the layout's counters: no writes, the times as before.
+		local plain = new_game(t, { boss = true, status = true })
+
+		plain.exec({ op = "install" })
+		plain.exec({ op = "start", pattern = { "on" }, conditions = { on = {} }, frames = 5, drop = 2 })
+
+		for _ = 1, 20 do
+			plain.frame()
+		end
+
+		block = plain.exec({ op = "results" }).blocks[1]
+		t.eq(block.boss_writes_per_frame, nil)
+		t.eq(block.boss_at_start, nil)
+		t.near(block.stats.boss_upd.median, 20, 1e-6)
+		t.eq(plain.exec({ op = "status" }).boss.writes, nil)
+		plain.exec({ op = "remove" })
+	end },
+
+	{ "boss_force_writes marks every indicator widget unwritten before the timed update; remove ends it", function(t)
+		local game = new_game(t, { boss = true })
+		local original_update = game.Boss.update
+
+		t.eq(game.exec({ op = "boss_force_writes", on = true }).applied, false, "not installed yet")
+		game.exec({ op = "boss_force_writes", on = false })
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "forced", "plain" }, conditions = { forced = {}, plain = {} },
+			frames = 4, drop = 1 })
+		game.frame()
+		t.same(game.boss_seen, { true, true, true })
+
+		local reply = game.exec({ op = "boss_force_writes", on = true })
+
+		t.eq(reply.boss_force_writes, true)
+		t.eq(reply.applied, true)
+		game.frame()
+		-- Every indicator widget, also group 1's, which no bar shows.
+		t.same(game.boss_seen, { false, false, false })
+		t.eq(game.exec({ op = "status" }).boss.force_writes, true)
+
+		for _ = 1, 5 do
+			game.frame()
+		end
+
+		game.exec({ op = "boss_force_writes", on = false })
+
+		for _ = 1, 10 do
+			game.frame()
+		end
+
+		t.same(game.boss_seen, { true, true, true })
+
+		local blocks = game.exec({ op = "results" }).blocks
+
+		-- The three writes of false cost 1.5 ms on the fake clock, outside the timed update.
+		t.near(blocks[1].stats.boss_upd.max, 20, 1e-6)
+		t.near(blocks[2].stats.boss_upd.max, 20, 1e-6)
+
+		game.exec({ op = "boss_force_writes", on = true })
+
+		local report = game.exec({ op = "remove" })
+		local off = false
+
+		for i = 1, #report do
+			off = off or report[i] == "boss_force_writes: off"
+		end
+
+		t.ok(off, "remove reports it")
+		t.eq(game.Boss.update, original_update, "the update swap is restored")
+		t.eq(game.exec({ op = "status" }).boss.force_writes, false)
+		game.frame()
+		t.same(game.boss_seen, { true, true, true })
+	end },
+
+	{ "boss_dump describes every bar and group of the boss elements, and changes nothing", function(t)
+		local game = new_game(t, { boss = true })
+		local before = game.boss._widget_groups[2].healthbars_indicators.content.healthbars_indicator_active
+
+		local dump = game.exec({ op = "boss_dump" })
+		local own = dump.own
+
+		t.eq(dump.tracked, "own")
+		t.eq(dump.spectator, nil)
+		t.eq(own.targets, 3)
+		t.eq(own.max_bars, 6)
+		t.same(own.bars[1], { group = 2, unit = "boss_1", breed = "breed_1", encounter_id = 1, alive = true, indicators = 1 })
+		t.eq(own.bars[3].group, 4)
+		t.same(own.groups[4].widgets, { "health", "toughness" })
+		t.eq(own.groups[4].indicators, nil, "an on-demand group without an indicator widget")
+
+		local indicators = own.groups[2].indicators
+
+		t.eq(indicators.name, "healthbars_indicators_2")
+		t.eq(indicators.visible, true)
+		t.eq(indicators.active, true)
+		t.eq(indicators.slot_count, 16)
+		t.same(indicators.offset, { 0, 0, 0 })
+		t.same(indicators.placed, {
+			{ slot = 1, icon = "icon_bleed", text = "1", x = -307.5, y = -61 },
+			{ slot = 9, icon = "icon_brittleness", text = "5", x = -307.5, y = -32 },
+		})
+		t.eq(game.boss._widget_groups[2].healthbars_indicators.content.healthbars_indicator_active, before)
+		t.eq(game.boss._widget_groups[2].healthbars_indicators.visible, true)
+	end },
+
+	{ "boss_names: the drawn names' sizes in the name style's font and options, in the node's box", function(t)
+		local game = new_game(t, { boss = true })
+		local calls = {}
+		local modules = {
+			["scripts/managers/ui/ui_renderer"] = {
+				text_size = function(renderer, text, font_type, font_size, box, options)
+					calls[#calls + 1] = { renderer = renderer, box = box, options = options }
+
+					return #text * font_size * 0.5, font_size
+				end,
+			},
+			["scripts/managers/ui/ui_fonts"] = {
+				-- ui_fonts.lua:55-63, into the destination given.
+				get_font_options_by_style = function(style, destination)
+					destination.horizontal_alignment = style.text_horizontal_alignment
+
+					return destination
+				end,
+			},
+		}
+
+		game.globals.require = function(path)
+			return modules[path] or require(path)
+		end
+
+		t.ok(game.exec({ op = "boss_names" }).error, "no renderer before an install and a frame")
+		game.exec({ op = "install" })
+		game.frame()
+
+		local reply = game.exec({ op = "boss_names" })
+		local names = reply.names
+
+		t.eq(reply.renderer_scale, 1)
+		t.eq(#names, 3)
+		t.eq(names[1].text, " Plague Ogryn", "the drawn string, with vanilla's leading space")
+		t.eq(names[1].width, #" Plague Ogryn" * 22 * 0.5)
+		t.eq(names[1].font_type, "machine_medium")
+		t.same(names[1].box, { 640, 8 })
+		t.same(names[1].offset, { 0, -48 })
+		t.eq(names[3].font_size, 16)
+		t.same(names[3].box, { 228, 6 })
+		t.eq(names[3].height, 16)
+		t.eq(calls[1].renderer, game.ui_renderer, "the renderer the update was given")
+		t.eq(calls[1].options.horizontal_alignment, "center")
+		t.eq(game.boss._widget_groups[2].health.content.text, " Plague Ogryn", "reads only")
+		game.exec({ op = "remove" })
+		t.ok(game.exec({ op = "boss_names" }).error, "remove forgets the renderer")
+	end },
+
+	{ "boss_grudge adds the first base grudge marks in use through the boss's buff extension, once each", function(t)
+		local game = new_game(t, { boss = true })
+		local added = {}
+		local buff_extension = {
+			add_internally_controlled_buff = function(_, name, t_)
+				added[#added + 1] = { name = name, t = t_ }
+			end,
+			has_buff_using_buff_template = function(_, name)
+				for i = 1, #added do
+					if added[i].name == name then
+						return true
+					end
+				end
+
+				return false
+			end,
+		}
+		local modules = {
+			["scripts/settings/boss/grudge_marks/base_grudge_marks_templates"] = {
+				{ buff_name = "mark_a", set = "default" },
+				{ buff_name = "mark_b", set = "not_in_use" },
+				{ buff_name = "mark_c", set = "default" },
+				{ buff_name = "mark_d", set = "default" },
+				{ buff_name = "mark_e", set = "default" },
+			},
+			-- mark_d has no buff template.
+			["scripts/settings/buff/buff_templates"] = { mark_a = {}, mark_b = {}, mark_c = {}, mark_e = {} },
+		}
+		local G = game.globals
+
+		G.require = function(path)
+			return modules[path] or require(path)
+		end
+		G.ScriptUnit = {
+			has_extension = function(unit, system)
+				return unit == "boss_2" and system == "buff_system" and buff_extension or nil
+			end,
+		}
+		G.Managers.time = {
+			time = function(_, name)
+				return name == "gameplay" and 12 or nil
+			end,
+		}
+
+		local reply = game.exec({ op = "boss_grudge", bar = 2, count = 2 })
+
+		t.same(reply, { bar = 2, marks = { "mark_a", "mark_c" }, added = { "mark_a", "mark_c" } })
+		t.same(added[1], { name = "mark_a", t = 12 })
+
+		reply = game.exec({ op = "boss_grudge", bar = 2, count = 5 })
+		t.same(reply.marks, { "mark_a", "mark_c", "mark_e" }, "at most 3")
+		t.same(reply.added, { "mark_e" }, "the boss had the first two")
+		t.eq(#added, 3)
+		t.ok(game.exec({ op = "boss_grudge", bar = 4 }).error, "no fourth bar")
+		t.ok(game.exec({ op = "boss_grudge", bar = 1 }).error, "a boss without a buff extension")
+		t.eq(#added, 3)
 	end },
 }

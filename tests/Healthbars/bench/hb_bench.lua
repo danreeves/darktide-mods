@@ -48,7 +48,10 @@ local PROBES = {
 	"fn", -- Healthbars marker update functions, summed
 	"fn_calls", -- number of Healthbars marker updates
 	"drw", -- HudElementWorldMarkers._draw_markers, inclusive
-	"boss", -- HudElementBossHealth.update + draw, inclusive
+	"boss", -- HudElementBossHealth.update + draw, inclusive (boss_upd + boss_drw)
+	"boss_upd", -- HudElementBossHealth.update, inclusive (Healthbars' hook on it included)
+	"boss_drw", -- HudElementBossHealth.draw, inclusive
+	"boss_kb", -- Lua memory allocated inside boss_upd and boss_drw (DMF's hook dispatch included)
 	"atk", -- AttackReportManager.add_attack_result, inclusive
 	"kb", -- Lua memory allocated inside upd, drw, r_upd and r_drw (GC steps can make it negative)
 	"gc_ms", -- Profiler.lua_stats() GC time of the frame, if the engine provides it
@@ -308,7 +311,7 @@ end
 -- live marker's copy. Nil for a Healthbars without the engine, or while no Healthbars marker
 -- template is registered (Path R draws the bars, or Healthbars is off; boss bars poll it then too,
 -- uncounted here).
-local function status_engine()
+local function marker_get_status()
 	local element = world_markers()
 	local templates = element and element._marker_templates
 	local template = templates and templates[HB_TYPE]
@@ -321,7 +324,38 @@ local function status_engine()
 
 	local get_status = template and template.get_status
 
-	return type(get_status) == "function" and (get_status()) or nil
+	return type(get_status) == "function" and get_status or nil
+end
+
+local function status_engine()
+	local get_status = marker_get_status()
+
+	return get_status and (get_status()) or nil
+end
+
+-- The layout's counters (HealthbarsLayout.lua's Layout.counters, the second value of
+-- template.get_status): boss_writes, the boss bar indicator widgets written. Nil for a Healthbars
+-- without them, and when status_engine is nil.
+local function layout_counters()
+	local get_status = marker_get_status()
+
+	if not get_status then
+		return nil
+	end
+
+	local _, layout = get_status()
+	local counters = type(layout) == "table" and layout.counters
+
+	return type(counters) == "table" and type(counters.boss_writes) == "number" and counters or nil
+end
+
+-- The boss bar writes so far into a table of the block's (see snapshot_status).
+local function snapshot_boss(out)
+	local counters = layout_counters()
+
+	if out and counters then
+		out.boss_writes = counters.boss_writes
+	end
 end
 
 -- The engine's counters (HealthbarsStatus.lua: polls, buffs read, reads through a getter, settings
@@ -375,6 +409,7 @@ local function advance(run, element)
 			run.current.markers_at_start = alive
 			snapshot_path_r(run.current.r_at_start)
 			snapshot_status(run.current.status_at_start)
+			snapshot_boss(run.current.boss_at_start)
 			run.phase = "record"
 			run.index = 1
 		end
@@ -384,6 +419,7 @@ local function advance(run, element)
 
 		snapshot_path_r(current.r_at_end)
 		snapshot_status(current.status_at_end)
+		snapshot_boss(current.boss_at_end)
 		current.markers_at_end, current.drawn_at_end, current.visible_at_end = alive, drawn, visible
 		B.results[#B.results + 1] = current
 		run.current = nil
@@ -446,7 +482,29 @@ local function frame_boundary(element, dt)
 	apply_knobs(element)
 end
 
-B.impl = { frame_boundary = frame_boundary, apply_pending = apply_pending }
+-- boss_force_writes: every boss bar indicator widget of the element is marked as not written
+-- (content.healthbars_indicator_active = false), so Healthbars writes each shown one again in this
+-- update, as every frame before increment 8 did: PF-17's A/B on one build. The boss update swap
+-- calls it before its timed region.
+local function force_boss_writes(element)
+	local groups = element._widget_groups
+
+	if type(groups) ~= "table" then
+		return
+	end
+
+	for i = 1, #groups do
+		local group = groups[i]
+		local widget = group and group.healthbars_indicators
+		local content = widget and widget.content
+
+		if content then
+			content.healthbars_indicator_active = false
+		end
+	end
+end
+
+B.impl = { frame_boundary = frame_boundary, apply_pending = apply_pending, force_boss_writes = force_boss_writes }
 
 -- ---------------------------------------------------------------------------------------------
 -- Swaps
@@ -570,19 +628,50 @@ local function install()
 		end
 	end)
 
+	-- The boss health element: update and draw apart (both also in "boss"), and the memory allocated
+	-- in them. Before its timed region the update keeps the renderer it was given (boss_names) and
+	-- applies boss_force_writes.
 	local boss = CLASS.HudElementBossHealth
 
-	for _, key in ipairs({ "update", "draw" }) do
-		report[#report + 1] = install_swap(boss, "HudElementBossHealth", key, function(original)
-			return function(self, dt, t, ui_renderer, render_settings, input_service)
-				local h = QPC()
+	report[#report + 1] = install_swap(boss, "HudElementBossHealth", "update", function(original)
+		return function(self, dt, t, ui_renderer, render_settings, input_service)
+			B.boss_ui_renderer = ui_renderer
 
-				original(self, dt, t, ui_renderer, render_settings, input_service)
-
-				acc.boss = acc.boss + SINCE(h)
+			if B.boss_force_writes then
+				B.impl.force_boss_writes(self)
 			end
-		end)
-	end
+
+			local h = QPC()
+			local kb = collectgarbage("count")
+
+			original(self, dt, t, ui_renderer, render_settings, input_service)
+
+			kb = collectgarbage("count") - kb
+
+			local ms = SINCE(h)
+
+			acc.boss_upd = acc.boss_upd + ms
+			acc.boss = acc.boss + ms
+			acc.boss_kb = acc.boss_kb + kb
+		end
+	end)
+
+	report[#report + 1] = install_swap(boss, "HudElementBossHealth", "draw", function(original)
+		return function(self, dt, t, ui_renderer, render_settings, input_service)
+			local h = QPC()
+			local kb = collectgarbage("count")
+
+			original(self, dt, t, ui_renderer, render_settings, input_service)
+
+			kb = collectgarbage("count") - kb
+
+			local ms = SINCE(h)
+
+			acc.boss_drw = acc.boss_drw + ms
+			acc.boss = acc.boss + ms
+			acc.boss_kb = acc.boss_kb + kb
+		end
+	end)
 
 	-- Attack reports are timed on the manager instance, not its class: Healthbars registers and
 	-- switches its attack-report hook at runtime, and DMF finds that hook by the class field's
@@ -722,6 +811,13 @@ local function remove()
 
 	-- remove restores what a queued condition would have set.
 	B.pending_condition, B.pending_block = nil, nil
+
+	if B.boss_force_writes then
+		report[#report + 1] = "boss_force_writes: off"
+	end
+
+	B.boss_force_writes = false
+	B.boss_ui_renderer = nil
 	B.knob_sleep, B.knob_visible = false, false
 	restore_max_distance()
 
@@ -815,8 +911,9 @@ local function summarize(series, n, scale)
 end
 
 local SCALE = {
-	upd = 1000, calc = 1000, fn = 1000, drw = 1000, boss = 1000, atk = 1000, r_upd = 1000, r_drw = 1000, -- ms to µs
-	fn_calls = 1, kb = 1, gc_ms = 1, frame_ms = 1, r_drawn = 1, ring = 1,
+	upd = 1000, calc = 1000, fn = 1000, drw = 1000, boss = 1000, boss_upd = 1000, boss_drw = 1000, atk = 1000,
+	r_upd = 1000, r_drw = 1000, -- ms to µs
+	fn_calls = 1, kb = 1, boss_kb = 1, gc_ms = 1, frame_ms = 1, r_drawn = 1, ring = 1,
 }
 
 -- A table with something in it, or nil.
@@ -880,6 +977,11 @@ local function block_summary(block)
 		status_at_start = filled(block.status_at_start),
 		status_at_end = filled(block.status_at_end),
 		status_per_frame = status_per_frame(block.status_at_start, block.status_at_end, n),
+		boss_at_start = filled(block.boss_at_start),
+		boss_at_end = filled(block.boss_at_end),
+		boss_writes_per_frame = block.boss_at_start and block.boss_at_end and block.boss_at_start.boss_writes and
+			block.boss_at_end.boss_writes and n > 0 and
+			(block.boss_at_end.boss_writes - block.boss_at_start.boss_writes) / n or nil,
 		r_us_per_drawn_bar = drawn > 0 and (stats.r_upd.mean + stats.r_drw.mean) / drawn or nil,
 		stats = stats,
 	}
@@ -1083,6 +1185,257 @@ local function boss_bars(show)
 	end
 
 	return { [show and "shown" or "hidden"] = changed }
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Boss bars: what the boss health elements show (read only), grudge marks for screenshots, and the
+-- every-frame writes for PF-17's A/B
+-- ---------------------------------------------------------------------------------------------
+
+-- The boss health elements of the player's HUD and of the spectator HUD.
+local function boss_elements()
+	local ui_manager = Managers.ui
+	local hud = ui_manager and ui_manager:get_hud()
+	local spectator = ui_manager and rawget(ui_manager, "_spectator_hud")
+
+	return hud and hud:element("HudElementBossHealth"), spectator and spectator:element("HudElementBossHealth")
+end
+
+-- Calls fn(bar, group_index, target, group) for each bar an element shows: bar i shows target i in
+-- group (n > 1 and i + 1 or i), as its update and draw map them
+-- (scripts/ui/hud/elements/boss_health/hud_element_boss_health.lua:266-273, 391-398).
+local function each_boss_bar(element, fn)
+	local targets = element and rawget(element, "_active_targets_array")
+	local groups = element and rawget(element, "_widget_groups")
+
+	if type(targets) ~= "table" or type(groups) ~= "table" then
+		return
+	end
+
+	local n = #targets
+
+	for i = 1, math.min(n, element._max_health_bars or 2) do
+		local index = n > 1 and i + 1 or i
+
+		fn(i, index, targets[i], groups[index])
+	end
+end
+
+-- The slots of a boss bar indicator widget (Healthbars' boss_status_icon_<i> styles).
+local function boss_slot_count(widget)
+	local style = widget.style or {}
+	local count = 0
+
+	while style["boss_status_icon_" .. (count + 1)] do
+		count = count + 1
+	end
+
+	return count
+end
+
+-- A Healthbars boss bar indicator widget: its name, node, marker (on-demand widgets), visible, active
+-- flag, slot count, offset, and every placed slot's icon, text and position.
+local function describe_indicators(widget)
+	local content, style = widget.content or {}, widget.style or {}
+	local slots = boss_slot_count(widget)
+	local placed = {}
+
+	for slot = 1, slots do
+		local icon, text = content["boss_status_icon_" .. slot], content["boss_status_stacks_" .. slot]
+
+		if icon ~= nil or (text ~= nil and text ~= "") then
+			local offset = style["boss_status_icon_" .. slot].offset or {}
+
+			placed[#placed + 1] = { slot = slot, icon = icon, text = text, x = offset[1], y = offset[2] }
+		end
+	end
+
+	local offset = widget.offset
+
+	return {
+		name = widget.name,
+		scenegraph_id = widget.scenegraph_id,
+		dynamic = content.healthbars_dynamic,
+		visible = widget.visible,
+		active = content.healthbars_indicator_active,
+		slot_count = content.healthbars_slot_count or slots,
+		offset = offset and { offset[1], offset[2], offset[3] } or nil,
+		placed = placed,
+	}
+end
+
+local function describe_boss_element(element)
+	local targets = rawget(element, "_active_targets_array") or {}
+	local queued = rawget(element, "_queued_targets") or {}
+	local groups = rawget(element, "_widget_groups") or {}
+	local bars, group_list = {}, {}
+
+	each_boss_bar(element, function(bar, index, target)
+		local breed = target.breed
+		local state = target.healthbars_vanilla_boss_indicator_state
+
+		bars[bar] = {
+			group = index,
+			unit = tostring(target.unit),
+			breed = breed and breed.name,
+			encounter_id = target.encounter_id,
+			alive = ALIVE[target.unit] ~= nil,
+			indicators = state and state.n or nil,
+		}
+	end)
+
+	for index = 1, #groups do
+		local group = groups[index]
+		local names = {}
+
+		for name in pairs(group or {}) do
+			names[#names + 1] = name
+		end
+
+		table.sort(names)
+
+		local widget = group and group.healthbars_indicators
+
+		group_list[index] = { group = index, widgets = names, indicators = widget and describe_indicators(widget) or nil }
+	end
+
+	return {
+		active = rawget(element, "_is_active"),
+		max_bars = element._max_health_bars,
+		targets = #targets,
+		queued = #queued,
+		bars = bars,
+		groups = group_list,
+	}
+end
+
+-- Per live boss health element, its bars (target, breed, the state's indicator count) and every
+-- group (its widgets, and Healthbars' indicator widget described). Reads only.
+local function boss_dump()
+	local own, spectator = boss_elements()
+	local healthbars = get_mod("Healthbars")
+	local tracked = healthbars and rawget(healthbars, "_boss_health_element")
+
+	return {
+		own = own and describe_boss_element(own) or nil,
+		spectator = spectator and describe_boss_element(spectator) or nil,
+		tracked = tracked == nil and "none" or tracked == own and "own" or tracked == spectator and "spectator" or
+			"other",
+		force_writes = B.boss_force_writes == true,
+	}
+end
+
+-- Per bar of the HUD's boss health element, the boss name as drawn and its size from
+-- UIRenderer.text_size with the name style's own font, size and text options
+-- (scripts/managers/ui/ui_renderer.lua:1118-1149, ui_fonts.lua:55-63), in the box of the widget's
+-- node. The text is the health widget's content.text, which the element sets to the target's name
+-- with a leading space (hud_element_boss_health.lua:174, 280). Widths only: the glyphs' top comes
+-- from screenshots. Uses the renderer the boss update was last given (install, then a frame).
+-- Reads only.
+local function boss_names()
+	local ui_renderer = B.boss_ui_renderer
+
+	if not ui_renderer then
+		return { error = "no renderer yet: install, then let the boss element update" }
+	end
+
+	local own = boss_elements()
+
+	if not own then
+		return { error = "no boss health HUD element" }
+	end
+
+	local UIRenderer = require("scripts/managers/ui/ui_renderer")
+	local UIFonts = require("scripts/managers/ui/ui_fonts")
+	local scenegraph = rawget(own, "_ui_scenegraph")
+	local names = {}
+
+	each_boss_bar(own, function(bar, index, target, group)
+		local health = group and group.health
+		local style = health and health.style and health.style.text
+		local text = health and health.content and health.content.text
+		local entry = { bar = bar, group = index, breed = target.breed and target.breed.name, text = text }
+
+		if style and type(text) == "string" then
+			local node = scenegraph and health.scenegraph_id and scenegraph[health.scenegraph_id]
+			local size = node and node.size
+			local box = size and { size[1], size[2] } or nil
+			local options = UIFonts.get_font_options_by_style(style, {})
+			local ok, width, height = pcall(UIRenderer.text_size, ui_renderer, text, style.font_type, style.font_size,
+				box, options)
+
+			entry.font_type, entry.font_size = style.font_type, style.font_size
+			entry.text_horizontal_alignment = style.text_horizontal_alignment
+			entry.text_vertical_alignment = style.text_vertical_alignment
+			entry.box = box
+			entry.offset = style.offset and { style.offset[1], style.offset[2] } or nil
+
+			if ok then
+				entry.width, entry.height = width, height
+			else
+				entry.error = tostring(width)
+			end
+		end
+
+		names[#names + 1] = entry
+	end)
+
+	return { renderer_scale = ui_renderer.scale, names = names }
+end
+
+-- Adds the buffs of the first `count` (1 to 3) base grudge mark templates
+-- (scripts/settings/boss/grudge_marks/base_grudge_marks_templates.lua, those in use with a buff
+-- template) to the boss of bar `bar` of the HUD's boss health element, through its buff extension's
+-- add_internally_controlled_buff, as the game applies them (grudge_marks_utils.lua:243-249). The
+-- bar then shows that many marks. Host only, for screenshots in the Psykhanium; the buffs act as in
+-- a mission. Buffs already there are not added again.
+local function boss_grudge(bar, count)
+	local own = boss_elements()
+	local target
+
+	bar = bar or 1
+	count = math.max(1, math.min(count or 1, 3))
+	each_boss_bar(own, function(i, _, bar_target)
+		if i == bar then
+			target = bar_target
+		end
+	end)
+
+	if not target then
+		return { error = "no boss on bar " .. tostring(bar) }
+	end
+
+	local buff_extension = ScriptUnit.has_extension(target.unit, "buff_system")
+
+	if not buff_extension or type(buff_extension.add_internally_controlled_buff) ~= "function" then
+		return { error = "the boss has no buff extension that takes buffs (host only)" }
+	end
+
+	local templates = require("scripts/settings/boss/grudge_marks/base_grudge_marks_templates")
+	local BuffTemplates = require("scripts/settings/buff/buff_templates")
+	local t = gameplay_time()
+	local marks, added = {}, {}
+
+	for i = 1, #templates do
+		local template = templates[i]
+		local name = template.buff_name
+
+		if #marks < count and template.set ~= "not_in_use" and BuffTemplates[name] then
+			marks[#marks + 1] = name
+
+			if not buff_extension:has_buff_using_buff_template(name) then
+				local ok, err = pcall(buff_extension.add_internally_controlled_buff, buff_extension, name, t)
+
+				if not ok then
+					return { error = tostring(err), marks = marks, added = added }
+				end
+
+				added[#added + 1] = name
+			end
+		end
+	end
+
+	return { bar = bar, marks = marks, added = added }
 end
 
 local function enemies_loop(start)
@@ -1566,6 +1919,11 @@ local function status()
 		healthbar_markers = { alive = alive, drawn = drawn, visible = visible },
 		path_r = path_r,
 		status_engine = status_info(),
+		boss = {
+			force_writes = B.boss_force_writes == true,
+			renderer_kept = B.boss_ui_renderer ~= nil,
+			writes = (layout_counters() or {}).boss_writes,
+		},
 		units = #B.units,
 		knobs = { sleep = B.knob_sleep == true, visible = B.knob_visible == true },
 		settings_changed = (function()
@@ -1679,6 +2037,12 @@ local function start(options)
 		snapshot_status(status_at_start)
 		snapshot_status(status_at_end)
 
+		-- The boss bar writes at the block's start and end, likewise.
+		local boss_at_start, boss_at_end = {}, {}
+
+		snapshot_boss(boss_at_start)
+		snapshot_boss(boss_at_end)
+
 		plan[i] = {
 			label = name,
 			enabled = condition.enabled,
@@ -1693,6 +2057,8 @@ local function start(options)
 			r_at_end = r_at_end,
 			status_at_start = status_at_start,
 			status_at_end = status_at_end,
+			boss_at_start = boss_at_start,
+			boss_at_end = boss_at_end,
 		}
 	end
 
@@ -1772,6 +2138,24 @@ local handlers = {
 	end,
 	hide_boss_bars = function()
 		return boss_bars(false)
+	end,
+	boss_dump = boss_dump,
+	boss_names = boss_names,
+	boss_grudge = function()
+		return boss_grudge(cmd.bar, cmd.count)
+	end,
+	-- PF-17's A/B: { on = true } has every boss bar indicator widget written again in every update
+	-- (see force_boss_writes); { on = false } stops it. remove turns it off.
+	boss_force_writes = function()
+		B.boss_force_writes = cmd.on == true
+
+		local update_swap = find_swap(CLASS.HudElementBossHealth, "update")
+
+		return {
+			boss_force_writes = B.boss_force_writes,
+			applied = update_swap ~= nil,
+			note = update_swap == nil and "install first: the boss update swap applies it" or nil,
+		}
 	end,
 	stop_enemies_loop = function()
 		return enemies_loop(false)
