@@ -754,6 +754,24 @@ return {
 			{ "no max_stacks", "brittleness", "rending_debuff_medium", function(all)
 				all.rending_debuff_medium.max_stacks = nil
 			end, "it has no max_stacks", brittle_adds, brittleness, 5 },
+			-- The game would count each instance (Buff.stat_buff_stacking_count), but a poll reads
+			-- stacks only with max_stacks.
+			{ "max_stat_stacks without max_stacks", "brittleness", "rending_debuff_medium", function(all)
+				all.rending_debuff_medium.max_stacks = nil
+				all.rending_debuff_medium.max_stat_stacks = 16
+			end, "it has no max_stacks", brittle_adds, brittleness, 5 },
+			{ "max_stat_stacks not a stack count", "brittleness", "rending_debuff_medium", function(all)
+				all.rending_debuff_medium.max_stat_stacks = 0
+			end, "its max_stat_stacks is not a stack count", brittle_adds, brittleness, 5 },
+			-- The sources rule counts presence: a template counting 2 stacks would show 15 % for 30 %.
+			{ "a Melee damage taken source that stacks", "melee_damage_taken", "ogryn_staggering_damage_taken_increase",
+				function(all)
+					all.ogryn_staggering_damage_taken_increase.max_stacks = 2
+				end, "it counts up to 2 stacks, and the indicator counts each source once",
+				{ { "ogryn_staggering_damage_taken_increase", 2 }, { "adamant_staggering_enemies_take_more_damage", 1 } },
+				function(st, engine)
+					return st.percent[engine.index.melee_damage_taken]
+				end, 15 },
 			{ "stacks offset", "brittleness", "rending_debuff_medium", function(all)
 				all.rending_debuff_medium.stack_offset = -1
 			end, "its stacks are offset (stack_offset)", brittle_adds, brittleness, 5 },
@@ -812,6 +830,26 @@ return {
 			engine:poll(st, fake)
 			t.eq(case[7](st, engine), case[8], case[1] .. ": the other sources still count")
 			t.eq(st.stacks[engine.index.bleed], 2, case[1] .. ": the other entries still show")
+		end
+
+		-- max_stat_stacks caps the counted stacks below max_stacks, as in the game: a Melee damage
+		-- taken source with 3 stacks but a stat cap of 1 counts, once.
+		do
+			local templates = deep_copy(fixture.templates)
+
+			templates.ogryn_staggering_damage_taken_increase.max_stacks = 3
+			templates.ogryn_staggering_damage_taken_increase.max_stat_stacks = 1
+
+			local engine = base.new(t, { buff_templates = templates })
+			local fake = engine:fake({ expire = false })
+			local st = engine:state(engine.BREEDS.gunner)
+
+			t.same(engine.logs, {}, "a stat cap of 1 below max_stacks")
+			fake:add("ogryn_staggering_damage_taken_increase", 0, 3)
+			fake:add("adamant_staggering_enemies_take_more_damage", 0)
+			engine:poll(st, fake)
+			t.eq(st.percent[engine.index.melee_damage_taken], 30)
+			t.eq(st.stacks[engine.index.melee_damage_taken], 2)
 		end
 
 		-- An entry none of whose sources counts is never enabled.

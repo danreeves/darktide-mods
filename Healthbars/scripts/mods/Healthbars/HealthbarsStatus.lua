@@ -725,7 +725,9 @@ do
 	-- max_stat_stacks or max_stacks of its stacks (not max_stacks_cap: externally controlled adds pass
 	-- that), and its value applies once per counted stack: added for an additive stat, multiplied for a
 	-- multiplicative one. So:
-	--   rending, strongest, sources  the percent per stack: the additive value x 100
+	--   rending, strongest           the percent per stack: the additive value x 100
+	--   sources                      the percent per source present: the additive value x 100, which
+	--                                needs a cap of 1 (the rule counts presence, not stacks)
 	--   compound                     the base of the power: the multiplicative value itself
 	--   product                      add: the additive value per stack; mul: the multiplier, once while
 	--                                present (max_stacks 1); pow: the multiplier to the power of the
@@ -735,8 +737,8 @@ do
 	--                                banner)
 	-- A multiplier itself, not 1 + (value - 1): 1.06 - 1 is not 0.06 in doubles. A template without
 	-- max_stacks would count once per instance in the game, which a poll cannot (it stamps a source
-	-- once per poll): every registry template has max_stacks, and a source without is off. Runs once
-	-- per Status.init.
+	-- once per poll, and reads its stacks only with max_stacks): every registry template has
+	-- max_stacks, and a source without is off, also with max_stat_stacks. Runs once per Status.init.
 	local function derive_source(s, i, name, templates, stat_types)
 		local template = rawget(templates, name)
 
@@ -744,10 +746,13 @@ do
 			return "it is not in BuffTemplates"
 		end
 
-		local cap = template.max_stat_stacks or template.max_stacks
+		local max_stacks = template.max_stacks
+		local cap = template.max_stat_stacks or max_stacks
 
-		if type(cap) ~= "number" or cap < 1 then
+		if type(max_stacks) ~= "number" or max_stacks < 1 then
 			return "it has no max_stacks"
+		elseif type(cap) ~= "number" or cap < 1 then
+			return "its max_stat_stacks is not a stack count"
 		elseif template.stack_offset ~= nil then
 			return "its stacks are offset (stack_offset)"
 		end
@@ -791,6 +796,8 @@ do
 			elseif rule == R_RENDING or rule == R_STRONGEST or rule == R_SOURCES then
 				if kind ~= ADDITIVE then
 					return stat .. " is not additive"
+				elseif rule == R_SOURCES and cap ~= 1 then
+					return "it counts up to " .. cap .. " stacks, and the indicator counts each source once"
 				end
 
 				S_PER[s] = value * 100
