@@ -5,7 +5,10 @@
 -- hand (UT-10), how a poll reads the buff list and what it allocates and keeps (UT-11), the cached
 -- texts (UT-15), the signature's percent guard over every reachable Increased damage taken value,
 -- the change detection's two baselines, settings resolution, state reuse, Status.step, the
--- schedule helpers, and the marker template's function fields that hand out the engine. Then the
+-- schedule helpers (also through the marker file, support/marker_driver.lua), the marker file's
+-- indicators on 30 markers and 3 boss bars allocating nothing over 1,000 frames (its poll ticks,
+-- slot writes and boss bar indicators, which the engine's own allocation test does not run), and
+-- the marker template's function fields that hand out the engine. Then the
 -- engine polled in the oracle's poll frames over the parity scenarios
 -- (the oracle's entries, signature changes and slot contents), and planted defects in the engine
 -- (support/status_mutants.lua, Mutants.ENGINE) that this must catch.
@@ -200,6 +203,238 @@ local function states_differ(a, b)
 	end
 
 	return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- The marker file's indicators over many frames, for their allocation test
+-- ---------------------------------------------------------------------------
+
+-- A full collection also shrinks the Lua stack to what is in use, and a call chain deeper than any
+-- since grows it again by a few KB, once: no allocation per frame, but a rare path in the measured
+-- frames would count it. So the stack is grown again right after the collection (as test_alloc.lua
+-- does).
+local function grow_stack(depth)
+	local a, b, c, d, e, f, g, h = 1, 2, 3, 4, 5, 6, 7, 8
+
+	if depth > 0 then
+		grow_stack(depth - 1)
+	end
+
+	return a + b + c + d + e + f + g + h
+end
+
+local MARKERS, BOSS_BARS = 30, 3
+
+-- The frame times in turn: 60 fps with a 144, a 30 and a 90 fps frame, so the markers' polls move
+-- between frames.
+local MARKER_DTS = { 1 / 60, 1 / 60, 1 / 144, 1 / 60, 1 / 30, 1 / 60, 1 / 90, 1 / 60 }
+local MARKER_DT_COUNT = 8
+
+-- Chordclaw's countdown repeats every this many frames, the stacks every 240 and the Staggers every
+-- 150, so two cycles of warm-up show every text the measured frames show (the engine makes a
+-- number's text the first time it shows it, then keeps it).
+local MARKER_CYCLE = 600
+
+-- 30 markers of one template through support/marker_driver.lua, Flak gunners with the DoTs and
+-- debuffs shown, the default settings with Stagger on, Chordclaw's bleed in Time (s) and the boss
+-- bar indicators on, and three boss bars. A third of the markers carry the 12 buffs of the
+-- performance report's heaviest poll (7.11), a third two stacking buffs, a third none; every unit
+-- gets a Stagger, in Time (s), that comes and goes. The boss bars: one with the 12 buffs in two
+-- rows, one with the two stacking buffs in one row (another mod's offset), one with no buffs (only
+-- its Staggers show). The frames change the buffs through their fields and the Stagger end times
+-- in the mod's cache, as the game writes them, so they allocate nothing themselves.
+local function marker_world(t)
+	local Driver = support(t, "marker_driver")
+	local Fake = support(t, "fake_buff_extension")
+	local Parity = support(t, "status_parity")
+	local templates = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua").templates
+
+	local function extension(names)
+		local fake = Fake.new({ templates = templates, expire = false })
+
+		for i = 1, #names do
+			fake:add(names[i], 0, 2)
+		end
+
+		fake:update(0.01)
+
+		return fake
+	end
+
+	local heavy = extension({ "bleed", "bleed_long", "flamer_assault", "warp_fire", "neurotoxin_interval_buff",
+		"rending_debuff", "increase_damage_taken", "adamant_drone_enemy_debuff",
+		"increase_damage_received_while_staggered", "psyker_force_staff_quick_attack_debuff", "shock_effect", "taunted" })
+	local light = extension({ "bleed", "rending_debuff" })
+	local empty = extension({})
+	local settings = {}
+
+	for id, value in pairs(Parity.defaults(t)) do
+		settings[id] = value
+	end
+
+	settings.chordclaw_bleed_display = "time"
+	settings.stagger, settings.stagger_display = true, "time"
+	settings.show_vanilla_boss_bar_indicators = true
+
+	local d = Driver.new(t, { settings = settings, breed = Parity.BREEDS.gunner, buff_extension = heavy,
+		features = { show_dots = true, show_debuffs = true } })
+	local env, Status, Layout = d.env, d.module.get_status()
+	local slots = Layout.SLOTS
+	local markers, contents, units = { d.marker }, { d.content }, { d.unit }
+
+	for k = 2, MARKERS do
+		local unit = "enemy_" .. k
+
+		markers[k], units[k] = d:add_marker(unit), unit
+		contents[k] = markers[k].widget.content
+		env.units[unit].buff_system = k % 3 == 1 and heavy or k % 3 == 2 and light or empty
+	end
+
+	-- Every enemy in sight, as the world-marker element finds after its first ray, so a marker shows
+	-- while it has an indicator and fades out after its last.
+	for k = 1, MARKERS do
+		markers[k].raycast_initialized, markers[k].raycast_result = true, false
+	end
+
+	local boss_widgets = { d:boss_widget(305, 0), d:boss_widget(305, 0, { offset = { 0, 40 } }), d:boss_widget(305, 0) }
+	local boss_buffs = { heavy, light, empty }
+	local boss_breeds = { Parity.BREEDS.plague_ogryn, Parity.BREEDS.captain, Parity.BREEDS.plague_ogryn }
+	local boss_targets = {}
+
+	for b = 1, BOSS_BARS do
+		local unit = "boss_" .. b
+
+		env.units[unit] = { buff_system = boss_buffs[b] }
+		d.G.ALIVE[unit] = 1
+		boss_targets[b] = { unit = unit, breed = boss_breeds[b] }
+		contents[MARKERS + b] = boss_widgets[b].content
+		units[MARKERS + b] = unit
+	end
+
+	-- Every widget's slots as the last frame left them, for slot_changes.
+	local icons, texts = {}, {}
+
+	for k = 1, MARKERS + BOSS_BARS do
+		icons[k], texts[k] = {}, {}
+
+		for s = 1, slots do
+			icons[k][s], texts[k][s] = false, ""
+		end
+	end
+
+	return {
+		d = d,
+		Status = Status,
+		slots = slots,
+		markers = markers,
+		contents = contents,
+		units = units,
+		boss_widgets = boss_widgets,
+		boss_targets = boss_targets,
+		-- The buffs that change: Chordclaw's bleed counts down on `heavy`, the stacks of `light`'s two
+		-- change.
+		long = heavy:instance("bleed_long"),
+		bleed = light:instance("bleed"),
+		rending = light:instance("rending_debuff"),
+		stagger_end_times = env.mod._stagger_end_times,
+		icon_ids = Layout.ICON_IDS,
+		text_ids = Layout.TEXT_IDS,
+		boss_icon_ids = Layout.BOSS_ICON_IDS,
+		boss_text_ids = Layout.BOSS_TEXT_IDS,
+		icons = icons,
+		texts = texts,
+		frame = 0,
+		-- Slots whose icon or text changed from one frame to the next, and the markers' frames hidden
+		-- (fully transparent) and shown.
+		marker_changes = 0,
+		boss_changes = 0,
+		hidden = 0,
+		shown = 0,
+	}
+end
+
+-- The slots of `content` whose icon or text differs from `icons` and `texts`, which then take them.
+local function slot_changes(content, slots, icon_ids, text_ids, icons, texts)
+	local changes = 0
+
+	for s = 1, slots do
+		local icon, text = content[icon_ids[s]], content[text_ids[s]]
+
+		if icon ~= icons[s] or text ~= texts[s] then
+			icons[s], texts[s] = icon, text
+			changes = changes + 1
+		end
+	end
+
+	return changes
+end
+
+local function marker_frame(w)
+	local d = w.d
+	local f = w.frame + 1
+
+	w.frame = f
+
+	-- Chordclaw's bleed counts down from 9.5 s over the cycle (Time (s): 10 to 1).
+	local progress = 1 - f % MARKER_CYCLE / MARKER_CYCLE
+	local long = w.long
+
+	long.__d.progress, long._duration_progress = progress, progress
+
+	-- Every 30 frames the Bleed's stacks go up by one, from 1 to 8, and the Brittleness's down.
+	if f % 30 == 0 then
+		local stacks = 1 + f / 30 % 8
+		local bleed, rending = w.bleed, w.rending
+
+		bleed.__d.stacks, bleed._template_context.stack_count = stacks, stacks
+		rending.__d.stacks, rending._template_context.stack_count = 9 - stacks, 9 - stacks
+	end
+
+	-- Every unit is staggered for 1.25 s once every 150 frames, each in its own frame.
+	local stagger_end_times, units = w.stagger_end_times, w.units
+
+	for k = 1, MARKERS + BOSS_BARS do
+		if (f + k * 7) % 150 == 0 then
+			stagger_end_times[units[k]] = d.t + 1.25
+		end
+	end
+
+	local dt = MARKER_DTS[f % MARKER_DT_COUNT + 1]
+	local markers = w.markers
+
+	d:update(dt)
+
+	for k = 2, MARKERS do
+		d:update_marker(markers[k], dt)
+	end
+
+	local boss_widgets, boss_targets = w.boss_widgets, w.boss_targets
+
+	for b = 1, BOSS_BARS do
+		d:update_boss(boss_widgets[b], boss_targets[b], dt)
+	end
+
+	local contents, icons, texts, slots = w.contents, w.icons, w.texts, w.slots
+	local icon_ids, text_ids = w.icon_ids, w.text_ids
+	local changes, hidden = 0, 0
+
+	for k = 1, MARKERS do
+		changes = changes + slot_changes(contents[k], slots, icon_ids, text_ids, icons[k], texts[k])
+
+		if not markers[k].widget.visible then
+			hidden = hidden + 1
+		end
+	end
+
+	w.marker_changes = w.marker_changes + changes
+	w.hidden, w.shown = w.hidden + hidden, w.shown + MARKERS - hidden
+	icon_ids, text_ids, changes = w.boss_icon_ids, w.boss_text_ids, 0
+
+	for b = MARKERS + 1, MARKERS + BOSS_BARS do
+		changes = changes + slot_changes(contents[b], slots, icon_ids, text_ids, icons[b], texts[b])
+	end
+
+	w.boss_changes = w.boss_changes + changes
 end
 
 return {
@@ -1623,6 +1858,69 @@ return {
 			t.eq(frame_of[2], schedule == "staggered" and 7 or 8, schedule)
 			t.eq(frame_of[11], schedule == "staggered" and 61 or 71, schedule)
 		end
+	end },
+
+	{ "the marker file's indicators allocate nothing: 30 markers and 3 boss bars over 1,000 frames", function(t)
+		local w = marker_world(t)
+		local Status, markers, boss_targets = w.Status, w.markers, w.boss_targets
+
+		-- Warm-up: two cycles, so every path has run and every text has been made.
+		for _ = 1, 2 * MARKER_CYCLE do
+			marker_frame(w)
+		end
+
+		collectgarbage("collect")
+		collectgarbage("stop")
+		grow_stack(200)
+
+		for _ = 1, 10 do
+			marker_frame(w)
+		end
+
+		local polls = {}
+
+		for k = 1, MARKERS do
+			polls[k] = markers[k].healthbars_status.polls
+		end
+
+		for b = 1, BOSS_BARS do
+			polls[MARKERS + b] = boss_targets[b].healthbars_vanilla_boss_indicator_state.polls
+		end
+
+		local engine_polls, start = Status.counters.polls, w.d.t
+		local marker_changes, boss_changes, hidden, shown = w.marker_changes, w.boss_changes, w.hidden, w.shown
+		local before = collectgarbage("count")
+
+		for _ = 1, 1000 do
+			marker_frame(w)
+		end
+
+		local after = collectgarbage("count")
+
+		collectgarbage("restart")
+
+		-- Every marker and boss state polled every 0.1 s, each poll through Status.poll.
+		local due = math.floor((w.d.t - start) / Status.POLL_INTERVAL)
+		local total = 0
+
+		for k = 1, MARKERS + BOSS_BARS do
+			local state = k <= MARKERS and markers[k].healthbars_status or
+				boss_targets[k - MARKERS].healthbars_vanilla_boss_indicator_state
+			local n = state.polls - polls[k]
+
+			t.ok(n >= due - 1 and n <= due + 1, "polls of " .. w.units[k] .. ": " .. n .. " for " .. due .. " due")
+			total = total + n
+		end
+
+		t.eq(Status.counters.polls - engine_polls, total, "Status.poll calls")
+
+		-- The slots were written again (about 2,200 slot changes on the markers and 200 on the boss
+		-- bars), and markers showed and were hidden.
+		t.ok(w.marker_changes - marker_changes >= 1000, "marker slots changed: " .. w.marker_changes - marker_changes)
+		t.ok(w.boss_changes - boss_changes >= 100, "boss bar slots changed: " .. w.boss_changes - boss_changes)
+		t.ok(w.hidden > hidden and w.shown > shown, "markers hidden and shown")
+
+		t.eq((after - before) * 1024, 0, "bytes allocated by 1,000 frames")
 	end },
 
 	{ "the marker template hands out the engine through functions only (template clone)", function(t)

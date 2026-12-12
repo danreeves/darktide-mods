@@ -6,6 +6,9 @@
 -- settings, per-enemy features and the Psykhanium's full-debug flag the way Healthbars.lua does,
 -- drive the Stagger sources, and run the template's boss bar indicators; the poll schedule tests
 -- add more markers of the same template (add_marker).
+--
+-- Driver:update, Driver:update_marker and Driver:update_boss allocate nothing themselves (one
+-- ui_renderer table per driver), so a test can measure what the marker file allocates.
 
 local Driver = {}
 Driver.__index = Driver
@@ -205,6 +208,8 @@ function Driver.new(t, options)
 		features = features,
 		unit = unit,
 		t = 0,
+		-- The update function's renderer, with the fields a stand-in needs; dt is set on every update.
+		ui_renderer = { dt = 0, scale = 1, inverse_scale = 1 },
 	}, Driver)
 
 	-- During its own init the health extension isn't registered yet, so a fresh enemy's marker
@@ -224,8 +229,9 @@ function Driver:update(dt)
 	-- Managers.time:time("gameplay"), which the Stagger source reads.
 	self.env.t = self.t
 
-	local ui_renderer = { dt = dt, scale = 1, inverse_scale = 1 }
+	local ui_renderer = self.ui_renderer
 
+	ui_renderer.dt = dt
 	self.template.update_function(nil, ui_renderer, self.widget, self.marker, self.template, dt, self.t)
 end
 
@@ -268,8 +274,9 @@ end
 
 -- One update of a marker from add_marker, at the time of the last Driver:update.
 function Driver:update_marker(marker, dt)
-	local ui_renderer = { dt = dt, scale = 1, inverse_scale = 1 }
+	local ui_renderer = self.ui_renderer
 
+	ui_renderer.dt = dt
 	marker.template.update_function(nil, ui_renderer, marker.widget, marker, marker.template, dt, self.t)
 end
 

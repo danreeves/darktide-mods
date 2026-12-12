@@ -157,7 +157,7 @@ Increment 6 is on the branch in eight commits, from `523149b` (the test harness)
   - ddf28d8's marker file runs as an oracle next to the new one on one stand-in buff extension, forced to poll in the same frames, and both are compared after every frame (content, styles, visibility and what every pass would draw) over every indicator in every display mode, combinations, settings changes, lifecycle, breeds, Stagger, boss bars and 600 seeded random fights;
   - the draw-call recorder gives byte-identical recordings to ddf28d8's for every commit at the legacy schedule, and for the healthbar-only config at either schedule;
   - planted defects in the oracle, the engine, the layout and the marker file are all caught;
-  - polls allocate nothing; 30 markers made in one frame poll at most 6 to a frame at 60 fps [measured, offline].
+  - polls allocate nothing, and neither do 1,000 frames of 30 markers' and 3 boss bars' indicators through the marker file (polls, slot writes, quiet frames); 30 markers made in one frame poll at most 6 to a frame at 60 fps [measured, offline].
 - **Cost, offline:** a poll of an enemy with 12 buffs went from about 24 to 5 µs and from 5.3 KB to nothing allocated; the heavy fight with indicators takes 5-9 % less Lua time per frame than `ddf28d8` (median), most of the frame being the world markers' own work; the staggered schedule polls 17 % more often at 60 fps (performance report 7.11) [measured, offline].
 - **Checkpoint C** runs the ST rows, PF-07, PF-10, PF-13 and MEM-06; checks that markers of enemies without indicators show no placeholder icon; diffs a dt-cli dump of every marker's and boss bar's 16 slots in a scripted Psykhanium scene between ddf28d8 and this build; and uses the flag as PF-10's A/B.
 

@@ -617,7 +617,7 @@ Healthbars at `ddf28d8` (before increment 6), at `de80901` (6e: the engine wired
 - What is shown stays the same [measured, offline: count mode, 3,600 frames]. In `debuffs` the bars showing indicators and the indicators shown per frame go from 7.457 and 18.941 to 7.461 and 18.953, against 7.464 and 18.950 in the fight; engine calls per frame from 1,281.05 to 1,281.22 (`full`: 1,256.74 to 1,256.79), indicators drawn in a few other frames. With `schedule=legacy` all four numbers are ddf28d8's to the last digit.
 - **Polls:** 4.28 per frame on the legacy schedule, 5.00 on the staggered one, +17 % (the engine's counters, `status_polls`); each poll reads 1.53 buffs on average (`status_buffs`).
 
-**One marker's update** (`support/marker_driver.lua` of the unit tests with their fake buff extension, buffs that do not expire, the default settings, a Flak gunner; the best of three runs of 20,000 updates). With `dt = 0.1` every update polls; with `dt = 1/600` none does. Bytes are allocated per update, net of the 160 B the driver allocates itself:
+**One marker's update** (`support/marker_driver.lua` of the unit tests with their fake buff extension, buffs that do not expire, the default settings, a Flak gunner; the best of three runs of 20,000 updates). With `dt = 0.1` every update polls; with `dt = 1/600` none does. Bytes are allocated per update, net of the 160 B per update the driver then allocated itself (it no longer does; a run after that change gives these bytes directly):
 
 | Buffs on the enemy | Update with a poll, `ddf28d8` → increment 6 | Allocated | Update without a poll | Allocated |
 |---|---|---|---|---|
@@ -627,6 +627,7 @@ Healthbars at `ddf28d8` (before increment 6), at `de80901` (6e: the engine wired
 | 12, 11 tracked | 25.15 → 6.15 µs | 5,296 → 0 B | 1.35 → 0.95 µs | 87 → 0 B |
 
 - The poll itself, net of the update without one, goes from 23.8 to 5.2 µs with 12 buffs and from 14.8 to 3.0 µs with 5. The old update also rebuilt the 16 slots after every poll; the new one writes them only when what they show changed, which with these steady buffs never happens after the first poll.
+- A unit test holds the zeros (`tests/Healthbars/test_status.lua`): with the garbage collector stopped, 30 markers and 3 boss bars run through the marker file for 1,000 frames (12, 2 or no buffs per enemy, a Time (s) countdown, stack counts that change, Staggers that come and go; about 5,600 polls and 2,400 slot changes) and must not grow the Lua heap by a byte [measured, offline].
 - A marker's status state is about 2.75 KB, made only once the marker has an indicator to look for [measured, offline].
 - 30 markers made in one frame poll at most 6 to a frame at 60 fps (5 on average), where the legacy schedule polls all 30 in one frame every 7th frame (`tests/Healthbars/test_status.lua`) [measured, offline].
 
