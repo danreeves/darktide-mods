@@ -938,6 +938,13 @@ return {
 			end
 		end
 
+		-- The collector stops before the warm-up of the window and restarts after the window. A
+		-- collection between them could shrink the Lua stack (LuaJIT halves a stack much larger than
+		-- the part in use), and the handler's deepest frame would then grow it again inside the
+		-- window: bytes the count shows that are not Healthbars' (about 1.2 KB, seen once in a full
+		-- run). Whatever the collection freed is made again in the warm-up.
+		collectgarbage("collect")
+		collectgarbage("stop")
 		window(false)
 
 		-- Every target table's state after the warm-up: the window makes none (bars 3-6 carry no
@@ -954,8 +961,6 @@ return {
 
 		local writes, polls = Layout.counters.boss_writes, Status.counters.polls
 
-		collectgarbage("collect")
-		collectgarbage("stop")
 		window(true)
 		collectgarbage("restart")
 

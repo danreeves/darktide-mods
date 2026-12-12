@@ -1480,9 +1480,15 @@ return {
 		game.exec({ op = "install" })
 		game.exec({ op = "start", pattern = { "on" }, conditions = { on = {} }, frames = 5, drop = 2 })
 
+		-- The collector stopped: a cycle that ends inside a timed update would lower the count there,
+		-- and boss_kb would be negative in that frame.
+		collectgarbage("stop")
+
 		for _ = 1, 20 do
 			game.frame()
 		end
+
+		collectgarbage("restart")
 
 		local block = game.exec({ op = "results" }).blocks[1]
 		local stats = block.stats
