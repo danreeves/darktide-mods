@@ -561,6 +561,8 @@ return {
 
 		t.ok(#scenarios >= 4)
 
+		local on_demand_shown = 0
+
 		for _, scenario in ipairs(scenarios) do
 			local problem, pair = Parity.run(t, scenario)
 
@@ -571,7 +573,22 @@ return {
 			t.eq(#pair.unit_fakes, scenario.options.boss_units, scenario.name)
 			t.ok(pair.boss_shown_frames > scenario.frames / 2, scenario.name .. " showed its boss bars in " ..
 				pair.boss_shown_frames .. " frames")
+
+			-- The 228-wide bars at the on-demand bars' offsets: on the current side the definition
+			-- Healthbars.lua makes for them (its node), on the oracle's its own.
+			for i, spec in ipairs(scenario.options.bosses) do
+				local boss = pair.bosses[i]
+
+				t.eq(boss.new.scenegraph_id, spec.scenegraph or "health_bar", scenario.name .. ", boss " .. i)
+				t.eq(boss.legacy.scenegraph_id, "health_bar", scenario.name .. ", boss " .. i)
+
+				if spec.scenegraph then
+					on_demand_shown = on_demand_shown + boss.shown_frames
+				end
+			end
 		end
+
+		t.ok(on_demand_shown > 100, "frames the on-demand bars' widgets showed: " .. on_demand_shown)
 	end },
 
 	{ "the pair's boss units: each target on its own unit, events reach only theirs", function(t)

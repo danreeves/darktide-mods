@@ -59,7 +59,9 @@
 --   before       = function(fake) that adds buffs before the markers exist
 --   no_buffs     = true: the unit starts without a buff extension
 --   max_health, damage, shield = as the driver's
---   bosses       = { { width, center_x, offset = , styles = false }, ... } boss indicator widgets
+--   bosses       = { { width, center_x, offset = , styles = false, scenegraph = }, ... } boss
+--                  indicator widgets (scenegraph: the current side's node, Healthbars.lua's on-demand
+--                  bars; the oracle's definition has no such argument)
 --   boss_targets = { breed, ... } the boss targets (default one Plague Ogryn); widget i shows
 --                  target i at first (Pair:apply's "boss_target" moves them)
 --   boss_units   = k: k units of their own (each side has them, named "boss_unit_<j>"), each with a
@@ -544,9 +546,13 @@ function Parity.new(t, options)
 
 		pair.bosses[i] = {
 			legacy = legacy:boss_widget(spec[1], spec[2], widget_options),
-			new = new:boss_widget(spec[1], spec[2],
-				{ offset = spec.offset and { spec.offset[1], spec.offset[2], spec.offset[3] }, styles = spec.styles }),
+			new = new:boss_widget(spec[1], spec[2], {
+				offset = spec.offset and { spec.offset[1], spec.offset[2], spec.offset[3] },
+				styles = spec.styles,
+				scenegraph = spec.scenegraph,
+			}),
 			target = pair.targets.legacy[i] and i or false,
+			shown_frames = 0,
 		}
 	end
 
@@ -809,12 +815,19 @@ function Pair:step(dt, events)
 		end
 	end
 
-	for i = 1, #self.bosses do
-		if self.bosses[i].legacy.visible == true then
-			self.boss_shown_frames = self.boss_shown_frames + 1
+	local boss_shown = false
 
-			break
+	for i = 1, #self.bosses do
+		local boss = self.bosses[i]
+
+		if boss.legacy.visible == true then
+			boss.shown_frames = boss.shown_frames + 1
+			boss_shown = true
 		end
+	end
+
+	if boss_shown then
+		self.boss_shown_frames = self.boss_shown_frames + 1
 	end
 
 	return nil

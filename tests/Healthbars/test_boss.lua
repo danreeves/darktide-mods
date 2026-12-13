@@ -15,8 +15,9 @@
 -- writes go through the same counters, so they are left out). The allocation test covers Healthbars'
 -- update handler, called directly.
 --
--- What this pins of today's behaviour: vanilla's on-demand bars 4 and up (Darktide 1.14) carry no
--- indicator widget, and nothing errors with them.
+-- Bars 3-6 (increment 8d): vanilla's on-demand groups 4 and up (Darktide 1.14) get an indicator
+-- widget of Healthbars' own (Healthbars.lua's update hook), checked by check_bars as the static
+-- groups' are, and on its bar's node and offset.
 --
 -- The last test runs the offline bench's boss scene (scripts/bench/healthbars, boss=N) as a script:
 -- it runs, prints its boss numbers, and its recordings are the same in every process.
@@ -99,9 +100,23 @@ local function check_bars(t, world, element, label, unsettled)
 		local widget = group.healthbars_indicators
 
 		if bar.index >= 4 and not world.options.recolor then
-			-- Vanilla's on-demand groups (hud_element_boss_health.lua:493-513): health and toughness only.
-			t.eq(widget, nil, where .. ": an on-demand group with an indicator widget")
+			-- Vanilla's on-demand groups (hud_element_boss_health.lua:493-513): health and toughness, and
+			-- Healthbars' own indicator widget, made by the update hook while the indicators are shown. A
+			-- group the draw made in a frame without an update (UIThrottle) has none until the next update,
+			-- nor has any group without the definition (size_extra missing).
 			t.ok(group.health and group.toughness, where)
+
+			if widget then
+				local bar_offset = group.health.offset
+
+				t.eq(widget.content.healthbars_dynamic, true, where .. ": an unmarked indicator widget")
+				t.eq(widget.scenegraph_id, group.health.scenegraph_id, where .. ": node")
+				t.same({ widget.offset[1], widget.offset[2] }, { bar_offset[1], bar_offset[2] }, where .. ": offset")
+				t.ok(widget.offset ~= bar_offset, where .. ": the health widget's own offset table")
+			else
+				t.ok(not indicators_on(world) or not world.updated or world.options.size_extra == false or
+					world.without_node, where .. ": no indicator widget")
+			end
 		else
 			t.ok(widget, where .. ": no indicator widget")
 		end
@@ -180,17 +195,18 @@ local function steady_boss(world, index)
 end
 
 -- One frame, with the boss writes in it and the bars (indexes into the mapping its update used) whose
--- target's state was written: its stamp moved.
+-- target's state was written: its stamp moved, or it is a new state (always written; after a reload
+-- the new load's stamps start again from 1).
 local function counted_frame(world)
 	local _, Layout = world:status()
 	local counters = Layout.counters
 	local mapping = world:mapping()
-	local stamps = {}
+	local states, stamps = {}, {}
 
 	for i, bar in ipairs(mapping) do
 		local state = bar.target.healthbars_vanilla_boss_indicator_state
 
-		stamps[i] = state and state.boss_stamp or false
+		states[i], stamps[i] = state or false, state and state.boss_stamp or false
 	end
 
 	local before = counters.boss_writes
@@ -202,7 +218,7 @@ local function counted_frame(world)
 	for i, bar in ipairs(mapping) do
 		local state = bar.target.healthbars_vanilla_boss_indicator_state
 
-		if state and state.boss_stamp ~= stamps[i] then
+		if state and (state ~= states[i] or state.boss_stamp ~= stamps[i]) then
 			written[#written + 1] = i
 		end
 	end
@@ -265,6 +281,47 @@ local function held_weakly(element)
 	end
 
 	return held, written
+end
+
+-- The bytes Healthbars' update handler allocates over `count` calls on the world's element, called
+-- directly with the collector stopped, after 60 calls that are not counted (the collection before them
+-- can shrink the Lua stack, which the handler's deepest frame would grow again; see the allocation
+-- test).
+local function handler_bytes(world, count)
+	local handler, element = world:handler("update"), world.element
+	local bytes = 0
+
+	collectgarbage("collect")
+	collectgarbage("stop")
+
+	for f = 1, 60 + count do
+		local before = collectgarbage("count")
+
+		handler(element, 1 / 60)
+
+		if f > 60 then
+			bytes = bytes + (collectgarbage("count") - before) * 1024
+		end
+	end
+
+	collectgarbage("restart")
+
+	return bytes
+end
+
+-- The mod's log lines so far.
+local function logged(world)
+	local count = 0
+
+	for _, call in ipairs(world.env.calls) do
+		local kind = call.kind
+
+		if kind == "echo" or kind == "info" or kind == "warning" or kind == "error" or kind == "notify" then
+			count = count + 1
+		end
+	end
+
+	return count
 end
 
 -- Runs a script of the offline bench with the interpreter that runs the tests; returns its output and
@@ -482,14 +539,13 @@ return {
 		world:reload()
 		t.ok(world.MarkerTemplate ~= old_template, "the new load's marker file")
 
+		-- Bar 3 is on an on-demand group, with Healthbars' own widget, which the teardown hides too.
 		for i, bar in ipairs(world:mapping()) do
 			local widget = bar.group.healthbars_indicators
 
-			if i < 3 then
-				t.eq(widget.visible, false, "hidden by the teardown, bar " .. i)
-			else
-				t.eq(widget, nil, "bar " .. i .. " is on an on-demand group")
-			end
+			t.eq(widget.visible, false, "hidden by the teardown, bar " .. i)
+			t.eq(widget.content.healthbars_indicator_active, false, "marked unwritten, bar " .. i)
+			t.eq(widget.content.healthbars_dynamic, i == 3 or nil, "bar " .. i)
 		end
 
 		run(t, world, 12, "reloaded")
@@ -509,13 +565,16 @@ return {
 		-- indicator widgets for the rest of the load.
 		local old, written = held_weakly(world.element)
 
-		t.eq(written, 2, "indicator widgets written: groups 2 and 3")
+		t.eq(written, 3, "indicator widgets written: groups 2 and 3, and the on-demand group 4")
+		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
 
 		world:rebuild()
 		t.ok(old.element.destroyed)
 		run(t, world)
 		t.same(shown_units(world), u)
 		t.eq(world.mod._boss_health_element, world.element)
+		-- The new element's on-demand group gets a widget of its own, under the same name.
+		t.eq(world.created.healthbars_indicators_dynamic_1, 2, "a new on-demand widget")
 
 		collectgarbage("collect")
 		collectgarbage("collect")
@@ -656,13 +715,14 @@ return {
 		expect_writes(t, world, { 1 }, "the row back")
 		expect_quiet(t, world, 12, "the row back")
 
-		-- A start of a higher priority re-sorts: the new target's bar and the bar the first boss moved
-		-- to (the second boss moves to an on-demand bar without an indicator widget).
+		-- A start of a higher priority re-sorts: every bar, the new target's, the bar the first boss
+		-- moved to and the on-demand bar the second boss moved to (its widget made in this update).
 		local twin = world:add_boss(BossWorld.BREEDS.twin, { expire = false })
 
 		world:add_buff(twin, "bleed", 5)
 		world:start(twin)
-		expect_writes(t, world, { 1, 2 }, "a re-sort")
+		expect_writes(t, world, { 1, 2, 3 }, "a re-sort")
+		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
 		t.same(shown_units(world), { twin, u[1], u[2] })
 		expect_quiet(t, world, 12, "a re-sort")
 
@@ -947,10 +1007,19 @@ return {
 		collectgarbage("stop")
 		window(false)
 
-		-- Every target table's state after the warm-up: the window makes none (bars 3-6 carry no
-		-- indicator widget, so only the targets that were on bars 1-2 have one).
+		-- Every target table's state after the warm-up: each was on a bar with an indicator widget,
+		-- bars 3-6 included, whose on-demand widgets the warm-up's first frames made. The window makes
+		-- none of either.
 		for i = 1, #targets do
 			states[i] = targets[i].healthbars_vanilla_boss_indicator_state or false
+			t.ok(states[i], "target " .. i .. " has no state after the warm-up")
+		end
+
+		for k = 1, 4 do
+			local name = "healthbars_indicators_dynamic_" .. k
+
+			t.eq(world.created[name], 1, name)
+			t.eq(element._widget_groups[k + 3].healthbars_indicators, element._widgets_by_name[name], name)
 		end
 
 		local widgets = 0
@@ -973,34 +1042,408 @@ return {
 		t.eq(bytes, 0, "bytes allocated in the handler")
 		t.eq(creations, 0, "states made in the window")
 		t.eq(widgets_after, widgets, "widgets")
+		t.eq(world.created.healthbars_indicators_dynamic_5, nil, "on-demand widgets beyond group 7")
 		t.eq(#array, 6)
 		t.ok(Layout.counters.boss_writes - writes > 50, "writes: " .. Layout.counters.boss_writes - writes)
 		t.ok(Status.counters.polls - polls > 150, "polls: " .. Status.counters.polls - polls)
 	end },
 
-	{ "groups 4 and up carry no indicator widget today, and nothing errors", function(t)
+	{ "bars 3-6: an indicator widget of their own per on-demand group, made once, on its bar", function(t)
 		local world = world_of(t)
-		local u = bosses(world, 7)
+		local element = world.element
+		local u = {}
+
+		for k = 1, 7 do
+			u[k] = steady_boss(world, k)
+		end
 
 		run(t, world)
 
-		local groups = world.element._widget_groups
+		local groups = element._widget_groups
+		-- Vanilla's centre layout (hud_element_boss_health.lua:463-482): groups 4 and 5 at x 170 and
+		-- -170, groups 6 and 7 at 510 and -510, all at y 180.
+		local x = { 170, -170, 510, -510 }
 
 		t.eq(#groups, 7, "groups 1-3 and the on-demand groups 4-7")
 
-		for index = 4, 7 do
-			t.eq(groups[index].healthbars_indicators, nil, "group " .. index)
-			t.ok(groups[index].health and groups[index].toughness, "group " .. index)
+		for k = 1, 4 do
+			local name = "healthbars_indicators_dynamic_" .. k
+			local widget = groups[k + 3].healthbars_indicators
+
+			t.ok(widget, name)
+			t.eq(widget.name, name)
+			t.eq(element._widgets_by_name[name], widget, name)
+			t.eq(world.created[name], 1, name)
+			t.eq(widget.content.healthbars_dynamic, true, name)
+			t.eq(widget.scenegraph_id, "extra_anchor_center", name)
+			t.same({ widget.offset[1], widget.offset[2] }, { x[k], 180 }, name)
+			-- Its definition: the on-demand bars' node and the mark (Healthbars.lua's, one per load).
+			t.eq(world.definition_of[widget].scenegraph_id, "extra_anchor_center", name)
+			t.eq(world.definition_of[widget].content.healthbars_dynamic, true, name)
+			t.eq(world.definition_of[widget], world.definition_of[groups[4].healthbars_indicators], name)
+			-- One row, the nearest the bar (slots 9-16): the boss's Bleed first.
+			t.eq(widget.visible, true, name)
+			t.eq(widget.content.boss_status_icon_9, world.mod.textures.bleed, name)
+
+			for slot = 1, 8 do
+				t.eq(widget.content["boss_status_icon_" .. slot], nil, name .. " slot " .. slot)
+			end
 		end
 
-		world:set("show_vanilla_boss_bar_indicators", false)
-		run(t, world, 3, "off")
-		world:set("show_vanilla_boss_bar_indicators", true)
+		-- Once per group, not per frame: ends, a promotion and the setting off and on make no other.
+		run(t, world, 60, "later")
 		world:finish(u[1])
 		world:finish(u[4])
 		run(t, world, 12, "ends")
+		world:set("show_vanilla_boss_bar_indicators", false)
+		run(t, world, 3, "off")
+		world:set("show_vanilla_boss_bar_indicators", true)
+		run(t, world, 12, "on")
+
+		local made = 0
+
+		for name, count in pairs(world.created) do
+			if name:find("healthbars_indicators", 1, true) then
+				made = made + count
+			end
+		end
+
+		t.eq(made, 7, "indicator widgets made: the definitions' in groups 1-3, and groups 4-7")
+
+		for k = 1, 4 do
+			t.eq(world.created["healthbars_indicators_dynamic_" .. k], 1, "group " .. (k + 3))
+		end
+	end },
+
+	{ "a new on-demand widget is hidden until written, and stays in its group whatever fails after", function(t)
+		local world = world_of(t, { protect = true })
+		local element = world.element
+		local u = { steady_boss(world, 1), steady_boss(world, 2) }
+		local Status = world:status()
+		local present = Status.present
+		local armed = true
+
+		run(t, world)
+
+		-- A third boss lands on the on-demand group 4: its widget is made, and its first write throws.
+		Status.present = function(...)
+			if armed then
+				armed = false
+
+				error("planted")
+			end
+
+			return present(...)
+		end
+		u[3] = steady_boss(world, 3)
+		world:frame()
+		Status.present = present
+
+		local widget = element._widget_groups[4].healthbars_indicators
+
+		t.eq(#world.errors, 1)
+		t.ok(widget, "made")
+		t.eq(widget.visible, false, "hidden at creation")
+		t.eq(widget.content.healthbars_indicator_active, false, "marked unwritten")
+		t.eq(#BossWorld.drawn_passes(widget), 0, "a pass drawn")
+		expect_writes(t, world, { 3 }, "the next frame")
+		expect_quiet(t, world, 6, "written")
+		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
+		t.eq(#world.errors, 1)
+
+		-- A fourth boss, on group 5, whose health widget's offset cannot be read (vanilla read it only in
+		-- the anchor event that came with the group): the widget is in its group before that read
+		-- fails, so later frames neither make another nor fail again.
+		u[4] = steady_boss(world, 4)
+
+		local group = element:_get_or_create_widget_group(5)
+		local health = group.health
+
+		group.health = setmetatable({}, {
+			__index = function(_, key)
+				if key == "offset" then
+					error("planted offset")
+				end
+
+				return health[key]
+			end,
+			__newindex = health,
+		})
+		world:frames(12)
+		widget = group.healthbars_indicators
+		t.eq(#world.errors, 2)
+		t.ok(tostring(world.errors[2]):find("planted offset", 1, true), tostring(world.errors[2]))
+		t.ok(widget, "made")
+		t.eq(world.created.healthbars_indicators_dynamic_2, 1)
+
+		-- With the health widget back, the next anchor event places it.
+		group.health = health
+		world:update_anchors()
+		t.same({ widget.offset[1], widget.offset[2] }, { -170, 180 })
+		t.eq(widget.scenegraph_id, "extra_anchor_center")
+		run(t, world, 12, "placed")
+		t.eq(#world.errors, 2)
+	end },
+
+	{ "vanilla's anchor event moves Healthbars' on-demand widgets with their bars, and no other", function(t)
+		local world = world_of(t)
+		local groups = world.element._widget_groups
+
+		bosses(world, 4)
+		run(t, world)
+
+		-- A widget moved away: the event, through the event manager as vanilla's callers send it,
+		-- puts it back on its bar.
+		local widget = groups[4].healthbars_indicators
+
+		widget.offset[1], widget.offset[2] = 0, 0
+		widget.scenegraph_id = "health_bar"
+		world:update_anchors()
+		t.eq(widget.scenegraph_id, "extra_anchor_center")
+		t.same({ widget.offset[1], widget.offset[2] }, { 170, 180 })
+		run(t, world, 3, "laid out again")
+
+		-- Another layout (the left anchor: vanilla's own draw has no node for it in 1.14.2, but the
+		-- event lays the bars out): the widgets follow the node and the offset, copied.
+		world:update_anchors("left")
+
+		for k = 1, 2 do
+			local group = groups[k + 3]
+			local w = group.healthbars_indicators
+
+			t.eq(w.scenegraph_id, "extra_anchor_left", "group " .. (k + 3))
+			t.same({ w.offset[1], w.offset[2] }, { 0, 250 + (k - 1) * 70 }, "group " .. (k + 3))
+			t.ok(w.offset ~= group.health.offset, "group " .. (k + 3) .. " shares the bar's offset table")
+		end
+
+		world:update_anchors("center")
+		run(t, world, 3, "centre again")
+
+		-- Recolor-like groups carry copies of the static widgets, without the mark: the event (which
+		-- Recolor itself never sends) moves their health widgets but leaves their indicator widgets.
+		local recolor = world_of(t, { recolor = { lines = 3, columns = 4 } })
+		local recolor_groups = recolor.element._widget_groups
+		local before = {}
+
+		bosses(recolor, 12)
+		run(t, recolor)
+
+		-- A group 4 or up off vanilla's on-demand node without an indicator widget (copies made from
+		-- definitions without Healthbars' own): Healthbars makes none for it.
+		local copy = recolor_groups[5].healthbars_indicators
+
+		recolor_groups[5].healthbars_indicators = nil
+		recolor:frames(12)
+		t.eq(recolor_groups[5].healthbars_indicators, nil, "a widget made off vanilla's on-demand node")
+		t.eq(recolor.created.healthbars_indicators_dynamic_2, nil)
+		recolor_groups[5].healthbars_indicators = copy
+
+		for index = 4, #recolor_groups do
+			local w = recolor_groups[index].healthbars_indicators
+
+			before[index] = { w.scenegraph_id, w.offset[1], w.offset[2], w.offset[3] }
+		end
+
+		recolor:update_anchors()
+
+		for index = 4, #recolor_groups do
+			local w = recolor_groups[index].healthbars_indicators
+
+			t.same({ w.scenegraph_id, w.offset[1], w.offset[2], w.offset[3] }, before[index], "group " .. index)
+		end
+
+		t.eq(recolor.created.healthbars_indicators_dynamic_1, nil, "an on-demand widget with Recolor")
+	end },
+
+	{ "no on-demand widget while the indicators are off; made at the first update once they are on", function(t)
+		local world = world_of(t, { settings = { show_vanilla_boss_bar_indicators = false } })
+		local element = world.element
+
+		bosses(world, 4)
+		run(t, world, 12, "off")
+		t.eq(element._widget_groups[4].healthbars_indicators, nil)
+		t.eq(element._widget_groups[5].healthbars_indicators, nil)
+		t.eq(world.created.healthbars_indicators_dynamic_1, nil)
+
+		world:set("show_vanilla_boss_bar_indicators", true)
+		run(t, world, 1, "on")
+		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
+		t.eq(world.created.healthbars_indicators_dynamic_2, 1)
+		t.eq(element._widget_groups[4].healthbars_indicators.visible, true)
+
+		-- Off again: they stay, hidden, until the HUD is rebuilt.
+		world:set("show_vanilla_boss_bar_indicators", false)
+		run(t, world, 12, "off again")
+		t.ok(element._widget_groups[4].healthbars_indicators)
+		world:set("show_vanilla_boss_bar_indicators", true)
+		run(t, world, 3, "on again")
+		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
+
+		-- Each Psykhanium gate on a new element (only active in the Psykhanium, outside it; the
+		-- Psykhanium's vanilla bars only): none made; made at the first update once it opens.
+		for _, gate in ipairs({ "only_active_in_psykhanium", "_psykhanium_vanilla_only" }) do
+			local before = world.created.healthbars_indicators_dynamic_1
+
+			if gate == "only_active_in_psykhanium" then
+				world:set(gate, true)
+				t.eq(world.mod._inactive_outside_psykhanium, true)
+			else
+				world.mod[gate] = true
+			end
+
+			world:rebuild()
+			run(t, world, 12, gate)
+			t.eq(world.element._widget_groups[4].healthbars_indicators, nil, gate)
+			t.eq(world.created.healthbars_indicators_dynamic_1, before, gate)
+
+			if gate == "only_active_in_psykhanium" then
+				world:set(gate, false)
+			else
+				world.mod[gate] = false
+			end
+
+			run(t, world, 1, gate .. " open")
+			t.eq(world.created.healthbars_indicators_dynamic_1, before + 1, gate)
+		end
+
+		-- With the indicators off, the on-demand bars without a widget cost the handler no allocation.
+		world:set("show_vanilla_boss_bar_indicators", false)
+		world:rebuild()
+		run(t, world, 12, "off on a new element")
+		t.eq(handler_bytes(world, 600), 0, "bytes allocated in the handler")
+		t.eq(world.element._widget_groups[4].healthbars_indicators, nil)
+	end },
+
+	{ "under an update interval (UIThrottle), a group the draw made gets its widget at the next update", function(t)
+		local world = world_of(t, { throttle = 3 })
+		local element = world.element
+		local u = { steady_boss(world, 1), steady_boss(world, 2) }
+
+		-- Frames 3 and 6 update (check_bars wants a state on every shown bar).
+		world:frames(6)
+		check_bars(t, world, nil, "two bosses: ")
+
+		-- Right after an update a third boss starts; the next frames only draw, and the draw makes its
+		-- group (hud_element_boss_health.lua:397, 493-513).
+		repeat
+			world:frame()
+		until world.updated
+
+		u[3] = steady_boss(world, 3)
+		run(t, world, 1, "drawn")
+		t.eq(world.updated, false)
+
+		local group = element._widget_groups[4]
+
+		t.ok(group, "group 4 made by the draw")
+		t.eq(group.healthbars_indicators, nil, "a widget before an update")
+
+		while not world.updated do
+			run(t, world, 1, "until the update")
+		end
+
+		t.ok(group.healthbars_indicators, "made at the update")
+		t.eq(group.healthbars_indicators.visible, true)
+		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
+		run(t, world, 12, "later")
+		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
+	end },
+
+	{ "a reload: the old load's on-demand widgets are hidden, kept and written by the new load", function(t)
+		local world = world_of(t)
+		local element = world.element
+		local u = {}
+
+		for k = 1, 5 do
+			u[k] = steady_boss(world, k)
+		end
+
+		run(t, world)
+
+		local old = {}
+
+		for index = 4, 6 do
+			old[index] = element._widget_groups[index].healthbars_indicators
+			t.eq(old[index].visible, true, "group " .. index)
+		end
+
 		world:reload()
-		run(t, world, 12, "reloaded")
+
+		for index = 4, 6 do
+			t.eq(old[index].visible, false, "hidden by the teardown, group " .. index)
+			t.eq(old[index].content.healthbars_indicator_active, false, "group " .. index)
+		end
+
+		-- The new load writes every bar once, the on-demand ones into the old load's widgets.
+		expect_writes(t, world, { 1, 2, 3, 4, 5 }, "the new load")
+		expect_quiet(t, world, 12, "the new load")
+
+		for index = 4, 6 do
+			local name = "healthbars_indicators_dynamic_" .. (index - 3)
+
+			t.eq(element._widget_groups[index].healthbars_indicators, old[index], "group " .. index)
+			t.eq(world.created[name], 1, name)
+			t.eq(old[index].visible, true, "group " .. index)
+		end
+
+		-- The new load's anchor hook moves them: they carry the mark.
+		old[4].offset[1] = 0
+		world:update_anchors()
+		t.eq(old[4].offset[1], 170)
+
+		-- A sixth boss: group 7's widget, made by the new load.
+		u[6] = steady_boss(world, 6)
+		expect_writes(t, world, { 6 }, "a sixth boss")
+		t.eq(world.created.healthbars_indicators_dynamic_4, 1)
+	end },
+
+	{ "without the on-demand bars' size or their node, nothing is made, and nothing fails or logs", function(t)
+		-- No size_extra when Healthbars loads (hud_element_boss_health_settings.lua:20-23, new in 1.14).
+		local world = world_of(t, { size_extra = false, protect = true })
+		local logs = logged(world)
+
+		bosses(world, 6)
+		run(t, world, 30, "no size")
+
+		for index = 4, 7 do
+			t.eq(world.element._widget_groups[index].healthbars_indicators, nil, "group " .. index)
+		end
+
+		t.eq(world.created.healthbars_indicators_dynamic_1, nil)
+		t.eq(#world.errors, 0)
+		t.eq(logged(world), logs, "log lines")
+		t.eq(handler_bytes(world, 300), 0, "bytes allocated in the handler without the size")
+
+		-- No extra_anchor_center node in the element's scenegraph definition (the bars' node of a later
+		-- patch): the element's own copy of its definitions, without it.
+		local other = world_of(t, { protect = true })
+		local element = other.element
+		local definitions, scenegraph = {}, {}
+
+		for k, v in pairs(element._definitions) do
+			definitions[k] = v
+		end
+
+		for k, v in pairs(definitions.scenegraph_definition) do
+			scenegraph[k] = v
+		end
+
+		scenegraph.extra_anchor_center = nil
+		definitions.scenegraph_definition = scenegraph
+		element._definitions = definitions
+		other.without_node = true
+		logs = logged(other)
+		bosses(other, 6)
+		run(t, other, 30, "no node")
+
+		for index = 4, 7 do
+			t.eq(element._widget_groups[index].healthbars_indicators, nil, "group " .. index)
+		end
+
+		t.eq(other.created.healthbars_indicators_dynamic_1, nil)
+		t.eq(#other.errors, 0)
+		t.eq(logged(other), logs, "log lines")
+		t.eq(handler_bytes(other, 300), 0, "bytes allocated in the handler without the node")
 	end },
 
 	{ "the offline bench's boss scene runs, prints its boss numbers and records the same in two processes", function(t)

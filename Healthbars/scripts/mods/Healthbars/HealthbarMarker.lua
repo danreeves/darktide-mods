@@ -589,7 +589,10 @@ local function _transparent_color(color)
 	return { 0, color[2], color[3], color[4] }
 end
 
-template.create_vanilla_boss_indicator_definition = function(bar_width, center_x)
+-- A boss bar's indicator widget for a bar `bar_width` wide whose centre is at `center_x` on the node
+-- `scenegraph_id` (default "health_bar", the static bars' node), with `content_overrides` merged into
+-- its content (UIWidget.create_definition's own argument).
+template.create_vanilla_boss_indicator_definition = function(bar_width, center_x, scenegraph_id, content_overrides)
 	local header_font_setting_name = "nameplates"
 	local header_font_settings = UIFontSettings[header_font_setting_name]
 	local passes = {}
@@ -645,7 +648,7 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 		}
 	end
 
-	return UIWidget.create_definition(passes, "health_bar")
+	return UIWidget.create_definition(passes, scenegraph_id or "health_bar", content_overrides)
 end
 
 template.create_widget_defintion = function(template, scenegraph_id)
@@ -1013,13 +1016,25 @@ end
 -- mod is disabled; it takes a nil widget and one without content.
 template.hide_vanilla_boss_indicator = Layout_hide_boss
 
+-- Whether the boss bars show their indicators now: the setting, and neither Psykhanium flag. The
+-- first gate of update_vanilla_boss_indicator, and Healthbars.lua makes an on-demand bar's indicator
+-- widget only while it holds, so both follow one rule.
+local function boss_indicators_shown()
+	if mod._inactive_outside_psykhanium or mod._psykhanium_vanilla_only then
+		return false
+	end
+
+	return _setting("show_vanilla_boss_bar_indicators") == true
+end
+
+template.boss_indicators_shown = boss_indicators_shown
+
 -- A boss bar's indicators: the target's status state (target.healthbars_vanilla_boss_indicator_state)
 -- polled every 0.1 s, from the first update on, and written into the bar's widget when the widget
 -- does not hold the state's last write with the current settings and row mode (Layout.apply_boss,
 -- which also shows or hides the widget). Called every frame for every bar the boss element updates.
 template.update_vanilla_boss_indicator = function(widget, target, dt)
-	if not widget or not target or mod._inactive_outside_psykhanium or mod._psykhanium_vanilla_only or
-		_setting("show_vanilla_boss_bar_indicators") ~= true then
+	if not widget or not target or not boss_indicators_shown() then
 		Layout_hide_boss(widget)
 
 		return

@@ -1000,6 +1000,36 @@ return {
 				t.eq(current.passes[p].style_id, oracle.passes[p].style_id, name .. " pass " .. p)
 				t.eq(current.passes[p].value_id, oracle.passes[p].value_id, name .. " pass " .. p)
 			end
+
+			t.eq(current.scenegraph_id, oracle.scenegraph_id, name .. " node")
 		end
+	end },
+
+	{ "the on-demand boss bars' definition: the oracle's 228-wide one, on their node, marked", function(t)
+		local definitions = {}
+
+		for i, path in ipairs({ ORACLE_PATH, MARKER_PATH }) do
+			local env = t.Env.new()
+
+			env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
+			definitions[i] = env:load(path).create_vanilla_boss_indicator_definition(228, 0,
+				"extra_anchor_center", { healthbars_dynamic = true })
+		end
+
+		-- Healthbars.lua's arguments for Darktide 1.14's bars 3-6 (the oracle's file takes two).
+		local oracle, current = definitions[1], definitions[2]
+		local content = {}
+
+		for k, v in pairs(current.content) do
+			content[k] = v
+		end
+
+		t.eq(oracle.scenegraph_id, "health_bar")
+		t.eq(current.scenegraph_id, "extra_anchor_center")
+		t.eq(content.healthbars_dynamic, true, "the mark")
+		content.healthbars_dynamic = nil
+		same_definition(t, oracle.content, content, "content")
+		same_definition(t, oracle.style, current.style, "style")
+		t.eq(#current.passes, #oracle.passes, "passes")
 	end },
 }

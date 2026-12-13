@@ -124,7 +124,8 @@ return {
 		t.eq(template.name, "custom_healthbar")
 
 		for _, name in ipairs({ "create_widget_defintion", "on_enter", "update_function", "on_settings_changed",
-			"update_vanilla_boss_indicator", "hide_vanilla_boss_indicator" }) do
+			"update_vanilla_boss_indicator", "hide_vanilla_boss_indicator", "boss_indicators_shown",
+			"create_vanilla_boss_indicator_definition" }) do
 			t.eq(type(template[name]), "function", name)
 		end
 	end },
@@ -240,6 +241,7 @@ return {
 			"hook_safe HudElementBossHealth destroy",
 			"hook_require scripts/ui/hud/elements/boss_health/hud_element_boss_health_definitions",
 			"hook_safe HudElementBossHealth update",
+			"hook_safe HudElementBossHealth event_boss_hud_update_dynamic_bar_anchors",
 			"hook_safe HealthExtension init",
 			"hook_safe HuskHealthExtension init",
 			"hook HudElementWorldMarkers event_add_world_marker_unit",
@@ -304,11 +306,12 @@ return {
 
 		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
 		local _, Layout = template.get_status()
-		-- The update hook, the boss bar's update and the writer, whose early return is the quiet frame's
-		-- path.
+		-- The update hook, the boss bar's update with its first gate, and the writer, whose early return
+		-- is the quiet frame's path.
 		local functions = {
 			{ "the update hook", update },
 			{ "update_vanilla_boss_indicator", template.update_vanilla_boss_indicator },
+			{ "boss_indicators_shown", template.boss_indicators_shown },
 			{ "Layout.apply_boss", Layout.apply_boss },
 		}
 		local banned = { TNEW = true, TDUP = true, FNEW = true, CAT = true }
@@ -316,7 +319,7 @@ return {
 		for _, entry in ipairs(functions) do
 			local ops = opcodes(entry[2])
 
-			t.ok(#ops > 20, entry[1] .. ": " .. #ops .. " instructions")
+			t.ok(#ops > (entry[1] == "boss_indicators_shown" and 8 or 20), entry[1] .. ": " .. #ops .. " instructions")
 
 			for pc = 1, #ops do
 				t.ok(not banned[ops[pc]], entry[1] .. ": " .. ops[pc] .. " at " .. pc)

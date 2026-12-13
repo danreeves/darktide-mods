@@ -126,10 +126,18 @@ local function new_world_markers()
 	return element
 end
 
+-- A boss health element whose bar 1 widget and on-demand group 4 (Darktide 1.14's bars 3-6, with
+-- Healthbars' own marked widget) hold a write. Groups 2 and 3 carry none.
 local function new_boss_health()
 	local widget = { visible = true, content = { healthbars_indicator_active = true }, style = {} }
+	local dynamic = { visible = true, content = { healthbars_indicator_active = true, healthbars_dynamic = true },
+		style = {} }
 
-	return { _widget_groups = { { healthbars_indicators = widget } }, widget = widget }
+	return {
+		_widget_groups = { { healthbars_indicators = widget }, {}, {}, { healthbars_indicators = dynamic } },
+		widget = widget,
+		dynamic = dynamic,
+	}
 end
 
 local function new_hud(game, elements, params)
@@ -598,6 +606,9 @@ return {
 		t.eq(game.spectator_world_markers._marker_templates[HB_TYPE], nil)
 		t.eq(game.boss_health.widget.visible, false)
 		t.eq(game.spectator_boss_health.widget.visible, false)
+		t.eq(game.boss_health.dynamic.visible, false, "the on-demand bar's widget")
+		t.eq(game.boss_health.dynamic.content.healthbars_indicator_active, false)
+		t.eq(game.spectator_boss_health.dynamic.visible, false, "the spectator HUD's on-demand bar's widget")
 		t.eq(next(env.mod._custom_marker_units), nil)
 	end },
 
@@ -625,11 +636,15 @@ return {
 
 		t.eq(env.mod._boss_health_element, stray, "an inactive element does not replace the tracked one")
 		t.eq(stray.widget.visible, true, "an inactive element's widget is left as it is")
+		t.eq(stray.dynamic.visible, true, "an inactive element's on-demand widget is left as it is")
 
 		env.mod.on_unload(false)
 		t.eq(stray.widget.visible, false, "hidden by the reload's teardown")
 		t.eq(stray.widget.content.healthbars_indicator_active, false)
+		t.eq(stray.dynamic.visible, false, "the on-demand widget hidden by the reload's teardown")
+		t.eq(stray.dynamic.content.healthbars_indicator_active, false)
 		t.eq(game.boss_health.widget.visible, false)
+		t.eq(game.boss_health.dynamic.visible, false)
 		t.eq(env.mod._boss_health_element, nil)
 	end },
 

@@ -960,14 +960,16 @@ end
 
 -- The boss bars of Darktide 1.14 (Healthbars.lua's definitions hook: the single bar 640 wide, the
 -- double bars 305 wide at -/+167.5), a Recolor-like bar on a lower row, and two 228-wide bars where
--- vanilla lays out the on-demand bars 4 and 5 (hud_element_boss_health.lua:463-482: x -/+170, y 180).
+-- vanilla lays out the on-demand bars 4 and 5 (hud_element_boss_health.lua:463-482: x -/+170, y 180),
+-- on the current side built as Healthbars.lua builds its on-demand bars' widget (the definition on
+-- the extra_anchor_center node; the oracle's is its own 228-wide one): one row nearest the bar.
 local H_BARS = {
 	{ 640, 0 },
 	{ 305, -167.5 },
 	{ 305, 167.5 },
 	{ 305, -167.5, offset = { -335, 55, 0 } },
-	{ 228, 0, offset = { -170, 180, 0 } },
-	{ 228, 0, offset = { 170, 180, 0 } },
+	{ 228, 0, offset = { -170, 180, 0 }, scenegraph = "extra_anchor_center" },
+	{ 228, 0, offset = { 170, 180, 0 }, scenegraph = "extra_anchor_center" },
 }
 
 -- Six bosses' effects, one set per unit, each telling its unit apart.

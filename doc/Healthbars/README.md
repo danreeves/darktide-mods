@@ -227,12 +227,14 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire color and DoT/debuff di
 
 ## Layout rules: vanilla boss health bar indicators
 
-- Indicators are displayed above the vanilla boss health bar.
+- Darktide 1.14 shows up to six boss health bars: one or two side by side at the top of the screen, and from the third boss on smaller bars below them. Every bar shows the indicators of its own boss.
+- On the top bars, indicators are displayed above the vanilla boss health bar.
 - DoTs use the upper row when any tracked debuff is active.
 - Debuffs use the lower row.
 - If no tracked debuff is active, DoTs move to the lower row so they sit closer to the boss health bar.
-- The game normally renders up to two vanilla boss health bars. Additional tracked enemies can still use the regular head-anchored Healthbars marker when enabled.
-- Mods that display more than the vanilla two boss health bars, such as **Recolor Boss Health Bars**, are supported. Every displayed bar receives the indicators of its own boss, and Healthbars does not change the number, layout, or colors of the bars.
+- On the smaller bars from the third boss on, the indicators sit in one row directly above the bar, DoTs first and debuffs after, up to 8. Those bars show the boss's name below the bar.
+- A boss beyond the shown bars (a seventh, or beyond another mod's bar count) waits without a bar; it can still use the regular head-anchored Healthbars marker when enabled.
+- Mods that display more boss health bars, such as **Recolor Boss Health Bars**, are supported. Every displayed bar receives the indicators of its own boss, and Healthbars does not change the number, layout, or colors of the bars.
 - When such a mod stacks the boss health bars into several rows, bars below the top row use a single indicator row placed directly above their own bar, DoTs first and debuffs after, so the indicators do not draw across the bar above them. Bars on the top row keep the normal two-row layout.
 
 ### Ordering
@@ -296,6 +298,7 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire color and DoT/debuff di
 - Percentage text can still be hard to read depending on icon color and background contrast.
 - Very dense fights can produce a lot of simultaneous information if many status toggles are enabled at once.
 - When another mod stacks the vanilla boss health bars into several rows, indicators on the lower rows can still overlap the boss name text of the row above. The rows are too close together for the icons to clear it entirely.
+- With three grudge marks on a top boss bar (Havoc 40 and the hardest Saints event missions), the third mark can touch the indicator row of the smaller boss bar below it.
 
 ## Recent additions
 - Added support for mods that display more than the vanilla two boss health bars, such as **Recolor Boss Health Bars**, including a compact single-row indicator layout for bars that are stacked into additional rows.

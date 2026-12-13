@@ -50,8 +50,13 @@
 --               and 3 being vanilla's own), and _max_health_bars raised to r * c
 --   max_bars  = the element's _max_health_bars (another mod's setting; default the game's)
 --   throttle  = k: elements update every k-th frame with the frames' summed dt (UIThrottle), and
---               draw every frame
+--               draw every frame (world.updated: whether the last frame updated them)
 --   protect   = true: the hooks run protected (see above)
+--   size_extra = false: Healthbars loads while the boss health settings have no size_extra (the
+--               on-demand bars' size, new in Darktide 1.14), which vanilla's own definitions of
+--               1.14.2 read, so it is taken away for Healthbars' load only
+--
+-- world.created[name] counts the widgets every element made under that name.
 
 local BossWorld = {}
 
@@ -179,13 +184,15 @@ local function install_ui_stand_ins(world, env)
 		local HudElementBase = shared["scripts/ui/hud/elements/hud_element_base"](e)
 		local UIWidget = e.G.require("scripts/managers/ui/ui_widget")
 
-		-- hud_element_base.lua:46-54. The world remembers each widget's definition, for a fresh write.
+		-- hud_element_base.lua:46-54. The world remembers each widget's definition, for a fresh write,
+		-- and counts the widgets made per name.
 		HudElementBase._create_widget = function(self, name, definition)
 			local widget = UIWidget.init(name, definition)
 
 			self._widgets_by_name[name] = widget
 			widget.dirty = true
 			world.definition_of[widget] = definition
+			world.created[name] = (world.created[name] or 0) + 1
 
 			return widget
 		end
@@ -384,6 +391,8 @@ function BossWorld.new(t, options)
 		max_health = {},
 		drawn = {},
 		definition_of = setmetatable({}, { __mode = "k" }),
+		created = {},
+		updated = false,
 		errors = {},
 		originals = {},
 		hooks = {},
@@ -415,7 +424,19 @@ function BossWorld.new(t, options)
 		return definitions
 	end
 
+	local Settings, size_extra
+
+	if options.size_extra == false then
+		Settings = env.G.require(BossWorld.SETTINGS_PATH)
+		size_extra, Settings.size_extra = Settings.size_extra, nil
+	end
+
 	world.mod = load_mod(world, env)
+
+	if Settings then
+		Settings.size_extra = size_extra
+	end
+
 	env.G.require("scripts/ui/hud/elements/hud_element_base")
 	world.Element = env.G.require(BossWorld.ELEMENT_PATH)
 	world.definitions = env.G.require(BossWorld.DEFINITIONS_PATH)
@@ -642,6 +663,7 @@ function BossWorld:frame(dt)
 	local elements = self:elements()
 
 	self.ui_renderer.dt = dt
+	self.updated = due
 
 	if due then
 		self.update_dt = 0
@@ -664,6 +686,12 @@ function BossWorld:frames(count, dt)
 	for _ = 1, count do
 		self:frame(dt)
 	end
+end
+
+-- Vanilla's anchor event, as another caller sends it (event_manager.lua:60-66 calls the method by
+-- name on every element registered for it): the on-demand bars laid out again.
+function BossWorld:update_anchors(value)
+	self.G.Managers.event:trigger("event_boss_hud_update_dynamic_bar_anchors", value)
 end
 
 -- The mapping of the element's update and draw (hud_element_boss_health.lua:266-273, 391-398): bar

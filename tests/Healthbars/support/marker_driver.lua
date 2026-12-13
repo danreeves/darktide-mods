@@ -417,11 +417,12 @@ end
 
 -- A boss bar indicator widget built from this template's definition for a bar `bar_width` wide
 -- whose centre is at `center_x`. options: offset = the widget's offset (another mod's rows), styles
--- = false for a widget without styles (the lifecycle stubs).
+-- = false for a widget without styles (the lifecycle stubs), scenegraph = the definition's node
+-- (the current file's third argument, which the oracle's has not: Darktide 1.14's on-demand bars).
 function Driver:boss_widget(bar_width, center_x, options)
 	options = options or {}
 
-	local definition = self.module.create_vanilla_boss_indicator_definition(bar_width, center_x)
+	local definition = self.module.create_vanilla_boss_indicator_definition(bar_width, center_x, options.scenegraph)
 
 	return {
 		visible = true,
@@ -429,6 +430,7 @@ function Driver:boss_widget(bar_width, center_x, options)
 		style = options.styles == false and {} or self.env.deep_clone(definition.style),
 		passes = definition.passes,
 		offset = options.offset,
+		scenegraph_id = definition.scenegraph_id,
 	}
 end
 

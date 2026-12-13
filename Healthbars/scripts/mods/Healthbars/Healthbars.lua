@@ -86,6 +86,7 @@ local math_min = math.min
 local setmetatable = setmetatable
 local table_remove = table.remove
 local type = type
+local string_find = string.find
 local string_match = string.match
 
 local function copy_color(color)
@@ -1380,8 +1381,101 @@ end)
 
 -- A boss bar's indicators. HealthbarMarker.lua is loaded once per load of this file (at its top) and
 -- nothing replaces its functions within a load (a reload runs this file again, so the new hook gets
--- the new load's function), so the hook reads it from an upvalue instead of the template per bar.
+-- the new load's function), so the hook reads them from upvalues instead of the template per bar.
 local update_vanilla_boss_indicator = MarkerTemplate.update_vanilla_boss_indicator
+local boss_indicators_shown = MarkerTemplate.boss_indicators_shown
+
+-- Bars 3-6 of Darktide 1.14. Vanilla makes their widget groups on demand, each with only a health and
+-- a toughness widget (hud_element_boss_health.lua:493-513), and lays them out on its extra_anchor_*
+-- node (:438-491; 1.14.2 defines the centre one, hud_element_boss_health_definitions.lua:114-124).
+-- Each such group gets an indicator widget of Healthbars' own, made by the update hook below once
+-- for the life of the element while the indicators are shown, and placed where the group's health
+-- widget is. Groups that already carry one (Recolor's copies of the static definitions) are left
+-- alone.
+--
+-- The widget's definition, one per load, so a widget made after a reload uses the new load's: the
+-- on-demand bar's width (hud_element_boss_health_settings.lua:20-23), centred on the node; the bar's
+-- offset is not 0, so its slots are the row nearest the bar, up to 8 (Layout.apply_boss's single
+-- row); and the mark healthbars_dynamic in its content, which tells Healthbars' widgets from other
+-- mods'. nil when the settings lack the width: no on-demand bar gets a widget then, and nothing is
+-- logged.
+local function dynamic_boss_indicator_definition()
+	local HudElementBossHealthSettings = require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_settings")
+	local size_extra = type(HudElementBossHealthSettings) == "table" and HudElementBossHealthSettings.size_extra
+	local width = type(size_extra) == "table" and size_extra[1]
+
+	if type(width) ~= "number" then
+		return nil
+	end
+
+	return MarkerTemplate.create_vanilla_boss_indicator_definition(width, 0, "extra_anchor_center",
+		{ healthbars_dynamic = true })
+end
+
+local DYNAMIC_BOSS_INDICATOR_DEFINITION = dynamic_boss_indicator_definition()
+
+-- The on-demand widgets' names: healthbars_indicators_dynamic_<k> in group k + 3, as vanilla names
+-- the group's own health_dynamic_<k> and toughness_dynamic_<k> (:500-505).
+local DYNAMIC_BOSS_INDICATOR_NAMES = {
+	"healthbars_indicators_dynamic_1",
+	"healthbars_indicators_dynamic_2",
+	"healthbars_indicators_dynamic_3",
+	"healthbars_indicators_dynamic_4",
+	"healthbars_indicators_dynamic_5",
+	"healthbars_indicators_dynamic_6",
+	"healthbars_indicators_dynamic_7",
+	"healthbars_indicators_dynamic_8",
+}
+
+-- An on-demand widget follows its bar: the health widget's node and offset, copied by value (the
+-- anchor event writes into the health widget's own offset table, :463-479).
+local function follow_boss_bar(widget, health)
+	local offset, bar_offset = widget.offset, health.offset
+
+	widget.scenegraph_id = health.scenegraph_id
+
+	if offset and bar_offset then
+		offset[1], offset[2] = bar_offset[1], bar_offset[2]
+	end
+end
+
+-- Makes the indicator widget of an on-demand group (index 4 and up) that has none, and returns it.
+-- nil, and nothing made, unless the group is one of vanilla's on-demand groups, the indicators are
+-- shown, and the definition and the element's node exist. The update hook comes here every frame for
+-- such a group only while it has no widget: while the indicators are off, or without the definition
+-- or the node, these checks are the whole cost.
+local function add_dynamic_boss_indicator(element, widget_group, widget_group_index)
+	local definition = DYNAMIC_BOSS_INDICATOR_DEFINITION
+	local health = widget_group.health
+	local scenegraph_id = health and health.scenegraph_id
+
+	if not definition or type(scenegraph_id) ~= "string" or string_find(scenegraph_id, "extra_anchor_", 1, true) ~= 1 or
+		not boss_indicators_shown() then
+		return nil
+	end
+
+	-- The node in the element's scenegraph definition (HudElementBase.init keeps the definitions,
+	-- hud_element_base.lua:11, 24).
+	local definitions = element._definitions
+	local scenegraph_definition = type(definitions) == "table" and definitions.scenegraph_definition
+
+	if type(scenegraph_definition) ~= "table" or scenegraph_definition[scenegraph_id] == nil then
+		return nil
+	end
+
+	local k = widget_group_index - 3
+	local widget = element:_create_widget(DYNAMIC_BOSS_INDICATOR_NAMES[k] or "healthbars_indicators_dynamic_" .. k,
+		definition)
+
+	-- In the group first: should anything below fail, the next frame makes no second widget.
+	widget_group.healthbars_indicators = widget
+	-- UIWidget.init makes a widget visible (ui_widget.lua:31-53); this one shows from its first write
+	-- with something to show.
+	widget.visible = false
+	follow_boss_bar(widget, health)
+
+	return widget
+end
 
 mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
 	-- An inactive element shows no bar: vanilla's update returned at once and its draw draws nothing
@@ -1413,8 +1507,37 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
 		local widget_group = widget_groups[widget_group_index]
 		local widget = widget_group and widget_group.healthbars_indicators
 
+		-- Vanilla's update has made the group of every bar it shows by now (:272, 493-513); bars 3-6
+		-- get their indicator widget here.
+		if widget == nil and widget_group_index > 3 and widget_group then
+			widget = add_dynamic_boss_indicator(self, widget_group, widget_group_index)
+		end
+
 		if widget then
 			update_vanilla_boss_indicator(widget, active_targets_array[i], dt)
+		end
+	end
+end)
+
+-- Vanilla lays out its on-demand bars again whenever it adds one (:508-510; also through
+-- Managers.event, which calls the method by name, event_manager.lua:60-66), and Healthbars' own
+-- indicator widgets follow their bars. Widgets without the mark (Recolor's copies) stay where their
+-- mod put them.
+mod:hook_safe("HudElementBossHealth", "event_boss_hud_update_dynamic_bar_anchors", function(self)
+	local widget_groups = self._widget_groups
+
+	if type(widget_groups) ~= "table" then
+		return
+	end
+
+	for i = 4, #widget_groups do
+		local widget_group = widget_groups[i]
+		local widget = widget_group and widget_group.healthbars_indicators
+		local health = widget_group and widget_group.health
+		local content = widget and widget.content
+
+		if health and content and content.healthbars_dynamic == true then
+			follow_boss_bar(widget, health)
 		end
 	end
 end)
