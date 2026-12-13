@@ -1523,7 +1523,7 @@ local function add_dynamic_boss_indicator(element, widget_group, widget_group_in
 	return widget
 end
 
-mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
+mod:hook_safe("HudElementBossHealth", "update", function(self, dt, t, ui_renderer)
 	-- An inactive element shows no bar: vanilla's update returned at once and its draw draws nothing
 	-- (hud_element_boss_health.lua:76-81, 259-264). It is inactive from its init and after its last
 	-- target ended, active from a start (:37, 161, 213). Compared with false, so the indicators keep
@@ -1560,7 +1560,9 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
 		end
 
 		if widget then
-			update_vanilla_boss_indicator(widget, active_targets_array[i], dt)
+			-- The update's renderer (hud_element_boss_health.lua:259, from UIHud.update) measures a top
+			-- bar's boss name once; the group's health widget holds the name.
+			update_vanilla_boss_indicator(widget, active_targets_array[i], dt, ui_renderer, widget_group.health)
 			-- After the write, before vanilla's draw: in the group if it shows something, parked if not.
 			place_boss_indicator(widget_group, widget)
 		end

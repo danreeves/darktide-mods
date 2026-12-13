@@ -55,8 +55,14 @@
 --   size_extra = false: Healthbars loads while the boss health settings have no size_extra (the
 --               on-demand bars' size, new in Darktide 1.14), which vanilla's own definitions of
 --               1.14.2 read, so it is taken away for Healthbars' load only
+--   name_width = function(text, style): the drawn width of a boss name, through
+--               UIRenderer.styled_text_size, which the stand-in renderer module of the marker file
+--               then has (ui_renderer.lua:1152-1179 returns the width first); it may throw or return
+--               anything. Without it the module has no styled_text_size, so the top bars keep their
+--               two rows, as before Healthbars measured the names
 --
--- world.created[name] counts the widgets every element made under that name.
+-- world.created[name] counts the widgets every element made under that name; world.measures lists
+-- the mod's name measurements ({ text =, font_size =, renderer = }) in order.
 
 local BossWorld = {}
 
@@ -392,6 +398,7 @@ function BossWorld.new(t, options)
 		drawn = {},
 		definition_of = setmetatable({}, { __mode = "k" }),
 		created = {},
+		measures = {},
 		updated = false,
 		errors = {},
 		originals = {},
@@ -435,6 +442,22 @@ function BossWorld.new(t, options)
 
 	if Settings then
 		Settings.size_extra = size_extra
+	end
+
+	if options.name_width then
+		-- The marker file's UIRenderer: the stand-in of support/game_modules.lua, loaded by its require,
+		-- which every later load (a reload) gets again.
+		local UIRenderer = env.loaded["scripts/managers/ui/ui_renderer"]
+
+		assert(type(UIRenderer) == "table" and UIRenderer.draw_text, "boss_world: the marker file's renderer module")
+
+		UIRenderer.styled_text_size = function(renderer, text, style)
+			local measures = world.measures
+
+			measures[#measures + 1] = { text = text, font_size = style.font_size, renderer = renderer }
+
+			return options.name_width(text, style), style.font_size
+		end
 	end
 
 	env.G.require("scripts/ui/hud/elements/hud_element_base")
@@ -789,16 +812,53 @@ function BossWorld.drawn_passes(widget)
 	return list
 end
 
+-- The row key a top bar's indicator widget is written with, from vanilla's data and the name_width
+-- option alone (HealthbarMarker.lua's boss_name_left): false without the option, without a name, on
+-- another node than its health widget's, with the name elsewhere than 48 above the widget's centre,
+-- or when the width is no number from 0 to under 640 (the name box's width, where it wraps); else
+-- the name's left edge in the widget's frame, and the width. The option is called directly
+-- (protected), so world.measures holds only the mod's calls.
+function BossWorld:name_left(group, widget, target)
+	local name_width = self.options.name_width
+	local health = group.health
+	local style = health and health.style and health.style.text
+	local text = target.localized_display_name
+
+	if not name_width or not style or text == nil or health.scenegraph_id ~= widget.scenegraph_id then
+		return false
+	end
+
+	local name_offset, bar_offset, offset = style.offset, health.offset, widget.offset
+
+	if (bar_offset[2] - offset[2]) + name_offset[2] ~= -48 then
+		return false
+	end
+
+	local ok, width = pcall(name_width, text, style)
+
+	if not ok or type(width) ~= "number" or not (width >= 0 and width < 640) then
+		return false
+	end
+
+	local left = (bar_offset[1] - offset[1]) + name_offset[1] - width * 0.5
+
+	if left ~= left then
+		return false
+	end
+
+	return left, width
+end
+
 -- What a fresh write of `state` gives for a widget built from `definition`: a new widget from the
 -- definition, written by the current load's Layout.apply_boss (template.get_status of the marker
 -- file it loaded) with a copy of the state, so the state's own records are not touched; visible as
--- the writer sets it. Extra arguments go to apply_boss. The write counts in the layout's boss_writes
--- (count around a frame, not around a check).
-function BossWorld:fresh_write(definition, state, single_row, ...)
+-- the writer sets it. `row` is the row key; extra arguments go to apply_boss. The write counts in the
+-- layout's boss_writes (count around a frame, not around a check).
+function BossWorld:fresh_write(definition, state, row, ...)
 	local UIWidget = self.G.require("scripts/managers/ui/ui_widget")
 	local _, Layout = self.MarkerTemplate.get_status()
 	local widget = UIWidget.init("fresh", definition)
-	local placed = Layout.apply_boss(widget, self.env.deep_clone(state), single_row, ...)
+	local placed = Layout.apply_boss(widget, self.env.deep_clone(state), row, ...)
 
 	widget.visible = placed ~= false and placed > 0
 

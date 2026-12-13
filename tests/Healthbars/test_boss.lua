@@ -15,6 +15,12 @@
 -- writes go through the same counters, so they are left out). The allocation test covers Healthbars'
 -- update handler, called directly.
 --
+-- The top bars' adaptive layout (increment 8e): with the world's name_width option the boss names
+-- have widths, and a top bar's fresh write uses the row key BossWorld:name_left gives from vanilla's
+-- data; check_bars then also checks that no indicator meets the name, and that the indicators are
+-- above the name only when the two rows would reach it. Without the option nothing measures, and
+-- every top bar keeps its two rows.
+--
 -- Bars 3-6 (increment 8d): vanilla's on-demand groups 4 and up (Darktide 1.14) get an indicator
 -- widget of Healthbars' own (Healthbars.lua's update hook), checked by check_bars as the static
 -- groups' are, and on its bar's node and offset.
@@ -28,11 +34,45 @@ end
 
 local BossWorld
 
+-- Names the widths() of a test had no width for (see widths).
+local unknown_names = {}
+
 local function world_of(t, options)
 	BossWorld = BossWorld or support(t, "boss_world")
 
+	for i = #unknown_names, 1, -1 do
+		unknown_names[i] = nil
+	end
+
 	return BossWorld.new(t, options)
 end
+
+-- A name_width option for the world: each boss name's width by its breed. The drawn text is the
+-- bytes EE 80 9E (a glyph), a space and the breed's display name, which the tests' Localize leaves
+-- as "<unlocalized loc_breed_display_name_<breed>>" (support/env.lua; hud_element_boss_health.lua:
+-- 138, 174). A breed without a width throws, which the mod takes as a failed measurement, so
+-- check_bars fails the test on it (unknown_names).
+local function widths(map)
+	return function(text)
+		local breed = type(text) == "string" and text:match("loc_breed_display_name_([%w_]+)")
+		local width = breed and map[breed]
+
+		if not width then
+			unknown_names[#unknown_names + 1] = tostring(text)
+
+			error("widths: no width for " .. tostring(text))
+		end
+
+		return width
+	end
+end
+
+-- The drawn widths of the tests' boss names (in the game, from the compatibility report's
+-- measurements: Plague Ogryn 137, renegade_captain 227, a named Pack Master 340).
+local NARROW, WIDE = 137, 340
+
+-- A top bar's name box in y: font 22 at line spacing 1.2 on one line, centred 48 above the bar.
+local NAME_TOP, NAME_BOTTOM = -48 - 22 * 1.2 * 0.5, -48 + 22 * 1.2 * 0.5
 
 -- Adds `count` bosses of `breed` (default Plague Ogryns), boss k with k stacks of Bleed plus
 -- `extra(k)`'s buffs, and starts their encounters in order. Returns their units.
@@ -79,11 +119,108 @@ local function indicators_on(world)
 		not mod._inactive_outside_psykhanium and not mod._psykhanium_vanilla_only
 end
 
+-- Whether a boss indicator widget's slot shows something: an icon or a text.
+local function occupied(widget, slot)
+	local content = widget.content
+
+	return content["boss_status_icon_" .. slot] ~= nil or (content["boss_status_stacks_" .. slot] or "") ~= ""
+end
+
+-- Whether a boss indicator widget shows its indicators in the row above the name (y -77).
+local function above_name(widget)
+	for slot = 1, 16 do
+		if occupied(widget, slot) then
+			return widget.style["boss_status_icon_" .. slot].offset[2] == -77
+		end
+	end
+
+	return false
+end
+
+-- Debuffs of the fixtures' buff templates, each an indicator of its own on the world's bosses; with the
+-- DoTs, every indicator they can show at once: 6 DoTs and 6 debuffs (Brittleness applies to armoured
+-- breeds only, HealthbarsStatus.lua's relevance, and the world's breeds have no armour type).
+local DEBUFFS = { "increase_damage_taken", "shock_effect", "increase_damage_received_while_staggered",
+	"increase_impact_received_while_staggered", "psyker_force_staff_quick_attack_debuff",
+	"adamant_staggering_enemies_take_more_damage" }
+local ALL_EFFECTS = { "bleed", "flamer_assault", "warp_fire", "bleed_long", "phosphor_burn",
+	"exploding_toxin_interval_buff" }
+
+for i = 1, #DEBUFFS do
+	ALL_EFFECTS[#ALL_EFFECTS + 1] = DEBUFFS[i]
+end
+
+-- The widget's slot styles against a fresh write's: a slot that shows something field for field; an
+-- empty one only where it is and that it is transparent. An emptied slot keeps the colours, font size
+-- and alignment of what it showed last (Layout.apply_boss empties a slot by its content and alpha), and
+-- no pass draws it (each needs its content); since the top bars' slots move between the two rows and
+-- the row above the name, a slot is often emptied that a fresh write never filled.
+local function same_slot_styles(t, widget, fresh, where)
+	local style, fresh_style = widget.style, fresh.style
+
+	for id in pairs(style) do
+		t.ok(fresh_style[id] ~= nil, where .. ": style " .. id .. " not in a fresh write")
+	end
+
+	for id, expected in pairs(fresh_style) do
+		local slot = tonumber(id:match("^boss_status_[%a]+_(%d+)$"))
+		local actual = style[id]
+
+		if slot and not occupied(fresh, slot) then
+			t.same(actual.offset, expected.offset, where .. ": empty " .. id .. " offset")
+			t.eq((actual.color or actual.text_color)[1], (expected.color or expected.text_color)[1],
+				where .. ": empty " .. id .. " alpha")
+		else
+			t.same(actual, expected, where .. ": style " .. id)
+		end
+	end
+end
+
+-- A top bar written with the boss name's left edge `row` (`width` wide): no indicator's 25 x 25 box
+-- meets the name's, and the indicators are above the name only when the two rows would reach it:
+-- the longer of the two rows that the state's indicators fill (with any debuff, the DoTs over the
+-- bar and the debuffs by it, 8 at most each; without, the DoTs by the bar) ends less than 4 units
+-- left of the name.
+local function check_name_clear(t, world, widget, state, row, width, where)
+	local Status = world:status()
+	local style = widget.style
+	local above = false
+
+	for slot = 1, 16 do
+		if occupied(widget, slot) then
+			local x, y = style["boss_status_icon_" .. slot].offset[1], style["boss_status_icon_" .. slot].offset[2]
+
+			t.ok(not (x - 12.5 < row + width and x + 12.5 > row and y - 12.5 < NAME_BOTTOM and y + 12.5 > NAME_TOP),
+				string.format("%s: slot %d at %s, %s meets the name from %s, %s wide", where, slot, x, y, row, width))
+			above = above or y == -77
+		end
+	end
+
+	if above then
+		local dots, debuffs = 0, 0
+
+		for k = 1, state.n do
+			if Status.IS_DOT[state.list[k]] then
+				dots = dots + 1
+			else
+				debuffs = debuffs + 1
+			end
+		end
+
+		local k = debuffs > 0 and math.max(math.min(dots, 8), math.min(debuffs, 8)) or math.min(dots, 8)
+		local left_x = world.definition_of[widget].style.boss_status_icon_1.offset[1]
+
+		t.ok(left_x + 29 * (k - 1) + 16.5 > row, string.format("%s: above the name, though %d per row fit", where, k))
+	end
+end
+
 -- After a frame: see the header. Each bar shows its boss's Bleed as the boss's fake counts it, unless
 -- `unsettled` (a test changed the effects since the last poll, which the state shows until the next).
 local function check_bars(t, world, element, label, unsettled)
 	element = element or world.element
 	label = label or ""
+
+	t.eq(#unknown_names, 0, label .. "a boss name without a width: " .. tostring(unknown_names[1]))
 
 	local G = world.G
 	local mapping = world:mapping(element)
@@ -136,14 +273,23 @@ local function check_bars(t, world, element, label, unsettled)
 				local state = target.healthbars_vanilla_boss_indicator_state
 				local offset = widget.offset
 				local single_row = offset ~= nil and offset[2] ~= 0
+				local row, width = single_row, nil
+
+				if not single_row then
+					row, width = world:name_left(group, widget, target)
+				end
 
 				t.ok(state, where .. ": no state")
 
-				local fresh = world:fresh_write(world.definition_of[widget], state, single_row)
+				local fresh = world:fresh_write(world.definition_of[widget], state, row)
 
 				t.eq(widget.visible, fresh.visible, where .. ": visible")
 				t.same(widget.content, fresh.content, where .. ": content")
-				t.same(widget.style, fresh.style, where .. ": style")
+				same_slot_styles(t, widget, fresh, where)
+
+				if type(row) == "number" then
+					check_name_clear(t, world, widget, state, row, width, where)
+				end
 
 				local stacks = world:fake(target.unit):current_stacks("bleed")
 
@@ -392,6 +538,107 @@ local function take(path)
 	os.remove(path)
 
 	return content
+end
+
+-- The quiet-frames test, with the world's options: see its entries.
+local function quiet_frames(t, options)
+	local world = world_of(t, options)
+	local element = world.element
+	local u = { steady_boss(world, 1) }
+
+	run(t, world)
+	expect_quiet(t, world, 30, "one boss")
+
+	-- A second boss: the first moves from group 1 to group 2, the second is new.
+	u[2] = steady_boss(world, 2)
+	expect_writes(t, world, { 1, 2 }, "a second boss")
+	-- Six polls of each in a second, none of which changes a state.
+	expect_quiet(t, world, 60, "two bosses")
+
+	-- A poll that finds another stack count: that bar, once, in the poll's frame.
+	world:add_buff(u[2], "bleed", 1)
+
+	local total, bars = writes_over(t, world, 12, "a changed poll")
+
+	t.eq(total, 1, "a changed poll")
+	t.same(bars, { 2 }, "a changed poll")
+
+	-- The first boss changes on group 2; then the second ends, and the first goes back to group 1,
+	-- which no update touched since it left (it still holds the first boss's older write): its
+	-- state's stamp moved on, so group 1 is written once.
+	world:add_buff(u[1], "bleed", 2)
+	total, bars = writes_over(t, world, 12, "a change on group 2")
+	t.same(bars, { 1 }, "a change on group 2")
+	t.eq(world:indicator(element._widget_groups[1]).content.healthbars_indicator_active, true)
+	world:finish(u[2])
+	expect_writes(t, world, { 1 }, "back on group 1 after a change elsewhere")
+	expect_quiet(t, world, 12, "back on group 1")
+
+	u[2] = steady_boss(world, 2)
+	expect_writes(t, world, { 1, 2 }, "two again")
+	expect_quiet(t, world, 12, "two again")
+
+	-- A setting: every bar once, at its next update; and back.
+	world:set("bleed_display", "icon_only")
+	expect_writes(t, world, { 1, 2 }, "a setting")
+	expect_quiet(t, world, 12, "a setting")
+	world:set("bleed_display", "stacks")
+	expect_writes(t, world, { 1, 2 }, "a setting back")
+	expect_quiet(t, world, 12, "a setting back")
+
+	-- The Psykhanium's full-debug flag flipped without a settings revision: every bar once (the
+	-- key is the engine's resolution count); and back.
+	world.mod._psykhanium_full_debug_display = true
+	expect_writes(t, world, { 1, 2 }, "full debug on")
+	expect_quiet(t, world, 12, "full debug on")
+	world.mod._psykhanium_full_debug_display = false
+	expect_writes(t, world, { 1, 2 }, "full debug off")
+	expect_quiet(t, world, 12, "full debug off")
+
+	-- Another mod moves the first bar into a lower row, and back: that bar once each time.
+	local offset = world:indicator(element._widget_groups[2]).offset
+
+	offset[2] = 40
+	expect_writes(t, world, { 1 }, "a lower row")
+	expect_quiet(t, world, 12, "a lower row")
+	offset[2] = 0
+	expect_writes(t, world, { 1 }, "the row back")
+	expect_quiet(t, world, 12, "the row back")
+
+	-- A start of a higher priority re-sorts: every bar, the new target's, the bar the first boss
+	-- moved to and the on-demand bar the second boss moved to (its widget made in this update).
+	local twin = world:add_boss(BossWorld.BREEDS.twin, { expire = false })
+
+	world:add_buff(twin, "bleed", 5)
+	world:start(twin)
+	expect_writes(t, world, { 1, 2, 3 }, "a re-sort")
+	t.eq(world.created.healthbars_indicators_dynamic_1, 1)
+	t.same(shown_units(world), { twin, u[1], u[2] })
+	expect_quiet(t, world, 12, "a re-sort")
+
+	-- BossHealthFix removes the twin: both bosses move.
+	t.ok(world:prune(twin))
+	expect_writes(t, world, { 1, 2 }, "a removal")
+	expect_quiet(t, world, 12, "a removal")
+
+	-- The setting off hides (no write), and on writes every bar once.
+	world:set("show_vanilla_boss_bar_indicators", false)
+	expect_quiet(t, world, 12, "the setting off")
+	world:set("show_vanilla_boss_bar_indicators", true)
+	expect_writes(t, world, { 1, 2 }, "the setting on")
+	expect_quiet(t, world, 12, "the setting on")
+
+	-- Disabled (hidden by on_disabled, no hook), then enabled: every bar once.
+	world:disable()
+	world:frames(6)
+	world:enable()
+	expect_writes(t, world, { 1, 2 }, "enabled")
+	expect_quiet(t, world, 12, "enabled")
+
+	-- A HUD rebuild: new widgets and new states, every bar once.
+	world:rebuild()
+	expect_writes(t, world, { 1, 2 }, "a new element")
+	expect_quiet(t, world, 12, "a new element")
 end
 
 return {
@@ -691,103 +938,13 @@ return {
 	end },
 
 	{ "quiet frames write nothing; each trigger writes each bar it affects, once", function(t)
-		local world = world_of(t)
-		local element = world.element
-		local u = { steady_boss(world, 1) }
+		quiet_frames(t)
+	end },
 
-		run(t, world)
-		expect_quiet(t, world, 30, "one boss")
-
-		-- A second boss: the first moves from group 1 to group 2, the second is new.
-		u[2] = steady_boss(world, 2)
-		expect_writes(t, world, { 1, 2 }, "a second boss")
-		-- Six polls of each in a second, none of which changes a state.
-		expect_quiet(t, world, 60, "two bosses")
-
-		-- A poll that finds another stack count: that bar, once, in the poll's frame.
-		world:add_buff(u[2], "bleed", 1)
-
-		local total, bars = writes_over(t, world, 12, "a changed poll")
-
-		t.eq(total, 1, "a changed poll")
-		t.same(bars, { 2 }, "a changed poll")
-
-		-- The first boss changes on group 2; then the second ends, and the first goes back to group 1,
-		-- which no update touched since it left (it still holds the first boss's older write): its
-		-- state's stamp moved on, so group 1 is written once.
-		world:add_buff(u[1], "bleed", 2)
-		total, bars = writes_over(t, world, 12, "a change on group 2")
-		t.same(bars, { 1 }, "a change on group 2")
-		t.eq(world:indicator(element._widget_groups[1]).content.healthbars_indicator_active, true)
-		world:finish(u[2])
-		expect_writes(t, world, { 1 }, "back on group 1 after a change elsewhere")
-		expect_quiet(t, world, 12, "back on group 1")
-
-		u[2] = steady_boss(world, 2)
-		expect_writes(t, world, { 1, 2 }, "two again")
-		expect_quiet(t, world, 12, "two again")
-
-		-- A setting: every bar once, at its next update; and back.
-		world:set("bleed_display", "icon_only")
-		expect_writes(t, world, { 1, 2 }, "a setting")
-		expect_quiet(t, world, 12, "a setting")
-		world:set("bleed_display", "stacks")
-		expect_writes(t, world, { 1, 2 }, "a setting back")
-		expect_quiet(t, world, 12, "a setting back")
-
-		-- The Psykhanium's full-debug flag flipped without a settings revision: every bar once (the
-		-- key is the engine's resolution count); and back.
-		world.mod._psykhanium_full_debug_display = true
-		expect_writes(t, world, { 1, 2 }, "full debug on")
-		expect_quiet(t, world, 12, "full debug on")
-		world.mod._psykhanium_full_debug_display = false
-		expect_writes(t, world, { 1, 2 }, "full debug off")
-		expect_quiet(t, world, 12, "full debug off")
-
-		-- Another mod moves the first bar into a lower row, and back: that bar once each time.
-		local offset = world:indicator(element._widget_groups[2]).offset
-
-		offset[2] = 40
-		expect_writes(t, world, { 1 }, "a lower row")
-		expect_quiet(t, world, 12, "a lower row")
-		offset[2] = 0
-		expect_writes(t, world, { 1 }, "the row back")
-		expect_quiet(t, world, 12, "the row back")
-
-		-- A start of a higher priority re-sorts: every bar, the new target's, the bar the first boss
-		-- moved to and the on-demand bar the second boss moved to (its widget made in this update).
-		local twin = world:add_boss(BossWorld.BREEDS.twin, { expire = false })
-
-		world:add_buff(twin, "bleed", 5)
-		world:start(twin)
-		expect_writes(t, world, { 1, 2, 3 }, "a re-sort")
-		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
-		t.same(shown_units(world), { twin, u[1], u[2] })
-		expect_quiet(t, world, 12, "a re-sort")
-
-		-- BossHealthFix removes the twin: both bosses move.
-		t.ok(world:prune(twin))
-		expect_writes(t, world, { 1, 2 }, "a removal")
-		expect_quiet(t, world, 12, "a removal")
-
-		-- The setting off hides (no write), and on writes every bar once.
-		world:set("show_vanilla_boss_bar_indicators", false)
-		expect_quiet(t, world, 12, "the setting off")
-		world:set("show_vanilla_boss_bar_indicators", true)
-		expect_writes(t, world, { 1, 2 }, "the setting on")
-		expect_quiet(t, world, 12, "the setting on")
-
-		-- Disabled (hidden by on_disabled, no hook), then enabled: every bar once.
-		world:disable()
-		world:frames(6)
-		world:enable()
-		expect_writes(t, world, { 1, 2 }, "enabled")
-		expect_quiet(t, world, 12, "enabled")
-
-		-- A HUD rebuild: new widgets and new states, every bar once.
-		world:rebuild()
-		expect_writes(t, world, { 1, 2 }, "a new element")
-		expect_quiet(t, world, 12, "a new element")
+	-- The same with the boss names measured, so a top bar's row key is a number: the Plague Ogryns'
+	-- name is too wide for the rows of a double bar (above it), the twin's narrow enough.
+	{ "quiet frames write nothing and each trigger writes once, with the boss names measured", function(t)
+		quiet_frames(t, { name_width = widths({ chaos_plague_ogryn = WIDE, renegade_twin_captain = NARROW }) })
 	end },
 
 	{ "shown again after a hide that changed no setting: each hidden bar once, by the hide's mark", function(t)
@@ -911,12 +1068,35 @@ return {
 	{ "the update handler allocates nothing in 1,000 frames after the whole schedule ran once", function(t)
 		-- Healthbars' handler only, called directly: DMF's dispatch of the hook (a table and a closure
 		-- per call, dmf/scripts/mods/dmf/modules/core/hooks.lua:97-100, 125-139) is not Healthbars'
-		-- code; the in-game harness measures it (boss_kb).
-		local world = world_of(t, { settings = { brittleness_indicator_display = "time" } })
+		-- code; the in-game harness measures it (boss_kb). The boss names have widths, and the handler
+		-- gets the renderer, so the top bars' name rule runs: the Plague Ogryns' name is too wide for
+		-- the rows of a double bar, the twin's is not.
+		local world = world_of(t, { settings = { brittleness_indicator_display = "time" },
+			name_width = widths({ chaos_plague_ogryn = WIDE, renegade_twin_captain = NARROW }) })
 		local element = world.element
 		local Status, Layout = world:status()
 		local handler = world:handler("update")
 		local units, bleeds, rendings = {}, {}, {}
+		-- The target tables that were on a top bar (bars 1 and 2, groups 1-3) while the indicators were
+		-- shown: the ones whose name the mod measures.
+		local on_top = {}
+
+		local function note_top()
+			if indicators_on(world) then
+				local array = element._active_targets_array
+
+				for i = 1, math.min(#array, 2) do
+					on_top[array[i]] = true
+				end
+			end
+		end
+
+		local function frames(count)
+			for _ = 1, count do
+				world:frame()
+				note_top()
+			end
+		end
 
 		-- Seven bosses, six bars and one queued, each with its own Bleed and a Brittleness in
 		-- Time (s); every other one burns.
@@ -938,22 +1118,22 @@ return {
 
 		-- The warm-up, through the element as the game runs it: the starts, a re-sort with an eviction,
 		-- the evicted boss promoted, the setting off and on, a full-debug flip.
-		world:frames(12)
+		frames(12)
 
 		local twin = world:add_boss(BossWorld.BREEDS.twin, { expire = false })
 
 		world:add_buff(twin, "bleed", 2)
 		world:start(twin)
-		world:frames(12)
+		frames(12)
 		world:finish(twin)
-		world:frames(12)
+		frames(12)
 		world:set("show_vanilla_boss_bar_indicators", false)
-		world:frames(6)
+		frames(6)
 		world:set("show_vanilla_boss_bar_indicators", true)
 		world.mod._psykhanium_full_debug_display = true
-		world:frames(12)
+		frames(12)
 		world.mod._psykhanium_full_debug_display = false
-		world:frames(12)
+		frames(12)
 
 		local array = element._active_targets_array
 		local targets, states = {}, {}
@@ -1023,7 +1203,11 @@ return {
 
 				local before = collectgarbage("count")
 
-				handler(element, 1 / 60)
+				handler(element, 1 / 60, world.now, world.ui_renderer)
+
+				if not measure then
+					note_top()
+				end
 
 				if measure then
 					bytes = bytes + (collectgarbage("count") - before) * 1024
@@ -1071,7 +1255,23 @@ return {
 			widgets = widgets + 1
 		end
 
+		-- Each target table on a top bar so far was measured once, and no other.
+		local measured = 0
+
+		for target in pairs(on_top) do
+			measured = measured + 1
+			t.ok(target.healthbars_name_width == WIDE or target.healthbars_name_width == NARROW,
+				"a top bar's target not measured")
+		end
+
+		for i = 1, #targets do
+			t.eq(targets[i].healthbars_name_text ~= nil, on_top[targets[i]] == true, "target " .. i .. " measured")
+		end
+
+		t.eq(#world.measures, measured, "measurements in the warm-up")
+
 		local writes, polls = Layout.counters.boss_writes, Status.counters.polls
+		local measures = #world.measures
 
 		window(true)
 		collectgarbage("restart")
@@ -1083,6 +1283,7 @@ return {
 		end
 
 		t.eq(bytes, 0, "bytes allocated in the handler")
+		t.eq(#world.measures, measures, "measurements in the window")
 		t.eq(creations, 0, "states made in the window")
 		t.eq(widgets_after, widgets, "widgets")
 		t.eq(world.created.healthbars_indicators_dynamic_5, nil, "on-demand widgets beyond group 7")
@@ -1218,7 +1419,9 @@ return {
 
 		-- A fourth boss, on group 5, whose health widget's offset cannot be read (vanilla read it only in
 		-- the anchor event that came with the group): the widget is parked before that read fails, so
-		-- later frames neither make another nor fail again.
+		-- later frames make no other. They fail again in the boss name rule, which reads the bar's
+		-- offset for the widget, never placed and so in the two-row mode on the bar's node (vanilla's
+		-- own draw reads that offset every frame, ui_widget.lua:718), and nowhere else.
 		u[4] = steady_boss(world, 4)
 
 		local group = element:_get_or_create_widget_group(5)
@@ -1236,18 +1439,24 @@ return {
 		})
 		world:frames(12)
 		widget = world:indicator(group)
-		t.eq(#world.errors, 2)
-		t.ok(tostring(world.errors[2]):find("planted offset", 1, true), tostring(world.errors[2]))
+		t.eq(#world.errors, 1 + 12, "one planted-offset error per frame, from the boss name rule only")
+
+		for i = 2, #world.errors do
+			t.ok(tostring(world.errors[i]):find("planted offset", 1, true), tostring(world.errors[i]))
+		end
+
 		t.ok(widget, "made")
 		t.eq(world.created.healthbars_indicators_dynamic_2, 1)
 
 		-- With the health widget back, the next anchor event places it.
+		local errors = #world.errors
+
 		group.health = health
 		world:update_anchors()
 		t.same({ widget.offset[1], widget.offset[2] }, { -170, 180 })
 		t.eq(widget.scenegraph_id, "extra_anchor_center")
 		run(t, world, 12, "placed")
-		t.eq(#world.errors, 2)
+		t.eq(#world.errors, errors)
 	end },
 
 	{ "vanilla's anchor event moves Healthbars' on-demand widgets with their bars, and no other", function(t)
@@ -1591,6 +1800,560 @@ return {
 		t.eq(#other.errors, 0)
 		t.eq(logged(other), logs, "log lines")
 		t.eq(handler_bytes(other, 300), 0, "bytes allocated in the handler without the node")
+	end },
+
+	-- The top bars' adaptive layout (increment 8e). The bounds for a name centred over its bar: the two
+	-- rows of k per row clear a name W wide while W <= 640 - 58 k on the single bar and W <= 305 - 58 k
+	-- on a double bar.
+	{ "a narrow boss name keeps the two rows; a wide one moves the indicators above the name", function(t)
+		-- One Plague Ogryn (137) on the single bar: two rows with every DoT and debuff it can have (k = 6).
+		local world = world_of(t, { name_width = widths({ chaos_plague_ogryn = NARROW }) })
+		local unit = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+
+		world:start(unit)
+		run(t, world, 3, "no effect")
+
+		for _, name in ipairs(ALL_EFFECTS) do
+			world:add_buff(unit, name, 1)
+			writes_over(t, world, 7, name)
+			t.eq(above_name(world:indicator(world:mapping()[1].group)), false, name)
+		end
+
+		t.eq(world:mapping()[1].target.healthbars_vanilla_boss_indicator_state.n, 12, "every effect shown")
+
+		-- A wide name (340) on the single bar: two rows up to 5 debuffs, above the name from the sixth,
+		-- in slots 1-6 from the bar's left end.
+		world = world_of(t, { name_width = widths({ chaos_spawn = WIDE }) })
+		unit = world:add_boss(BossWorld.BREEDS.chaos_spawn, { expire = false })
+		world:start(unit)
+		run(t, world, 3, "no effect")
+
+		for k = 1, 6 do
+			world:add_buff(unit, DEBUFFS[k], 1)
+			writes_over(t, world, 7, DEBUFFS[k])
+
+			local widget = world:indicator(world:mapping()[1].group)
+
+			t.eq(above_name(widget), k == 6, k .. " debuffs")
+
+			if k == 6 then
+				for slot = 1, 16 do
+					local style = widget.style["boss_status_icon_" .. slot]
+
+					t.eq(occupied(widget, slot), slot <= 6, "slot " .. slot)
+					t.same({ style.offset[1], style.offset[2] }, { -307.5 + 29 * (slot - 1), -77 }, "slot " .. slot)
+				end
+			end
+		end
+
+		-- Two Plague Ogryns: two rows with 2 debuffs each; a third moves that bar above the name in one
+		-- write, and its end puts it back in one write.
+		world = world_of(t, { name_width = widths({ chaos_plague_ogryn = NARROW }) })
+
+		local u = {}
+
+		for k = 1, 2 do
+			u[k] = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+			world:add_buff(u[k], DEBUFFS[1], 1)
+			world:add_buff(u[k], DEBUFFS[2], 1)
+			world:start(u[k])
+		end
+
+		run(t, world, 12, "two debuffs each")
+
+		for i, bar in ipairs(world:mapping()) do
+			t.eq(above_name(world:indicator(bar.group)), false, "bar " .. i)
+		end
+
+		world:add_buff(u[2], DEBUFFS[3], 1)
+
+		local total, bars = writes_over(t, world, 12, "a third debuff")
+
+		t.eq(total, 1, "a third debuff")
+		t.same(bars, { 2 }, "a third debuff")
+		t.eq(above_name(world:indicator(world:mapping()[2].group)), true, "a third debuff")
+		t.eq(above_name(world:indicator(world:mapping()[1].group)), false, "the other bar")
+
+		world:fake(u[2]):remove(DEBUFFS[3], 1)
+		total, bars = writes_over(t, world, 12, "the third debuff gone")
+		t.eq(total, 1, "the third debuff gone")
+		t.same(bars, { 2 }, "the third debuff gone")
+		t.eq(above_name(world:indicator(world:mapping()[2].group)), false, "the third debuff gone")
+	end },
+
+	{ "the layout follows the bar: above the name on a double bar, two rows on the single bar", function(t)
+		local world = world_of(t, { name_width = widths({ chaos_spawn = WIDE, chaos_plague_ogryn = NARROW }) })
+		local spawn = world:add_boss(BossWorld.BREEDS.chaos_spawn, { expire = false })
+
+		-- Three debuffs: k = 3, which a name 340 wide leaves room for on the single bar only.
+		for k = 1, 3 do
+			world:add_buff(spawn, DEBUFFS[k], 1)
+		end
+
+		world:start(spawn)
+
+		local ogryn = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+
+		world:add_buff(ogryn, DEBUFFS[1], 1)
+		world:start(ogryn)
+		run(t, world, 12, "two bars")
+		expect_quiet(t, world, 12, "two bars")
+
+		local function spawn_above()
+			return above_name(world:indicator(world:mapping()[1].group))
+		end
+
+		t.eq(spawn_above(), true, "the wide name on a double bar")
+		t.eq(above_name(world:indicator(world:mapping()[2].group)), false, "the narrow name on a double bar")
+
+		world:finish(ogryn)
+		expect_writes(t, world, { 1 }, "one bar")
+		t.eq(world:mapping()[1].index, 1)
+		t.eq(spawn_above(), false, "the wide name on the single bar")
+		expect_quiet(t, world, 12, "one bar")
+
+		ogryn = steady_boss(world, 2)
+		expect_writes(t, world, { 1, 2 }, "two bars again")
+		t.eq(spawn_above(), true, "the wide name on a double bar again")
+		expect_quiet(t, world, 12, "two bars again")
+	end },
+
+	{ "a boss name is measured once per target, text and font size, with the update's renderer", function(t)
+		local world = world_of(t, { name_width = widths({ chaos_plague_ogryn = WIDE, renegade_twin_captain = NARROW }) })
+		-- The target tables that were on a top bar (bars 1 and 2) while the indicators were shown.
+		local seen = {}
+
+		local function frames(count, label)
+			for f = 1, count do
+				world:frame()
+				check_bars(t, world, nil, label .. ", frame " .. f .. ": ")
+
+				local array = world.element._active_targets_array
+
+				if indicators_on(world) then
+					for i = 1, math.min(#array, 2) do
+						seen[array[i]] = true
+					end
+				end
+			end
+		end
+
+		local function expect_measures(label)
+			local count = 0
+
+			for _ in pairs(seen) do
+				count = count + 1
+			end
+
+			t.eq(#world.measures, count, label .. ": measurements")
+		end
+
+		local u = { steady_boss(world, 1), steady_boss(world, 2) }
+
+		frames(12, "two bosses")
+		expect_measures("two bosses")
+
+		-- On bar 3 (an on-demand group, one row): not measured.
+		u[3] = steady_boss(world, 3)
+		frames(12, "a third")
+		expect_measures("a third")
+		t.eq(world:mapping()[3].target.healthbars_name_text, nil, "bar 3 measured")
+
+		-- A re-sort: the twin first, the second boss onto bar 3 and back after BossHealthFix's removal and
+		-- re-insert of the twin.
+		local twin = world:add_boss(BossWorld.BREEDS.twin, { expire = false })
+		local twin_target
+
+		world:add_buff(twin, "bleed", 4)
+		world:start(twin)
+		frames(12, "the twin")
+		expect_measures("the twin")
+		twin_target = world:mapping()[1].target
+		t.ok(world:prune(twin))
+		frames(12, "the twin removed")
+		world:insert(twin_target, 1)
+		frames(12, "the twin back")
+		expect_measures("the twin back")
+
+		-- The setting off and on, and a reload: the measurements stay on the targets.
+		world:set("show_vanilla_boss_bar_indicators", false)
+		frames(3, "off")
+		world:set("show_vanilla_boss_bar_indicators", true)
+		frames(12, "on")
+		world:reload()
+		frames(12, "reloaded")
+		expect_measures("reloaded")
+
+		-- The first boss ends, the twin is removed: the third boss reaches a top bar, measured once.
+		world:finish(u[1])
+		frames(12, "an end")
+		t.ok(world:prune(twin))
+		frames(12, "the third on a top bar")
+		expect_measures("the third on a top bar")
+		t.ok(world:mapping()[2].target.healthbars_name_text ~= nil, "the third measured")
+
+		-- A HUD rebuild: new target tables, measured again.
+		world:rebuild()
+		frames(12, "rebuilt")
+		expect_measures("rebuilt")
+
+		for i, measure in ipairs(world.measures) do
+			t.eq(measure.font_size, 22, "measurement " .. i .. ": a top bar's font size")
+			t.eq(measure.renderer, world.ui_renderer, "measurement " .. i .. ": the update's renderer")
+		end
+	end },
+
+	{ "the name's font size changes on a top bar: measured again once, then quiet", function(t)
+		local world = world_of(t, { name_width = widths({ chaos_plague_ogryn = WIDE }) })
+
+		steady_boss(world, 1)
+		steady_boss(world, 2)
+		run(t, world)
+		expect_quiet(t, world, 6, "two bosses")
+		t.eq(#world.measures, 2)
+
+		local text_style = world:mapping()[1].group.health.style.text
+
+		-- Another size, then the first again: the record holds one text and size, so each is measured.
+		for k, size in ipairs({ 18, 22 }) do
+			local label = "font " .. size
+
+			text_style.font_size = size
+
+			local writes = counted_frame(world)
+
+			check_bars(t, world, nil, label .. ": ")
+			t.ok(writes <= 1, label .. ": writes " .. writes)
+			t.eq(#world.measures, 2 + k, label)
+			t.eq(world.measures[2 + k].font_size, size, label)
+			expect_quiet(t, world, 12, label)
+			t.eq(#world.measures, 2 + k, label .. ", later")
+		end
+	end },
+
+	{ "without a renderer the top bars keep their two rows; written once when the name is measured", function(t)
+		local world = world_of(t, { name_width = widths({ chaos_plague_ogryn = WIDE }) })
+		local handler, element = world:handler("update"), world.element
+		local u = { steady_boss(world, 1), steady_boss(world, 2) }
+
+		-- Healthbars' handler alone, as an update without a renderer would call it, before any frame.
+		for _, unit in ipairs(u) do
+			world:fake(unit):update(world.now)
+		end
+
+		for _ = 1, 12 do
+			handler(element, 1 / 60)
+		end
+
+		t.eq(#world.measures, 0, "measured without a renderer")
+
+		for i, bar in ipairs(world:mapping()) do
+			local widget = world:indicator(bar.group)
+			local definition = world.definition_of[widget]
+
+			t.eq(widget.content.healthbars_indicator_active, true, "bar " .. i .. " written")
+			t.ok(occupied(widget, 9), "bar " .. i .. ": its Bleed by the bar")
+
+			for slot = 1, 16 do
+				local id = "boss_status_icon_" .. slot
+
+				t.same(widget.style[id].offset, definition.style[id].offset, "bar " .. i .. " slot " .. slot)
+			end
+		end
+
+		-- The first frame with the renderer: each top bar once, above the name; then nothing.
+		expect_writes(t, world, { 1, 2 }, "the renderer")
+		t.eq(#world.measures, 2)
+
+		for i, bar in ipairs(world:mapping()) do
+			t.eq(above_name(world:indicator(bar.group)), true, "bar " .. i)
+		end
+
+		expect_quiet(t, world, 12, "measured")
+	end },
+
+	{ "a measurement that fails keeps the two rows and is not tried again", function(t)
+		local function warnings(world)
+			local count = 0
+
+			for _, call in ipairs(world.env.calls) do
+				if call.kind == "warning" and tostring(call.args[1]):find("Boss name not measured", 1, true) then
+					count = count + 1
+				end
+			end
+
+			return count
+		end
+
+		local cases = {
+			{ "a throw", function()
+				error("planted measurement")
+			end, -1 },
+			{ "NaN", function()
+				return 0 / 0
+			end, -1 },
+			{ "nil", function()
+				return nil
+			end, -1 },
+			{ "a negative width", function()
+				return -3
+			end, -1 },
+			-- As wide as the name's box or wider: the name wraps.
+			{ "a wrapped name", function()
+				return 700
+			end, 700 },
+			{ "exactly the box's width", function()
+				return 640
+			end, 640 },
+		}
+
+		for _, case in ipairs(cases) do
+			local label = case[1]
+			local world = world_of(t, { name_width = case[2] })
+
+			steady_boss(world, 1)
+			steady_boss(world, 2)
+			run(t, world, 60, label)
+			t.eq(#world.measures, 2, label .. ": measurements")
+
+			for i, bar in ipairs(world:mapping()) do
+				local widget = world:indicator(bar.group)
+
+				t.eq(bar.target.healthbars_name_width, case[3], label .. ": bar " .. i)
+				t.eq(above_name(widget), false, label .. ": bar " .. i)
+				t.ok(occupied(widget, 9), label .. ": bar " .. i .. " shows its Bleed by the bar")
+			end
+
+			t.eq(warnings(world), label == "a throw" and 1 or 0, label .. ": warnings")
+
+			if label == "a throw" then
+				-- A reload keeps the targets' records; a HUD rebuild's new targets are measured again, and
+				-- the new load warns once.
+				world:reload()
+				run(t, world, 12, "reloaded")
+				t.eq(#world.measures, 2, "measured again after a reload")
+				t.eq(warnings(world), 1, "warnings after a reload")
+				world:rebuild()
+				run(t, world, 12, "rebuilt")
+				t.eq(#world.measures, 4, "the new targets measured")
+				t.eq(warnings(world), 2, "the new load's warning")
+			end
+		end
+	end },
+
+	{ "the name elsewhere, on another node or another widget offset: the two rows, or a new edge", function(t)
+		local world = world_of(t, { name_width = widths({ chaos_plague_ogryn = WIDE }) })
+
+		steady_boss(world, 1)
+		steady_boss(world, 2)
+		run(t, world)
+		expect_quiet(t, world, 6, "two bosses")
+
+		local group = world:mapping()[1].group
+		local health, widget = group.health, world:indicator(group)
+
+		t.eq(above_name(widget), true, "a wide name")
+
+		-- The name moved (a patch, or another mod that moves only the health widget): the two rows.
+		health.style.text.offset[2] = -20
+		expect_writes(t, world, { 1 }, "the name lower")
+		t.eq(above_name(widget), false, "the name lower")
+		expect_quiet(t, world, 12, "the name lower")
+		health.style.text.offset[2] = -48
+		expect_writes(t, world, { 1 }, "the name back")
+		t.eq(above_name(widget), true, "the name back")
+
+		-- The health widget on another node (as vanilla's anchor event can put a Recolor group): the two
+		-- rows.
+		local node = health.scenegraph_id
+
+		health.scenegraph_id = "elsewhere"
+		expect_writes(t, world, { 1 }, "another node")
+		t.eq(above_name(widget), false, "another node")
+		expect_quiet(t, world, 12, "another node")
+		health.scenegraph_id = node
+		expect_writes(t, world, { 1 }, "the node back")
+
+		-- The health widget alone moved down (another mod that moves only it): its name is no longer 48
+		-- above the indicators' centre, so the two rows.
+		health.offset[2] = 30
+		expect_writes(t, world, { 1 }, "the bar lower")
+		t.eq(above_name(widget), false, "the bar lower")
+		expect_quiet(t, world, 12, "the bar lower")
+		health.offset[2] = 0
+		expect_writes(t, world, { 1 }, "the bar back")
+		t.eq(above_name(widget), true, "the bar back")
+
+		-- The indicator widget alone moved right: the name's edge is 100 further left in its frame, a new
+		-- key, written once.
+		widget.offset[1] = health.offset[1] + 100
+		expect_writes(t, world, { 1 }, "the indicators moved")
+		t.eq(above_name(widget), true, "the indicators moved")
+		expect_quiet(t, world, 12, "the indicators moved")
+		widget.offset[1] = health.offset[1]
+		expect_writes(t, world, { 1 }, "the indicators back")
+		expect_quiet(t, world, 12, "the indicators back")
+
+		-- An offset that is not a number (another mod's arithmetic gone wrong): no edge, the two rows,
+		-- written once; a NaN key would never equal itself and be written in every frame.
+		widget.offset[1] = 0 / 0
+		expect_writes(t, world, { 1 }, "a NaN offset")
+		t.eq(above_name(widget), false, "a NaN offset")
+		expect_quiet(t, world, 12, "a NaN offset")
+		widget.offset[1] = health.offset[1]
+		expect_writes(t, world, { 1 }, "the offset back")
+		t.eq(above_name(widget), true, "the offset back")
+	end },
+
+	{ "a two-row widget whose name is not at -48, or not on its node, is never measured", function(t)
+		local world = world_of(t, { name_width = widths({ chaos_plague_ogryn = WIDE }) })
+		local groups = world.element._widget_groups
+
+		-- Before any frame measured them: the names moved, so nothing is measured.
+		groups[2].health.style.text.offset[2] = -20
+		groups[3].health.style.text.offset[2] = -20
+		steady_boss(world, 1)
+		steady_boss(world, 2)
+		run(t, world, 12, "names moved")
+		t.eq(#world.measures, 0, "measured with the name elsewhere")
+		groups[2].health.style.text.offset[2] = -48
+		groups[3].health.style.text.offset[2] = -48
+		run(t, world, 12, "names back")
+		t.eq(#world.measures, 2, "measured once the names are back")
+
+		-- With another font size (a miss in the cache), the name elsewhere or on another node: still
+		-- nothing measured.
+		local health = groups[2].health
+
+		health.style.text.offset[2], health.style.text.font_size = 20, 16
+		run(t, world, 12, "the name elsewhere, font 16")
+		t.eq(#world.measures, 2, "nothing measured with the name elsewhere")
+		health.style.text.offset[2], health.style.text.font_size = -48, 22
+		run(t, world, 12, "the name back")
+
+		local node = health.scenegraph_id
+
+		health.scenegraph_id, health.style.text.font_size = "elsewhere", 16
+		run(t, world, 12, "another node, font 16")
+		t.eq(#world.measures, 2, "nothing measured on another node")
+		health.scenegraph_id, health.style.text.font_size = node, 22
+		run(t, world, 12, "the node back")
+		t.eq(#world.measures, 2, "the node back")
+	end },
+
+	{ "a group another mod moves as a whole keeps its row key: no write, no measurement", function(t)
+		local world = world_of(t, { name_width = widths({ chaos_plague_ogryn = NARROW }) })
+
+		steady_boss(world, 1)
+		steady_boss(world, 2)
+		run(t, world)
+		expect_quiet(t, world, 6, "two bosses")
+
+		-- The right bar's group (Literal Blight Marks moves whole groups through their offsets by amounts
+		-- that need not be exact in binary).
+		local group = world.element._widget_groups[3]
+		local widget = world:indicator(group)
+		local measures = #world.measures
+		local before = world.env.deep_clone(widget.style)
+
+		for _, x in ipairs({ 88.5001, -1234.5678, 0.1 }) do
+			group.health.offset[1], widget.offset[1] = x, x
+			expect_quiet(t, world, 6, "moved to " .. x)
+			t.eq(#world.measures, measures, "moved to " .. x)
+			t.same(widget.style, before, "moved to " .. x)
+		end
+	end },
+
+	{ "a boss name's text changes: measured once, written once; the old text back, the same again", function(t)
+		local base = widths({ chaos_plague_ogryn = NARROW })
+		-- The longer text is 150 wider: over the double bar's rows.
+		local world = world_of(t, { name_width = function(text, style)
+			return base(text, style) + (text:sub(-2) == " X" and 150 or 0)
+		end })
+
+		steady_boss(world, 1)
+		steady_boss(world, 2)
+		run(t, world)
+		expect_quiet(t, world, 6, "two bosses")
+
+		local target = world:mapping()[1].target
+		local widget = world:indicator(world:mapping()[1].group)
+		local text = target.localized_display_name
+		local measures = #world.measures
+
+		t.eq(above_name(widget), false, "the name")
+		target.localized_display_name = text .. " X"
+		expect_writes(t, world, { 1 }, "a longer name")
+		t.eq(#world.measures, measures + 1, "a longer name")
+		t.eq(above_name(widget), true, "a longer name")
+		expect_quiet(t, world, 12, "a longer name")
+		target.localized_display_name = text
+		expect_writes(t, world, { 1 }, "the name back")
+		t.eq(#world.measures, measures + 2, "the name back")
+		t.eq(above_name(widget), false, "the name back")
+		expect_quiet(t, world, 12, "the name back")
+		t.eq(#world.measures, measures + 2, "the name back, later")
+	end },
+
+	{ "the spectator HUD's element measures its own targets once", function(t)
+		local world = world_of(t, { spectator = true, name_width = widths({ chaos_plague_ogryn = WIDE }) })
+
+		bosses(world, 2)
+		run(t, world)
+		t.eq(#world.measures, 4, "two targets of each element")
+
+		for _, measure in ipairs(world.measures) do
+			t.eq(measure.renderer, world.ui_renderer)
+		end
+
+		for _, element in ipairs(world:elements()) do
+			for i, bar in ipairs(world:mapping(element)) do
+				t.eq(above_name(world:indicator(bar.group)), true, "bar " .. i)
+			end
+		end
+
+		run(t, world, 12, "later")
+		t.eq(#world.measures, 4, "later")
+	end },
+
+	{ "Recolor-like groups with names: the top line adapts like the double bars, the lower lines one row", function(t)
+		local world = world_of(t, { recolor = { lines = 3, columns = 4 }, name_width = widths({ chaos_plague_ogryn = WIDE }) })
+
+		bosses(world, 12)
+		run(t, world)
+
+		local top, lower = 0, 0
+
+		for i, bar in ipairs(world:mapping()) do
+			local widget = world:indicator(bar.group)
+
+			if widget.offset[2] == 0 then
+				top = top + 1
+				t.eq(above_name(widget), true, "bar " .. i)
+			else
+				lower = lower + 1
+				t.eq(above_name(widget), false, "bar " .. i)
+
+				for slot = 1, 8 do
+					t.eq(occupied(widget, slot), false, "bar " .. i .. " slot " .. slot)
+				end
+			end
+		end
+
+		t.eq(top, 4, "bars on the top line: vanilla's groups 2 and 3 and Recolor's 4 and 5")
+		t.eq(lower, 8, "bars on the lower lines")
+	end },
+
+	{ "under an update interval (UIThrottle) with names, every frame holds what a fresh write gives", function(t)
+		local world = world_of(t, { throttle = 3, name_width = widths({ chaos_plague_ogryn = WIDE }) })
+		local u = { steady_boss(world, 1), steady_boss(world, 2), steady_boss(world, 3) }
+
+		world:frames(6)
+		check_bars(t, world, nil, "three bosses: ")
+		run(t, world, 30, "throttled")
+		world:add_buff(u[2], DEBUFFS[2], 1)
+		writes_over(t, world, 30, "a debuff")
+		t.eq(#world.measures, 2, "the top bars' names measured")
 	end },
 
 	{ "the offline bench's boss scene runs, prints its boss numbers and records the same in two processes", function(t)

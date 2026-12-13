@@ -1593,6 +1593,9 @@ return {
 			unwritten["boss_status_icon_" .. slot] = "content/ui/materials/base/ui_default_base"
 		end
 
+		-- The first boss's name as Healthbars measured it for a top bar (HealthbarMarker.lua).
+		game.boss._active_targets_array[1].healthbars_name_width = 137
+
 		local dump = game.exec({ op = "boss_dump" })
 		local own = dump.own
 
@@ -1600,7 +1603,9 @@ return {
 		t.eq(dump.spectator, nil)
 		t.eq(own.targets, 3)
 		t.eq(own.max_bars, 6)
-		t.same(own.bars[1], { group = 2, unit = "boss_1", breed = "breed_1", encounter_id = 1, alive = true, indicators = 1 })
+		t.same(own.bars[1], { group = 2, unit = "boss_1", breed = "breed_1", encounter_id = 1, alive = true, indicators = 1,
+			name_width = 137 })
+		t.eq(own.bars[2].name_width, nil, "a name not measured")
 		t.eq(own.bars[3].group, 4)
 		t.same(own.groups[4].widgets, { "health", "toughness" })
 		t.eq(own.groups[4].indicators, nil, "an on-demand group without an indicator widget")
@@ -1646,10 +1651,14 @@ return {
 		local calls = {}
 		local modules = {
 			["scripts/managers/ui/ui_renderer"] = {
+				-- ui_renderer.lua:1118-1149: the width, the height and the extents' min, a vector (the third
+				-- of the four values).
 				text_size = function(renderer, text, font_type, font_size, box, options)
+					local width = #text * font_size * 0.5
+
 					calls[#calls + 1] = { renderer = renderer, box = box, options = options }
 
-					return #text * font_size * 0.5, font_size
+					return width, font_size, { box and (box[1] - width) * 0.5 or 0, -font_size * 0.5, 0 }
 				end,
 			},
 			["scripts/managers/ui/ui_fonts"] = {
@@ -1665,6 +1674,11 @@ return {
 		game.globals.require = function(path)
 			return modules[path] or require(path)
 		end
+		game.globals.Vector3 = {
+			to_elements = function(v)
+				return v[1], v[2], v[3]
+			end,
+		}
 
 		t.ok(game.exec({ op = "boss_names" }).error, "no renderer before an install and a frame")
 		game.exec({ op = "install" })
@@ -1677,6 +1691,7 @@ return {
 		t.eq(#names, 3)
 		t.eq(names[1].text, " Plague Ogryn", "the drawn string, with vanilla's leading space")
 		t.eq(names[1].width, #" Plague Ogryn" * 22 * 0.5)
+		t.eq(names[1].min_x, (640 - names[1].width) * 0.5, "where the drawn text starts in its box")
 		t.eq(names[1].font_type, "machine_medium")
 		t.same(names[1].box, { 640, 8 })
 		t.same(names[1].offset, { 0, -48 })
@@ -1686,6 +1701,23 @@ return {
 		t.eq(calls[1].renderer, game.ui_renderer, "the renderer the update was given")
 		t.eq(calls[1].options.horizontal_alignment, "center")
 		t.eq(game.boss._widget_groups[2].health.content.text, " Plague Ogryn", "reads only")
+
+		-- A text_size that gives no min (only the width and the height): no min_x, and no error.
+		local renderer_module = modules["scripts/managers/ui/ui_renderer"]
+		local text_size = renderer_module.text_size
+
+		renderer_module.text_size = function(...)
+			local width, height = text_size(...)
+
+			return width, height
+		end
+
+		local plain = game.exec({ op = "boss_names" }).names[1]
+
+		renderer_module.text_size = text_size
+		t.eq(plain.width, names[1].width)
+		t.eq(plain.min_x, nil)
+		t.eq(plain.error, nil)
 		game.exec({ op = "remove" })
 		t.ok(game.exec({ op = "boss_names" }).error, "remove forgets the renderer")
 	end },

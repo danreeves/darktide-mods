@@ -867,6 +867,10 @@ function Pair:dry_poll_differs(show_dots, show_debuffs)
 	return nil
 end
 
+-- A content field only the current file's boss definition has: the capacity of the row above a top
+-- bar's boss name (HealthbarMarker.lua's create_vanilla_boss_indicator_definition).
+local BOSS_EXCLUDE = { healthbars_row_slots = true }
+
 function Pair:compare()
 	local legacy, new = self.legacy, self.new
 	local problem = widget_differs("marker", legacy.widget, new.widget, self.exclude)
@@ -882,7 +886,7 @@ function Pair:compare()
 	for i = 1, #self.bosses do
 		local boss = self.bosses[i]
 
-		problem = widget_differs("boss " .. i, boss.legacy, boss.new)
+		problem = widget_differs("boss " .. i, boss.legacy, boss.new, BOSS_EXCLUDE)
 
 		if problem then
 			return problem

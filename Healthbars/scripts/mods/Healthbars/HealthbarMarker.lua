@@ -326,12 +326,16 @@ Layout.init({
 	label_row_shift = 20,
 	boss_base_y = -61,
 	boss_z = 100,
+	-- The top boss bars' name, centred 48 above the bar's centre since Darktide 1.14
+	-- (hud_element_boss_health_definitions.lua:31-39).
+	boss_name_y = -48,
 	-- The writers present the indicators through it.
 	status = Status,
 })
 
 local STATUS_ICON_IDS, STATUS_TEXT_IDS = Layout.ICON_IDS, Layout.TEXT_IDS
 local BOSS_STATUS_ICON_IDS, BOSS_STATUS_TEXT_IDS = Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS
+local BOSS_NAME_Y = Layout.BOSS_NAME_Y
 -- The slots' positions below the bar: x, and y or, with the info label's row, y_label.
 local OVERHEAD_GRID = Layout.overhead_grid(template.size[1], template.size[2])
 
@@ -591,7 +595,8 @@ end
 
 -- A boss bar's indicator widget for a bar `bar_width` wide whose centre is at `center_x` on the node
 -- `scenegraph_id` (default "health_bar", the static bars' node), with `content_overrides` merged into
--- its content (UIWidget.create_definition's own argument).
+-- its content (UIWidget.create_definition's own argument). Its content's healthbars_row_slots is the
+-- capacity of the row above the boss name over this bar (Layout.apply_boss).
 template.create_vanilla_boss_indicator_definition = function(bar_width, center_x, scenegraph_id, content_overrides)
 	local header_font_setting_name = "nameplates"
 	local header_font_settings = UIFontSettings[header_font_setting_name]
@@ -648,7 +653,13 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 		}
 	end
 
-	return UIWidget.create_definition(passes, scenegraph_id or "health_bar", content_overrides)
+	-- Set on the definition's own content, which create_definition merged the overrides into
+	-- (ui_widget.lua:106-110), so the caller's table stays as it was.
+	local definition = UIWidget.create_definition(passes, scenegraph_id or "health_bar", content_overrides)
+
+	definition.content.healthbars_row_slots = Layout.boss_row_slots(bar_width)
+
+	return definition
 end
 
 template.create_widget_defintion = function(template, scenegraph_id)
@@ -1029,11 +1040,107 @@ end
 
 template.boss_indicators_shown = boss_indicators_shown
 
+-- The boss name's box: its text pass has no size, so the box is its node, the 640-wide health_bar
+-- (hud_element_boss_health_settings.lua:12-15; hud_element_boss_health_definitions.lua:13-17,
+-- 211-217). A name at least as wide wraps into two lines, which the row above the name would meet.
+local BOSS_NAME_BOX_WIDTH = 640
+local boss_name_warned = false
+
+-- Measures a boss name and caches it on vanilla's target table, keyed by the text and the font size:
+-- healthbars_name_text, healthbars_name_size, healthbars_name_width (-1: no usable measurement).
+-- In a 1920 x 1080 box (styled_text_size makes one for vertically centred text,
+-- ui_renderer.lua:1161-1166), so a name up to 1920 wide is measured as one line; the draw wraps at
+-- the node's 640, which boss_name_left checks. With the style's own font, size and text options;
+-- unscaled, so in the widget frame's units at every HUD scale (the text pass scales font and
+-- position alike, ui_passes.lua:779-791). Once per name text and font size: about five engine
+-- calls, a text layout and one table (ui_renderer.lua:1152-1179).
+local function measure_boss_name(target, text, name_style, ui_renderer)
+	local font_size = name_style.font_size
+
+	-- Recorded first, so a measurement that throws is not tried again for this text and size.
+	target.healthbars_name_text, target.healthbars_name_size, target.healthbars_name_width = text, font_size, -1
+
+	-- Read at call time: a stand-in renderer without it keeps the two rows.
+	local styled_text_size = UIRenderer.styled_text_size
+
+	if type(text) ~= "string" or type(styled_text_size) ~= "function" then
+		return -1
+	end
+
+	local ok, width = pcall(styled_text_size, ui_renderer, text, name_style)
+
+	if not ok then
+		if not boss_name_warned then
+			boss_name_warned = true
+			mod:warning("Boss name not measured; the boss bar indicators keep their two rows: %s", tostring(width))
+		end
+
+		return -1
+	end
+
+	-- NaN fails the second test too.
+	if type(width) ~= "number" or not (width >= 0) then
+		return -1
+	end
+
+	target.healthbars_name_width = width
+
+	return width
+end
+
+-- A top bar's row key for Layout.apply_boss: the boss name's left edge in the indicator widget's
+-- frame, or false (the two rows stay) without a usable name: none, on another node, not at
+-- BOSS_NAME_Y, unmeasured (no renderer yet), not measurable, or wrapped. The text is
+-- target.localized_display_name, the name vanilla draws for this target while its health is alive
+-- (hud_element_boss_health.lua:174, 277-280); while the boss is dying the group may still show an
+-- older name, and the rule keeps using this boss's own. Allocates nothing once the name is cached.
+local function boss_name_left(widget, target, health, ui_renderer)
+	local name_style = health.style
+	name_style = name_style and name_style.text
+	local text = target.localized_display_name
+
+	if not name_style or text == nil or health.scenegraph_id ~= widget.scenegraph_id then
+		return false
+	end
+
+	local name_offset, bar_offset, offset = name_style.offset, health.offset, widget.offset
+
+	-- Where the name is relative to this widget. The two widgets' offsets are subtracted first, so a
+	-- group that another mod moved as a whole gives the same exact value.
+	if not name_offset or not bar_offset or not offset or
+		(bar_offset[2] - offset[2]) + name_offset[2] ~= BOSS_NAME_Y then
+		return false
+	end
+
+	local width
+
+	if target.healthbars_name_text == text and target.healthbars_name_size == name_style.font_size then
+		width = target.healthbars_name_width
+	elseif ui_renderer then
+		width = measure_boss_name(target, text, name_style, ui_renderer)
+	else
+		return false
+	end
+
+	if not (width >= 0 and width < BOSS_NAME_BOX_WIDTH) then
+		return false
+	end
+
+	-- The name is centred in its box (no size, centred text alignment), so on the node's centre plus
+	-- its offsets.
+	local left = (bar_offset[1] - offset[1]) + name_offset[1] - width * 0.5
+
+	-- A NaN key never equals itself, so the widget would be written in every frame.
+	return left == left and left
+end
+
 -- A boss bar's indicators: the target's status state (target.healthbars_vanilla_boss_indicator_state)
 -- polled every 0.1 s, from the first update on, and written into the bar's widget when the widget
--- does not hold the state's last write with the current settings and row mode (Layout.apply_boss,
+-- does not hold the state's last write with the current settings and row key (Layout.apply_boss,
 -- which also shows or hides the widget). Called every frame for every bar the boss element updates.
-template.update_vanilla_boss_indicator = function(widget, target, dt)
+-- health: the bar's health widget (the group's), whose name the top bars' indicators keep clear of;
+-- ui_renderer: the boss element's update renderer, which measures the name once.
+template.update_vanilla_boss_indicator = function(widget, target, dt, ui_renderer, health)
 	if not widget or not target or not boss_indicators_shown() then
 		Layout_hide_boss(widget)
 
@@ -1093,12 +1200,19 @@ template.update_vanilla_boss_indicator = function(widget, target, dt)
 	-- A non-zero widget Y offset means another mod moved this bar into a lower row, where
 	-- only the indicator row nearest the bar fits without covering the bar above it.
 	local widget_offset = widget.offset
+	local row = widget_offset ~= nil and widget_offset[2] ~= 0
+
+	-- A top bar (two rows): the boss name's left edge is the row key, and Layout.apply_boss keeps the
+	-- two rows while they end left of the name, else moves the indicators into one row above it.
+	if not row and health then
+		row = boss_name_left(widget, target, health, ui_renderer)
+	end
 
 	-- The settings key: the status engine's resolution count, read after the refresh above and the
 	-- poll, so it has moved on every resolution so far (a new revision, the Psykhanium's full-debug
 	-- flag flipped without one, the field check's from inside a poll) and the widget is written again
 	-- with the current settings.
-	Layout_apply_boss(widget, state, widget_offset ~= nil and widget_offset[2] ~= 0, STATUS_COUNTERS.resolves)
+	Layout_apply_boss(widget, state, row, STATUS_COUNTERS.resolves)
 end
 
 -- ---------------------------------------------------------------------------

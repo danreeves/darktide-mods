@@ -15,6 +15,10 @@
 -- * Around a boss bar: the DoTs fill 1-8 and the debuffs 9-16; without debuffs the DoTs take 9-16,
 --   the row nearest the bar. When another mod moved the bar into a lower row (single_row), only
 --   9-16 are used: the DoTs first, then the debuffs.
+-- * Over a top boss bar whose name is known (Layout.boss_name_mode): Darktide 1.14 draws the name
+--   between the two rows. While the longer row ends NAME_MARGIN or more left of the name, the two
+--   rows stay; otherwise their placements, in the same order (the DoTs first), move into one row
+--   one stride above the name, from slot 1 at the rows' left end, as many as the bar holds.
 -- The packers take the active indicators as entry ids in placement order (the DoTs, then the
 -- debuffs, each in their fixed order), with is_dot[id] telling them apart, and write the placements
 -- into the caller's arrays. They allocate nothing.
@@ -23,7 +27,7 @@
 -- indicator shows coming from Status.present: a marker's (Layout.apply_overhead, written again only
 -- when Status.mark_shown's record of the last write is out of date) and a boss bar's
 -- (Layout.apply_boss, called every frame and written again only when the widget does not hold its
--- state's last write with the current settings and row mode; Layout.hide_boss). They allocate
+-- state's last write with the current settings and row key; Layout.hide_boss). They allocate
 -- nothing either, apart from a boss widget's first entry in the boss writer's record.
 
 local math_floor = math.floor
@@ -37,6 +41,7 @@ Layout.TEXT_Z = 11
 Layout.BOSS_Z = 100
 
 local SLOTS, COLS, ICON_SIZE, STRIDE_X, STRIDE_Y, BAR_MARGIN_Y, LABEL_ROW_SHIFT, BOSS_BASE_Y
+local BOSS_NAME_Y, BOSS_ABOVE_Y, NAME_MARGIN
 local ICON_IDS, TEXT_IDS, BOSS_ICON_IDS, BOSS_TEXT_IDS
 
 -- The status engine the writers present through (deps.status). Its IS_DOT, present and mark_shown
@@ -53,7 +58,9 @@ local PLACE_ENTRY, PLACE_SLOT = {}, {}
 --   slots = 16, cols = 8, icon_size = 25 (the icon and its text box), gap_x = 4, gap_y = 4 (between
 --   slots), bar_margin_y = 5 (between the bar and the first row), label_row_shift = 20 (how much
 --   lower the rows sit when the info label takes the row below the bar), boss_base_y = -61 (the
---   boss row farther from the bar), boss_z = 100;
+--   boss row farther from the bar), boss_z = 100, boss_name_y = -48 (the centre of a top boss bar's
+--   name; the row above it sits one row stride higher), name_margin = gap_x (the least gap between
+--   a boss row's last icon and the name);
 --   status = the status engine, for the writers (without it only the ids, grids and packers work).
 function Layout.init(deps)
 	deps = deps or {}
@@ -68,9 +75,13 @@ function Layout.init(deps)
 	BAR_MARGIN_Y = deps.bar_margin_y or 5
 	LABEL_ROW_SHIFT = deps.label_row_shift or 20
 	BOSS_BASE_Y = deps.boss_base_y or -61
+	BOSS_NAME_Y = deps.boss_name_y or -48
+	BOSS_ABOVE_Y = BOSS_NAME_Y - STRIDE_Y
+	NAME_MARGIN = deps.name_margin or (deps.gap_x or 4)
 	STATUS = deps.status
 	Layout.BOSS_Z = deps.boss_z or 100
 	Layout.SLOTS, Layout.COLS, Layout.ICON_SIZE = SLOTS, COLS, ICON_SIZE
+	Layout.BOSS_NAME_Y, Layout.BOSS_ABOVE_Y, Layout.NAME_MARGIN = BOSS_NAME_Y, BOSS_ABOVE_Y, NAME_MARGIN
 
 	local icon_ids, text_ids, boss_icon_ids, boss_text_ids = {}, {}, {}, {}
 
@@ -139,6 +150,14 @@ function Layout.boss_grid(bar_width, center_x)
 	end
 
 	return { x = x, y = y }
+end
+
+-- The capacity of the row above a boss bar's name over a bar `bar_width` wide: as many slots as fit
+-- the bar, at most SLOTS (640: 16, 305: 10, 228: 8). For the widget definitions.
+function Layout.boss_row_slots(bar_width)
+	local slots = math_floor((bar_width + STRIDE_X - ICON_SIZE) / STRIDE_X)
+
+	return slots < SLOTS and slots or SLOTS
 end
 
 -- Packs the n active entries list[1..n] below a marker's bar. Writes the k-th placement's entry and
@@ -239,11 +258,46 @@ function Layout.pack_boss(list, n, is_dot, single_row, out_entry, out_slot)
 	return placed
 end
 
+-- A top boss bar's layout after pack_boss's two rows (out_slot[1..placed]): they stay while the
+-- longer row's last icon ends NAME_MARGIN or more left of name_left, the boss name's left edge
+-- (left_x: slot 1's x, where both rows start). Otherwise the placements, in their order (the DoTs
+-- first), move into one row, out_slot[p] = p, at most cap of them. Returns the placements kept and
+-- whether they moved.
+function Layout.boss_name_mode(out_slot, placed, left_x, name_left, cap)
+	local upper = 0
+
+	for p = 1, placed do
+		if out_slot[p] <= COLS then
+			upper = upper + 1
+		end
+	end
+
+	local k = placed - upper
+
+	if upper > k then
+		k = upper
+	end
+
+	if k == 0 or left_x + (k - 1) * STRIDE_X + ICON_SIZE * 0.5 + NAME_MARGIN <= name_left then
+		return placed, false
+	end
+
+	if placed > cap then
+		placed = cap
+	end
+
+	for p = 1, placed do
+		out_slot[p] = p
+	end
+
+	return placed, true
+end
+
 -- ---------------------------------------------------------------------------
 -- Writers
 -- ---------------------------------------------------------------------------
 
-local pack_overhead, pack_boss = Layout.pack_overhead, Layout.pack_boss
+local pack_overhead, pack_boss, boss_name_mode = Layout.pack_overhead, Layout.pack_boss, Layout.boss_name_mode
 
 local function copy_color(destination, source)
 	destination[1], destination[2], destination[3], destination[4] = source[1], source[2], source[3], source[4]
@@ -385,13 +439,51 @@ local function clear_boss_slots(content, style)
 	end
 end
 
+-- Every slot's position in a boss bar's indicator widget: the definition's two rows (the expressions
+-- of Layout.boss_grid, so the same numbers bit for bit) or, with `above`, one row from the same left
+-- end at BOSS_ABOVE_Y. Set on every write, so a widget's positions follow from its last write alone.
+-- left_x: slot 1's x, the same in both.
+local function place_boss_slots(style, left_x, above)
+	local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
+
+	for slot = 1, SLOTS do
+		local x, y
+
+		if above then
+			x, y = left_x + (slot - 1) * STRIDE_X, BOSS_ABOVE_Y
+		else
+			x, y = left_x + (slot - 1) % COLS * STRIDE_X, BOSS_BASE_Y + math_floor((slot - 1) / COLS) * STRIDE_Y
+		end
+
+		local icon_style, text_style = style[icon_ids[slot]], style[text_ids[slot]]
+
+		if icon_style then
+			local offset = icon_style.offset
+
+			offset[1], offset[2] = x, y
+		end
+
+		if text_style then
+			local offset = text_style.offset
+
+			offset[1], offset[2] = x, y
+		end
+	end
+end
+
 -- Writes a boss target's status state into a boss bar's indicator widget, unless the widget holds
--- that state's last write with the current settings and row mode already. The slots are emptied,
--- and each placed indicator gets its icon, text, colours, font size and alignment (the positions are
--- the definition's). single_row: another mod moved the bar into a lower row, so only the row nearest
--- it is used. key: the settings key (HealthbarMarker.lua passes the status engine's resolution count,
+-- that state's last write with the current settings and row key already. The slots are emptied,
+-- each placed indicator gets its icon, text, colours, font size and alignment, and every slot its
+-- position. key: the settings key (HealthbarMarker.lua passes the status engine's resolution count,
 -- which moves on every resolution). Returns false when nothing was written, else the number of placed
 -- slots; the writer sets widget.visible to whether that is above 0.
+--
+-- row, the row key:
+--   true      another mod moved the bar into a lower row, so only the row nearest it is used
+--   false     the two rows (no boss name known)
+--   a number  the boss name's left edge in the widget's frame: a top bar keeps the two rows while
+--             they end left of it, else moves the indicators into one row above the name
+--             (Layout.boss_name_mode); without the widget's healthbars_row_slots, the two rows
 --
 -- Nothing is written while all of these hold:
 --   not state.dirty                                  no poll or clear changed what the state shows
@@ -402,24 +494,26 @@ end
 --                                                    promotion, another mod's removal, 1 <-> 2 bars), or
 --                                                    came back after it changed elsewhere, fails it
 --   state.applied_revision == key                    written with the current settings
---   state.applied_label_row == single_row            in the current row mode
+--   state.applied_label_row == row                   with the current row key, compared by value
 -- A new state (Status.new_state, applied_revision -1) is always written.
 --
 -- The record comes last: the widget is marked unwritten first, so a write that throws leaves it
 -- drawing nothing (every pass needs the flag, HealthbarMarker.lua) and the next frame writes it again.
-function Layout.apply_boss(widget, state, single_row, key)
+function Layout.apply_boss(widget, state, row, key)
 	local content = widget.content
 
 	if not state.dirty and content.healthbars_indicator_active == true and BOSS_WRITTEN[widget] == state.boss_stamp and
-		state.applied_revision == key and state.applied_label_row == single_row then
+		state.applied_revision == key and state.applied_label_row == row then
 		return false
 	end
 
 	content.healthbars_indicator_active = false
 
 	local style = widget.style
+	local first = style and style[BOSS_ICON_IDS[1]]
+	local left_x = first and first.offset and first.offset[1]
 	local n = state.n
-	local placed = 0
+	local placed, above = 0, false
 
 	clear_boss_slots(content, style)
 
@@ -429,7 +523,13 @@ function Layout.apply_boss(widget, state, single_row, key)
 		local present = status.present
 		local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
 
-		placed = pack_boss(state.list, n, status.IS_DOT, single_row, place_entry, place_slot)
+		placed = pack_boss(state.list, n, status.IS_DOT, row == true, place_entry, place_slot)
+
+		local cap = content.healthbars_row_slots
+
+		if row ~= true and row and left_x and cap then
+			placed, above = boss_name_mode(place_slot, placed, left_x, row, cap)
+		end
 
 		for k = 1, placed do
 			local slot = place_slot[k]
@@ -450,11 +550,15 @@ function Layout.apply_boss(widget, state, single_row, key)
 		end
 	end
 
+	if left_x then
+		place_boss_slots(style, left_x, above)
+	end
+
 	local stamp = boss_stamp + 1
 
 	boss_stamp = stamp
 	state.boss_stamp, BOSS_WRITTEN[widget] = stamp, stamp
-	state.applied_revision, state.applied_label_row = key, single_row
+	state.applied_revision, state.applied_label_row = key, row
 	content.healthbars_indicator_active = true
 	STATUS.mark_shown(state)
 	widget.visible = placed > 0

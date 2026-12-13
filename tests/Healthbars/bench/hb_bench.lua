@@ -1292,6 +1292,9 @@ local function describe_boss_element(element)
 			encounter_id = target.encounter_id,
 			alive = ALIVE[target.unit] ~= nil,
 			indicators = state and state.n or nil,
+			-- The name's width Healthbars measured for a top bar's adaptive layout (HealthbarMarker.lua,
+			-- measure_boss_name; -1: not measurable); nil before it measured, or before that build.
+			name_width = target.healthbars_name_width,
 		}
 	end)
 
@@ -1345,10 +1348,11 @@ end
 -- Per bar of the HUD's boss health element, the boss name as drawn and its size from
 -- UIRenderer.text_size with the name style's own font, size and text options
 -- (scripts/managers/ui/ui_renderer.lua:1118-1149, ui_fonts.lua:55-63), in the box of the widget's
--- node. The text is the health widget's content.text, which the element sets to the target's name
--- with a leading space (hud_element_boss_health.lua:174, 280). Widths only: the glyphs' top comes
--- from screenshots. Uses the renderer the boss update was last given (install, then a frame).
--- Reads only.
+-- node, and min_x, the x where the drawn text starts in that box (text_size's third value), so a
+-- centred name shows min_x = (box width - width) / 2. The text is the health widget's content.text,
+-- which the element sets to the target's name with a leading space (hud_element_boss_health.lua:174,
+-- 280). Widths only: the glyphs' top comes from screenshots. Uses the renderer the boss update was
+-- last given (install, then a frame). Reads only.
 local function boss_names()
 	local ui_renderer = B.boss_ui_renderer
 
@@ -1378,8 +1382,8 @@ local function boss_names()
 			local size = node and node.size
 			local box = size and { size[1], size[2] } or nil
 			local options = UIFonts.get_font_options_by_style(style, {})
-			local ok, width, height = pcall(UIRenderer.text_size, ui_renderer, text, style.font_type, style.font_size,
-				box, options)
+			local ok, width, height, min = pcall(UIRenderer.text_size, ui_renderer, text, style.font_type,
+				style.font_size, box, options)
 
 			entry.font_type, entry.font_size = style.font_type, style.font_size
 			entry.text_horizontal_alignment = style.text_horizontal_alignment
@@ -1389,6 +1393,12 @@ local function boss_names()
 
 			if ok then
 				entry.width, entry.height = width, height
+
+				-- The extents' min, a Vector3 read at once (the engine's own text_size reads it so,
+				-- ui_renderer.lua:1144).
+				if min ~= nil then
+					entry.min_x = (Vector3.to_elements(min))
+				end
 			else
 				entry.error = tostring(width)
 			end

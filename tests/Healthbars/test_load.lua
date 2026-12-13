@@ -40,6 +40,23 @@ local function opcodes(fn)
 	end
 end
 
+-- A function's upvalue by name, nil without one.
+local function upvalue(fn, name)
+	local i = 1
+
+	while true do
+		local key, value = debug.getupvalue(fn, i)
+
+		if key == nil then
+			return nil
+		elseif key == name then
+			return value
+		end
+
+		i = i + 1
+	end
+end
+
 local function hook_list(env)
 	local result = {}
 
@@ -306,17 +323,22 @@ return {
 
 		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
 		local _, Layout = template.get_status()
-		-- The update hook, the boss bar's update with its first gate, and the writer, whose early return
-		-- is the quiet frame's path.
+		-- The update hook, the boss bar's update with its first gate and a top bar's row key, and the
+		-- writer, whose early return is the quiet frame's path, with its name rule and slot positions.
 		local functions = {
 			{ "the update hook", update },
 			{ "update_vanilla_boss_indicator", template.update_vanilla_boss_indicator },
 			{ "boss_indicators_shown", template.boss_indicators_shown },
+			{ "boss_name_left", upvalue(template.update_vanilla_boss_indicator, "boss_name_left") },
 			{ "Layout.apply_boss", Layout.apply_boss },
+			{ "Layout.boss_name_mode", Layout.boss_name_mode },
+			{ "place_boss_slots", upvalue(Layout.apply_boss, "place_boss_slots") },
 		}
 		local banned = { TNEW = true, TDUP = true, FNEW = true, CAT = true }
 
 		for _, entry in ipairs(functions) do
+			t.ok(type(entry[2]) == "function", entry[1] .. " not found")
+
 			local ops = opcodes(entry[2])
 
 			t.ok(#ops > (entry[1] == "boss_indicators_shown" and 8 or 20), entry[1] .. ": " .. #ops .. " instructions")

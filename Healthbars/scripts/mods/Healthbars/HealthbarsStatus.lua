@@ -1166,7 +1166,9 @@ end
 --   dirty, shown_n, shown_on, shown_text, shown_color
 --                           the shown baseline: what the writer last wrote, and whether a poll or
 --                           a clear changed what it would write
---   applied_revision, applied_label_row   the settings revision and label row of the last write
+--   applied_revision, applied_label_row   the settings revision and label row of the last write; a
+--                           boss state's label row is the boss writer's row key (true, false or the
+--                           boss name's left edge, HealthbarsLayout.lua's Layout.apply_boss)
 --   boss_stamp              the stamp of the last boss bar write of this state (HealthbarsLayout.lua's
 --                           Layout.apply_boss), 0 before the first
 -- About 2 KB with 15 entries. It references no buff, extension, widget or marker.
