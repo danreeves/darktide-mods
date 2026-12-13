@@ -1524,9 +1524,9 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
 	end
 end)
 
--- Vanilla lays out its on-demand bars again whenever it adds one (:508-510; also through
--- Managers.event, which calls the method by name, event_manager.lua:60-66), and Healthbars' own
--- indicator widgets follow their bars. Widgets without the mark (Recolor's copies) stay where their
+-- Vanilla lays out its on-demand bars again whenever it adds one (:508-510). The method is also
+-- registered as an event (:36), which Managers.event would call by name (event_manager.lua:60-66),
+-- though no 1.14.2 script sends it. Healthbars' own indicator widgets follow their bars. Widgets without the mark (Recolor's copies) stay where their
 -- mod put them.
 mod:hook_safe("HudElementBossHealth", "event_boss_hud_update_dynamic_bar_anchors", function(self)
 	local widget_groups = self._widget_groups
