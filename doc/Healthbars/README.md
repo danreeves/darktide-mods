@@ -297,11 +297,11 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire color and DoT/debuff di
 - **Armour type** in normal missions may reflect the enemy's default/body armour when exact hit-zone data is unavailable on the client.
 - Percentage text can still be hard to read depending on icon color and background contrast.
 - Very dense fights can produce a lot of simultaneous information if many status toggles are enabled at once.
-- When another mod stacks the vanilla boss health bars into several rows, indicators on the lower rows can still overlap the boss name text of the row above. The rows are too close together for the icons to clear it entirely.
+- When another mod stacks the vanilla boss health bars into several rows, indicators on the lower rows can overlap their own boss's name and the grudge marks of the bar above. There is not enough room between the rows for the icons to clear them entirely.
 - With three grudge marks on a top boss bar (Havoc 40 and the hardest Saints event missions), the third mark can touch the indicator row of the smaller boss bar below it.
 
 ## Recent additions
-- Added support for mods that display more than the vanilla two boss health bars, such as **Recolor Boss Health Bars**, including a compact single-row indicator layout for bars that are stacked into additional rows.
+- Added support for mods that display more boss health bars, such as **Recolor Boss Health Bars**, including a compact single-row indicator layout for bars that are stacked into additional rows.
 - Overhauled the **Enemies** settings with a master enable switch and independent per-enemy controls for healthbars, damage numbers, DPS reports, info labels, DoTs, and debuffs, including automatic migration from the previous display-mode settings.
 - Modernized the settings structure for the current DMF release, including native grouping/nested settings and `.mod` package declarations for settings icons while preserving compatibility with **Alf's DMF Mod Settings Extensions**.
 - Added a separate **DPS report duration** so the final DPS result can remain visible independently from the normal post-kill healthbar and info-label duration.
