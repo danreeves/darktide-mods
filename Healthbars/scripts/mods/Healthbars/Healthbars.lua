@@ -1428,7 +1428,7 @@ local DYNAMIC_BOSS_INDICATOR_NAMES = {
 }
 
 -- An on-demand widget follows its bar: the health widget's node and offset, copied by value (the
--- anchor event writes into the health widget's own offset table, :463-479).
+-- anchor event writes into the health widget's own offset table, :479-482).
 local function follow_boss_bar(widget, health)
 	local offset, bar_offset = widget.offset, health.offset
 
@@ -1443,14 +1443,19 @@ end
 -- nil, and nothing made, unless the group is one of vanilla's on-demand groups, the indicators are
 -- shown, and the definition and the element's node exist. The update hook comes here every frame for
 -- such a group only while it has no widget: while the indicators are off, or without the definition
--- or the node, these checks are the whole cost.
+-- or the node, these checks are the whole cost. The indicators off, the usual reason to come here,
+-- is tested first.
 local function add_dynamic_boss_indicator(element, widget_group, widget_group_index)
 	local definition = DYNAMIC_BOSS_INDICATOR_DEFINITION
+
+	if not definition or not boss_indicators_shown() then
+		return nil
+	end
+
 	local health = widget_group.health
 	local scenegraph_id = health and health.scenegraph_id
 
-	if not definition or type(scenegraph_id) ~= "string" or string_find(scenegraph_id, "extra_anchor_", 1, true) ~= 1 or
-		not boss_indicators_shown() then
+	if type(scenegraph_id) ~= "string" or string_find(scenegraph_id, "extra_anchor_", 1, true) ~= 1 then
 		return nil
 	end
 
