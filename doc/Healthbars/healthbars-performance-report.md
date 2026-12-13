@@ -1,6 +1,6 @@
 # Healthbars performance report
 
-**Status: baseline of 2026-12-09, updated for checkpoint A, for R1 of Path R, for increment 6 and for checkpoint C's first session.** This report states the goal and the method, models the cost of Healthbars 26.10.24 from the source, records what PR #352 changed and measured, and ranks what is left. Checkpoint A (2026-12-11) filled parts of section 7 and chose Path R. R1 of Path R is built behind a development flag and was measured in the game at checkpoint B (7.10); section 6 models its cost from engine call costs measured in the game (7.1) and Lua times measured offline, and 7.9 compares it offline with the world markers. Increment 6 (the status engine) is measured offline (7.11), and increments 6 and 7 in the game in checkpoint C's first session (7.12). Every result cell that has not been measured reads Pending.
+**Status: baseline of 2026-12-09, updated for checkpoint A, for R1 of Path R, for increment 6, for checkpoint C's first session and for increment 8 offline.** This report states the goal and the method, models the cost of Healthbars 26.10.24 from the source, records what PR #352 changed and measured, and ranks what is left. Checkpoint A (2026-12-11) filled parts of section 7 and chose Path R. R1 of Path R is built behind a development flag and was measured in the game at checkpoint B (7.10); section 6 models its cost from engine call costs measured in the game (7.1) and Lua times measured offline, and 7.9 compares it offline with the world markers. Increment 6 (the status engine) is measured offline (7.11), and increments 6 and 7 in the game in checkpoint C's first session (7.12). Increment 8 (the boss bars) is measured offline only (7.13). Every result cell that has not been measured reads Pending.
 
 ## Claim labels
 
@@ -14,7 +14,7 @@
 | `[measured, offline]` | A number from the offline bench or the unit tests' stand-ins: LuaJIT with the JIT off on one PC, engine calls replaced by Lua stand-ins. Lua time only. |
 | `[inferred]` | Follows from the cited code but was not observed. |
 
-Plans, method descriptions and revision metadata carry no label. Citations: game code as `scripts/….lua:LINE` (1.14.1), mod code as `Healthbars/scripts/mods/Healthbars/X.lua:LINE` with its revision (26.10.24, #352 or R1), DMF as `dmf/scripts/mods/dmf/…:LINE`. In running text, a citation that starts with `:` continues the file of the full citation before it.
+Plans, method descriptions and revision metadata carry no label. Citations: game code as `scripts/….lua:LINE` (1.14.1), mod code as `Healthbars/scripts/mods/Healthbars/X.lua:LINE` with its revision (26.10.24, #352, R1, or inc8 for the end of increment 8's code, `c02174c`), DMF as `dmf/scripts/mods/dmf/…:LINE`. In running text, a citation that starts with `:` continues the file of the full citation before it.
 
 | Item | Revision |
 |---|---|
@@ -154,11 +154,17 @@ Per drawn marker and frame while they show (`Healthbars/scripts/mods/Healthbars/
 - Every call through a DMF hook allocates a return-value table, plus a closure when no mod has a normal hook on the same function; `hook_safe` handlers run under `xpcall` (`dmf/scripts/mods/dmf/modules/core/hooks.lua:97-100, 125-139, 181-186, 195-206`; `dmf/scripts/mods/dmf/modules/core/safe_calls.lua:66-72`) [source].
 - `AttackReportManager.add_attack_result` (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:932-947`, 26.10.24) runs for every attack result in the session: on the host from `scripts/utilities/attack/attack.lua:396`, on clients for every result the host sends (`scripts/managers/attack_report/attack_report_manager.lua:147-158, 241`) [source].
 - `HudElementBossHealth.update` (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:861-883`, 26.10.24) runs every frame the boss HUD updates, with or without a boss (`scripts/ui/hud/hud_elements_player.lua:37-48`; `scripts/managers/ui/ui_hud.lua:387-392`). Even in an idle scene this hook allocates every frame [source].
+- Since increment 8 the boss hook returns at once while the boss element is inactive (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:1485-1492`, inc8), so without a boss Healthbars' own part is one field read. DMF's dispatch around it stays: per call a table for the return values and, while no mod has a normal hook on the method, a forwarding closure over three upvalues, about five GC objects per frame per boss element, with or without a boss and with the setting off [inferred, `dmf/scripts/mods/dmf/modules/core/hooks.lua:97-100, 125-139, 195-206`]. Offline the dispatch takes about 0.18 µs per frame (section 6, R1 cost model) [measured, offline]; its bytes are measured in the game as `boss_kb` without a boss (PF-17).
 - `BtStaggerAction.enter` and `leave` (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:885-906`, 26.10.24) run for every stagger of every minion on the host, where the behaviour tree exists (`scripts/extension_systems/unit_templates/minion_unit_template.lua:48, 310, 368`), with the Stagger indicator on or off [source].
 
 ### 3.8 Vanilla boss health bar indicators
 
 For each boss bar with Healthbars' indicator widget, every frame: at least 4 `mod:get`, a 16-slot clear, packing and applying placements (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:1979-1990, 2061-2112`, 26.10.24). With the feature off, the 16-slot clear still runs every frame for each boss bar (`:1807-1840, 2062-2066`) [source].
+
+Since increment 8 (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:1019-1102`; `Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua:350-492`, inc8) [source]:
+- A bar's widget is written only when what it shows can have changed (modernization plan, "Increment 8 status"). In a frame without a change a bar makes 6 Lua calls (`update_vanilla_boss_indicator`, its gate `boss_indicators_shown`, the settings cache, the breed check, `ScriptUnit.has_extension`, `Layout.apply_boss`) and about 20 table reads, and writes nothing; its poll every 0.1 s is as before. With the setting off, a hidden bar's hide returns at once.
+- Bars 3-6 have an indicator widget each, with 32 passes. Vanilla draws every widget of a drawn bar's group and walks every pass of each, also of a hidden widget (`scripts/ui/hud/elements/boss_health/hud_element_boss_health.lua:388-407`; `scripts/managers/ui/ui_widget.lua:405-484, 712-749`), so each such widget costs a fixed part per frame while its bar shows, also with the setting off once it exists, plus a part per shown indicator (7.13). These bars use only the row nearest the bar, so 16 of the 32 passes never draw.
+- The write rule leaves the draw as it was: the same passes draw the same indicators [measured, offline: 7.13].
 
 ## 4. What PR #352 already changed
 
@@ -208,7 +214,7 @@ Ranked by their expected share of the acceptance metric and of GC work [expected
 | 2 | Creation per spawn: template deep clone, a 39-pass definition with 33 closures (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:651-806`), the `UIWidget.init` clone, an estimated ~600 tables [expected]; the widget stays in `_widgets_by_name` while the element lives (`scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:190-227`) | per spawn; retained all mission | yes | gate R: no per-enemy widget (R), or `on_exit` cleanup and feature-specific definitions (M) |
 | 3 | Polls on enemies that carry buffs: up to 32 lookups by name, buff-list walks, a record table per active effect, a signature string, slots rebuilt every 0.1 s even when nothing changed, polls in lockstep (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:326-340, 835, 1941-1970, 2276-2278`) | every 0.1 s per marker | no | status engine (6); built, measured offline in 7.11 |
 | 4 | Always-on hooks with DMF's per-call allocation: `add_attack_result` (every attack result), the boss HUD `update` (every frame), `BtStaggerAction` (every stagger on the host) (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:862-884, 886-907, 933-948`) | per event; per frame | yes | hook policy (5) |
-| 5 | Vanilla boss health bar indicators packed, cleared and applied every frame (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2148-2199`) | every frame per boss bar | no | boss bars (8) |
+| 5 | Vanilla boss health bar indicators packed, cleared and applied every frame (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:2148-2199`) | every frame per boss bar | no | boss bars (8); built, offline numbers in 7.13 |
 
 ## 6. Planned increments and expected effect
 
@@ -301,7 +307,7 @@ Expected effects are [expected] throughout.
 | 5 | Settings and hook policy | settings cache on the boss path and in `Healthbars.lua`; `add_attack_result` hooked only for a client's damage numbers, `BtStaggerAction` only for the `Stagger` indicator, so with those off no attack or stagger goes through a Healthbars hook [expected]. The boss HUD `update` hook stays registered from load, and every DMF dispatch allocates (`dmf/scripts/mods/dmf/modules/core/hooks.lua:97-100, 199`) [source], so that hook is checked against the zero-allocation criterion | B |
 | 6 | Status engine and layout modules | poll cost follows the buffs an enemy carries, not the effects Healthbars supports; no per-poll strings or record tables; slots rebuilt only on real changes; staggered poll phases, at the price of about 17 % more polls at 60 fps; draw calls unchanged at the legacy schedule (recorder, `schedule=legacy`); built, offline numbers in 7.11 | C |
 | 7 | 1.14 status corrections | negligible: two more sources of increased damage taken, dead fallback lookups removed | C |
-| 8 | Boss bars | indicators applied after a change instead of every frame; boss bars 3-6 gain an indicator widget each, paid only while those bars show | C |
+| 8 | Boss bars | built (modernization plan, "Increment 8 status"; offline numbers in 7.13): indicators written only when they change, so a bar in a frame without a change makes 6 Lua calls and about 20 reads and writes nothing; the update hook returns at once without a boss, which leaves DMF's dispatch; bars 3-6 gain an indicator widget each, paid in the draw while those bars show: a fixed part per widget, also with the setting off once it exists, and about 6 µs per shown indicator in the game; at six bosses with 12 effects each about 670 µs for the boss element plus the widgets' fixed part, against 516 µs at `306816e`; one or two bosses slightly cheaper | C |
 | 9-12 | Renderer, gate R | the main reduction for healthbar-only; see above | B, C |
 | 13 | Sanctification | one more effect in the status engine, paid only when enabled | D1 |
 | 14 | Timers (#157, #159) | text work only for timed slots that are shown | D1 |
@@ -314,7 +320,7 @@ Expected effects are [expected] throughout.
 
 ## 7. Results
 
-Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, and the B0 probe after it added the engine call costs to 7.1. 7.9 adds R1's offline comparison with the world markers, 7.10 checkpoint B, 7.11 increment 6 offline, and 7.12 checkpoint C (increments 6 and 7 in the game). Everything else is still pending. Columns follow section 2.
+Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, and the B0 probe after it added the engine call costs to 7.1. 7.9 adds R1's offline comparison with the world markers, 7.10 checkpoint B, 7.11 increment 6 offline, 7.12 checkpoint C (increments 6 and 7 in the game), and 7.13 increment 8 offline. Everything else is still pending. Columns follow section 2.
 
 **How the checkpoint A numbers were taken** [measured]. One session per build, the game restarted between them, minimal load order (DMF, Healthbars, LuaExec; UIThrottle not loaded), the Psykhanium as host with its own enemy loop stopped. 80 passive Ragers on a grid 10-20 m ahead of a fixed camera (in the #352 session five of them stood at 21.5-22 m, because five grid points were off the navmesh); all 80 healthbar markers were in range and drawn. Healthbar-only settings, applied by the harness and restored afterwards. Each scene is 16 blocks in ABBA order, 8 with Healthbars enabled and 8 with it disabled through DMF, 300 recorded frames each after 60 dropped ones. A µs value is the median of the enabled blocks' medians minus the same for the disabled blocks; Mean is the same difference of block means; P95 and P99 are differences of the medians of the per-block percentiles. Allocations are the median per frame of `collectgarbage("count")` deltas inside the world-marker update and draw. The engine-call column comes only from the offline bench (7.8), a different scene.
 
@@ -496,7 +502,7 @@ The last column records whether the draw-call recording is byte-identical to the
 | 5 Settings and hook policy | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 6 Status engine and layout | 790 | 903 | 1,700 | 2,842 | Pending | 2,871 | Byte-identical in every commit of increment 6 for `bars` (heavy fight, 600 frames); with indicators (`debuffs`, `full`, `full_alt`) byte-identical through 6e, and from 6f on only at `schedule=legacy`, the default schedule moving indicator updates by design (7.11) |
 | 7 1.14 status corrections | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| 8 Boss bars | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 8 Boss bars | Pending | Pending | Pending | Pending | Pending | Pending | Byte-identical through `7c0f72c` for every config, from `b35f689` on also with six bosses (`boss=6`, heavy fight, 600 frames); from `f416cd6` byte-identical without bosses, and with `boss=6` changed on the boss bars only, by design (7.13) |
 | 9 Renderer, step 1 (R1) | Pending | Pending | Pending | Pending | Pending | Pending | Byte-identical with the flag at its default (world markers) for every R1 commit, on the heavy fight (600 frames: `bars`, `debuffs`, `full`, `full_alt`) |
 | 10 Renderer, step 2 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 11 Renderer, step 3 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
@@ -686,3 +692,41 @@ Healthbars at `ddf28d8` (before increment 6), at `de80901` (6e: the engine wired
 
 - With 6 bosses Healthbars' indicators cost about 180-190 µs of the element's 516-528 µs [measured]. They are still packed and written every frame (3.8) [source], which increment 8 makes change-driven. Only the first two bars carry Healthbars' indicators [runtime], the 1.14 gap that increment 8 closes. The shares with 1 and 2 bosses were not split from vanilla's.
 - MEM-06: with the six encounters ended one at a time, 1 s apart, through `event_boss_encounter_end`, the 6 boss targets and 2 indicator states held in weak tables were all collected by 5.6 s after the last end (still 6 and 2 at 1.5 s; the counts were read in the session, not kept), without a forced collection [runtime]. No boss was killed; kills are still to run.
+
+### 7.13 Increment 8: the boss bars, offline
+
+PR #360's bench with the game's own boss health element (`boss=6`: six Plague Ogryns with boss bars, hit with the fight's debuffs, the first ending and a new one starting every 6 s; `scripts/bench/healthbars/README.md`, "Boss bars"), the heavy fight with indicators (`heavy debuffs 3600 time boss=6`), the game source 1.14.2, LuaJIT with the JIT off, on one PC [measured, offline]. Lua time only: interpreted Lua ran at about a third of this speed in the game (7.10), the engine's own draw time is not in these numbers, and the bench calls Healthbars' hook without DMF's dispatch. Update and draw are the boss element's (`boss_update_us`, Healthbars' hook included, and `boss_draw_us`), the mean µs per measured frame; writes are the boss bar indicator widgets written per frame (`boss_writes`). Each value is the median of three runs, interleaved with the other build's.
+
+**The write rule** (`14b12ac`, which still wrote every shown bar in every frame as `306816e` did, against `a01ea4e`):
+
+| Build | Update µs | Draw µs | Writes per frame |
+|---|---|---|---|
+| `14b12ac` | 27.8 | 124.6 | 1.41 |
+| `a01ea4e` | 23.3 | 123.5 | 0.019 |
+| No mod (`none`; three runs after the pairs) | 19.5 | 96.1 | — |
+
+- The update loses 4.5 µs per frame (16 %); Healthbars' share of it, net of `none`, goes from about 8.4 to about 3.9 µs. The writes drop about 74-fold. `14b12ac` has no write counter; its 1.41 come from an untimed run of a copy that counts the writes.
+- The draw does not change, as designed: the same passes draw.
+- Two later sessions, a review's and one for this report with `none`, `14b12ac`, `a01ea4e`, `7c0f72c` and `c02174c` interleaved, repeat it: in the latter the update goes from 27.9 to 23.3 µs, Healthbars' share from 8.3 to 3.7 µs, with the same write counts [measured, offline].
+- `boss_force_writes`, PF-17's A/B in the game, overstates the cost before the write rule. With the same forcing added to a scratch copy of the bench, `a01ea4e` took 28.5 µs (every shown widget written in every frame, 1.41 writes per frame) against `14b12ac`'s 27.4 in the same session, about 1 µs more, because each forced write also records the state's shown baseline and the stamps [measured, offline]. In the game it is an upper bound of the cost before increment 8.
+
+**Bars 3-6** (`7c0f72c` against `f416cd6`; the indicators counted in `record.lua --compare` recordings of the same 3,600 frames):
+
+| Build | Update µs | Draw µs | Writes per frame | Polls per frame | Indicators drawn per frame, icons / texts |
+|---|---|---|---|---|---|
+| `7c0f72c`: indicators on bars 1-2 only | 23.1 | 126.8 | 0.019 | 5.339 | 3.22 / 3.01 |
+| `f416cd6`: bars 3-6 too | 26.7 | 178.2 | 0.058 | 6.007 | 9.84 / 8.81 |
+
+- The update grows by about 3.5 µs (3.1 µs in this report's five-build session): four more bars on its path, their polls (0.67 more per frame: four bars polling every 0.1 s at 60 fps; the count includes the fight's markers) and their writes.
+- The draw grows by 51 µs in that session, and in three later ones by 42 µs (a review's: 112.7 → 154.7 µs), 42 µs (this report's five-build session, with `c02174c`, which changes only the order of two checks in the creation path: 123.5 → 165.8 µs) and 50 µs (this report's second session, below: 124.1 → 173.8 µs) [measured, offline].
+- It has two parts. A scratch variant of `f416cd6` that makes the on-demand widgets but keeps them hidden drew 134.4 µs in the review's session and 143.3 µs in this report's second session, against 112.7 and 124.1 µs without them: about 5 µs per frame for each on-demand widget, whether it shows anything or not, as vanilla draws every widget of a drawn bar and walks all its passes; the rest, 20-31 µs, is about 3-4.6 µs per shown indicator (6.6 icons and 5.8 texts more per frame) [measured, offline]. The fixed part stays while the setting is off once the widgets exist. Bars 3-6 use only the row nearest the bar, so 16 of each widget's 32 passes never draw; a definition with only those 16 would lower the fixed part (a possible follow-up, not built).
+- The fight applies at most 6 effect types, so bars 3-6 show fewer than their 8 slots here.
+
+**Allocation.** Healthbars' update handler, called directly with six bosses on static and on-demand bars, allocates nothing over 1,000 frames (bosses moving between bars through removals and re-inserts, stacks, Time (s), the setting, the full-debug flag) after a warm-up that runs the whole schedule once, with the garbage collector stopped (`tests/Healthbars/test_boss.lua`) [measured, offline]. DMF's dispatch around it is not in that test; the game measures it (`boss_kb`, PF-17).
+
+**A cost model for the game**, for PF-17:
+- At `306816e` (7.12) a drawn indicator cost about 5.9 µs of draw (PF-10: about 2,140 µs for 360 indicators), and at six bosses with 12 effects each the 24 indicators of bars 1-2 cost about 180 µs (PF-17: 516 against 336 µs with the setting off), so about 1.5 µs per indicator went to the update and the writes [inferred from measured numbers].
+- The write rule removes most of that share in frames without a change: up to about 35 µs at six bosses [expected]. PF-17's blocks are not quiet (the effects are added again every 2 s, and a Time (s) text changes every second), so less of it shows there [expected].
+- Bars 3-6 add their indicators' draw: at six bosses with 8 or more effects each 4 × 8 = 32 more indicators, about 190 µs at 5.9 µs each [expected], plus the fixed part of the four on-demand widgets, which offline is about as large as the part per indicator at the bench's effect counts and is not measured in the game.
+- At six bosses with 12 effects each the boss element then costs about 516 − 35 + 190 ≈ 670 µs, plus the widgets' fixed part [expected]. That growth is the feature's cost, paid with the setting on and three or more bosses, the fixed part also with the setting off once the widgets exist. With one or two bosses the element gets slightly cheaper [expected].
+- PF-17's bounds in the regression tests follow from this model.
