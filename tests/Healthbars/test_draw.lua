@@ -765,6 +765,22 @@ test("engine calls: 6 per frame, 11 per full bar, 9 with the frame's shared valu
 	t.eq(frame(), 6 + 2 * 9 + (9 + 1 + 3) + 4 + 1)
 end)
 
+-- Grows the Lua stack well past what the measured frames use (as test_alloc.lua does). The full
+-- collection before a measured window halves a Lua stack much larger than its use, and the window's
+-- frames run one slot higher than the warm-up's (the call sits above the `before` local), so a
+-- collection that left the stack just large enough for the warm-up made the window's first frame
+-- grow it: 1,520-1,528 bytes in about 2 % of runs of this file, which no frame allocates. With the
+-- collector stopped nothing shrinks the stack again before the window ends.
+local function grow_stack(depth)
+	local a, b, c, d, e, f, g, h = 1, 2, 3, 4, 5, 6, 7, 8
+
+	if depth > 0 then
+		grow_stack(depth - 1)
+	end
+
+	return a + b + c + d + e + f + g + h
+end
+
 test("drawing allocates nothing per frame", function(t)
 	local Draw, st, e, env = new_draw(t)
 
@@ -851,6 +867,7 @@ test("drawing allocates nothing per frame", function(t)
 	frames(10)
 	collectgarbage("collect")
 	collectgarbage("stop")
+	grow_stack(200)
 	frames(10)
 
 	local before = collectgarbage("count")

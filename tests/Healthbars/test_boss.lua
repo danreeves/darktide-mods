@@ -283,6 +283,18 @@ local function held_weakly(element)
 	return held, written
 end
 
+-- Grows the Lua stack well past what the handler uses (as test_alloc.lua does), right after the
+-- collector stops: nothing shrinks it again until the collector restarts. See the allocation test.
+local function grow_stack(depth)
+	local a, b, c, d, e, f, g, h = 1, 2, 3, 4, 5, 6, 7, 8
+
+	if depth > 0 then
+		grow_stack(depth - 1)
+	end
+
+	return a + b + c + d + e + f + g + h
+end
+
 -- The bytes Healthbars' update handler allocates over `count` calls on the world's element, called
 -- directly with the collector stopped, after 60 calls that are not counted (the collection before them
 -- can shrink the Lua stack, which the handler's deepest frame would grow again; see the allocation
@@ -1002,9 +1014,13 @@ return {
 		-- collection between them could shrink the Lua stack (LuaJIT halves a stack much larger than
 		-- the part in use), and the handler's deepest frame would then grow it again inside the
 		-- window: bytes the count shows that are not Healthbars' (about 1.2 KB, seen once in a full
-		-- run). Whatever the collection freed is made again in the warm-up.
+		-- run). Whatever the collection freed is made again in the warm-up. The window's call also
+		-- sits three slots above the warm-up's (the locals between them), so the stack is grown well
+		-- past both first: a collection that left it just large enough for the warm-up would
+		-- otherwise make the window grow it (test_draw's allocation test failed that way).
 		collectgarbage("collect")
 		collectgarbage("stop")
+		grow_stack(200)
 		window(false)
 
 		-- Every target table's state after the warm-up: each was on a bar with an indicator widget,
