@@ -384,12 +384,16 @@ function Scenarios.group_b(t)
 	local BREEDS = Parity.BREEDS
 	local list = {}
 
+	-- Two boss bars: a Plague Ogryn on the top bar's two rows (6 DoTs and 8 debuffs, which the oracle
+	-- placed in full) and the stand-in jammed gunner on a lower bar's single row, every indicator
+	-- (15: the oracle left 7 out, so those frames take the pair's reduced check).
 	for _, numbers_only in ipairs({ false, true }) do
 		list[#list + 1] = everything(fixture, "B everything at once, numbers_only=" .. tostring(numbers_only), {
 			breed = BREEDS.gunner,
 			settings = { stagger = true, dot_numbers_only = numbers_only },
 			features = { show_info_label = numbers_only },
 			bosses = { { 305, 0 }, { 228, -38.5, offset = { 0, 40, 0 } } },
+			boss_targets = { BREEDS.plague_ogryn, BREEDS.jammed_gunner },
 		})
 	end
 

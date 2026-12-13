@@ -122,6 +122,11 @@ BossWorld.BREEDS = {
 		{ boss_health_bar_priority = 5, ignore_weakened_boss_name = true }),
 	-- An elite: no boss bar indicators (HealthbarMarker.lua's boss breed check).
 	executor = breed("renegade_executor", { minion = true, elite = true }),
+	-- A stand-in for an elite with a boss bar: Flak, so Brittleness applies, and a Weapon Malfunction
+	-- breed (HealthbarsStatus.lua:261-277). No boss of 1.14.2 can show Weapon Malfunction, so this is
+	-- the only way to the registry's 15 indicators on one bar.
+	jammed_gunner = breed("renegade_gunner", { minion = true, elite = true },
+		{ armor_type = "armored", trigger_boss_health_bar_on_aggro = true }),
 }
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
@@ -853,7 +858,8 @@ end
 -- definition, written by the current load's Layout.apply_boss (template.get_status of the marker
 -- file it loaded) with a copy of the state, so the state's own records are not touched; visible as
 -- the writer sets it. `row` is the row key; extra arguments go to apply_boss. The write counts in the
--- layout's boss_writes (count around a frame, not around a check).
+-- layout's boss_writes (count around a frame, not around a check). Returns the widget and what
+-- apply_boss returned (the placed indicators).
 function BossWorld:fresh_write(definition, state, row, ...)
 	local UIWidget = self.G.require("scripts/managers/ui/ui_widget")
 	local _, Layout = self.MarkerTemplate.get_status()
@@ -862,7 +868,7 @@ function BossWorld:fresh_write(definition, state, row, ...)
 
 	widget.visible = placed ~= false and placed > 0
 
-	return widget
+	return widget, placed
 end
 
 -- Settings: a setting changes as DMF changes it (mod:set, then on_setting_changed).

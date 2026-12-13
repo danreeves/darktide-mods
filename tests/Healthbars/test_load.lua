@@ -324,15 +324,18 @@ return {
 		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
 		local _, Layout = template.get_status()
 		-- The update hook, the boss bar's update with its first gate and a top bar's row key, and the
-		-- writer, whose early return is the quiet frame's path, with its name rule and slot positions.
+		-- writer, whose early return is the quiet frame's path, with its packing, name rule, row scale
+		-- and slot positions. Each with a count its code is above, so that a stub fails the check.
 		local functions = {
-			{ "the update hook", update },
-			{ "update_vanilla_boss_indicator", template.update_vanilla_boss_indicator },
-			{ "boss_indicators_shown", template.boss_indicators_shown },
-			{ "boss_name_left", upvalue(template.update_vanilla_boss_indicator, "boss_name_left") },
-			{ "Layout.apply_boss", Layout.apply_boss },
-			{ "Layout.boss_name_mode", Layout.boss_name_mode },
-			{ "place_boss_slots", upvalue(Layout.apply_boss, "place_boss_slots") },
+			{ "the update hook", update, 20 },
+			{ "update_vanilla_boss_indicator", template.update_vanilla_boss_indicator, 20 },
+			{ "boss_indicators_shown", template.boss_indicators_shown, 8 },
+			{ "boss_name_left", upvalue(template.update_vanilla_boss_indicator, "boss_name_left"), 20 },
+			{ "Layout.apply_boss", Layout.apply_boss, 20 },
+			{ "Layout.pack_boss", Layout.pack_boss, 20 },
+			{ "Layout.boss_name_mode", Layout.boss_name_mode, 20 },
+			{ "Layout.boss_row_scale", Layout.boss_row_scale, 6 },
+			{ "place_boss_slots", upvalue(Layout.apply_boss, "place_boss_slots"), 20 },
 		}
 		local banned = { TNEW = true, TDUP = true, FNEW = true, CAT = true }
 
@@ -341,7 +344,7 @@ return {
 
 			local ops = opcodes(entry[2])
 
-			t.ok(#ops > (entry[1] == "boss_indicators_shown" and 8 or 20), entry[1] .. ": " .. #ops .. " instructions")
+			t.ok(#ops > entry[3], entry[1] .. ": " .. #ops .. " instructions")
 
 			for pc = 1, #ops do
 				t.ok(not banned[ops[pc]], entry[1] .. ": " .. ops[pc] .. " at " .. pc)

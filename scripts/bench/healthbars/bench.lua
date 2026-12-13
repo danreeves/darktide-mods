@@ -1520,9 +1520,10 @@ local function status_counters()
 	return nil
 end
 
--- The boss bar writes so far, from the layout's counters (HealthbarsLayout.lua's Layout.counters,
--- the second value of the marker template's get_status); nil for a tree without them.
-local function boss_writes_counter()
+-- A boss bar counter so far, from the layout's counters (HealthbarsLayout.lua's Layout.counters, the
+-- second value of the marker template's get_status): boss_writes, the widgets written, or
+-- boss_shrinks, the writes whose row was shrunk; nil for a tree without it.
+local function boss_counter(name)
 	for _, m in ipairs(world_markers and world_markers._markers or {}) do
 		local get_status = m.template and m.template.get_status
 
@@ -1530,14 +1531,14 @@ local function boss_writes_counter()
 			local _, layout = get_status()
 			local counters = type(layout) == "table" and layout.counters
 
-			return type(counters) == "table" and counters.boss_writes or nil
+			return type(counters) == "table" and counters[name] or nil
 		end
 	end
 
 	return nil
 end
 
-local boss_writes_at_start
+local boss_writes_at_start, boss_shrinks_at_start
 local boss_update_total, boss_draw_total = 0, 0
 -- Path R's counters, from its runtime's dev_snapshot.
 local snapshot = {}
@@ -1555,7 +1556,7 @@ for frame = 1, WARMUP + FRAMES do
 
 	if frame == WARMUP + 1 then
 		status_at_start = status_counters()
-		boss_writes_at_start = boss_writes_counter()
+		boss_writes_at_start, boss_shrinks_at_start = boss_counter("boss_writes"), boss_counter("boss_shrinks")
 	end
 
 	hook_ticks = 0
@@ -1664,7 +1665,8 @@ local function pct(p)
 end
 
 local status_at_end = status_at_start and status_counters()
-local boss_writes_at_end = boss_writes_at_start and boss_writes_counter()
+local boss_writes_at_end = boss_writes_at_start and boss_counter("boss_writes")
+local boss_shrinks_at_end = boss_shrinks_at_start and boss_counter("boss_shrinks")
 
 local result = {
 	mod = WITH_MOD and "Healthbars" or "none",
@@ -1697,6 +1699,8 @@ local result = {
 	boss_update_us = BOSS > 0 and boss_update_total * TICK_US / counted_frames or nil,
 	boss_draw_us = BOSS > 0 and boss_draw_total * TICK_US / counted_frames or nil,
 	boss_writes = BOSS > 0 and boss_writes_at_end and (boss_writes_at_end - boss_writes_at_start) / counted_frames or nil,
+	boss_shrinks = BOSS > 0 and boss_shrinks_at_end and (boss_shrinks_at_end - boss_shrinks_at_start) / counted_frames or
+		nil,
 	r_records = runtime and r_records / counted_frames or nil,
 	r_candidates = runtime and r_candidates / counted_frames or nil,
 	r_bars_drawn = runtime and r_bars_drawn / counted_frames or nil,
@@ -1727,7 +1731,7 @@ if MODE == "count" then
 	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "schedule", "boss", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_draw_us", "boss_writes", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "schedule", "boss", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_draw_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do

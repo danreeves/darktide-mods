@@ -66,10 +66,11 @@ local function hash(text)
 end
 
 -- Runs every scenario of a group; fails at the first difference. Returns the frames that showed
--- an indicator, per scenario name.
+-- an indicator and the frames in which a boss widget took the reduced check (the oracle left
+-- indicators out), per scenario name.
 local function run_all(t, scenarios)
 	local Parity = support(t, "status_parity")
-	local shown = {}
+	local shown, overflow = {}, {}
 
 	t.ok(#scenarios > 0, "no scenarios")
 
@@ -80,10 +81,12 @@ local function run_all(t, scenarios)
 			t.fail(problem)
 		end
 
-		shown[scenarios[i].name .. (scenarios[i].seed and " " .. scenarios[i].seed or "")] = pair.shown_frames
+		local name = scenarios[i].name .. (scenarios[i].seed and " " .. scenarios[i].seed or "")
+
+		shown[name], overflow[name] = pair.shown_frames, pair.boss_overflow_frames
 	end
 
-	return shown
+	return shown, overflow
 end
 
 local function scenarios_of(t)
@@ -531,7 +534,16 @@ return {
 	end },
 
 	{ "group B: combinations", function(t)
-		all_shown(t, run_all(t, scenarios_of(t).group_b(t)))
+		local shown, overflow = run_all(t, scenarios_of(t).group_b(t))
+
+		all_shown(t, shown)
+
+		-- The jammed gunner's single row of 15 on the second boss bar, which the oracle cut at 8.
+		for _, numbers_only in ipairs({ "false", "true" }) do
+			local name = "B everything at once, numbers_only=" .. numbers_only
+
+			t.ok((overflow[name] or 0) > 0, name .. ": frames beyond the oracle's slots: " .. tostring(overflow[name]))
+		end
 	end },
 
 	{ "group C: settings timing", function(t)
@@ -618,8 +630,25 @@ return {
 
 	{ "group R: seeded random runs", function(t)
 		local seeds = tonumber(os.getenv("HB_PARITY_SEEDS") or "") or 40
+		local scenarios = scenarios_of(t)
+		local runs = scenarios.fuzz(t, seeds, 600)
 
-		all_shown(t, run_all(t, scenarios_of(t).fuzz(t, seeds, 600)))
+		-- Seed 176 blanks a numbers-only DoT on a lower row while the oracle's row of 8 overflows.
+		if seeds < 176 then
+			runs[#runs + 1] = scenarios.fuzz(t, 1, 600, 176)[1]
+		end
+
+		local shown, overflow = run_all(t, runs)
+		local frames = 0
+
+		all_shown(t, shown)
+
+		-- The even seeds move their boss bar into a lower row, whose single row the oracle cut at 8.
+		for _, count in pairs(overflow) do
+			frames = frames + count
+		end
+
+		t.ok(frames > 0, "frames beyond the oracle's slots: " .. frames)
 	end },
 
 	{ "the forced schedule makes the oracle poll in the frames the current side polled", function(t)
@@ -738,6 +767,23 @@ return {
 		for _, mutant in ipairs(mutants) do
 			t.ok(Mutants.run(t, Parity, Scenarios, mutant), "survived: " .. mutant.name)
 		end
+	end },
+
+	{ "the reduced boss check's count catches a boss bar that leaves indicators out, and only the count", function(t)
+		local Parity = support(t, "status_parity")
+		local Mutants = support(t, "status_mutants")
+		local Scenarios = scenarios_of(t)
+		local mutant = Mutants.DROPPING
+
+		local problem = Mutants.run(t, Parity, Scenarios, mutant)
+
+		t.ok(problem and problem:find("occupied, %d+ active %(overflow%)") ~= nil,
+			"the count catches it: " .. tostring(problem))
+
+		Parity.overflow_count = false
+		problem = Mutants.run(t, Parity, Scenarios, mutant)
+		Parity.overflow_count = true
+		t.eq(problem, nil, "without the count it survives")
 	end },
 
 	{ "a mutant whose code is not there exactly once is an error", function(t)

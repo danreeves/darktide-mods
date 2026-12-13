@@ -595,8 +595,8 @@ end
 
 -- A boss bar's indicator widget for a bar `bar_width` wide whose centre is at `center_x` on the node
 -- `scenegraph_id` (default "health_bar", the static bars' node), with `content_overrides` merged into
--- its content (UIWidget.create_definition's own argument). Its content's healthbars_row_slots is the
--- capacity of the row above the boss name over this bar (Layout.apply_boss).
+-- its content (UIWidget.create_definition's own argument). Its content's healthbars_row_width is the
+-- bar's width, which a row of indicators spans at most (Layout.apply_boss shrinks a longer row).
 template.create_vanilla_boss_indicator_definition = function(bar_width, center_x, scenegraph_id, content_overrides)
 	local header_font_setting_name = "nameplates"
 	local header_font_settings = UIFontSettings[header_font_setting_name]
@@ -657,7 +657,7 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 	-- (ui_widget.lua:106-110), so the caller's table stays as it was.
 	local definition = UIWidget.create_definition(passes, scenegraph_id or "health_bar", content_overrides)
 
-	definition.content.healthbars_row_slots = Layout.boss_row_slots(bar_width)
+	definition.content.healthbars_row_width = bar_width
 
 	return definition
 end

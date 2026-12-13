@@ -107,9 +107,15 @@ Parity.LEGACY_ONLY_CONTENT = LEGACY_ONLY_CONTENT
 -- this file (each dofile) agrees on it.
 Parity.UNSET = "<unset>"
 
-local function breed(name, armor_type, tags)
-	return { name = name, display_name = "loc_breed_display_name_" .. name, armor_type = armor_type,
+local function breed(name, armor_type, tags, extra)
+	local result = { name = name, display_name = "loc_breed_display_name_" .. name, armor_type = armor_type,
 		tags = tags, hit_zone_weakspot_types = {} }
+
+	for k, v in pairs(extra or {}) do
+		result[k] = v
+	end
+
+	return result
 end
 
 -- Armour types from scripts/settings/breed/breeds/ (game 1.14.1).
@@ -129,6 +135,10 @@ Parity.BREEDS = {
 	-- Monsters, for boss targets of their own (group H).
 	beast_of_nurgle = breed("chaos_beast_of_nurgle", "resistant", { minion = true, monster = true }),
 	chaos_spawn = breed("chaos_spawn", "resistant", { minion = true, monster = true }),
+	-- A stand-in for a boss bar on a Weapon Malfunction breed, which 1.14.2 does not have; the only way
+	-- to reach 15 indicators on one (HealthbarMarker.lua:1012-1024, HealthbarsStatus.lua:261-277).
+	jammed_gunner = breed("renegade_gunner", "armored", { minion = true, elite = true },
+		{ trigger_boss_health_bar_on_aggro = true }),
 }
 
 local DEFAULT_FEATURES = {
@@ -498,6 +508,9 @@ function Parity.new(t, options)
 		sides = new and { legacy, new } or { legacy },
 		schedule = options.schedule or "auto",
 		forced = options.schedule == "forced",
+		-- The current side is the oracle itself (a framework test, Mutants.scheduled): it leaves out what
+		-- the oracle leaves out, so its boss widgets are compared in full, never by the reduced check.
+		oracle_layout = options.new_path == Parity.LEGACY_PATH,
 		exclude = merge(LEGACY_ONLY_CONTENT, options.exclude),
 		log = {},
 		bosses = {},
@@ -505,6 +518,9 @@ function Parity.new(t, options)
 		polls = 0,
 		shown_frames = 0,
 		boss_shown_frames = 0,
+		-- Frames in which a boss widget took the reduced check (Pair:compare): the oracle left
+		-- indicators out.
+		boss_overflow_frames = 0,
 	}, Pair)
 
 	-- A later poll phase for the current marker's state, which takes the next one when it is made.
@@ -867,10 +883,155 @@ function Pair:dry_poll_differs(show_dots, show_debuffs)
 	return nil
 end
 
--- A content field only the current file's boss definition has: the capacity of the row above a top
--- bar's boss name (HealthbarMarker.lua's create_vanilla_boss_indicator_definition).
-local BOSS_EXCLUDE = { healthbars_row_slots = true }
+-- The bar's width, a field the oracle's definition does not have (the current file's
+-- create_vanilla_boss_indicator_definition).
+local BOSS_EXCLUDE = { healthbars_row_width = true }
 
+local BOSS_ICONS, BOSS_TEXTS = {}, {}
+
+for slot = 1, 16 do
+	BOSS_ICONS[slot], BOSS_TEXTS[slot] = "boss_status_icon_" .. slot, "boss_status_stacks_" .. slot
+end
+
+-- Whether the reduced check counts the current side's indicators against the oracle's active ones;
+-- test_status_parity turns it off once to show that the count is what catches a boss bar that
+-- leaves indicators out.
+Parity.overflow_count = true
+
+local function deep_copy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+
+	local copy = {}
+
+	for k, v in pairs(value) do
+		copy[k] = deep_copy(v)
+	end
+
+	return copy
+end
+
+-- A boss slot the last write gave an indicator: an icon, a number ("numbers only" DoTs have no icon),
+-- or a colour. An indicator both sides place can draw nothing (a numbers-only DoT without a value:
+-- no icon, text ""), but its write still colours the slot, while both writers empty a slot with
+-- alpha 0 and the definition's slots start at alpha 0.
+local function boss_occupied(widget, slot)
+	local content, style = widget.content, widget.style
+	local icon_color = style[BOSS_ICONS[slot]].color
+	local text_color = style[BOSS_TEXTS[slot]].text_color
+
+	return content[BOSS_ICONS[slot]] ~= nil or (content[BOSS_TEXTS[slot]] or "") ~= "" or
+		(icon_color ~= nil and icon_color[1] ~= 0) or (text_color ~= nil and text_color[1] ~= 0)
+end
+
+-- The oracle's count of active indicators when it left some of them out of a shown boss widget (its
+-- single row holds 8, its debuff row 8), else nil: its widget is then no oracle for this frame's
+-- layout. It packs only in a shown update, and its hide keeps the lists, so a hidden widget's
+-- lists may be stale and never count.
+local function boss_overflow(boss, legacy_target)
+	local state = boss.legacy.visible == true and legacy_target and
+		legacy_target.healthbars_vanilla_boss_indicator_state
+
+	if not state then
+		return nil
+	end
+
+	local active = #state._active_dots + #state._active_debuffs
+
+	return active > #state._placement_slots and active or nil
+end
+
+-- The reduced check of a frame in which the oracle left indicators out: both widgets shown alike; the
+-- current one shows exactly the oracle's active count; and the first of its occupied slots, in slot
+-- order, show what the oracle's occupied slots show in slot order: icon, text, every channel of the
+-- icon's and the text's colour, the text's alignment. Font sizes, offsets and sizes are not compared:
+-- the current side's row starts earlier and may shrink.
+local function overflow_differs(label, lw, nw, active)
+	if lw.visible ~= nw.visible then
+		return label .. ".visible: " .. tostring(lw.visible) .. " vs " .. tostring(nw.visible)
+	end
+
+	local occupied = {}
+
+	for slot = 1, 16 do
+		if boss_occupied(nw, slot) then
+			occupied[#occupied + 1] = slot
+		end
+	end
+
+	if Parity.overflow_count and #occupied ~= active then
+		return string.format("%s: %d occupied, %d active (overflow)", label, #occupied, active)
+	end
+
+	local k = 0
+
+	for slot = 1, 16 do
+		if boss_occupied(lw, slot) then
+			k = k + 1
+
+			local new_slot = occupied[k]
+
+			if not new_slot then
+				return string.format("%s: the oracle's slot %d has no counterpart (overflow)", label, slot)
+			end
+
+			local li, ni = BOSS_ICONS[slot], BOSS_ICONS[new_slot]
+			local lt, nt = BOSS_TEXTS[slot], BOSS_TEXTS[new_slot]
+			local where = differ(lw.content[li], nw.content[ni]) and "icon" or
+				differ(lw.content[lt], nw.content[nt]) and "text" or
+				differ(lw.style[li].color, nw.style[ni].color) and "icon colour" or
+				differ(lw.style[lt].text_color, nw.style[nt].text_color) and "text colour" or
+				lw.style[lt].text_horizontal_alignment ~= nw.style[nt].text_horizontal_alignment and "alignment" or
+				lw.style[lt].text_vertical_alignment ~= nw.style[nt].text_vertical_alignment and "alignment" or nil
+
+			if where then
+				return string.format("%s: the oracle's slot %d against slot %d, %s (overflow)", label, slot, new_slot,
+					where)
+			end
+		end
+	end
+
+	return nil
+end
+
+-- After an overflow the current side has emptied slots the oracle never wrote; they keep the RGB,
+-- font size and alignment of what they showed last (Layout.apply_boss empties a slot by its content
+-- and alpha) and draw nothing. A copy of the current widget in which every slot empty on both sides
+-- takes the oracle's fields, apart from what decides the draw: offset, size and alpha.
+local function settled(lw, nw)
+	local style = deep_copy(nw.style)
+
+	for slot = 1, 16 do
+		if not boss_occupied(lw, slot) and not boss_occupied(nw, slot) then
+			for _, id in ipairs({ BOSS_ICONS[slot], BOSS_TEXTS[slot] }) do
+				local from, to = lw.style[id], style[id]
+
+				if from and to then
+					for k, v in pairs(from) do
+						if k ~= "offset" and k ~= "size" and k ~= "color" and k ~= "text_color" then
+							to[k] = deep_copy(v)
+						end
+					end
+
+					for _, key in ipairs({ "color", "text_color" }) do
+						if from[key] and to[key] then
+							to[key][2], to[key][3], to[key][4] = from[key][2], from[key][3], from[key][4]
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return { content = nw.content, style = style, visible = nw.visible, alpha_multiplier = nw.alpha_multiplier,
+		passes = nw.passes }
+end
+
+-- The marker widget, then each boss pair: in a frame in which the oracle left indicators out, the
+-- reduced check (and the pair diverged for the rest of the run); after one, the full comparison
+-- with the slots empty on both sides settled; else the full comparison. With the oracle on both
+-- sides, always the full comparison.
 function Pair:compare()
 	local legacy, new = self.legacy, self.new
 	local problem = widget_differs("marker", legacy.widget, new.widget, self.exclude)
@@ -885,8 +1046,18 @@ function Pair:compare()
 
 	for i = 1, #self.bosses do
 		local boss = self.bosses[i]
+		local label = "boss " .. i
+		local active = not self.oracle_layout and boss_overflow(boss, boss.target and self.targets.legacy[boss.target])
 
-		problem = widget_differs("boss " .. i, boss.legacy, boss.new, BOSS_EXCLUDE)
+		if active then
+			boss.diverged = true
+			self.boss_overflow_frames = self.boss_overflow_frames + 1
+			problem = overflow_differs(label, boss.legacy, boss.new, active)
+		elseif boss.diverged then
+			problem = widget_differs(label, boss.legacy, settled(boss.legacy, boss.new), BOSS_EXCLUDE)
+		else
+			problem = widget_differs(label, boss.legacy, boss.new, BOSS_EXCLUDE)
+		end
 
 		if problem then
 			return problem

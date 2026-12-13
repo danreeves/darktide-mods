@@ -476,7 +476,7 @@ Mutants.BOSS = {
 		name = "layout: a boss bar's DoTs stay in the upper row without debuffs",
 		path = LAYOUT,
 		engine = true,
-		edits = { { "local next_dot = debuffs > 0 and 1 or cols + 1", "local next_dot = 1" } },
+		edits = { { "local next_dot = debuffs > 0 and 1 or first", "local next_dot = 1" } },
 		scenarios = named("G one bar, offset nil"),
 	},
 	{
@@ -557,6 +557,26 @@ Mutants.BOSS = {
 		edits = { { "STATUS_COUNTERS.resolves)\nend", "0)\nend" } },
 		scenarios = named("H settings and full debug while the boss bars resolve them"),
 	},
+}
+
+-- The boss packing with the caps of 26.10.24: the row nearest the bar always from slot 9, so it
+-- stops at slot 16, and the single row at 8 placements; the rest left out. Only the reduced check's
+-- count (support/status_parity.lua) tells it from the oracle, which left the same indicators out;
+-- test_status_parity runs it with and without the count.
+Mutants.DROPPING = {
+	name = "layout: a boss bar leaves out what 26.10.24's slots do not hold",
+	path = LAYOUT,
+	engine = true,
+	edits = {
+		{ "local first = near > COLS and SLOTS + 1 - near or COLS + 1", "local first = COLS + 1" },
+		{ "\t\t\tif is_dot[entry] then\n\t\t\t\tslot = slot + 1", "\t\t\tif is_dot[entry] and slot < SLOTS then\n\t\t\t\tslot = slot + 1" },
+		{ "\t\t\tif not is_dot[entry] then\n\t\t\t\tslot = slot + 1",
+			"\t\t\tif not is_dot[entry] and slot < SLOTS then\n\t\t\t\tslot = slot + 1" },
+		{ "\t\tplaced = placed + 1\n\n\t\tif is_dot[entry] then\n",
+			"\t\tplaced = placed + 1\n\n\t\tif not is_dot[entry] and next_debuff > SLOTS then\n" ..
+			"\t\t\tplaced = placed - 1\n\t\telseif is_dot[entry] then\n" },
+	},
+	scenarios = named("B everything at once, numbers_only="),
 }
 
 -- Runs an engine mutant through the probe (support/status_probe.lua) on its scenarios, or its

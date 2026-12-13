@@ -25,6 +25,10 @@
 -- widget of Healthbars' own (Healthbars.lua's update hook), checked by check_bars as the static
 -- groups' are, and on its bar's node and offset.
 --
+-- Nothing left out (8f): check_bars also checks that the fresh write placed every indicator of the
+-- state and that the bar's rows fit it (check_rows): every icon within the bar's width, none on
+-- another, full size while a row fits, else shrunk just enough; slot 1 where the definition has it.
+--
 -- The last test runs the offline bench's boss scene (scripts/bench/healthbars, boss=N) as a script:
 -- it runs, prints its boss numbers, and its recordings are the same in every process.
 
@@ -168,6 +172,7 @@ local function same_slot_styles(t, widget, fresh, where)
 
 		if slot and not occupied(fresh, slot) then
 			t.same(actual.offset, expected.offset, where .. ": empty " .. id .. " offset")
+			t.same(actual.size, expected.size, where .. ": empty " .. id .. " size")
 			t.eq((actual.color or actual.text_color)[1], (expected.color or expected.text_color)[1],
 				where .. ": empty " .. id .. " alpha")
 		else
@@ -176,11 +181,11 @@ local function same_slot_styles(t, widget, fresh, where)
 	end
 end
 
--- A top bar written with the boss name's left edge `row` (`width` wide): no indicator's 25 x 25 box
--- meets the name's, and the indicators are above the name only when the two rows would reach it:
--- the longer of the two rows that the state's indicators fill (with any debuff, the DoTs over the
--- bar and the debuffs by it, 8 at most each; without, the DoTs by the bar) ends less than 4 units
--- left of the name.
+-- A top bar written with the boss name's left edge `row` (`width` wide): no indicator's box (25 x 25,
+-- or smaller in a shrunk row) meets the name's, and the indicators are above the name only when the
+-- two rows would reach it: the longer of the two rows that the state's indicators fill (with any
+-- debuff, the DoTs over the bar and the debuffs by it; without, the DoTs by the bar) ends, at full
+-- size, less than 4 units left of the name.
 local function check_name_clear(t, world, widget, state, row, width, where)
 	local Status = world:status()
 	local style = widget.style
@@ -188,9 +193,10 @@ local function check_name_clear(t, world, widget, state, row, width, where)
 
 	for slot = 1, 16 do
 		if occupied(widget, slot) then
-			local x, y = style["boss_status_icon_" .. slot].offset[1], style["boss_status_icon_" .. slot].offset[2]
+			local icon = style["boss_status_icon_" .. slot]
+			local x, y, half = icon.offset[1], icon.offset[2], icon.size[1] * 0.5
 
-			t.ok(not (x - 12.5 < row + width and x + 12.5 > row and y - 12.5 < NAME_BOTTOM and y + 12.5 > NAME_TOP),
+			t.ok(not (x - half < row + width and x + half > row and y - half < NAME_BOTTOM and y + half > NAME_TOP),
 				string.format("%s: slot %d at %s, %s meets the name from %s, %s wide", where, slot, x, y, row, width))
 			above = above or y == -77
 		end
@@ -207,10 +213,61 @@ local function check_name_clear(t, world, widget, state, row, width, where)
 			end
 		end
 
-		local k = debuffs > 0 and math.max(math.min(dots, 8), math.min(debuffs, 8)) or math.min(dots, 8)
+		local k = debuffs > 0 and math.max(dots, debuffs) or dots
 		local left_x = world.definition_of[widget].style.boss_status_icon_1.offset[1]
 
 		t.ok(left_x + 29 * (k - 1) + 16.5 > row, string.format("%s: above the name, though %d per row fit", where, k))
+	end
+end
+
+-- A boss indicator widget's occupied slots against its bar: each icon's box within the bar, from its
+-- left end L (the definition's slot 1 x - 12.5) to L + W (the widget's healthbars_row_width, the bar's
+-- width; 228 without one, the writer's default); no two boxes of a row (the occupied slots on one y)
+-- overlapping; a row of c boxes 25 exactly while c icons fit W at full size (29 c - 4 <= W), else
+-- 25 W / (29 c - 4); and slot 1 where the definition has it, empty or not.
+local function check_rows(t, world, widget, where)
+	local style = widget.style
+	local x1 = world.definition_of[widget].style.boss_status_icon_1.offset[1]
+	local left, width = x1 - 12.5, widget.content.healthbars_row_width or 228
+	local rows, ys = {}, {}
+
+	t.eq(style.boss_status_icon_1.offset[1], x1, where .. ": slot 1 where the definition has it")
+
+	for slot = 1, 16 do
+		if occupied(widget, slot) then
+			local icon = style["boss_status_icon_" .. slot]
+			local x, y, size = icon.offset[1], icon.offset[2], icon.size[1]
+
+			t.ok(x - size * 0.5 > left - 1e-9 and x + size * 0.5 < left + width + 1e-9,
+				string.format("%s: slot %d (%s wide at %s) outside the bar from %s, %s wide", where, slot, size, x, left,
+					width))
+
+			if not rows[y] then
+				rows[y] = {}
+				ys[#ys + 1] = y
+			end
+
+			rows[y][#rows[y] + 1] = { slot = slot, x = x, size = size }
+		end
+	end
+
+	for _, y in ipairs(ys) do
+		local row = rows[y]
+		local count = #row
+		local size = 29 * count - 4 <= width and 25 or 25 * width / (29 * count - 4)
+
+		for i, box in ipairs(row) do
+			t.ok(size == 25 and box.size == 25 or size ~= 25 and math.abs(box.size - size) < 1e-9,
+				string.format("%s: slot %d is %s wide in a row of %d over %s, expected %s", where, box.slot, box.size, count,
+					width, size))
+
+			if i > 1 then
+				local before = row[i - 1]
+
+				t.ok(before.x + before.size * 0.5 < box.x - box.size * 0.5 + 1e-9,
+					string.format("%s: slots %d and %d overlap", where, before.slot, box.slot))
+			end
+		end
 	end
 end
 
@@ -281,11 +338,13 @@ local function check_bars(t, world, element, label, unsettled)
 
 				t.ok(state, where .. ": no state")
 
-				local fresh = world:fresh_write(world.definition_of[widget], state, row)
+				local fresh, placed = world:fresh_write(world.definition_of[widget], state, row)
 
+				t.eq(placed, state and state.n, where .. ": every indicator placed")
 				t.eq(widget.visible, fresh.visible, where .. ": visible")
 				t.same(widget.content, fresh.content, where .. ": content")
 				same_slot_styles(t, widget, fresh, where)
+				check_rows(t, world, widget, where)
 
 				if type(row) == "number" then
 					check_name_clear(t, world, widget, state, row, width, where)
@@ -1099,7 +1158,9 @@ return {
 		end
 
 		-- Seven bosses, six bars and one queued, each with its own Bleed and a Brittleness in
-		-- Time (s); every other one burns.
+		-- Time (s); every other one burns. Bosses 1 and 4 have every other effect too, 12 indicators,
+		-- more than a double bar's row above the name (10) and the row of bars 3-6 (8) hold at full
+		-- size, so the window shrinks rows as the targets move.
 		for k = 1, 7 do
 			local unit = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
 
@@ -1108,6 +1169,14 @@ return {
 
 			if k % 2 == 0 then
 				world:add_buff(unit, "flamer_assault", 2)
+			end
+
+			if k == 1 or k == 4 then
+				for _, name in ipairs(ALL_EFFECTS) do
+					if name ~= "bleed" then
+						world:add_buff(unit, name, 2)
+					end
+				end
 			end
 
 			units[k] = unit
@@ -1271,6 +1340,7 @@ return {
 		t.eq(#world.measures, measured, "measurements in the warm-up")
 
 		local writes, polls = Layout.counters.boss_writes, Status.counters.polls
+		local shrinks = Layout.counters.boss_shrinks
 		local measures = #world.measures
 
 		window(true)
@@ -1290,6 +1360,7 @@ return {
 		t.eq(#array, 6)
 		t.ok(Layout.counters.boss_writes - writes > 50, "writes: " .. Layout.counters.boss_writes - writes)
 		t.ok(Status.counters.polls - polls > 150, "polls: " .. Status.counters.polls - polls)
+		t.ok(Layout.counters.boss_shrinks - shrinks > 0, "shrunk rows: " .. Layout.counters.boss_shrinks - shrinks)
 	end },
 
 	{ "bars 3-6: an indicator widget of their own per on-demand group, made once, on its bar", function(t)
@@ -2344,6 +2415,191 @@ return {
 		t.eq(lower, 8, "bars on the lower lines")
 	end },
 
+	{ "15 indicators on every bar kind: none left out, shrunk only where a row does not fit", function(t)
+		-- Every effect there is, on the stand-in jammed gunner (support/boss_world.lua): the fixtures'
+		-- DoTs and debuffs (boss k with k stacks of Bleed), Brittleness, Weapon Malfunction and Stagger
+		-- (its blackboard).
+		local KEPT = { bleed = true, flamer_assault = true, increase_damage_taken = true }
+
+		local function jammed(world, k)
+			local unit = world:add_boss(BossWorld.BREEDS.jammed_gunner, { expire = false })
+
+			for _, name in ipairs(ALL_EFFECTS) do
+				world:add_buff(unit, name, name == "bleed" and k or 2)
+			end
+
+			world:add_buff(unit, "rending_debuff", 2)
+			world:add_buff(unit, "minion_weapon_malfunction", 1)
+			local blackboards = rawget(world.G, "BLACKBOARDS") or {}
+
+			world.G.BLACKBOARDS = blackboards
+			blackboards[unit] = { stagger = { num_triggered_staggers = 1 } }
+			world:start(unit)
+
+			return unit
+		end
+
+		-- A bar's widget holds its 15 indicators in one row from slot `first` on y, at `f` of full size
+		-- from the bar's left end (f == 1: the definition's stride, bit for bit), each font the engine's
+		-- times f (fresh_write shares the writer, so check_bars cannot tell a font left unscaled); every
+		-- other slot is empty.
+		local function holds(world, bar, first, y, f, label)
+			local widget = world:indicator(bar.group)
+			local state = bar.target.healthbars_vanilla_boss_indicator_state
+			local Status = world:status()
+			local x1 = world.definition_of[widget].style.boss_status_icon_1.offset[1]
+
+			t.eq(state.n, 15, label .. ": every indicator")
+
+			for slot = 1, 16 do
+				local k = slot - first + 1
+				local where = label .. ", slot " .. slot
+
+				t.eq(occupied(widget, slot), k >= 1 and k <= 15, where)
+
+				if k >= 1 and k <= 15 then
+					local icon, text = widget.style["boss_status_icon_" .. slot], widget.style["boss_status_stacks_" .. slot]
+					local font = Status.present(state, state.list[k]).font_size
+
+					if f == 1 then
+						t.ok(icon.offset[1] == x1 + 29 * (k - 1) and icon.offset[2] == y and icon.size[1] == 25 and
+							text.font_size == font, string.format("%s: at %s, %s size %s font %s", where, icon.offset[1],
+								icon.offset[2], icon.size[1], text.font_size))
+					else
+						t.ok(math.abs(icon.offset[1] - (x1 - 12.5 + (29 * (k - 1) + 12.5) * f)) < 1e-9 and icon.offset[2] == y and
+							math.abs(icon.size[1] - 25 * f) < 1e-9 and math.abs(text.font_size - font * f) < 1e-12,
+							string.format("%s: at %s, %s size %s font %s (%s x %s)", where, icon.offset[1], icon.offset[2],
+								icon.size[1], text.font_size, font, f))
+					end
+				end
+			end
+		end
+
+		-- (a) Seven, six bars and one queued: the double bars above the wide name, shrunk to 305 from
+		-- slot 2; bars 3-6 one row by the bar, shrunk to 228 from slot 2.
+		local world = world_of(t, { settings = { stagger = true }, name_width = widths({ renegade_gunner = WIDE }) })
+		local units = {}
+
+		for k = 1, 7 do
+			units[k] = jammed(world, k)
+		end
+
+		run(t, world, 12, "seven")
+		expect_quiet(t, world, 6, "seven")
+		t.eq(#world:mapping(), 6, "six bars")
+
+		for i, bar in ipairs(world:mapping()) do
+			if i <= 2 then
+				holds(world, bar, 2, -77, 305 / 431, "seven, bar " .. i .. " above the name")
+			else
+				holds(world, bar, 2, -32, 228 / 431, "seven, bar " .. i .. " by the bar")
+			end
+		end
+
+		-- (b) Down to one: the single bar above the name at full size (15 fit 640), slots 1-15.
+		for k = 2, 7 do
+			world:finish(units[k])
+			run(t, world, 3, "finished " .. k)
+			expect_quiet(t, world, 3, "finished " .. k)
+		end
+
+		t.eq(world:mapping()[1].index, 1, "the single bar")
+		holds(world, world:mapping()[1], 1, -77, 1, "the single bar")
+
+		-- (e) The single bar moved into a lower row by another mod: one row by the bar, at full size,
+		-- ending at slot 16; and back.
+		local offset = world:indicator(world:mapping()[1].group).offset
+
+		offset[2] = 40
+		expect_writes(t, world, { 1 }, "the single bar lower")
+		holds(world, world:mapping()[1], 2, -32, 1, "the single bar lower")
+		expect_quiet(t, world, 6, "the single bar lower")
+		offset[2] = 0
+		expect_writes(t, world, { 1 }, "the single bar back")
+		holds(world, world:mapping()[1], 1, -77, 1, "the single bar back")
+
+		-- (c) No name known, one boss: the two rows at full size, the DoTs in slots 1-6 over the bar and
+		-- the nine debuffs by it from slot 8; slot 7 empty, where the definition has it.
+		world = world_of(t, { settings = { stagger = true } })
+		jammed(world, 1)
+		run(t, world, 12, "no name")
+		expect_quiet(t, world, 6, "no name")
+
+		local widget = world:indicator(world:mapping()[1].group)
+		local definition = world.definition_of[widget]
+		local x1 = definition.style.boss_status_icon_1.offset[1]
+
+		for slot = 1, 16 do
+			local icon, d = widget.style["boss_status_icon_" .. slot], definition.style["boss_status_icon_" .. slot]
+			local x, y = d.offset[1], d.offset[2]
+
+			if slot >= 8 then
+				x, y = x1 + 29 * (slot - 8), -32
+			end
+
+			t.eq(occupied(widget, slot), slot ~= 7, "no name, slot " .. slot)
+			t.ok(icon.offset[1] == x and icon.offset[2] == y and icon.size[1] == 25,
+				string.format("no name, slot %d at %s, %s size %s", slot, icon.offset[1], icon.offset[2], icon.size[1]))
+		end
+
+		-- (d) Recolor's 3 x 4 groups with names: its top-line copies above the name like the double
+		-- bars, its lower lines one row by the bar, all shrunk to their 305.
+		world = world_of(t, { recolor = { lines = 3, columns = 4 }, settings = { stagger = true },
+			name_width = widths({ renegade_gunner = WIDE }) })
+		units = {}
+
+		for k = 1, 12 do
+			units[k] = jammed(world, k)
+		end
+
+		run(t, world, 12, "Recolor")
+		expect_quiet(t, world, 6, "Recolor")
+
+		local top, lower = 0, 0
+
+		for i, bar in ipairs(world:mapping()) do
+			widget = world:indicator(bar.group)
+			t.eq(widget.content.healthbars_row_width, 305, "Recolor bar " .. i .. ": the copy's width")
+
+			if widget.offset[2] == 0 then
+				top = top + 1
+				holds(world, bar, 2, -77, 305 / 431, "Recolor bar " .. i .. " above the name")
+			else
+				lower = lower + 1
+				holds(world, bar, 2, -32, 305 / 431, "Recolor bar " .. i .. " by the bar")
+			end
+		end
+
+		t.eq(top, 4, "bars on the top line")
+		t.eq(lower, 8, "bars on the lower lines")
+
+		-- (g) Every boss down to 3: each bar written once, every slot where a fresh write of the 3 puts
+		-- it (check_bars), then quiet.
+		for _, unit in ipairs(units) do
+			for _, name in ipairs(ALL_EFFECTS) do
+				if not KEPT[name] then
+					world:fake(unit):remove(name, 10)
+				end
+			end
+
+			world:fake(unit):remove("rending_debuff", 10)
+			world:fake(unit):remove("minion_weapon_malfunction", 10)
+			rawget(world.G, "BLACKBOARDS")[unit] = nil
+		end
+
+		local total, bars = writes_over(t, world, 30, "down to 3")
+
+		table.sort(bars)
+		t.eq(total, 12, "down to 3: writes")
+		t.same(bars, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }, "down to 3: each bar once")
+
+		for i, bar in ipairs(world:mapping()) do
+			t.eq(bar.target.healthbars_vanilla_boss_indicator_state.n, 3, "down to 3, bar " .. i)
+		end
+
+		expect_quiet(t, world, 6, "down to 3")
+	end },
+
 	{ "under an update interval (UIThrottle) with names, every frame holds what a fresh write gives", function(t)
 		local world = world_of(t, { throttle = 3, name_width = widths({ chaos_plague_ogryn = WIDE }) })
 		local u = { steady_boss(world, 1), steady_boss(world, 2), steady_boss(world, 3) }
@@ -2373,6 +2629,9 @@ return {
 			t.ok(value, field .. " not in the output:\n" .. output)
 			t.ok(value > 0, field .. " is 0:\n" .. output)
 		end
+
+		-- The fight's bosses carry at most 6 effect types, which every row holds at full size.
+		t.eq(tonumber(output:match("\tboss_shrinks=([%d%.]+)")), 0, "boss_shrinks:\n" .. output)
 
 		-- 600 warm-up frames and 120 more (the first boss ends and a new one starts every 6 s),
 		-- recorded twice with boss=2 and once without bosses. record.lua writes the boss element's draws of a frame sorted, so the

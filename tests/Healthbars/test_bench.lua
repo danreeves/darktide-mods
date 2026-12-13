@@ -15,8 +15,9 @@ local HB_TYPE = "custom_healthbar"
 -- encounters: targets boss_1-3 on groups 2, 3 and 4 (hud_element_boss_health.lua:266-273); groups
 -- 1-3 with Healthbars' indicator widget of 16 slots, group 4 an on-demand group without one. Each
 -- indicator widget shows its target's Bleed (icon and stack count) in slot 1 and, on group 2, a
--- debuff in slot 9. A write of false to an indicator widget's content costs 0.5 ms on the fake
--- clock, so a boss_force_writes inside the timed update would show in boss_upd.
+-- debuff in slot 9. Its slots 1-8 have a font size and no icon box, slots 9-16 an icon box (22.5, as in
+-- a shrunk row) and no font size. A write of false to an indicator widget's content costs 0.5 ms on
+-- the fake clock, so a boss_force_writes inside the timed update would show in boss_upd.
 local function new_boss_element(game, Boss)
 	local function indicators(name, stacks, debuff)
 		local backing = {
@@ -39,8 +40,9 @@ local function new_boss_element(game, Boss)
 		local style = {}
 
 		for slot = 1, 16 do
-			style["boss_status_icon_" .. slot] = { offset = { -307.5 + (slot - 1) % 8 * 29, slot > 8 and -32 or -61, 100 } }
-			style["boss_status_stacks_" .. slot] = { offset = { 0, 0, 101 } }
+			style["boss_status_icon_" .. slot] = { offset = { -307.5 + (slot - 1) % 8 * 29, slot > 8 and -32 or -61, 100 },
+				size = slot > 8 and { 22.5, 22.5 } or nil }
+			style["boss_status_stacks_" .. slot] = { offset = { 0, 0, 101 }, font_size = slot <= 8 and 14 or nil }
 		end
 
 		return { name = name, visible = true, content = content, style = style, offset = { 0, 0, 0 },
@@ -1617,9 +1619,10 @@ return {
 		t.eq(indicators.active, true)
 		t.eq(indicators.slot_count, 16)
 		t.same(indicators.offset, { 0, 0, 0 })
+		-- The icon's box size and the text's font size pass through; nil without them.
 		t.same(indicators.placed, {
-			{ slot = 1, icon = "icon_bleed", text = "1", x = -307.5, y = -61 },
-			{ slot = 9, icon = "icon_brittleness", text = "5", x = -307.5, y = -32 },
+			{ slot = 1, icon = "icon_bleed", text = "1", x = -307.5, y = -61, font = 14 },
+			{ slot = 9, icon = "icon_brittleness", text = "5", x = -307.5, y = -32, size = 22.5 },
 		})
 		t.eq(game.boss._widget_groups[2].healthbars_indicators.content.healthbars_indicator_active, before)
 		t.eq(game.boss._widget_groups[2].healthbars_indicators.visible, true)

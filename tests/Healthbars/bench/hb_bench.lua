@@ -1238,10 +1238,11 @@ local function boss_slot_count(widget)
 end
 
 -- A Healthbars boss bar indicator widget: its name, node, marker (on-demand widgets), visible, active
--- flag, slot count, offset, and every placed slot's icon, text and position. Slots count as placed
--- only while the widget holds a complete write (the active flag, which every pass needs): a widget
--- never written has the engine's placeholder material in every icon (UIWidget.init gives a texture
--- pass without a value one), and a write that threw may leave slots it never draws.
+-- flag, slot count, offset, and every placed slot's icon, text, position, icon size (the box's width;
+-- smaller than 25 in a shrunk row) and font size (nil without the style or the size table). Slots
+-- count as placed only while the widget holds a complete write (the active flag, which every pass
+-- needs): a widget never written has the engine's placeholder material in every icon (UIWidget.init
+-- gives a texture pass without a value one), and a write that threw may leave slots it never draws.
 local function describe_indicators(widget)
 	local content, style = widget.content or {}, widget.style or {}
 	local slots = boss_slot_count(widget)
@@ -1251,9 +1252,11 @@ local function describe_indicators(widget)
 		local icon, text = content["boss_status_icon_" .. slot], content["boss_status_stacks_" .. slot]
 
 		if icon ~= nil or (text ~= nil and text ~= "") then
-			local offset = style["boss_status_icon_" .. slot].offset or {}
+			local icon_style, text_style = style["boss_status_icon_" .. slot], style["boss_status_stacks_" .. slot]
+			local offset = icon_style.offset or {}
 
-			placed[#placed + 1] = { slot = slot, icon = icon, text = text, x = offset[1], y = offset[2] }
+			placed[#placed + 1] = { slot = slot, icon = icon, text = text, x = offset[1], y = offset[2],
+				size = icon_style.size and icon_style.size[1], font = text_style and text_style.font_size }
 		end
 	end
 

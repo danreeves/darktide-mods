@@ -1436,10 +1436,10 @@ local boss_indicators_shown = MarkerTemplate.boss_indicators_shown
 --
 -- The widget's definition, one per load, so a widget made after a reload uses the new load's: the
 -- on-demand bar's width (hud_element_boss_health_settings.lua:20-23), centred on the node; the bar's
--- offset is not 0, so its slots are the row nearest the bar, up to 8 (Layout.apply_boss's single
--- row); and the mark healthbars_dynamic in its content, which tells Healthbars' widgets from other
--- mods'. nil when the settings lack the width: no on-demand bar gets a widget then, and nothing is
--- logged.
+-- offset is not 0, so its slots are the row nearest the bar (Layout.apply_boss's single row): every
+-- indicator, shrunk beyond 8 to the bar's 228; and the mark healthbars_dynamic in its content, which
+-- tells Healthbars' widgets from other mods'. nil when the settings lack the width: no on-demand bar
+-- gets a widget then, and nothing is logged.
 local function dynamic_boss_indicator_definition()
 	local HudElementBossHealthSettings = require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_settings")
 	local size_extra = type(HudElementBossHealthSettings) == "table" and HudElementBossHealthSettings.size_extra
