@@ -150,7 +150,7 @@ Without a release there is no unload, whichever renderer drew the material [expe
   - The widget goes into its group first, stays hidden until its first write, and takes the health widget's node and offset, copied by value. A `hook_safe` on `event_boss_hud_update_dynamic_bar_anchors` copies them again whenever vanilla lays the bars out, for marked widgets only (`Healthbars/scripts/mods/Healthbars/Healthbars.lua:1430-1440, 1471-1481, 1527-1548`, inc8).
   - The bar's offset y is not 0, so the widget uses the single row nearest the bar, slots 9-16 at 32 px above the bar's centre, whose eight 25 px icons with 4 px gaps span exactly 228 px (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:1093-1101`; `Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua:130-142, 179-210`, inc8).
   - Every bar's indicators are written only when they change (performance report 3.8).
-  - With the setting turned off the on-demand widgets stay in their groups, hidden, until the HUD is rebuilt, and vanilla still walks their passes when it draws their bars (performance report 3.8, 7.13).
+  - With the setting turned off the on-demand widgets stay, hidden, until the HUD is rebuilt. Since the fix after checkpoint C's second session a widget that shows nothing is parked out of its group, so vanilla's draw no longer walks its passes (performance report 3.8, 7.13, 7.14) [source]. Only Healthbars reads its widget under `healthbars_indicators`; a mod that looks for it in the group finds it only while it shows something.
 
 ### 5.2 Boss name position
 

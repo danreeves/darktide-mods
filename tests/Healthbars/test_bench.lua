@@ -1620,6 +1620,25 @@ return {
 		t.eq(game.boss._widget_groups[2].healthbars_indicators.visible, true)
 		t.eq(own.groups[1].indicators.active, nil)
 		t.same(own.groups[1].indicators.placed, {}, "a widget never written places nothing")
+		t.eq(own.groups[2].parked, nil, "a widget in its group")
+
+		-- A widget Healthbars parked out of its group while it shows nothing (Healthbars.lua,
+		-- parked_boss_indicators): listed as parked.
+		local group3 = game.boss._widget_groups[3]
+		local widget3 = group3.healthbars_indicators
+
+		group3.healthbars_indicators = nil
+		widget3.visible = false
+		game.healthbars._boss_parked_indicators = setmetatable({ [group3] = widget3 }, { __mode = "k" })
+
+		local parked = game.exec({ op = "boss_dump" }).own
+
+		t.eq(parked.groups[3].parked, true)
+		t.eq(parked.groups[3].indicators.name, "healthbars_indicators_3")
+		t.eq(parked.groups[3].indicators.visible, false)
+		t.eq(parked.groups[2].parked, nil)
+		t.eq(parked.groups[4].parked, nil)
+		t.eq(parked.groups[4].indicators, nil)
 	end },
 
 	{ "boss_names: the drawn names' sizes in the name style's font and options, in the node's box", function(t)

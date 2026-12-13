@@ -712,6 +712,29 @@ function BossWorld:mapping(element)
 	return list
 end
 
+-- A group's Healthbars indicator widget: in the group while it shows something, otherwise parked
+-- in the mod's persistent table (Healthbars.lua's parked_boss_indicators, the same table across
+-- reloads); nil without one.
+function BossWorld:indicator(group)
+	local parked = rawget(self.mod, "_boss_parked_indicators")
+
+	return group.healthbars_indicators or (parked ~= nil and parked[group] or nil)
+end
+
+-- Takes a group's indicator widget away, from the group and from the parked ones, and returns it.
+function BossWorld:remove_indicator(group)
+	local widget = self:indicator(group)
+	local parked = rawget(self.mod, "_boss_parked_indicators")
+
+	group.healthbars_indicators = nil
+
+	if parked then
+		parked[group] = nil
+	end
+
+	return widget
+end
+
 -- The group (index) a drawn widget belongs to, of the element; nil for none.
 function BossWorld:group_of(widget, element)
 	element = element or self.element

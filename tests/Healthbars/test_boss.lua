@@ -97,7 +97,14 @@ local function check_bars(t, world, element, label, unsettled)
 		mapped[group] = true
 		t.ok(group, where .. ": no group")
 
-		local widget = group.healthbars_indicators
+		local widget = world:indicator(group)
+
+		-- A widget that shows nothing is parked out of its group, so vanilla's draw does not walk its
+		-- passes (Healthbars.lua, parked_boss_indicators).
+		if widget then
+			t.eq(group.healthbars_indicators == widget, widget.visible == true,
+				where .. ": in its group exactly while shown")
+		end
 
 		if bar.index >= 4 and not world.options.recolor then
 			-- Vanilla's on-demand groups (hud_element_boss_health.lua:493-513): health and toughness, and
@@ -122,7 +129,8 @@ local function check_bars(t, world, element, label, unsettled)
 		end
 
 		if widget then
-			t.eq(world:was_drawn(widget), G.ALIVE[target.unit] ~= nil, where .. ": drawn")
+			-- Drawn while its boss is alive and it shows something; parked (not drawn) otherwise.
+			t.eq(world:was_drawn(widget), G.ALIVE[target.unit] ~= nil and widget.visible == true, where .. ": drawn")
 
 			if indicators_on(world) and G.ALIVE[target.unit] then
 				local state = target.healthbars_vanilla_boss_indicator_state
@@ -264,12 +272,12 @@ end
 -- An element and its indicator widgets in a table of weak values (by "element" and "group N"), and
 -- how many of the widgets hold a write. A function of its own, so that no register of the caller
 -- keeps one of them.
-local function held_weakly(element)
+local function held_weakly(world, element)
 	local held = setmetatable({ element = element }, { __mode = "v" })
 	local written = 0
 
 	for index, group in pairs(element._widget_groups) do
-		local widget = group.healthbars_indicators
+		local widget = world:indicator(group)
 
 		if widget then
 			held["group " .. index] = widget
@@ -393,7 +401,7 @@ return {
 
 		run(t, world)
 		t.eq(world:mapping()[1].index, 1)
-		t.eq(bleed_text(world, world.element._widget_groups[1].healthbars_indicators), "1")
+		t.eq(bleed_text(world, world:indicator(world.element._widget_groups[1])), "1")
 
 		u[2] = bosses(world, 1, nil, 2)[1]
 		run(t, world)
@@ -490,7 +498,7 @@ return {
 		local lower = 0
 
 		for i, bar in ipairs(world:mapping()) do
-			local widget = bar.group.healthbars_indicators
+			local widget = world:indicator(bar.group)
 
 			t.eq(bleed_text(world, widget), tostring(i), "bar " .. i)
 
@@ -514,7 +522,8 @@ return {
 		world:set("show_vanilla_boss_bar_indicators", false)
 
 		for _, bar in ipairs(world:mapping()) do
-			t.eq(bar.group.healthbars_indicators.visible, false, "hidden at once")
+			t.eq(world:indicator(bar.group).visible, false, "hidden at once")
+			t.eq(bar.group.healthbars_indicators, nil, "parked at once")
 		end
 
 		run(t, world, 12, "off")
@@ -553,7 +562,7 @@ return {
 
 		-- Bar 3 is on an on-demand group, with Healthbars' own widget, which the teardown hides too.
 		for i, bar in ipairs(world:mapping()) do
-			local widget = bar.group.healthbars_indicators
+			local widget = world:indicator(bar.group)
 
 			t.eq(widget.visible, false, "hidden by the teardown, bar " .. i)
 			t.eq(widget.content.healthbars_indicator_active, false, "marked unwritten, bar " .. i)
@@ -575,10 +584,18 @@ return {
 		-- the widgets it wrote (HealthbarsLayout.lua's BOSS_WRITTEN) has weak keys and Healthbars keeps
 		-- no other reference, so they go with the element; strong keys would keep every boss element's
 		-- indicator widgets for the rest of the load.
-		local old, written = held_weakly(world.element)
+		local old, written = held_weakly(world, world.element)
 
 		t.eq(written, 3, "indicator widgets written: groups 2 and 3, and the on-demand group 4")
 		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
+
+		-- Parked widgets too: the setting off parks the old element's widgets, and on again (no frame in
+		-- between) leaves them parked. The parked table's weak keys let them go with their groups.
+		local parked = rawget(world.mod, "_boss_parked_indicators")
+
+		world:set("show_vanilla_boss_bar_indicators", false)
+		t.ok(next(parked) ~= nil, "parked before the rebuild")
+		world:set("show_vanilla_boss_bar_indicators", true)
 
 		world:rebuild()
 		t.ok(old.element.destroyed)
@@ -593,6 +610,16 @@ return {
 
 		for name in pairs(old) do
 			t.ok(false, "the old " .. name .. " is still referenced")
+		end
+
+		for group in pairs(parked) do
+			local current = false
+
+			for _, g in pairs(world.element._widget_groups) do
+				current = current or g == group
+			end
+
+			t.ok(current, "an old element's group still parked")
 		end
 	end },
 
@@ -621,7 +648,7 @@ return {
 		local widgets, before, states, polls = {}, {}, {}, {}
 
 		for i, bar in ipairs(world:mapping()) do
-			local widget = bar.group.healthbars_indicators
+			local widget = world:indicator(bar.group)
 
 			widgets[i] = widget
 			before[i] = world.env.deep_clone({ visible = widget.visible, content = widget.content, style = widget.style })
@@ -691,7 +718,7 @@ return {
 		world:add_buff(u[1], "bleed", 2)
 		total, bars = writes_over(t, world, 12, "a change on group 2")
 		t.same(bars, { 1 }, "a change on group 2")
-		t.eq(element._widget_groups[1].healthbars_indicators.content.healthbars_indicator_active, true)
+		t.eq(world:indicator(element._widget_groups[1]).content.healthbars_indicator_active, true)
 		world:finish(u[2])
 		expect_writes(t, world, { 1 }, "back on group 1 after a change elsewhere")
 		expect_quiet(t, world, 12, "back on group 1")
@@ -718,7 +745,7 @@ return {
 		expect_quiet(t, world, 12, "full debug off")
 
 		-- Another mod moves the first bar into a lower row, and back: that bar once each time.
-		local offset = element._widget_groups[2].healthbars_indicators.offset
+		local offset = world:indicator(element._widget_groups[2]).offset
 
 		offset[2] = 40
 		expect_writes(t, world, { 1 }, "a lower row")
@@ -793,7 +820,7 @@ return {
 		-- that bar alone is hidden, then written once.
 		local extensions = world.units[u[2]].extensions
 		local buff_extension = extensions.buff_system
-		local widget = element._widget_groups[3].healthbars_indicators
+		local widget = world:indicator(element._widget_groups[3])
 
 		extensions.buff_system = nil
 
@@ -867,7 +894,7 @@ return {
 		world:frame()
 		Status.present = present
 
-		local widget = world.element._widget_groups[1].healthbars_indicators
+		local widget = world:indicator(world.element._widget_groups[1])
 
 		t.eq(#world.errors, 1)
 		t.ok(tostring(world.errors[1]):find("planted", 1, true), tostring(world.errors[1]))
@@ -1035,7 +1062,7 @@ return {
 			local name = "healthbars_indicators_dynamic_" .. k
 
 			t.eq(world.created[name], 1, name)
-			t.eq(element._widget_groups[k + 3].healthbars_indicators, element._widgets_by_name[name], name)
+			t.eq(world:indicator(element._widget_groups[k + 3]), element._widgets_by_name[name], name)
 		end
 
 		local widgets = 0
@@ -1092,7 +1119,7 @@ return {
 
 		for k = 1, 4 do
 			local name = "healthbars_indicators_dynamic_" .. k
-			local widget = groups[k + 3].healthbars_indicators
+			local widget = world:indicator(groups[k + 3])
 
 			t.ok(widget, name)
 			t.eq(widget.name, name)
@@ -1104,7 +1131,7 @@ return {
 			-- Its definition: the on-demand bars' node and the mark (Healthbars.lua's, one per load).
 			t.eq(world.definition_of[widget].scenegraph_id, "extra_anchor_center", name)
 			t.eq(world.definition_of[widget].content.healthbars_dynamic, true, name)
-			t.eq(world.definition_of[widget], world.definition_of[groups[4].healthbars_indicators], name)
+			t.eq(world.definition_of[widget], world.definition_of[world:indicator(groups[4])], name)
 			-- Its geometry: every slot where a definition for the game's bar width, centred, puts it; the
 			-- row's first slot (9, the single row's) starts at the bar's left end, its last (16) ends
 			-- within the bar's full width (the fill's own size follows the boss's health,
@@ -1152,7 +1179,7 @@ return {
 		end
 	end },
 
-	{ "a new on-demand widget is hidden until written, and stays in its group whatever fails after", function(t)
+	{ "a new on-demand widget is parked until written, and made once whatever fails after", function(t)
 		local world = world_of(t, { protect = true })
 		local element = world.element
 		local u = { steady_boss(world, 1), steady_boss(world, 2) }
@@ -1176,10 +1203,11 @@ return {
 		world:frame()
 		Status.present = present
 
-		local widget = element._widget_groups[4].healthbars_indicators
+		local widget = world:indicator(element._widget_groups[4])
 
 		t.eq(#world.errors, 1)
 		t.ok(widget, "made")
+		t.eq(element._widget_groups[4].healthbars_indicators, nil, "parked at creation, out of its group")
 		t.eq(widget.visible, false, "hidden at creation")
 		t.eq(widget.content.healthbars_indicator_active, false, "marked unwritten")
 		t.eq(#BossWorld.drawn_passes(widget), 0, "a pass drawn")
@@ -1189,8 +1217,8 @@ return {
 		t.eq(#world.errors, 1)
 
 		-- A fourth boss, on group 5, whose health widget's offset cannot be read (vanilla read it only in
-		-- the anchor event that came with the group): the widget is in its group before that read
-		-- fails, so later frames neither make another nor fail again.
+		-- the anchor event that came with the group): the widget is parked before that read fails, so
+		-- later frames neither make another nor fail again.
 		u[4] = steady_boss(world, 4)
 
 		local group = element:_get_or_create_widget_group(5)
@@ -1207,7 +1235,7 @@ return {
 			__newindex = health,
 		})
 		world:frames(12)
-		widget = group.healthbars_indicators
+		widget = world:indicator(group)
 		t.eq(#world.errors, 2)
 		t.ok(tostring(world.errors[2]):find("planted offset", 1, true), tostring(world.errors[2]))
 		t.ok(widget, "made")
@@ -1231,7 +1259,7 @@ return {
 
 		-- A widget moved away: the event, through the event manager as vanilla's callers send it,
 		-- puts it back on its bar.
-		local widget = groups[4].healthbars_indicators
+		local widget = world:indicator(groups[4])
 
 		widget.offset[1], widget.offset[2] = 0, 0
 		widget.scenegraph_id = "health_bar"
@@ -1246,7 +1274,7 @@ return {
 
 		for k = 1, 2 do
 			local group = groups[k + 3]
-			local w = group.healthbars_indicators
+			local w = world:indicator(group)
 
 			t.eq(w.scenegraph_id, "extra_anchor_left", "group " .. (k + 3))
 			t.same({ w.offset[1], w.offset[2] }, { 0, 250 + (k - 1) * 70 }, "group " .. (k + 3))
@@ -1267,16 +1295,16 @@ return {
 
 		-- A group 4 or up off vanilla's on-demand node without an indicator widget (copies made from
 		-- definitions without Healthbars' own): Healthbars makes none for it.
-		local copy = recolor_groups[5].healthbars_indicators
+		local copy = recolor:indicator(recolor_groups[5])
 
-		recolor_groups[5].healthbars_indicators = nil
+		recolor:remove_indicator(recolor_groups[5])
 		recolor:frames(12)
-		t.eq(recolor_groups[5].healthbars_indicators, nil, "a widget made off vanilla's on-demand node")
+		t.eq(recolor:indicator(recolor_groups[5]), nil, "a widget made off vanilla's on-demand node")
 		t.eq(recolor.created.healthbars_indicators_dynamic_2, nil)
 		recolor_groups[5].healthbars_indicators = copy
 
 		for index = 4, #recolor_groups do
-			local w = recolor_groups[index].healthbars_indicators
+			local w = recolor:indicator(recolor_groups[index])
 
 			before[index] = { w.scenegraph_id, w.offset[1], w.offset[2], w.offset[3] }
 		end
@@ -1284,7 +1312,7 @@ return {
 		recolor:update_anchors()
 
 		for index = 4, #recolor_groups do
-			local w = recolor_groups[index].healthbars_indicators
+			local w = recolor:indicator(recolor_groups[index])
 
 			t.same({ w.scenegraph_id, w.offset[1], w.offset[2], w.offset[3] }, before[index], "group " .. index)
 		end
@@ -1298,20 +1326,20 @@ return {
 
 		bosses(world, 4)
 		run(t, world, 12, "off")
-		t.eq(element._widget_groups[4].healthbars_indicators, nil)
-		t.eq(element._widget_groups[5].healthbars_indicators, nil)
+		t.eq(world:indicator(element._widget_groups[4]), nil)
+		t.eq(world:indicator(element._widget_groups[5]), nil)
 		t.eq(world.created.healthbars_indicators_dynamic_1, nil)
 
 		world:set("show_vanilla_boss_bar_indicators", true)
 		run(t, world, 1, "on")
 		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
 		t.eq(world.created.healthbars_indicators_dynamic_2, 1)
-		t.eq(element._widget_groups[4].healthbars_indicators.visible, true)
+		t.eq(world:indicator(element._widget_groups[4]).visible, true)
 
 		-- Off again: they stay, hidden, until the HUD is rebuilt.
 		world:set("show_vanilla_boss_bar_indicators", false)
 		run(t, world, 12, "off again")
-		t.ok(element._widget_groups[4].healthbars_indicators)
+		t.ok(world:indicator(element._widget_groups[4]))
 		world:set("show_vanilla_boss_bar_indicators", true)
 		run(t, world, 3, "on again")
 		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
@@ -1330,7 +1358,7 @@ return {
 
 			world:rebuild()
 			run(t, world, 12, gate)
-			t.eq(world.element._widget_groups[4].healthbars_indicators, nil, gate)
+			t.eq(world:indicator(world.element._widget_groups[4]), nil, gate)
 			t.eq(world.created.healthbars_indicators_dynamic_1, before, gate)
 
 			if gate == "only_active_in_psykhanium" then
@@ -1348,7 +1376,89 @@ return {
 		world:rebuild()
 		run(t, world, 12, "off on a new element")
 		t.eq(handler_bytes(world, 600), 0, "bytes allocated in the handler")
-		t.eq(world.element._widget_groups[4].healthbars_indicators, nil)
+		t.eq(world:indicator(world.element._widget_groups[4]), nil)
+	end },
+
+	{ "a widget that shows nothing is parked out of its group, so vanilla's draw never reaches it", function(t)
+		local world = world_of(t)
+		local element = world.element
+		local u = {}
+
+		-- Four bosses; the third (bar 3, the on-demand group 4) without an effect.
+		for k = 1, 4 do
+			u[k] = world:add_boss(BossWorld.BREEDS.plague_ogryn)
+
+			if k ~= 3 then
+				world:add_buff(u[k], "bleed", k)
+			end
+
+			world:start(u[k])
+		end
+
+		run(t, world, 12, "one boss without an effect")
+
+		local bare = element._widget_groups[4]
+		local widget = world:indicator(bare)
+
+		t.ok(widget, "the bare boss's widget made")
+		t.eq(bare.healthbars_indicators, nil, "parked")
+		t.eq(world:was_drawn(widget), false, "not drawn")
+
+		-- Vanilla's anchor event moves a parked widget with its bar too.
+		widget.offset[1], widget.offset[2] = 0, 0
+		widget.scenegraph_id = "health_bar"
+		world:update_anchors()
+		t.eq(widget.scenegraph_id, bare.health.scenegraph_id, "a parked widget follows its bar: node")
+		t.same({ widget.offset[1], widget.offset[2] }, { bare.health.offset[1], bare.health.offset[2] },
+			"a parked widget follows its bar: offset")
+		t.ok(element._widget_groups[2].healthbars_indicators, "a widget that shows something in its group")
+
+		-- An effect on the bare boss: in its group and drawn from its next poll (within 0.1 s).
+		world:add_buff(u[3], "bleed", 1)
+		writes_over(t, world, 7, "the bare boss bleeds")
+		t.eq(bare.healthbars_indicators, widget, "back in its group")
+		t.eq(world:was_drawn(widget), true, "drawn")
+
+		-- The setting off: every widget parked and none drawn; on again: all back.
+		world:set("show_vanilla_boss_bar_indicators", false)
+		run(t, world, 3, "off")
+
+		for index = 2, 5 do
+			t.eq(element._widget_groups[index].healthbars_indicators, nil, "group " .. index .. " parked while off")
+		end
+
+		world:set("show_vanilla_boss_bar_indicators", true)
+		run(t, world, 3, "on")
+
+		for index = 2, 5 do
+			t.ok(element._widget_groups[index].healthbars_indicators, "group " .. index .. " back")
+		end
+
+		-- Disabled: the teardown hides and parks them, and they stay parked; enabled: all back.
+		world:disable()
+		world:frames(3)
+
+		for index = 2, 5 do
+			t.eq(element._widget_groups[index].healthbars_indicators, nil, "group " .. index .. " parked while disabled")
+		end
+
+		world:enable()
+		run(t, world, 3, "enabled")
+
+		for index = 2, 5 do
+			t.ok(element._widget_groups[index].healthbars_indicators, "group " .. index .. " back after enabling")
+		end
+
+		-- A reload while they are parked: the new load finds them, makes none, and shows them.
+		world:set("show_vanilla_boss_bar_indicators", false)
+		run(t, world, 3, "off before the reload")
+		world:reload()
+		world:set("show_vanilla_boss_bar_indicators", true)
+		run(t, world, 3, "after the reload")
+		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
+		t.eq(world.created.healthbars_indicators_dynamic_2, 1)
+		t.eq(world:indicator(bare), widget, "the same widget")
+		t.eq(bare.healthbars_indicators, widget, "in its group")
 	end },
 
 	{ "under an update interval (UIThrottle), a group the draw made gets its widget at the next update", function(t)
@@ -1373,14 +1483,14 @@ return {
 		local group = element._widget_groups[4]
 
 		t.ok(group, "group 4 made by the draw")
-		t.eq(group.healthbars_indicators, nil, "a widget before an update")
+		t.eq(world:indicator(group), nil, "a widget before an update")
 
 		while not world.updated do
 			run(t, world, 1, "until the update")
 		end
 
-		t.ok(group.healthbars_indicators, "made at the update")
-		t.eq(group.healthbars_indicators.visible, true)
+		t.ok(world:indicator(group), "made at the update")
+		t.eq(world:indicator(group).visible, true)
 		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
 		run(t, world, 12, "later")
 		t.eq(world.created.healthbars_indicators_dynamic_1, 1)
@@ -1400,7 +1510,7 @@ return {
 		local old = {}
 
 		for index = 4, 6 do
-			old[index] = element._widget_groups[index].healthbars_indicators
+			old[index] = world:indicator(element._widget_groups[index])
 			t.eq(old[index].visible, true, "group " .. index)
 		end
 
@@ -1418,7 +1528,7 @@ return {
 		for index = 4, 6 do
 			local name = "healthbars_indicators_dynamic_" .. (index - 3)
 
-			t.eq(element._widget_groups[index].healthbars_indicators, old[index], "group " .. index)
+			t.eq(world:indicator(element._widget_groups[index]), old[index], "group " .. index)
 			t.eq(world.created[name], 1, name)
 			t.eq(old[index].visible, true, "group " .. index)
 		end
@@ -1443,7 +1553,7 @@ return {
 		run(t, world, 30, "no size")
 
 		for index = 4, 7 do
-			t.eq(world.element._widget_groups[index].healthbars_indicators, nil, "group " .. index)
+			t.eq(world:indicator(world.element._widget_groups[index]), nil, "group " .. index)
 		end
 
 		t.eq(world.created.healthbars_indicators_dynamic_1, nil)
@@ -1474,7 +1584,7 @@ return {
 		run(t, other, 30, "no node")
 
 		for index = 4, 7 do
-			t.eq(element._widget_groups[index].healthbars_indicators, nil, "group " .. index)
+			t.eq(other:indicator(element._widget_groups[index]), nil, "group " .. index)
 		end
 
 		t.eq(other.created.healthbars_indicators_dynamic_1, nil)

@@ -498,6 +498,7 @@ local function force_boss_writes(element)
 
 	for i = 1, #groups do
 		local group = groups[i]
+		-- A shown widget is in its group; Healthbars parks a hidden one elsewhere, which this skips anyway.
 		local widget = group and group.healthbars_indicators
 		local content = widget and widget.visible == true and widget.content
 
@@ -1275,6 +1276,10 @@ local function describe_boss_element(element)
 	local queued = rawget(element, "_queued_targets") or {}
 	local groups = rawget(element, "_widget_groups") or {}
 	local bars, group_list = {}, {}
+	-- Healthbars keeps an indicator widget that shows nothing out of its group (Healthbars.lua,
+	-- parked_boss_indicators); nil before that build.
+	local healthbars = get_mod("Healthbars")
+	local parked = healthbars and rawget(healthbars, "_boss_parked_indicators")
 
 	each_boss_bar(element, function(bar, index, target)
 		local breed = target.breed
@@ -1300,9 +1305,15 @@ local function describe_boss_element(element)
 
 		table.sort(names)
 
-		local widget = group and group.healthbars_indicators
+		local in_group = group and group.healthbars_indicators
+		local widget = in_group or (group and type(parked) == "table" and parked[group]) or nil
 
-		group_list[index] = { group = index, widgets = names, indicators = widget and describe_indicators(widget) or nil }
+		group_list[index] = {
+			group = index,
+			widgets = names,
+			indicators = widget and describe_indicators(widget) or nil,
+			parked = widget ~= nil and in_group == nil or nil,
+		}
 	end
 
 	return {

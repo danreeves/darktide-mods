@@ -922,6 +922,46 @@ local function resync_existing_healthbars()
 	return added
 end
 
+-- A boss bar's indicator widget that shows nothing is kept out of its bar's widget group. Vanilla's
+-- draw calls UIWidget.draw for every widget of a drawn bar's group
+-- (scripts/ui/hud/elements/boss_health/hud_element_boss_health.lua:388-407), and UIWidget.draw works
+-- out a hidden widget's position and walks all its passes, only not drawing them
+-- (scripts/managers/ui/ui_widget.lua:324-484, 712-749): about 17 µs per widget and frame in the game
+-- (performance report 7.14). A shown widget sits in its group under healthbars_indicators, a hidden
+-- one here under its group; only Healthbars reads either. Weak keys, so a group goes with its
+-- element; a persistent table, so the next load (a reload) and the mod enabled again find the
+-- widgets their teardown parked. Only the update hook and the teardown park, so only while the mod
+-- is enabled: a boss element made while it is disabled keeps its built-in widgets in their groups
+-- (UIWidget.init makes them visible, and the hook_require that adds their definitions runs while
+-- the mod is disabled too), and vanilla walks them as before, until the mod is enabled again.
+local parked_boss_indicators = mod:persistent_table("parked_boss_indicators")
+
+if getmetatable(parked_boss_indicators) == nil then
+	setmetatable(parked_boss_indicators, { __mode = "k" })
+end
+
+-- For the in-game harness (tests/Healthbars/bench).
+mod._boss_parked_indicators = parked_boss_indicators
+
+-- A group's indicator widget, in the group or parked; nil without one.
+local function boss_indicator_of(widget_group)
+	return widget_group.healthbars_indicators or parked_boss_indicators[widget_group]
+end
+
+-- Puts a group's indicator widget into the group while it is visible and parks it while it is not,
+-- writing only when that changes.
+local function place_boss_indicator(widget_group, widget)
+	if widget.visible then
+		if widget_group.healthbars_indicators ~= widget then
+			widget_group.healthbars_indicators = widget
+			parked_boss_indicators[widget_group] = nil
+		end
+	elseif widget_group.healthbars_indicators == widget then
+		widget_group.healthbars_indicators = nil
+		parked_boss_indicators[widget_group] = widget
+	end
+end
+
 local function hide_boss_indicators_of(boss_health)
 	local widget_groups = usable_element(boss_health) and boss_health._widget_groups
 	local hide_indicator = MarkerTemplate.hide_vanilla_boss_indicator
@@ -932,10 +972,11 @@ local function hide_boss_indicators_of(boss_health)
 
 	for i = 1, #widget_groups do
 		local widget_group = widget_groups[i]
-		local widget = widget_group and widget_group.healthbars_indicators
+		local widget = widget_group and boss_indicator_of(widget_group)
 
 		if widget then
 			hide_indicator(widget)
+			place_boss_indicator(widget_group, widget)
 		end
 	end
 end
@@ -1472,11 +1513,11 @@ local function add_dynamic_boss_indicator(element, widget_group, widget_group_in
 	local widget = element:_create_widget(DYNAMIC_BOSS_INDICATOR_NAMES[k] or "healthbars_indicators_dynamic_" .. k,
 		definition)
 
-	-- In the group first: should anything below fail, the next frame makes no second widget.
-	widget_group.healthbars_indicators = widget
 	-- UIWidget.init makes a widget visible (ui_widget.lua:31-53); this one shows from its first write
-	-- with something to show.
+	-- with something to show, and until then it is parked. Parked first: should anything below fail,
+	-- the next frame makes no second widget.
 	widget.visible = false
+	parked_boss_indicators[widget_group] = widget
 	follow_boss_bar(widget, health)
 
 	return widget
@@ -1510,7 +1551,7 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
 	for i = 1, num_health_bars_to_update do
 		local widget_group_index = num_active_targets > 1 and i + 1 or i
 		local widget_group = widget_groups[widget_group_index]
-		local widget = widget_group and widget_group.healthbars_indicators
+		local widget = widget_group and boss_indicator_of(widget_group)
 
 		-- Vanilla's update has made the group of every bar it shows by now (:272, 493-513); bars 3-6
 		-- get their indicator widget here.
@@ -1520,6 +1561,8 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt)
 
 		if widget then
 			update_vanilla_boss_indicator(widget, active_targets_array[i], dt)
+			-- After the write, before vanilla's draw: in the group if it shows something, parked if not.
+			place_boss_indicator(widget_group, widget)
 		end
 	end
 end)
@@ -1537,7 +1580,7 @@ mod:hook_safe("HudElementBossHealth", "event_boss_hud_update_dynamic_bar_anchors
 
 	for i = 4, #widget_groups do
 		local widget_group = widget_groups[i]
-		local widget = widget_group and widget_group.healthbars_indicators
+		local widget = widget_group and boss_indicator_of(widget_group)
 		local health = widget_group and widget_group.health
 		local content = widget and widget.content
 
