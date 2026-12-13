@@ -1063,6 +1063,14 @@ return {
 		-- Vanilla's centre layout (hud_element_boss_health.lua:463-482): groups 4 and 5 at x 170 and
 		-- -170, groups 6 and 7 at 510 and -510, all at y 180.
 		local x = { 170, -170, 510, -510 }
+		-- The geometry Healthbars.lua must give the definition, built here from the game's own numbers:
+		-- the on-demand bar's width (hud_element_boss_health_settings.lua:20-23), centred on the node.
+		-- The bar is drawn left-aligned at its style's offset on the extra_anchor_center node, which is
+		-- as wide as the bar (hud_element_boss_health_definitions.lua:114-124, 664-679); the indicator
+		-- slots are centre-aligned on the same node at the same widget offset.
+		local width = world.Settings.size_extra[1]
+		local reference = world.MarkerTemplate.create_vanilla_boss_indicator_definition(width, 0)
+		local node_width = world.definitions.scenegraph_definition.extra_anchor_center.size[1]
 
 		t.eq(#groups, 7, "groups 1-3 and the on-demand groups 4-7")
 
@@ -1081,6 +1089,19 @@ return {
 			t.eq(world.definition_of[widget].scenegraph_id, "extra_anchor_center", name)
 			t.eq(world.definition_of[widget].content.healthbars_dynamic, true, name)
 			t.eq(world.definition_of[widget], world.definition_of[groups[4].healthbars_indicators], name)
+			-- Its geometry: every slot where a definition for the game's bar width, centred, puts it; the
+			-- row's first slot (9, the single row's) starts at the bar's left end, its last (16) ends
+			-- within the bar's full width (the fill's own size follows the boss's health,
+			-- hud_element_boss_health.lua:421-425).
+			local style = world.definition_of[widget].style
+			local first, last, bar = style.boss_status_icon_9, style.boss_status_icon_16, groups[k + 3].health.style.bar
+			local bar_left = bar.offset[1] - node_width * 0.5
+
+			t.same(style, reference.style, name .. ": the slots' geometry")
+			t.eq(bar.horizontal_alignment, "left", name .. ": the bar's alignment")
+			t.eq(first.horizontal_alignment, "center", name .. ": the slots' alignment")
+			t.eq(first.offset[1] - first.size[1] * 0.5, bar_left, name .. ": the row's left end at the bar's")
+			t.ok(last.offset[1] + last.size[1] * 0.5 <= bar_left + width, name .. ": the row within the bar")
 			-- One row, the nearest the bar (slots 9-16): the boss's Bleed first.
 			t.eq(widget.visible, true, name)
 			t.eq(widget.content.boss_status_icon_9, world.mod.textures.bleed, name)
