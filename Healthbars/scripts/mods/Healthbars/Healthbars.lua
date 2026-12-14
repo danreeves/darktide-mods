@@ -1435,11 +1435,12 @@ local boss_indicators_shown = MarkerTemplate.boss_indicators_shown
 -- alone.
 --
 -- The widget's definition, one per load, so a widget made after a reload uses the new load's: the
--- on-demand bar's width (hud_element_boss_health_settings.lua:20-23), centred on the node; the bar's
--- offset is not 0, so its slots are the row nearest the bar (Layout.apply_boss's single row): every
--- indicator, shrunk beyond 8 to the bar's 228; and the mark healthbars_dynamic in its content, which
--- tells Healthbars' widgets from other mods'. nil when the settings lack the width: no on-demand bar
--- gets a widget then, and nothing is logged.
+-- on-demand bar's width (hud_element_boss_health_settings.lua:20-23), centred on the node, its slots
+-- the two rows above the bar, 8 to a row at full size; and the mark healthbars_dynamic in its
+-- content, which tells Healthbars' widgets from other mods' and gives them their own row rule
+-- (HealthbarMarker.lua's update_vanilla_boss_indicator: the two rows on vanilla's centre anchor; one
+-- row by the bar while the top bar above shows grudge marks, or on another node). nil when the
+-- settings lack the width: no on-demand bar gets a widget then, and nothing is logged.
 local function dynamic_boss_indicator_definition()
 	local HudElementBossHealthSettings = require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_settings")
 	local size_extra = type(HudElementBossHealthSettings) == "table" and HudElementBossHealthSettings.size_extra
@@ -1561,8 +1562,10 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt, t, ui_rendere
 
 		if widget then
 			-- The update's renderer (hud_element_boss_health.lua:259, from UIHud.update) measures a top
-			-- bar's boss name once; the group's health widget holds the name.
-			update_vanilla_boss_indicator(widget, active_targets_array[i], dt, ui_renderer, widget_group.health)
+			-- bar's boss name once; the group's health widget holds the name. The targets and the group's
+			-- index tell an on-demand bar whether the top bar above it shows grudge marks.
+			update_vanilla_boss_indicator(widget, active_targets_array[i], dt, ui_renderer, widget_group.health,
+				active_targets_array, widget_group_index)
 			-- After the write, before vanilla's draw: in the group if it shows something, parked if not.
 			place_boss_indicator(widget_group, widget)
 		end

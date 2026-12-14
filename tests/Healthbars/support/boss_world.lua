@@ -419,6 +419,11 @@ function BossWorld.new(t, options)
 	}, BossWorld)
 	local env = t.Env.new({ settings = settings, game_modules = BossWorld.GAME_MODULES })
 
+	-- The grudge marks' buffs (set_grudge_marks): no duration, no stacks, nothing Healthbars tracks.
+	for _, mark in ipairs(BossWorld.GRUDGE_TEMPLATES) do
+		world.buff_templates[mark.buff_name] = { name = mark.buff_name }
+	end
+
 	world.env, world.G = env, env.G
 	install_ui_stand_ins(world, env)
 	install_game(world, env)
@@ -586,6 +591,24 @@ end
 -- Adds `stacks` stacks of a buff template (fixtures/buff_templates.lua) to a unit.
 function BossWorld:add_buff(unit, name, stacks)
 	self.units[unit].fake:add(name, self.now, stacks or 1)
+end
+
+-- Gives a unit the first n of the world's grudge marks (GRUDGE_TEMPLATES, as buffs) and takes the
+-- others away. The element counts them per bar in its next update, while the unit's health is alive
+-- (hud_element_boss_health.lua:280-283, 584-624), into the target's num_grudge_marks.
+function BossWorld:set_grudge_marks(unit, n)
+	local fake = self.units[unit].fake
+
+	for i, mark in ipairs(BossWorld.GRUDGE_TEMPLATES) do
+		local name = mark.buff_name
+		local held = fake:instance(name) ~= nil
+
+		if i <= n and not held then
+			fake:add(name, self.now, 1)
+		elseif i > n and held then
+			fake:remove(name)
+		end
+	end
 end
 
 -- The boss extension's encounter start and end events (boss_extension.lua triggers them through

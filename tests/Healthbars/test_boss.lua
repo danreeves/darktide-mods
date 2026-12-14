@@ -29,6 +29,11 @@
 -- state and that the bar's rows fit it (check_rows): every icon within the bar's width, none on
 -- another, full size while a row fits, else shrunk just enough; slot 1 where the definition has it.
 --
+-- Two rows on bars 3-6 (8g): an on-demand bar's fresh write uses the row key dynamic_row gives from
+-- vanilla's data (the two rows; one row by the bar while a top bar over the bar's centre shows
+-- grudge marks, or off the centre anchor), and check_rows also checks that its boxes end 2 or more
+-- above its toughness bar's background.
+--
 -- The last test runs the offline bench's boss scene (scripts/bench/healthbars, boss=N) as a script:
 -- it runs, prints its boss numbers, and its recordings are the same in every process.
 
@@ -220,16 +225,57 @@ local function check_name_clear(t, world, widget, state, row, width, where)
 	end
 end
 
+-- The row key of an on-demand bar's indicator widget (bars 3-6), from vanilla's data alone: one row
+-- (true) on another node than the centre anchor; on it, one row while the top bar over the bar's
+-- centre shows grudge marks (the target's num_grudge_marks, vanilla's count), else the two rows
+-- (false). With three or more bosses the top bars are the double ones, groups 2 and 3, 305 wide on
+-- either side of the 640 bar's centre (from -320 to -15 and from 15 to 320; Settings.size and
+-- size_small); the on-demand bar's centre is its health widget's x offset on the centred node. Read
+-- from the group's own health widget (vanilla's), not from Healthbars' copies in its indicator widget.
+local function dynamic_row(world, element, group)
+	local health = group.health
+
+	if health.scenegraph_id ~= "extra_anchor_center" then
+		return true
+	end
+
+	local x = health.offset[1]
+	local half, small = world.Settings.size[1] * 0.5, world.Settings.size_small[1]
+
+	for _, bar in ipairs(world:mapping(element)) do
+		if bar.index == 2 and x > -half and x < -half + small or bar.index == 3 and x < half and x > half - small then
+			return (bar.target.num_grudge_marks or 0) > 0
+		end
+	end
+
+	return false
+end
+
 -- A boss indicator widget's occupied slots against its bar: each icon's box within the bar, from its
 -- left end L (the definition's slot 1 x - 12.5) to L + W (the widget's healthbars_row_width, the bar's
 -- width; 228 without one, the writer's default); no two boxes of a row (the occupied slots on one y)
 -- overlapping; a row of c boxes 25 exactly while c icons fit W at full size (29 c - 4 <= W), else
--- 25 W / (29 c - 4); and slot 1 where the definition has it, empty or not.
-local function check_rows(t, world, widget, where)
+-- 25 W / (29 c - 4); and slot 1 where the definition has it, empty or not. On an on-demand bar on the
+-- centre anchor (group: its widget group), every box ends 2 or more above the background of the
+-- group's toughness bar, which vanilla places 14 above the health bar on the same node
+-- (hud_element_boss_health.lua:479-480), both centred on it, whether the boss has toughness or not.
+local function check_rows(t, world, widget, where, group)
 	local style = widget.style
 	local x1 = world.definition_of[widget].style.boss_status_icon_1.offset[1]
 	local left, width = x1 - 12.5, widget.content.healthbars_row_width or 228
 	local rows, ys = {}, {}
+	local toughness = group and widget.content.healthbars_dynamic == true and
+		widget.scenegraph_id == "extra_anchor_center" and group.toughness
+	local background = toughness and toughness.style.background
+	local toughness_top = toughness and
+		toughness.offset[2] + background.offset[2] - widget.offset[2] - background.size[2] * 0.5
+
+	-- The toughness background and the slots are centred on the same node, so their offsets compare.
+	if toughness then
+		t.eq(toughness.scenegraph_id, widget.scenegraph_id, where .. ": the toughness bar's node")
+		t.eq(background.vertical_alignment, "center", where .. ": the toughness background's alignment")
+		t.eq(style.boss_status_icon_1.vertical_alignment, "center", where .. ": the slots' alignment")
+	end
 
 	t.eq(style.boss_status_icon_1.offset[1], x1, where .. ": slot 1 where the definition has it")
 
@@ -241,6 +287,12 @@ local function check_rows(t, world, widget, where)
 			t.ok(x - size * 0.5 > left - 1e-9 and x + size * 0.5 < left + width + 1e-9,
 				string.format("%s: slot %d (%s wide at %s) outside the bar from %s, %s wide", where, slot, size, x, left,
 					width))
+
+			if toughness_top then
+				t.ok(y + size * 0.5 <= toughness_top - 2 + 1e-9,
+					string.format("%s: slot %d (%s high at %s) within 2 of the toughness bar from %s", where, slot, size, y,
+						toughness_top))
+			end
 
 			if not rows[y] then
 				rows[y] = {}
@@ -329,11 +381,16 @@ local function check_bars(t, world, element, label, unsettled)
 			if indicators_on(world) and G.ALIVE[target.unit] then
 				local state = target.healthbars_vanilla_boss_indicator_state
 				local offset = widget.offset
-				local single_row = offset ~= nil and offset[2] ~= 0
-				local row, width = single_row, nil
+				local row, width
 
-				if not single_row then
-					row, width = world:name_left(group, widget, target)
+				if widget.content.healthbars_dynamic == true then
+					row = dynamic_row(world, element, group)
+				else
+					row = offset ~= nil and offset[2] ~= 0
+
+					if not row then
+						row, width = world:name_left(group, widget, target)
+					end
 				end
 
 				t.ok(state, where .. ": no state")
@@ -344,7 +401,7 @@ local function check_bars(t, world, element, label, unsettled)
 				t.eq(widget.visible, fresh.visible, where .. ": visible")
 				t.same(widget.content, fresh.content, where .. ": content")
 				same_slot_styles(t, widget, fresh, where)
-				check_rows(t, world, widget, where)
+				check_rows(t, world, widget, where, group)
 
 				if type(row) == "number" then
 					check_name_clear(t, world, widget, state, row, width, where)
@@ -1451,6 +1508,135 @@ return {
 		end
 	end },
 
+	{ "bars 3-6: two rows at full size; one row while the top bar above shows grudge marks", function(t)
+		-- Six steady bosses with every DoT and debuff of the fixtures (6 + 6), boss 3 with a toughness bar.
+		local world = world_of(t)
+
+		for k = 1, 6 do
+			local unit = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false, toughness = k == 3 })
+
+			for _, name in ipairs(ALL_EFFECTS) do
+				world:add_buff(unit, name, name == "bleed" and k or 2)
+			end
+
+			world:start(unit)
+		end
+
+		-- A bar's rows: how many indicators over the bar (y -61) and by it (y -32), and whether any box
+		-- is smaller than full size.
+		local function rows_of(i)
+			local widget = world:indicator(world:mapping()[i].group)
+			local upper, near, full = 0, 0, true
+
+			for slot = 1, 16 do
+				if occupied(widget, slot) then
+					local icon = widget.style["boss_status_icon_" .. slot]
+
+					if icon.offset[2] == -61 then
+						upper = upper + 1
+					elseif icon.offset[2] == -32 then
+						near = near + 1
+					end
+
+					full = full and icon.size[1] == 25
+				end
+			end
+
+			return string.format("%d over %d%s", upper, near, full and "" or " shrunk")
+		end
+
+		local function expect_rows(expected, label)
+			for i = 3, 6 do
+				t.eq(rows_of(i), expected[i - 2], label .. ": bar " .. i)
+			end
+		end
+
+		-- (a) The DoTs over the bar, the debuffs by it, all at full size (check_rows: 2 or more above the
+		-- toughness bar, boss 3's drawn).
+		run(t, world, 12, "six")
+		expect_quiet(t, world, 6, "six")
+		expect_rows({ "6 over 6", "6 over 6", "6 over 6", "6 over 6" }, "six")
+
+		local left, right = world:mapping()[1].target.unit, world:mapping()[2].target.unit
+
+		-- (b) Marks on the left top bar's boss: bar 4 (group 5, under it) alone goes into one row by the
+		-- bar, shrunk to its 228, in the frame the element counts them.
+		world:set_grudge_marks(left, 2)
+		expect_writes(t, world, { 4 }, "marks on the left")
+		expect_rows({ "6 over 6", "0 over 12 shrunk", "6 over 6", "6 over 6" }, "marks on the left")
+		expect_quiet(t, world, 3, "marks on the left")
+
+		-- (c) And on the right top bar's boss: bar 3 (group 4) as well.
+		world:set_grudge_marks(right, 3)
+		expect_writes(t, world, { 3 }, "marks on the right")
+		expect_rows({ "0 over 12 shrunk", "0 over 12 shrunk", "6 over 6", "6 over 6" }, "marks on the right")
+
+		-- (d) The marks gone from the top bars: bars 3 and 4 back in two rows, each written once.
+		world:set_grudge_marks(left, 0)
+		world:set_grudge_marks(right, 0)
+		expect_writes(t, world, { 3, 4 }, "marks gone")
+		expect_rows({ "6 over 6", "6 over 6", "6 over 6", "6 over 6" }, "marks gone")
+		expect_quiet(t, world, 3, "marks gone")
+
+		-- (e) A bar's own boss's marks, while no top bar shows any (bars 3-6 draw none, and nothing hangs
+		-- over bars 5 and 6): nothing is written, and every bar keeps its two rows; then gone again.
+		for i = 3, 6 do
+			world:set_grudge_marks(world:mapping()[i].target.unit, 3)
+		end
+
+		expect_quiet(t, world, 6, "marks on bars 3-6's own bosses")
+		expect_rows({ "6 over 6", "6 over 6", "6 over 6", "6 over 6" }, "marks on bars 3-6's own bosses")
+
+		for i = 3, 6 do
+			world:set_grudge_marks(world:mapping()[i].target.unit, 0)
+		end
+
+		expect_quiet(t, world, 3, "bars 3-6's own marks gone")
+
+		-- (f) The left top bar's boss ends while the right one has a mark: the bosses move up a bar, and the
+		-- marked boss is now the left top bar's, over bar 4. Five bars.
+		world:set_grudge_marks(right, 1)
+		run(t, world, 3, "a mark on the right")
+		world:finish(left)
+		run(t, world, 6, "the left ended")
+		t.eq(world:mapping()[1].target.unit, right, "the marked boss on the left top bar")
+		t.eq(#world:mapping(), 5, "five bars")
+		t.eq(rows_of(3), "6 over 6", "the left ended: bar 3")
+		t.eq(rows_of(4), "0 over 12 shrunk", "the left ended: bar 4")
+		t.eq(rows_of(5), "6 over 6", "the left ended: bar 5")
+
+		-- (g) Another anchor (vanilla's event lays the bars out 70 apart on extra_anchor_left; 1.14.2's
+		-- draw has no node for it, and the world draws without one): every on-demand bar in one row by
+		-- the bar, bars 3 and 5 written once (bar 4 is in one row already, under the mark); on the centre
+		-- anchor again, back.
+		world:update_anchors("left")
+		expect_writes(t, world, { 3, 5 }, "the left anchor")
+		t.eq(rows_of(4), "0 over 12 shrunk", "the left anchor: bar 4")
+		t.eq(rows_of(3) .. ", " .. rows_of(5), "0 over 12 shrunk, 0 over 12 shrunk", "the left anchor")
+		expect_quiet(t, world, 3, "the left anchor")
+		world:update_anchors("center")
+		expect_writes(t, world, { 3, 5 }, "the centre anchor")
+		t.eq(rows_of(3) .. ", " .. rows_of(5), "6 over 6, 6 over 6", "the centre anchor")
+		expect_quiet(t, world, 3, "the centre anchor")
+
+		-- (h) A marked top boss dying: vanilla stops counting its marks once its health is dead
+		-- (hud_element_boss_health.lua:280-283) but keeps drawing its bar and the marks last written
+		-- while its unit is alive (:399-403), so bar 3 keeps its one row under them; once the dying boss is
+		-- gone and the bars move up, its count no longer matters.
+		local marked = world:mapping()[2].target.unit
+
+		world:set_grudge_marks(marked, 2)
+		expect_writes(t, world, { 3 }, "a mark on the right again")
+		world:kill(marked)
+		run(t, world, 6, "the marked boss dying")
+		t.eq(rows_of(3), "0 over 12 shrunk", "the marked boss dying: bar 3")
+		world:despawn(marked)
+		world:finish(marked)
+		run(t, world, 6, "the marked boss gone")
+		t.eq(#world:mapping(), 4, "four bars")
+		t.eq(rows_of(3) .. ", " .. rows_of(4), "6 over 6, 0 over 12 shrunk", "the marked boss gone")
+	end },
+
 	{ "a new on-demand widget is parked until written, and made once whatever fails after", function(t)
 		local world = world_of(t, { protect = true })
 		local element = world.element
@@ -1490,9 +1676,9 @@ return {
 
 		-- A fourth boss, on group 5, whose health widget's offset cannot be read (vanilla read it only in
 		-- the anchor event that came with the group): the widget is parked before that read fails, so
-		-- later frames make no other. They fail again in the boss name rule, which reads the bar's
-		-- offset for the widget, never placed and so in the two-row mode on the bar's node (vanilla's
-		-- own draw reads that offset every frame, ui_widget.lua:718), and nowhere else.
+		-- later frames make no other, and they never read the health widget's offset (an on-demand bar's
+		-- row rule reads only its own widget and the targets; vanilla's own draw reads that offset every
+		-- frame, ui_widget.lua:718).
 		u[4] = steady_boss(world, 4)
 
 		local group = element:_get_or_create_widget_group(5)
@@ -1510,7 +1696,7 @@ return {
 		})
 		world:frames(12)
 		widget = world:indicator(group)
-		t.eq(#world.errors, 1 + 12, "one planted-offset error per frame, from the boss name rule only")
+		t.eq(#world.errors, 1 + 1, "one planted-offset error, from the widget's creation only")
 
 		for i = 2, #world.errors do
 			t.ok(tostring(world.errors[i]):find("planted offset", 1, true), tostring(world.errors[i]))
@@ -2475,8 +2661,48 @@ return {
 			end
 		end
 
+		-- A bar's widget holds its 15 indicators in the two rows: the 6 DoTs over the bar in slots 1-6
+		-- where the definition has them, slot 7 empty, and the 9 debuffs by the bar in slots 8-16 at `f`
+		-- of full size from the bar's left end, each font the engine's times f.
+		local function holds_two(world, bar, f, label)
+			local widget = world:indicator(bar.group)
+			local state = bar.target.healthbars_vanilla_boss_indicator_state
+			local Status = world:status()
+			local definition = world.definition_of[widget]
+			local x1 = definition.style.boss_status_icon_1.offset[1]
+
+			t.eq(state.n, 15, label .. ": every indicator")
+
+			for slot = 1, 16 do
+				local where = label .. ", slot " .. slot
+
+				t.eq(occupied(widget, slot), slot ~= 7, where)
+
+				if slot ~= 7 then
+					local k = slot < 7 and slot or slot - 1
+					local icon, text = widget.style["boss_status_icon_" .. slot], widget.style["boss_status_stacks_" .. slot]
+					local font = Status.present(state, state.list[k]).font_size
+
+					if slot < 7 then
+						local d = definition.style["boss_status_icon_" .. slot]
+
+						t.ok(icon.offset[1] == d.offset[1] and icon.offset[2] == -61 and d.offset[2] == -61 and
+							icon.size[1] == 25 and text.font_size == font, string.format("%s: at %s, %s size %s font %s", where,
+								icon.offset[1], icon.offset[2], icon.size[1], text.font_size))
+					else
+						local j = slot - 7
+
+						t.ok(math.abs(icon.offset[1] - (x1 - 12.5 + (29 * (j - 1) + 12.5) * f)) < 1e-9 and icon.offset[2] == -32 and
+							math.abs(icon.size[1] - 25 * f) < 1e-9 and math.abs(text.font_size - font * f) < 1e-12,
+							string.format("%s: at %s, %s size %s font %s (%s x %s)", where, icon.offset[1], icon.offset[2],
+								icon.size[1], text.font_size, font, f))
+					end
+				end
+			end
+		end
+
 		-- (a) Seven, six bars and one queued: the double bars above the wide name, shrunk to 305 from
-		-- slot 2; bars 3-6 one row by the bar, shrunk to 228 from slot 2.
+		-- slot 2; bars 3-6 in the two rows, the 9 debuffs by the bar shrunk to 228.
 		local world = world_of(t, { settings = { stagger = true }, name_width = widths({ renegade_gunner = WIDE }) })
 		local units = {}
 
@@ -2492,9 +2718,25 @@ return {
 			if i <= 2 then
 				holds(world, bar, 2, -77, 305 / 431, "seven, bar " .. i .. " above the name")
 			else
-				holds(world, bar, 2, -32, 228 / 431, "seven, bar " .. i .. " by the bar")
+				holds_two(world, bar, 228 / 257, "seven, bar " .. i .. " two rows")
 			end
 		end
+
+		-- (a2) A grudge mark on the right top bar's boss (group 3), whose marks hang over bar 3: bar 3
+		-- alone goes into one row by the bar, shrunk to 228 from slot 2, in the frame the element counts
+		-- the mark; without it, back.
+		local right = world:mapping()[2]
+
+		t.eq(right.index, 3, "the right top bar")
+		world:set_grudge_marks(right.target.unit, 1)
+		expect_writes(t, world, { 3 }, "a mark over bar 3")
+		t.eq(right.target.num_grudge_marks, 1, "the element counted the mark")
+		holds(world, world:mapping()[3], 2, -32, 228 / 431, "bar 3 under a mark")
+		holds_two(world, world:mapping()[4], 228 / 257, "bar 4 beside it")
+		expect_quiet(t, world, 6, "a mark over bar 3")
+		world:set_grudge_marks(right.target.unit, 0)
+		expect_writes(t, world, { 3 }, "the mark gone")
+		holds_two(world, world:mapping()[3], 228 / 257, "bar 3 without the mark")
 
 		-- (b) Down to one: the single bar above the name at full size (15 fit 640), slots 1-15.
 		for k = 2, 7 do

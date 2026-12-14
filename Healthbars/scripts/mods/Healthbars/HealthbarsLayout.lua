@@ -14,9 +14,11 @@
 --   DoTs 9-16; with none, the DoTs fill 1-8. A ninth debuff has no slot.
 -- * Around a boss bar nothing is left out. The DoTs fill the row farther from the bar from slot 1
 --   and the debuffs the row nearest it; without debuffs the DoTs take the row nearest it. When
---   another mod moved the bar into a lower row (single_row), only the row nearest it is used: the
---   DoTs first, then the debuffs. The row nearest the bar starts at slot 9 while it holds 8 or fewer
---   (the slots of 26.10.24), else it ends at slot 16.
+--   another mod moved the bar into a lower row, the top bar above one of bars 3 and 4 shows grudge
+--   marks, or an on-demand bar (3-6) is off vanilla's centre anchor (single_row), only the row
+--   nearest it is used: the DoTs first, then the debuffs.
+--   The row nearest the bar starts at slot 9 while it holds 8 or fewer (the slots of 26.10.24),
+--   else it ends at slot 16.
 -- * Over a top boss bar whose name is known (Layout.boss_name_mode): Darktide 1.14 draws the name
 --   between the two rows. While the longer row ends NAME_MARGIN or more left of the name, the two
 --   rows stay; otherwise every placement, in the same order (the DoTs first), moves into one row
@@ -214,9 +216,10 @@ function Layout.pack_overhead(list, n, is_dot, out_entry, out_slot)
 	return placed
 end
 
--- Packs the n active entries list[1..n] around a boss bar; single_row when another mod moved the bar
--- into a lower row. Every entry gets a slot. Two rows: with any debuff the DoTs fill the row farther
--- from the bar from slot 1 and the debuffs the row nearest it; with none the DoTs the row nearest it.
+-- Packs the n active entries list[1..n] around a boss bar; single_row when only the row nearest the
+-- bar has room (Layout.apply_boss's row key true). Every entry gets a slot. Two rows: with any
+-- debuff the DoTs fill the row farther from the bar from slot 1 and the debuffs the row nearest it;
+-- with none the DoTs the row nearest it.
 -- single_row: every entry in the row nearest the bar, the DoTs first. The row nearest the bar starts
 -- at slot COLS + 1 while it holds COLS or fewer (26.10.24's slots), else at SLOTS + 1 - its count, so
 -- it ends at slot SLOTS (the registry has at most COLS DoTs and fewer entries than SLOTS, test_layout).
@@ -513,8 +516,11 @@ end
 -- slot's font size.
 --
 -- row, the row key:
---   true      another mod moved the bar into a lower row, so only the row nearest it is used
---   false     the two rows (no boss name known)
+--   true      only the row nearest the bar is used: another mod moved the bar into a lower row, the
+--             top bar above an on-demand bar (bar 3 or 4) shows grudge marks, or an on-demand bar is
+--             off vanilla's centre anchor
+--   false     the two rows: bars 3-6 on the centre anchor without marks above them, and a top bar
+--             without a known boss name
 --   a number  the boss name's left edge in the widget's frame: a top bar keeps the two rows while
 --             they end left of it, else moves the indicators into one row above the name
 --             (Layout.boss_name_mode); without the widget's healthbars_row_width, the two rows

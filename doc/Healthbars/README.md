@@ -233,7 +233,8 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire color and DoT/debuff di
 - Debuffs use the lower row.
 - If no tracked debuff is active, DoTs move to the lower row so they sit closer to the boss health bar.
 - Since Darktide 1.14 the boss's name sits between these rows. When the rows would reach it, the indicators move into one row above the name instead, DoTs first and debuffs after.
-- On the smaller bars from the third boss on, the indicators sit in one row directly above the bar, DoTs first and debuffs after. Those bars show the boss's name below the bar.
+- On the smaller bars from the third boss on, the indicators sit in two rows directly above the bar, arranged as on the top bars: DoTs in the upper row and debuffs in the lower one, or DoTs in the lower row when no tracked debuff is active. Those bars show the boss's name below the bar.
+- While a top bar shows grudge marks, which hang down below it, the smaller bar under it puts its indicators in a single row just above the bar instead, DoTs first and debuffs after.
 - No indicator is ever left out on a boss bar. When a row holds more indicators than fit the bar's width at full size (more than 10 over a bar beside another, more than 8 on the bars from the third boss on), its icons and their numbers get smaller, just enough for all of them to fit, from the bar's left end. With fewer, they look exactly as before.
 - A boss beyond the shown bars (a seventh, or beyond another mod's bar count) waits without a bar; it can still use the regular head-anchored Healthbars marker when enabled.
 - Mods that display more boss health bars, such as **Recolor Boss Health Bars**, are supported. Every displayed bar receives the indicators of its own boss, and Healthbars does not change the number, layout, or colors of the bars.
@@ -304,7 +305,7 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire color and DoT/debuff di
 - When the indicators move above the boss's name, they can overlap a mission objective's progress bar at the top of the screen, and in Expeditions the compass.
 - On two boss bars the indicators can switch between the two rows and the row above the name as effects come and go, when a boss's row length sits at the limit.
 - A very long boss name on the left bar (for example a weakened Pack Master) can reach the right bar's indicators when those stay in two rows.
-- With many effects on one boss, the indicators get small: with 14 at once, about 14 px icons with 8 px numbers (5-6 px for the centred Brittleness and Damage Taken percentages) on the bars from the third boss on, and 19 px icons with 11 px numbers above the name on two bars side by side (1080p, HUD scale 100 %).
+- With many effects on one boss, the indicators get small: with 14 at once, about 19 px icons with 11 px numbers above the name on two bars side by side, and about 14 px icons with 8 px numbers (5-6 px for the centred Brittleness and Damage Taken percentages) on a smaller bar under a top bar that shows grudge marks (1080p, HUD scale 100 %).
 
 ## Recent additions
 - Added support for mods that display more boss health bars, such as **Recolor Boss Health Bars**, including a compact single-row indicator layout for bars that are stacked into additional rows.
