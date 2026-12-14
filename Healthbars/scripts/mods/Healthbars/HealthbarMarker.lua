@@ -1134,29 +1134,13 @@ local function boss_name_left(widget, target, health, ui_renderer)
 	return left == left and left
 end
 
--- Whether the top bar above an on-demand bar shows grudge marks. Vanilla stacks a double bar's marks
--- in a column below the bar (hud_element_boss_health.lua:626-648, the Vertical layout), and with
--- three or more bosses the top bars are the double ones (bar i in group i + 1, :271). Bar 3 (group 4,
--- x +170) sits under the right one (group 3, the second target) and bar 4 (group 5, x -170) under the
--- left one (group 2, the first); bars 5 and 6 (x +510, -510) under neither (:468-476). The count is
--- target.num_grudge_marks, 0 from the target's start (:169), updated by vanilla's update before this
--- hook runs (:282, while the boss's health is alive; a dying boss keeps showing its last marks).
-local function boss_marks_above(targets, group_index)
-	local above = group_index == 4 and targets[2] or group_index == 5 and targets[1]
-	local marks = above and above.num_grudge_marks
-
-	return marks ~= nil and marks ~= false and marks ~= 0
-end
-
 -- A boss bar's indicators: the target's status state (target.healthbars_vanilla_boss_indicator_state)
 -- polled every 0.1 s, from the first update on, and written into the bar's widget when the widget
 -- does not hold the state's last write with the current settings and row key (Layout.apply_boss,
 -- which also shows or hides the widget). Called every frame for every bar the boss element updates.
 -- health: the bar's health widget (the group's), whose name the top bars' indicators keep clear of;
--- ui_renderer: the boss element's update renderer, which measures the name once; targets and
--- group_index: the element's _active_targets_array and the bar's widget group, which tell an
--- on-demand bar whether the top bar above it shows grudge marks.
-template.update_vanilla_boss_indicator = function(widget, target, dt, ui_renderer, health, targets, group_index)
+-- ui_renderer: the boss element's update renderer, which measures the name once.
+template.update_vanilla_boss_indicator = function(widget, target, dt, ui_renderer, health)
 	if not widget or not target or not boss_indicators_shown() then
 		Layout_hide_boss(widget)
 
@@ -1218,11 +1202,11 @@ template.update_vanilla_boss_indicator = function(widget, target, dt, ui_rendere
 	if widget.content.healthbars_dynamic == true then
 		-- Bars 3-6, Healthbars' own widgets on vanilla's on-demand groups (Healthbars.lua): the two rows
 		-- of 26.10.24 above the bar, 8 to a row filling its 228 at full size, the row nearest the bar
-		-- 2 units clear of a toughness bar's background. One row, the row nearest the bar, while the
-		-- top bar above shows grudge marks, which hang down over the upper row; and on another node
-		-- than the centre anchor, whose bars (a patch's left or right anchor) stack 70 apart
-		-- (:466-467), too close for two rows.
-		row = widget.scenegraph_id ~= "extra_anchor_center" or targets ~= nil and boss_marks_above(targets, group_index)
+		-- 2 units clear of a toughness bar's background. Bars 3 and 4 keep them under the grudge marks
+		-- of the top bar above, as Healthbars.lua moves those bars down below the marks. One row, the
+		-- row nearest the bar, only on another node than the centre anchor, whose bars (a patch's left
+		-- or right anchor) stack 70 apart (:466-467), too close for two rows.
+		row = widget.scenegraph_id ~= "extra_anchor_center"
 	else
 		-- A non-zero widget Y offset means another mod moved this bar into a lower row, where
 		-- only the indicator row nearest the bar fits without covering the bar above it.

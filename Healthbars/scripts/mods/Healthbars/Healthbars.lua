@@ -962,6 +962,116 @@ local function place_boss_indicator(widget_group, widget)
 	end
 end
 
+-- Bars 3 and 4 move down while the top bar above them shows grudge marks, so their two indicator
+-- rows stay clear of the marks. Vanilla stacks a double bar's marks in a column of 16-px text below
+-- it: the k-th label's offset y is 110 x (0.1, 0.25, 0.4)[k] = 11, 27.5 and 44 in the double bar's
+-- frame, the one its name's -48 is in
+-- (scripts/ui/hud/elements/boss_health/hud_element_boss_health.lua:543-571, 626-648;
+-- hud_element_boss_health_definitions.lua:34-56), so at 1920x1080 and HUD scale 100 % the k-th
+-- label's text ends at about y 116, 133 and 150 (FT-22's screenshots). Bars 3 and 4's upper row
+-- starts at 109.5 (their node centred at 183, the row 61 above it), so the push for the bar's
+-- count of marks is what puts that row 2 below the last label. UI units, so the HUD scale applies.
+local BOSS_MARK_PUSH = { 9, 26, 43 }
+
+-- The push applied to a widget's offset y, and the y it left there: a widget whose y differs has
+-- been laid out again since (vanilla's anchor event, :438-491, or a mod that follows the bar, such
+-- as NumericUI's numbers), and its y is a base again, unless it is the moved bar's (below). Weak
+-- keys; persistent, so the next load (a reload) undoes what the last one applied.
+local boss_push_of = mod:persistent_table("boss_push_of")
+local boss_push_y = mod:persistent_table("boss_push_y")
+-- The widget groups with a push applied, and its size: the update hook keeps checking them until the
+-- push is undone, and the anchor event's hook applies it again after vanilla's layout.
+local boss_pushed_groups = mod:persistent_table("boss_pushed_groups")
+
+for _, map in ipairs({ boss_push_of, boss_push_y, boss_pushed_groups }) do
+	if getmetatable(map) == nil then
+		setmetatable(map, { __mode = "k" })
+	end
+end
+
+-- A bar widget's y while it carries the group's push `carried` as recorded, else nil.
+local function moved_boss_y(widget, carried)
+	local offset = widget and widget.offset
+	local y = offset and offset[2]
+
+	if y ~= nil and boss_push_of[widget] == carried and boss_push_y[widget] == y then
+		return y
+	end
+
+	return nil
+end
+
+-- Moves one widget so that `push` is applied to its offset y (0 undoes it). `carried` is the push
+-- the group carries so far (nil for none), and moved_health and moved_toughness the y of its health
+-- and toughness bars while they carry it: a widget without a valid record that sits at one of these
+-- has copied the moved bar's y (another mod's widget made or laid out since the move, as NumericUI's
+-- numbers are when it makes them, or when its own hook on the anchor event runs after Healthbars'),
+-- so it carries that push already and is not moved by it a second time.
+local function push_boss_widget(widget, push, carried, moved_health, moved_toughness)
+	local offset = widget.offset
+
+	if not offset then
+		return
+	end
+
+	local y = offset[2]
+	local applied = boss_push_of[widget]
+
+	if applied and boss_push_y[widget] ~= y then
+		applied = nil
+	end
+
+	if not applied and carried and (y == moved_health or y == moved_toughness) then
+		applied = carried
+	end
+
+	if push == (applied or 0) then
+		if not applied then
+			boss_push_of[widget], boss_push_y[widget] = nil, nil
+		end
+
+		return
+	end
+
+	y = y + push - (applied or 0)
+	offset[2] = y
+
+	if push == 0 then
+		boss_push_of[widget], boss_push_y[widget] = nil, nil
+	else
+		boss_push_of[widget], boss_push_y[widget] = push, y
+	end
+end
+
+-- Moves a bar's whole widget group, every widget vanilla draws for it (:402-404; its health and
+-- toughness, Healthbars' indicators and other mods' widgets alike), and its parked indicator widget,
+-- so that `push` is applied (0 undoes it).
+local function push_boss_group(widget_group, push)
+	local carried = boss_pushed_groups[widget_group]
+	local moved_health, moved_toughness
+
+	if carried then
+		moved_health = moved_boss_y(widget_group.health, carried)
+		moved_toughness = moved_boss_y(widget_group.toughness, carried)
+	end
+
+	for _, widget in pairs(widget_group) do
+		push_boss_widget(widget, push, carried, moved_health, moved_toughness)
+	end
+
+	local parked = parked_boss_indicators[widget_group]
+
+	if parked then
+		push_boss_widget(parked, push, carried, moved_health, moved_toughness)
+	end
+
+	local recorded = push ~= 0 and push or nil
+
+	if carried ~= recorded then
+		boss_pushed_groups[widget_group] = recorded
+	end
+end
+
 local function hide_boss_indicators_of(boss_health)
 	local widget_groups = usable_element(boss_health) and boss_health._widget_groups
 	local hide_indicator = MarkerTemplate.hide_vanilla_boss_indicator
@@ -977,6 +1087,11 @@ local function hide_boss_indicators_of(boss_health)
 		if widget then
 			hide_indicator(widget)
 			place_boss_indicator(widget_group, widget)
+		end
+
+		-- Vanilla's bars back where vanilla put them.
+		if widget_group and boss_pushed_groups[widget_group] then
+			push_boss_group(widget_group, 0)
 		end
 	end
 end
@@ -1438,9 +1553,10 @@ local boss_indicators_shown = MarkerTemplate.boss_indicators_shown
 -- on-demand bar's width (hud_element_boss_health_settings.lua:20-23), centred on the node, its slots
 -- the two rows above the bar, 8 to a row at full size; and the mark healthbars_dynamic in its
 -- content, which tells Healthbars' widgets from other mods' and gives them their own row rule
--- (HealthbarMarker.lua's update_vanilla_boss_indicator: the two rows on vanilla's centre anchor; one
--- row by the bar while the top bar above shows grudge marks, or on another node). nil when the
--- settings lack the width: no on-demand bar gets a widget then, and nothing is logged.
+-- (HealthbarMarker.lua's update_vanilla_boss_indicator: the two rows on vanilla's centre anchor, one
+-- row by the bar on another node) and, on bars 3 and 4, the move below a top bar's grudge marks (the
+-- update hook). nil when the settings lack the width: no on-demand bar gets a widget then, and
+-- nothing is logged.
 local function dynamic_boss_indicator_definition()
 	local HudElementBossHealthSettings = require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_settings")
 	local size_extra = type(HudElementBossHealthSettings) == "table" and HudElementBossHealthSettings.size_extra
@@ -1562,12 +1678,34 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt, t, ui_rendere
 
 		if widget then
 			-- The update's renderer (hud_element_boss_health.lua:259, from UIHud.update) measures a top
-			-- bar's boss name once; the group's health widget holds the name. The targets and the group's
-			-- index tell an on-demand bar whether the top bar above it shows grudge marks.
-			update_vanilla_boss_indicator(widget, active_targets_array[i], dt, ui_renderer, widget_group.health,
-				active_targets_array, widget_group_index)
+			-- bar's boss name once; the group's health widget holds the name.
+			update_vanilla_boss_indicator(widget, active_targets_array[i], dt, ui_renderer, widget_group.health)
 			-- After the write, before vanilla's draw: in the group if it shows something, parked if not.
 			place_boss_indicator(widget_group, widget)
+		end
+
+		-- Bars 3 and 4 (groups 4 and 5) sit under the top double bars, which with three or more bosses
+		-- are groups 2 and 3 (:271): bar 3 (x +170) under the right one, the second target's, and bar 4
+		-- (x -170) under the left one, the first target's (:468-476). While that bar shows grudge marks,
+		-- bar 3 or 4 moves down below them (BOSS_MARK_PUSH), while Healthbars' own indicators are shown
+		-- on it, on vanilla's centre anchor. The count is target.num_grudge_marks: 0 from the target's
+		-- start (:169), at most 3, updated by vanilla's update before this hook runs (:282, while the
+		-- boss's health is alive; a dying boss keeps showing its last marks). Bars 5 and 6 sit under
+		-- neither top bar. No marks, the usual case, is tested first.
+		if widget_group_index == 4 or widget_group_index == 5 then
+			local above = active_targets_array[widget_group_index == 4 and 2 or 1]
+			local marks = above and above.num_grudge_marks
+			local push = 0
+
+			if marks and marks ~= 0 and widget and widget.content.healthbars_dynamic == true and
+				widget_group.health and widget_group.health.scenegraph_id == "extra_anchor_center" and
+				boss_indicators_shown() then
+				push = BOSS_MARK_PUSH[marks < 3 and marks or 3] or 0
+			end
+
+			if push ~= 0 or boss_pushed_groups[widget_group] then
+				push_boss_group(widget_group, push)
+			end
 		end
 	end
 end)
@@ -1575,7 +1713,10 @@ end)
 -- Vanilla lays out its on-demand bars again whenever it adds one (:508-510). The method is also
 -- registered as an event (:36), which Managers.event would call by name (event_manager.lua:60-66),
 -- though no 1.14.2 script sends it. Healthbars' own indicator widgets follow their bars. Widgets without the mark (Recolor's copies) stay where their
--- mod put them.
+-- mod put them. A bar moved below grudge marks is back at vanilla's place now (the event sets its
+-- offsets), so it moves down again at once: vanilla's draw can lay the bars out too (:397, 508-510),
+-- in a frame without an update (UIThrottle), and the update hook would only move it back in the next.
+-- Off the centre anchor it stays where vanilla put it.
 mod:hook_safe("HudElementBossHealth", "event_boss_hud_update_dynamic_bar_anchors", function(self)
 	local widget_groups = self._widget_groups
 
@@ -1591,6 +1732,12 @@ mod:hook_safe("HudElementBossHealth", "event_boss_hud_update_dynamic_bar_anchors
 
 		if health and content and content.healthbars_dynamic == true then
 			follow_boss_bar(widget, health)
+		end
+
+		local push = widget_group and boss_pushed_groups[widget_group]
+
+		if push then
+			push_boss_group(widget_group, health and health.scenegraph_id == "extra_anchor_center" and push or 0)
 		end
 	end
 end)

@@ -323,16 +323,17 @@ return {
 
 		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
 		local _, Layout = template.get_status()
-		-- The update hook, the boss bar's update with its first gate, a top bar's and an on-demand bar's
-		-- row keys, and the writer, whose early return is the quiet frame's path, with its packing, name
-		-- rule, row scale and slot positions. Each with a count its code is above, so that a stub fails
-		-- the check.
+		-- The update hook, the boss bar's update with its first gate, a top bar's row key, the move of
+		-- bars 3 and 4 below grudge marks (a group, and each of its widgets), and the writer, whose early
+		-- return is the quiet frame's path, with its packing, name rule, row scale and slot positions.
+		-- Each with a count its code is above, so that a stub fails the check.
 		local functions = {
 			{ "the update hook", update, 20 },
 			{ "update_vanilla_boss_indicator", template.update_vanilla_boss_indicator, 20 },
 			{ "boss_indicators_shown", template.boss_indicators_shown, 8 },
 			{ "boss_name_left", upvalue(template.update_vanilla_boss_indicator, "boss_name_left"), 20 },
-			{ "boss_marks_above", upvalue(template.update_vanilla_boss_indicator, "boss_marks_above"), 6 },
+			{ "push_boss_group", upvalue(update, "push_boss_group"), 10 },
+			{ "push_boss_widget", upvalue(upvalue(update, "push_boss_group") or print, "push_boss_widget"), 20 },
 			{ "Layout.apply_boss", Layout.apply_boss, 20 },
 			{ "Layout.pack_boss", Layout.pack_boss, 20 },
 			{ "Layout.boss_name_mode", Layout.boss_name_mode, 20 },

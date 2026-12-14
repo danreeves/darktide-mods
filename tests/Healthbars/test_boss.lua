@@ -30,9 +30,12 @@
 -- another, full size while a row fits, else shrunk just enough; slot 1 where the definition has it.
 --
 -- Two rows on bars 3-6 (8g): an on-demand bar's fresh write uses the row key dynamic_row gives from
--- vanilla's data (the two rows; one row by the bar while a top bar over the bar's centre shows
--- grudge marks, or off the centre anchor), and check_rows also checks that its boxes end 2 or more
--- above its toughness bar's background.
+-- vanilla's data (the two rows on the centre anchor, one row off it), and check_rows also checks that
+-- its boxes end 2 or more above its toughness bar's background.
+--
+-- Bars 3 and 4 below grudge marks (8h): check_bars also checks every on-demand group's place: its
+-- health and toughness bars where vanilla's layout puts them, moved down by expected_push while the top
+-- double bar above shows grudge marks (vanilla's own count), and Healthbars' indicator widget with them.
 --
 -- The last test runs the offline bench's boss scene (scripts/bench/healthbars, boss=N) as a script:
 -- it runs, prints its boss numbers, and its recordings are the same in every process.
@@ -226,17 +229,30 @@ local function check_name_clear(t, world, widget, state, row, width, where)
 end
 
 -- The row key of an on-demand bar's indicator widget (bars 3-6), from vanilla's data alone: one row
--- (true) on another node than the centre anchor; on it, one row while the top bar over the bar's
--- centre shows grudge marks (the target's num_grudge_marks, vanilla's count), else the two rows
--- (false). With three or more bosses the top bars are the double ones, groups 2 and 3, 305 wide on
--- either side of the 640 bar's centre (from -320 to -15 and from 15 to 320; Settings.size and
--- size_small); the on-demand bar's centre is its health widget's x offset on the centred node. Read
--- from the group's own health widget (vanilla's), not from Healthbars' copies in its indicator widget.
+-- (true) on another node than the centre anchor, else the two rows (false), under a top bar's grudge
+-- marks too, as bars 3 and 4 then move down below them (expected_push).
 local function dynamic_row(world, element, group)
-	local health = group.health
+	return group.health.scenegraph_id ~= "extra_anchor_center"
+end
 
-	if health.scenegraph_id ~= "extra_anchor_center" then
-		return true
+-- How far an on-demand group sits below vanilla's place (8h), from vanilla's data alone: on the centre
+-- anchor, while Healthbars' own indicator widget is on the group and the indicators are shown, a group
+-- under a top double bar moves down by 9, 26 or 43 for that bar's 1, 2 or 3 grudge marks (its target's
+-- num_grudge_marks, vanilla's count), 0 otherwise. With three or more bosses the top bars are the
+-- double ones, groups 2 and 3, 305 wide on either side of the 640 bar's centre (from -320 to -15 and
+-- from 15 to 320; Settings.size and size_small); the on-demand bar's centre is its health widget's x
+-- offset on the centred node. The sizes: at 1920x1080 and HUD scale 100 % the upper row's boxes start
+-- at 109.5 (the node at 183, the row 61 above it, 25 high), and the k-th mark label's text ends at
+-- about 116, 133 and 150 (FT-22's screenshots), so the row starts 2 or more below the last label.
+local MARK_PUSH = { 9, 26, 43 }
+
+local function expected_push(world, element, group)
+	local health = group.health
+	local widget = world:indicator(group)
+
+	if health.scenegraph_id ~= "extra_anchor_center" or not widget or widget.content.healthbars_dynamic ~= true or
+		not indicators_on(world) then
+		return 0
 	end
 
 	local x = health.offset[1]
@@ -244,11 +260,13 @@ local function dynamic_row(world, element, group)
 
 	for _, bar in ipairs(world:mapping(element)) do
 		if bar.index == 2 and x > -half and x < -half + small or bar.index == 3 and x < half and x > half - small then
-			return (bar.target.num_grudge_marks or 0) > 0
+			local marks = bar.target.num_grudge_marks or 0
+
+			return marks > 0 and MARK_PUSH[math.min(marks, 3)] or 0
 		end
 	end
 
-	return false
+	return 0
 end
 
 -- A boss indicator widget's occupied slots against its bar: each icon's box within the bar, from its
@@ -358,6 +376,15 @@ local function check_bars(t, world, element, label, unsettled)
 			-- group the draw made in a frame without an update (UIThrottle) has none until the next update,
 			-- nor has any group without the definition (size_extra missing).
 			t.ok(group.health and group.toughness, where)
+
+			-- Vanilla's place for the group (hud_element_boss_health.lua:463-480): y 180 on the centre
+			-- anchor, 250 + 70 (k - 1) on the others, the toughness bar 14 above it; plus the move below a
+			-- top bar's grudge marks (8h).
+			local base = group.health.scenegraph_id == "extra_anchor_center" and 180 or 250 + (bar.index - 4) * 70
+			local push = expected_push(world, element, group)
+
+			t.eq(group.health.offset[2], base + push, where .. ": the bar's y")
+			t.eq(group.toughness.offset[2], base - 14 + push, where .. ": the toughness bar's y")
 
 			if widget then
 				local bar_offset = group.health.offset
@@ -1260,6 +1287,15 @@ return {
 		frames(12)
 		world.mod._psykhanium_full_debug_display = false
 		frames(12)
+		-- Grudge marks on the left top bar's boss, changed once and kept: bar 4 moves down below them, and
+		-- in the window bars 3 and 4 move and move back as the targets do.
+		local marked = element._active_targets_array[1].unit
+
+		world:set_grudge_marks(marked, 1)
+		frames(6)
+		world:set_grudge_marks(marked, 2)
+		frames(6)
+		t.eq(element._widget_groups[5].health.offset[2], 206, "bar 4 below the marks after the warm-up")
 
 		local array = element._active_targets_array
 		local targets, states = {}, {}
@@ -1274,7 +1310,7 @@ return {
 			return a.encounter_id < b.encounter_id
 		end
 
-		local bytes, creations = 0, 0
+		local bytes, creations, moved = 0, 0, 0
 
 		-- The window: the bars move only through BossHealthFix-style removals and re-inserts of the
 		-- six target tables (down to one bar and back, re-sorted), the effects' stacks and Time (s)
@@ -1337,6 +1373,10 @@ return {
 
 				if measure then
 					bytes = bytes + (collectgarbage("count") - before) * 1024
+
+					if element._widget_groups[4].health.offset[2] ~= 180 or element._widget_groups[5].health.offset[2] ~= 180 then
+						moved = moved + 1
+					end
 
 					for i = 1, #targets do
 						if (targets[i].healthbars_vanilla_boss_indicator_state or false) ~= states[i] then
@@ -1412,6 +1452,7 @@ return {
 		t.eq(bytes, 0, "bytes allocated in the handler")
 		t.eq(#world.measures, measures, "measurements in the window")
 		t.eq(creations, 0, "states made in the window")
+		t.ok(moved > 0, "bar 3 or 4 moved below grudge marks in the window")
 		t.eq(widgets_after, widgets, "widgets")
 		t.eq(world.created.healthbars_indicators_dynamic_5, nil, "on-demand widgets beyond group 7")
 		t.eq(#array, 6)
@@ -1508,7 +1549,7 @@ return {
 		end
 	end },
 
-	{ "bars 3-6: two rows at full size; one row while the top bar above shows grudge marks", function(t)
+	{ "bars 3-6: two rows at full size, bars 3 and 4 below a top bar's grudge marks", function(t)
 		-- Six steady bosses with every DoT and debuff of the fixtures (6 + 6), boss 3 with a toughness bar.
 		local world = world_of(t)
 
@@ -1545,47 +1586,137 @@ return {
 			return string.format("%d over %d%s", upper, near, full and "" or " shrunk")
 		end
 
-		local function expect_rows(expected, label)
+		-- Bars 3-6's rows (none given: not checked), and their places: each health widget's y (vanilla's
+		-- 180 on the centre anchor, plus the move below grudge marks; check_bars checks the toughness bar
+		-- and the indicators with it).
+		local function expect_bars(rows, ys, label)
 			for i = 3, 6 do
-				t.eq(rows_of(i), expected[i - 2], label .. ": bar " .. i)
+				local bar = world:mapping()[i]
+
+				if bar then
+					if rows[i - 2] then
+						t.eq(rows_of(i), rows[i - 2], label .. ": bar " .. i .. "'s rows")
+					end
+
+					t.eq(bar.group.health.offset[2], ys[i - 2], label .. ": bar " .. i .. "'s y")
+				end
 			end
 		end
 
+		local TWO = { "6 over 6", "6 over 6", "6 over 6", "6 over 6" }
+
 		-- (a) The DoTs over the bar, the debuffs by it, all at full size (check_rows: 2 or more above the
-		-- toughness bar, boss 3's drawn).
+		-- toughness bar, boss 3's drawn), every bar where vanilla puts it.
 		run(t, world, 12, "six")
 		expect_quiet(t, world, 6, "six")
-		expect_rows({ "6 over 6", "6 over 6", "6 over 6", "6 over 6" }, "six")
+		expect_bars(TWO, { 180, 180, 180, 180 }, "six")
 
 		local left, right = world:mapping()[1].target.unit, world:mapping()[2].target.unit
 
-		-- (b) Marks on the left top bar's boss: bar 4 (group 5, under it) alone goes into one row by the
-		-- bar, shrunk to its 228, in the frame the element counts them.
+		-- Another mod's widget in bar 3's group, which follows the bar when vanilla lays the bars out, as
+		-- NumericUI's numbers do (its own hook on the anchor event): it moves with the group.
+		local group = world:mapping()[3].group
+		local numbers = world.element:_create_widget("numbers_dynamic_1",
+			world.env.deep_clone(world.definitions.right_side_widget_template.toughness))
+
+		numbers.scenegraph_id = group.health.scenegraph_id
+		numbers.offset[1], numbers.offset[2] = group.health.offset[1], group.health.offset[2]
+		group.numbers_test = numbers
+
+		-- (b) Two marks on the left top bar's boss: bar 4 (group 5, under it) moves down 26 in the frame
+		-- the element counts them, with its two rows; nothing is written.
 		world:set_grudge_marks(left, 2)
-		expect_writes(t, world, { 4 }, "marks on the left")
-		expect_rows({ "6 over 6", "0 over 12 shrunk", "6 over 6", "6 over 6" }, "marks on the left")
+		expect_writes(t, world, {}, "marks on the left")
+		expect_bars(TWO, { 180, 206, 180, 180 }, "marks on the left")
 		expect_quiet(t, world, 3, "marks on the left")
 
-		-- (c) And on the right top bar's boss: bar 3 (group 4) as well.
-		world:set_grudge_marks(right, 3)
-		expect_writes(t, world, { 3 }, "marks on the right")
-		expect_rows({ "0 over 12 shrunk", "0 over 12 shrunk", "6 over 6", "6 over 6" }, "marks on the right")
+		-- From one move to another: three marks (43), one (9), two again (26), each in one frame, nothing
+		-- written.
+		for _, step in ipairs({ { 3, 223 }, { 1, 189 }, { 2, 206 } }) do
+			world:set_grudge_marks(left, step[1])
+			expect_writes(t, world, {}, step[1] .. " marks on the left")
+			expect_bars(TWO, { 180, step[2], 180, 180 }, step[1] .. " marks on the left")
+		end
 
-		-- (d) The marks gone from the top bars: bars 3 and 4 back in two rows, each written once.
+		-- (b2) Bar 4's boss without effects: its indicator widget is parked out of the group (it shows
+		-- nothing) and stays with the bar below the marks (check_bars: on the bar's offset); its effects
+		-- back, the widget back in the group, still there.
+		local quiet = world:mapping()[4].target.unit
+
+		for _, name in ipairs(ALL_EFFECTS) do
+			while world:fake(quiet):instance(name) do
+				world:fake(quiet):remove(name)
+			end
+		end
+
+		-- The state shows the effects until its next poll (0.1 s).
+		world:frames(12)
+		check_bars(t, world, nil, "bar 4 shows nothing: ")
+		t.eq(world:indicator(world:mapping()[4].group).visible, false, "bar 4's widget parked")
+		t.eq(world:mapping()[4].group.health.offset[2], 206, "bar 4 below the marks while it shows nothing")
+
+		for _, name in ipairs(ALL_EFFECTS) do
+			world:add_buff(quiet, name, 2)
+		end
+
+		world:frames(12)
+		check_bars(t, world, nil, "bar 4 shows its effects again: ")
+		expect_bars(TWO, { 180, 206, 180, 180 }, "bar 4 shows its effects again")
+
+		-- (c) Three on the right top bar's boss: bar 3 (group 4) moves down 43, the other mod's widget with
+		-- it.
+		world:set_grudge_marks(right, 3)
+		expect_writes(t, world, {}, "marks on the right")
+		expect_bars(TWO, { 223, 206, 180, 180 }, "marks on the right")
+
+		-- The sizes against vanilla's own layout of the marks: the right top bar's labels sit 11, 27.5 and
+		-- 44 below their frame's place (hud_element_boss_health.lua:626-648), so each further mark needs at
+		-- least the same more (the first size comes from FT-22's screenshots).
+		local mark_style = world:mapping()[2].group.health.style
+
+		for k = 2, 3 do
+			local step = mark_style["grudge_mark_" .. k].offset[2] - mark_style.grudge_mark_1.offset[2]
+
+			t.ok(step > 0 and MARK_PUSH[k] - MARK_PUSH[1] >= step,
+				string.format("mark %d is %s below the first; the move grows by %s", k, step, MARK_PUSH[k] - MARK_PUSH[1]))
+		end
+		t.eq(numbers.offset[2], 223, "marks on the right: the other mod's widget")
+		expect_quiet(t, world, 3, "marks on the right")
+
+		-- (d) Vanilla lays the bars out again (its anchor event; its draw does when it makes a group): they
+		-- are below the marks again at once, before any frame.
+		world:update_anchors("center")
+		expect_bars(TWO, { 223, 206, 180, 180 }, "laid out again")
+		t.eq(numbers.offset[2], 223, "laid out again: the other mod's widget")
+
+		-- The other mod puts its widget at vanilla's place on its own (a layout of its own, or its hook on
+		-- the anchor event running before Healthbars'): it goes below the marks again in the next frame.
+		numbers.offset[2] = 180
+		expect_writes(t, world, {}, "the other mod at vanilla's place")
+		t.eq(numbers.offset[2], 223, "the other mod's widget below the marks again")
+
+		-- (e) The marks gone from the top bars: bars 3 and 4 and the other mod's widget back where vanilla
+		-- put them; nothing is written.
 		world:set_grudge_marks(left, 0)
 		world:set_grudge_marks(right, 0)
-		expect_writes(t, world, { 3, 4 }, "marks gone")
-		expect_rows({ "6 over 6", "6 over 6", "6 over 6", "6 over 6" }, "marks gone")
+		expect_writes(t, world, {}, "marks gone")
+		expect_bars(TWO, { 180, 180, 180, 180 }, "marks gone")
+		t.eq(numbers.offset[2], 180, "marks gone: the other mod's widget")
 		expect_quiet(t, world, 3, "marks gone")
+		-- Vanilla lays the bars out again: they stay where it puts them (nothing moved down from before).
+		world:update_anchors("center")
+		expect_bars(TWO, { 180, 180, 180, 180 }, "marks gone, laid out again")
+		t.eq(numbers.offset[2], 180, "marks gone, laid out again: the other mod's widget")
+		group.numbers_test = nil
 
-		-- (e) A bar's own boss's marks, while no top bar shows any (bars 3-6 draw none, and nothing hangs
-		-- over bars 5 and 6): nothing is written, and every bar keeps its two rows; then gone again.
+		-- (f) A bar's own boss's marks, while no top bar shows any (bars 3-6 draw none, and nothing hangs
+		-- over bars 5 and 6): nothing moves or is written; then gone again.
 		for i = 3, 6 do
 			world:set_grudge_marks(world:mapping()[i].target.unit, 3)
 		end
 
 		expect_quiet(t, world, 6, "marks on bars 3-6's own bosses")
-		expect_rows({ "6 over 6", "6 over 6", "6 over 6", "6 over 6" }, "marks on bars 3-6's own bosses")
+		expect_bars(TWO, { 180, 180, 180, 180 }, "marks on bars 3-6's own bosses")
 
 		for i = 3, 6 do
 			world:set_grudge_marks(world:mapping()[i].target.unit, 0)
@@ -1593,48 +1724,219 @@ return {
 
 		expect_quiet(t, world, 3, "bars 3-6's own marks gone")
 
-		-- (f) The left top bar's boss ends while the right one has a mark: the bosses move up a bar, and the
+		-- (g) The left top bar's boss ends while the right one has a mark: the bosses move up a bar, and the
 		-- marked boss is now the left top bar's, over bar 4. Five bars.
 		world:set_grudge_marks(right, 1)
 		run(t, world, 3, "a mark on the right")
+		expect_bars(TWO, { 189, 180, 180, 180 }, "a mark on the right")
 		world:finish(left)
 		run(t, world, 6, "the left ended")
 		t.eq(world:mapping()[1].target.unit, right, "the marked boss on the left top bar")
 		t.eq(#world:mapping(), 5, "five bars")
-		t.eq(rows_of(3), "6 over 6", "the left ended: bar 3")
-		t.eq(rows_of(4), "0 over 12 shrunk", "the left ended: bar 4")
-		t.eq(rows_of(5), "6 over 6", "the left ended: bar 5")
+		expect_bars(TWO, { 180, 189, 180 }, "the left ended")
 
-		-- (g) Another anchor (vanilla's event lays the bars out 70 apart on extra_anchor_left; 1.14.2's
+		-- (h) Another anchor (vanilla's event lays the bars out 70 apart on extra_anchor_left; 1.14.2's
 		-- draw has no node for it, and the world draws without one): every on-demand bar in one row by
-		-- the bar, bars 3 and 5 written once (bar 4 is in one row already, under the mark); on the centre
-		-- anchor again, back.
+		-- the bar, where vanilla puts it, also under the mark; on the centre anchor again, two rows, and
+		-- bar 4 below the mark again from the next update.
 		world:update_anchors("left")
-		expect_writes(t, world, { 3, 5 }, "the left anchor")
-		t.eq(rows_of(4), "0 over 12 shrunk", "the left anchor: bar 4")
-		t.eq(rows_of(3) .. ", " .. rows_of(5), "0 over 12 shrunk, 0 over 12 shrunk", "the left anchor")
+		expect_bars({}, { 250, 320, 390 }, "the left anchor, at once")
+		expect_writes(t, world, { 3, 4, 5 }, "the left anchor")
+		expect_bars({ "0 over 12 shrunk", "0 over 12 shrunk", "0 over 12 shrunk" }, { 250, 320, 390 }, "the left anchor")
 		expect_quiet(t, world, 3, "the left anchor")
 		world:update_anchors("center")
-		expect_writes(t, world, { 3, 5 }, "the centre anchor")
-		t.eq(rows_of(3) .. ", " .. rows_of(5), "6 over 6, 6 over 6", "the centre anchor")
+		expect_writes(t, world, { 3, 4, 5 }, "the centre anchor")
+		expect_bars(TWO, { 180, 189, 180 }, "the centre anchor")
 		expect_quiet(t, world, 3, "the centre anchor")
 
-		-- (h) A marked top boss dying: vanilla stops counting its marks once its health is dead
+		-- (i) The indicators off: every bar back where vanilla puts it at once (the setting's handler);
+		-- on again, bar 4 below the mark from the next update.
+		world:set("show_vanilla_boss_bar_indicators", false)
+		expect_bars({}, { 180, 180, 180 }, "indicators off")
+		run(t, world, 3, "indicators off")
+		world:set("show_vanilla_boss_bar_indicators", true)
+		run(t, world, 3, "indicators on")
+		expect_bars(TWO, { 180, 189, 180 }, "indicators on")
+
+		-- (j) The mod disabled (its teardown) puts the bars back at once; enabled, the next update moves bar
+		-- 4 again. A reload: the old load's teardown puts it back, the new load moves it once (189, not
+		-- 198).
+		world:disable()
+		expect_bars({}, { 180, 180, 180 }, "disabled")
+		world:enable()
+		run(t, world, 3, "enabled")
+		expect_bars(TWO, { 180, 189, 180 }, "enabled")
+		world:reload()
+		expect_bars({}, { 180, 180, 180 }, "reloaded, at once")
+		run(t, world, 3, "reloaded")
+		expect_bars(TWO, { 180, 189, 180 }, "reloaded")
+
+		-- A reload whose teardown misses the element (neither the HUD nor the tracked element holds it):
+		-- bar 4 stays moved, and the new load finds the old load's records (persistent tables), so it
+		-- moves it no further (189, not 198).
+		world.hud._elements.HudElementBossHealth = nil
+		world.mod._boss_health_element = nil
+		world:reload()
+		world.hud._elements.HudElementBossHealth = world.element
+		t.eq(world:mapping()[4].group.health.offset[2], 189, "a reload that missed the element: bar 4 kept")
+		run(t, world, 3, "reloaded past the element")
+		expect_bars(TWO, { 180, 189, 180 }, "reloaded past the element")
+
+		-- (k) A marked top boss dying: vanilla stops counting its marks once its health is dead
 		-- (hud_element_boss_health.lua:280-283) but keeps drawing its bar and the marks last written
-		-- while its unit is alive (:399-403), so bar 3 keeps its one row under them; once the dying boss is
-		-- gone and the bars move up, its count no longer matters.
+		-- while its unit is alive (:399-403), so bar 3 stays below them; once the dying boss is gone and the
+		-- bars move up, its count no longer matters.
 		local marked = world:mapping()[2].target.unit
 
 		world:set_grudge_marks(marked, 2)
-		expect_writes(t, world, { 3 }, "a mark on the right again")
+		run(t, world, 3, "marks on the right again")
+		expect_bars(TWO, { 206, 189, 180 }, "marks on the right again")
 		world:kill(marked)
 		run(t, world, 6, "the marked boss dying")
-		t.eq(rows_of(3), "0 over 12 shrunk", "the marked boss dying: bar 3")
+		t.eq(world:mapping()[3].group.health.offset[2], 206, "the marked boss dying: bar 3")
 		world:despawn(marked)
 		world:finish(marked)
 		run(t, world, 6, "the marked boss gone")
 		t.eq(#world:mapping(), 4, "four bars")
-		t.eq(rows_of(3) .. ", " .. rows_of(4), "6 over 6, 0 over 12 shrunk", "the marked boss gone")
+		expect_bars(TWO, { 180, 189 }, "the marked boss gone")
+	end },
+
+	{ "bars 3 and 4 stay below grudge marks when vanilla's draw lays the bars out (UIThrottle)", function(t)
+		-- Elements update every third frame and draw every frame. Four bosses, one mark on the left top
+		-- bar's: bar 4 (group 5) below it.
+		local world = world_of(t, { throttle = 3 })
+		local units = {}
+
+		for k = 1, 4 do
+			units[k] = steady_boss(world, k)
+		end
+
+		world:set_grudge_marks(units[1], 1)
+		-- Frames 3, 6 and 9 update (check_bars wants a state on every shown bar).
+		world:frames(9)
+		check_bars(t, world, nil, "four: ")
+		t.eq(world:mapping()[4].group.health.offset[2], 189, "bar 4 below the mark")
+
+		-- A fifth boss starts right after an update: the next frame only draws, which makes group 6 and
+		-- lays every on-demand bar out again (:397, 508-510); bar 4 stays below the mark in that frame
+		-- (check_bars, after each frame).
+		repeat
+			world:frame()
+		until world.updated
+
+		units[5] = steady_boss(world, 5)
+		run(t, world, 1, "a fifth, drawn without an update")
+		t.eq(world.updated, false, "the frame drew without an update")
+		t.ok(world.element._widget_groups[6], "the draw made group 6")
+		t.eq(world:mapping()[4].group.health.offset[2], 189, "bar 4 below the mark in the frame the draw laid out")
+		run(t, world, 6, "five")
+	end },
+
+	{ "another mod's widget that copies a moved bar's place moves with it once (NumericUI's numbers)", function(t)
+		-- NumericUI's update hook makes the numbers of an on-demand bar once, copying its bar's and
+		-- toughness bar's offsets by value, and its hook on the anchor event copies them again
+		-- (NumericUI/scripts/mods/NumericUI/BossHealth.lua:179-219, 223-260, 309-321). Its hooks run
+		-- before or after Healthbars' by load order, and its numbers can be switched on while a bar is
+		-- moved. Here a stand-in of both hooks.
+		local function scenario(label, first, later)
+			local world = world_of(t)
+			local u = { steady_boss(world, 1), steady_boss(world, 2) }
+
+			run(t, world, 12, label)
+			world:set_grudge_marks(u[2], 2)
+			run(t, world, 3, label)
+
+			local on = not later
+
+			local function follow(text, bar)
+				text.scenegraph_id = bar.scenegraph_id
+				text.offset[1], text.offset[2] = bar.offset[1], bar.offset[2]
+			end
+
+			local function make(self)
+				if not on then
+					return
+				end
+
+				local n = #self._active_targets_array
+
+				for i = 1, math.min(n, self._max_health_bars) do
+					local index = n > 1 and i + 1 or i
+					local group = self._widget_groups[index]
+
+					if group and index > 3 and not group.numbers_health then
+						local definition = world.definitions.right_side_widget_template.toughness
+
+						group.numbers_health = self:_create_widget("numbers_health_" .. index, world.env.deep_clone(definition))
+						group.numbers_toughness = self:_create_widget("numbers_toughness_" .. index,
+							world.env.deep_clone(definition))
+						follow(group.numbers_health, group.health)
+						follow(group.numbers_toughness, group.toughness)
+					end
+				end
+			end
+
+			local function relayout(self)
+				for i = 4, #self._widget_groups do
+					local group = self._widget_groups[i]
+
+					if group.numbers_health then
+						follow(group.numbers_health, group.health)
+						follow(group.numbers_toughness, group.toughness)
+					end
+				end
+			end
+
+			local stand_in = {}
+
+			for method, fn in pairs({ update = make, event_boss_hud_update_dynamic_bar_anchors = relayout }) do
+				local hooks = world.hooks[method]
+				local entry = { mod = stand_in, fn = fn, active = true }
+
+				if first then
+					table.insert(hooks, 1, entry)
+				else
+					hooks[#hooks + 1] = entry
+				end
+			end
+
+			-- A third boss under the right top bar's two marks: bar 3 moves down 26, its numbers with it.
+			u[3] = steady_boss(world, 3)
+			run(t, world, 3, label .. ": a third boss")
+
+			if later then
+				on = true
+				run(t, world, 3, label .. ": the numbers on")
+			end
+
+			local group = world:mapping()[3].group
+
+			local function expect(y, where)
+				t.eq(group.health.offset[2], y, label .. ", " .. where .. ": bar 3")
+				t.eq(group.numbers_health.offset[2], y, label .. ", " .. where .. ": its numbers")
+				t.eq(group.numbers_toughness.offset[2], y - 14, label .. ", " .. where .. ": its toughness numbers")
+			end
+
+			expect(206, "two marks")
+			world:update_anchors("center")
+			expect(206, "laid out again")
+			run(t, world, 3, label .. ": laid out again")
+			expect(206, "laid out again, three frames on")
+			world:set_grudge_marks(u[2], 3)
+			run(t, world, 1, label .. ": three marks")
+			expect(223, "three marks")
+			world:set_grudge_marks(u[2], 0)
+			run(t, world, 1, label .. ": marks gone")
+			expect(180, "marks gone")
+			world:update_anchors("center")
+			run(t, world, 3, label .. ": marks gone, laid out again")
+			expect(180, "marks gone, laid out again")
+		end
+
+		scenario("after Healthbars", false, false)
+		scenario("before Healthbars", true, false)
+		scenario("switched on while moved, before Healthbars", true, true)
+		scenario("switched on while moved, after Healthbars", false, true)
 	end },
 
 	{ "a new on-demand widget is parked until written, and made once whatever fails after", function(t)
@@ -2015,7 +2317,12 @@ return {
 		local world = world_of(t, { size_extra = false, protect = true })
 		local logs = logged(world)
 
-		bosses(world, 6)
+		-- Marks over bars 3 and 4: without Healthbars' widget on them, they stay where vanilla puts them
+		-- (check_bars' place check).
+		local u = bosses(world, 6)
+
+		world:set_grudge_marks(u[1], 3)
+		world:set_grudge_marks(u[2], 3)
 		run(t, world, 30, "no size")
 
 		for index = 4, 7 do
@@ -2046,7 +2353,9 @@ return {
 		element._definitions = definitions
 		other.without_node = true
 		logs = logged(other)
-		bosses(other, 6)
+		u = bosses(other, 6)
+		other:set_grudge_marks(u[1], 3)
+		other:set_grudge_marks(u[2], 3)
 		run(t, other, 30, "no node")
 
 		for index = 4, 7 do
@@ -2723,20 +3032,23 @@ return {
 		end
 
 		-- (a2) A grudge mark on the right top bar's boss (group 3), whose marks hang over bar 3: bar 3
-		-- alone goes into one row by the bar, shrunk to 228 from slot 2, in the frame the element counts
-		-- the mark; without it, back.
+		-- moves down below the mark in the frame the element counts it and keeps its two rows, nothing
+		-- written; without it, back.
 		local right = world:mapping()[2]
 
 		t.eq(right.index, 3, "the right top bar")
 		world:set_grudge_marks(right.target.unit, 1)
-		expect_writes(t, world, { 3 }, "a mark over bar 3")
+		expect_writes(t, world, {}, "a mark over bar 3")
 		t.eq(right.target.num_grudge_marks, 1, "the element counted the mark")
-		holds(world, world:mapping()[3], 2, -32, 228 / 431, "bar 3 under a mark")
+		t.eq(world:mapping()[3].group.health.offset[2], 189, "bar 3 below the mark")
+		holds_two(world, world:mapping()[3], 228 / 257, "bar 3 under a mark")
 		holds_two(world, world:mapping()[4], 228 / 257, "bar 4 beside it")
 		expect_quiet(t, world, 6, "a mark over bar 3")
 		world:set_grudge_marks(right.target.unit, 0)
-		expect_writes(t, world, { 3 }, "the mark gone")
+		expect_writes(t, world, {}, "the mark gone")
+		t.eq(world:mapping()[3].group.health.offset[2], 180, "bar 3 back")
 		holds_two(world, world:mapping()[3], 228 / 257, "bar 3 without the mark")
+		expect_quiet(t, world, 3, "the mark gone")
 
 		-- (b) Down to one: the single bar above the name at full size (15 fit 640), slots 1-15.
 		for k = 2, 7 do
