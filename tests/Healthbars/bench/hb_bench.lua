@@ -511,6 +511,104 @@ end
 B.impl = { frame_boundary = frame_boundary, apply_pending = apply_pending, force_boss_writes = force_boss_writes }
 
 -- ---------------------------------------------------------------------------------------------
+-- The large objective progress bar, shown with a stand-in objective (test tooling: the Psykhanium
+-- has no objective with one)
+-- ---------------------------------------------------------------------------------------------
+
+-- The own HUD's objective progress bar element, or nil.
+local function progress_bar_element()
+	local ui_manager = Managers.ui
+	local hud = ui_manager and ui_manager:get_hud()
+
+	return hud and hud:element("HudElementObjectiveProgressBar")
+end
+
+-- A stand-in objective has what HudElementObjectiveProgressBar calls on an objective it shows, which
+-- it calls unprotected inside the HUD's update: header() when it opens the bar, progression() and
+-- ui_state() in every update
+-- (scripts/ui/hud/elements/objective_progress_bar/hud_element_objective_progress_bar.lua:83, 130,
+-- 148). large_progress_bar() is asked only of the mission's own objectives, when a new element
+-- looks for open ones (:20-29), and the stand-in is never among them.
+local ProgressStandIn = {
+	header = function()
+		return "Healthbars bench"
+	end,
+	progression = function(self)
+		return self.progress
+	end,
+	ui_state = function()
+		return "default"
+	end,
+}
+
+ProgressStandIn.__index = ProgressStandIn
+
+-- Closes the open stand-in, if any, in the element it was opened in
+-- (event_objective_progress_bar_close, :99-113), and forgets it. The harness keeps the element and
+-- the stand-in weakly (B.progress_bar), so a stand-in left in a destroyed element dies with it; an
+-- element that is no longer the own HUD's is left alone. Returns what it did.
+local function close_progress_bar()
+	local open = B.progress_bar
+	local element = open and open.element
+	local objective = open and open.objective
+
+	B.progress_bar = nil
+
+	if not objective then
+		return "none open"
+	end
+
+	if not element or element ~= progress_bar_element() then
+		return "gone with its element"
+	end
+
+	local ok, err = pcall(element.event_objective_progress_bar_close, element, objective)
+
+	return ok and "closed" or "close failed: " .. tostring(err)
+end
+
+-- open ~= false: shows the progress bar with a stand-in objective at `progress` (0 to 1, default
+-- 0.5), through the own HUD's element's event_objective_progress_bar_open (:76-97), as the mission's
+-- objective_progress_bar_open event does (mission_objective_base.lua:169-171) but for that element
+-- only. One stand-in at a time: a second open is refused while the first is in the own HUD's
+-- element. open = false closes it; remove closes it too.
+local function progress_bar(open, progress)
+	local element = progress_bar_element()
+
+	if open == false then
+		local closed = close_progress_bar()
+
+		return { progress_bar = closed, active = element and rawget(element, "_is_active") }
+	end
+
+	if not element then
+		return { error = "no objective progress bar HUD element" }
+	end
+
+	local current = B.progress_bar
+
+	if current and current.objective then
+		if current.element == element then
+			return { error = "a stand-in progress bar is open: close it first ({ op = \"progress_bar\", open = false })" }
+		end
+
+		-- The element it was opened in is gone (a new HUD): it died with it.
+		B.progress_bar = nil
+	end
+
+	local objective = setmetatable({ progress = math.max(0, math.min(tonumber(progress) or 0.5, 1)) }, ProgressStandIn)
+	local ok, err = pcall(element.event_objective_progress_bar_open, element, objective)
+
+	if not ok then
+		return { error = tostring(err) }
+	end
+
+	B.progress_bar = setmetatable({ element = element, objective = objective }, { __mode = "v" })
+
+	return { progress_bar = "open", progress = objective.progress, active = rawget(element, "_is_active") }
+end
+
+-- ---------------------------------------------------------------------------------------------
 -- Swaps
 -- ---------------------------------------------------------------------------------------------
 
@@ -822,6 +920,11 @@ local function remove()
 
 	B.boss_force_writes = false
 	B.boss_ui_renderer = nil
+
+	if B.progress_bar then
+		report[#report + 1] = "progress bar stand-in: " .. close_progress_bar()
+	end
+
 	B.knob_sleep, B.knob_visible = false, false
 	restore_max_distance()
 
@@ -1274,6 +1377,109 @@ local function describe_indicators(widget)
 	}
 end
 
+-- The mark styles Healthbars moves below a top bar's name (8i): vanilla's three grudge mark labels
+-- (scripts/ui/hud/elements/boss_health/hud_element_boss_health_definitions.lua:60-80, 218-220,
+-- 399-401, 580-582) and Literal Blight Marks' icons.
+local BOSS_MARK_IDS = { "grudge_mark_1", "grudge_mark_2", "grudge_mark_3", "lbm_icon_1", "lbm_icon_2", "lbm_icon_3" }
+
+-- A top-line group's name and marks as Healthbars left them (8i; a group whose health widget is on
+-- the health_bar node): the name style's offset y (name_y: -48 where vanilla puts it, 8 below the
+-- bar), whether the update hook put the group in the layout with the name below the bar (under:
+-- content.healthbars_marks_under), each mark style the widget has, with its offset y, the move
+-- Healthbars applied to it (dy: healthbars_dy) and the y it wrote (written: healthbars_y), a label's
+-- text (empty while its slot shows none) and an icon's visibility flag (shown), and the bottom of
+-- Literal Blight Marks' lines the mover recorded (marks_bottom: content.healthbars_marks_bottom).
+-- Healthbars' fields are absent before 8i, and while it moved nothing.
+local function describe_top_group(entry, health)
+	local content, style = health.content or {}, health.style or {}
+	local name = style.text
+	local marks = {}
+
+	for i = 1, #BOSS_MARK_IDS do
+		local id = BOSS_MARK_IDS[i]
+		local mark = style[id]
+
+		if mark then
+			local offset = mark.offset
+			local described = { id = id, y = offset and offset[2], dy = mark.healthbars_dy, written = mark.healthbars_y }
+
+			if i > 3 then
+				described.shown = content[id .. "_on"]
+			else
+				described.text = content[id]
+			end
+
+			marks[#marks + 1] = described
+		end
+	end
+
+	entry.name_y = name and name.offset and name.offset[2]
+	entry.under = content.healthbars_marks_under
+	entry.marks = marks
+	entry.marks_bottom = content.healthbars_marks_bottom
+end
+
+-- The move of an element's whole boss HUD (8i), from the record Healthbars keeps per element
+-- (mod._boss_push_records): the push applied to its nodes (applied, in UI px), where it eases to
+-- (target), whether another writer moved a node so that Healthbars leaves the element alone
+-- (blocked), the reserved rows' top relative to the bar's centre at the last update (top_rel; nil
+-- while nothing is reserved), whether the name-below layout was on then (under), the occupants the
+-- record found in the element's HUD (false for one the HUD does not have: the compass with its
+-- _show_compass and visibility, the progress bar with its _is_active, the spectator banner with its
+-- visibility), and bottom: B, the lowest bottom of the occupants as Healthbars' own reader
+-- (mod._boss_occupant_bottom) gives it now, at the HUD scale (render_scale: Hud.hud_scale(),
+-- scripts/utilities/ui/hud.lua:5-13, the scale UIHud gives the element, ui_hud.lua:317-324).
+-- { recorded = false } for an element without a record (no update since Healthbars loaded); nil for
+-- a Healthbars without the records (before 8i).
+local function describe_push(element, records, occupant_bottom)
+	if type(records) ~= "table" then
+		return nil
+	end
+
+	local record = records[element]
+
+	if type(record) ~= "table" then
+		return { recorded = false }
+	end
+
+	local visible = record.visible
+	local shown = type(visible) == "table" and visible or {}
+	local compass, progress, banner = record.compass, record.progress, record.banner
+	local scale_ok, scale = pcall(function()
+		return require("scripts/utilities/ui/hud").hud_scale()
+	end)
+	local render_scale = scale_ok and type(scale) == "number" and scale or nil
+	local bottom, bottom_error
+
+	if type(occupant_bottom) == "function" then
+		local ok, value = pcall(occupant_bottom, record, { scale = render_scale })
+
+		if ok then
+			bottom = value
+		else
+			bottom_error = tostring(value)
+		end
+	end
+
+	return {
+		recorded = true,
+		applied = record.applied,
+		target = record.target,
+		blocked = record.blocked,
+		top_rel = record.top_rel,
+		under = record.under,
+		occupants = {
+			compass = type(compass) == "table" and
+				{ show = rawget(compass, "_show_compass"), visible = shown.HudElementPlayerCompass } or false,
+			progress = type(progress) == "table" and { active = rawget(progress, "_is_active") } or false,
+			banner = type(banner) == "table" and { visible = shown.HudElementSpectatorText } or false,
+		},
+		bottom = bottom,
+		bottom_error = bottom_error,
+		render_scale = render_scale,
+	}
+end
+
 local function describe_boss_element(element)
 	local targets = rawget(element, "_active_targets_array") or {}
 	local queued = rawget(element, "_queued_targets") or {}
@@ -1283,6 +1489,19 @@ local function describe_boss_element(element)
 	-- parked_boss_indicators); nil before that build.
 	local healthbars = get_mod("Healthbars")
 	local parked = healthbars and rawget(healthbars, "_boss_parked_indicators")
+	-- The move's records and occupant reader (8i); nil before.
+	local records = healthbars and rawget(healthbars, "_boss_push_records")
+	local occupant_bottom = healthbars and rawget(healthbars, "_boss_occupant_bottom")
+	-- Bars 3 to 6's push below the top bars' marks (8h), from Healthbars' persistent table of pushed
+	-- groups (Healthbars.lua, boss_pushed_groups). Read only from a Healthbars with the move's
+	-- records, which has that table, so that an older one is not given one.
+	local pushed
+
+	if type(records) == "table" and type(healthbars.persistent_table) == "function" then
+		local ok, value = pcall(healthbars.persistent_table, healthbars, "boss_pushed_groups")
+
+		pushed = ok and type(value) == "table" and value or nil
+	end
 
 	each_boss_bar(element, function(bar, index, target)
 		local breed = target.breed
@@ -1313,13 +1532,24 @@ local function describe_boss_element(element)
 
 		local in_group = group and group.healthbars_indicators
 		local widget = in_group or (group and type(parked) == "table" and parked[group]) or nil
-
-		group_list[index] = {
+		local health = group and group.health
+		local node = type(health) == "table" and health.scenegraph_id or nil
+		local entry = {
 			group = index,
 			widgets = names,
 			indicators = widget and describe_indicators(widget) or nil,
 			parked = widget ~= nil and in_group == nil or nil,
+			node = node,
 		}
+
+		-- The top line (bars 1 and 2, and other mods' copies on that node) and bars 3 to 6.
+		if node == "health_bar" then
+			describe_top_group(entry, health)
+		elseif node == "extra_anchor_center" and pushed then
+			entry.push = pushed[group] or 0
+		end
+
+		group_list[index] = entry
 	end
 
 	return {
@@ -1329,6 +1559,7 @@ local function describe_boss_element(element)
 		queued = #queued,
 		bars = bars,
 		groups = group_list,
+		push = describe_push(element, records, occupant_bottom),
 	}
 end
 
@@ -1953,6 +2184,7 @@ local function status()
 			force_writes = B.boss_force_writes == true,
 			renderer_kept = B.boss_ui_renderer ~= nil,
 			writes = (layout_counters() or {}).boss_writes,
+			progress_bar_open = B.progress_bar ~= nil and B.progress_bar.objective ~= nil,
 		},
 		units = #B.units,
 		knobs = { sleep = B.knob_sleep == true, visible = B.knob_visible == true },
@@ -2173,6 +2405,11 @@ local handlers = {
 	boss_names = boss_names,
 	boss_grudge = function()
 		return boss_grudge(cmd.bar, cmd.count)
+	end,
+	-- { open = true, progress = 0.5 } shows the large objective progress bar with a stand-in
+	-- objective; { open = false } closes it (see progress_bar). remove closes it too.
+	progress_bar = function()
+		return progress_bar(cmd.open, cmd.progress)
 	end,
 	-- PF-17's A/B: { on = true } has every shown boss bar indicator widget written again in every
 	-- update (see force_boss_writes); { on = false } stops it. remove turns it off.

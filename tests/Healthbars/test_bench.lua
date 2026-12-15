@@ -7,9 +7,73 @@
 -- dev_set_renderer that moves the bars between the renderers. With options.status the marker
 -- template hands out a status engine (get_status) whose counters each marker update raises, and
 -- with options.layout_counters also the layout's counters (boss_writes). With options.boss the HUD
--- has a boss health element after the world markers (new_boss_element).
+-- has a boss health element after the world markers (new_boss_element). The HUD's objective
+-- progress bar element is game.progress, which a test sets (new_progress_element).
 
 local HB_TYPE = "custom_healthbar"
+
+-- HudElementObjectiveProgressBar as the game has it, for what the harness reaches: its open and
+-- close events, which keep the objectives shown by objective and set _is_active
+-- (hud_element_objective_progress_bar.lua:76-113), and an update that calls what the element calls
+-- on each shown objective (:115-162): progression() and ui_state(), after header() at the open.
+-- The update keeps what they returned, by objective.
+local ProgressElement = {}
+
+ProgressElement.__index = ProgressElement
+
+function ProgressElement.event_objective_progress_bar_open(self, objective)
+	local active = self._active_objective_array
+
+	if active[objective] then
+		return
+	end
+
+	local name = objective:header()
+
+	self._is_active = true
+	self._active_objective_size = self._active_objective_size + 1
+	active[objective] = { objective = objective, localized_display_name = name }
+end
+
+function ProgressElement.event_objective_progress_bar_close(self, objective)
+	local active = self._active_objective_array
+
+	if active[objective] then
+		active[objective] = nil
+		self._active_objective_size = self._active_objective_size - 1
+
+		if self._active_objective_size == 0 then
+			self._is_active = false
+		end
+	end
+end
+
+function ProgressElement.update(self)
+	if not self._is_active then
+		return
+	end
+
+	for objective, target in pairs(self._active_objective_array) do
+		self.shown[objective] = { title = target.localized_display_name, progression = objective:progression(),
+			ui_state = objective:ui_state() }
+	end
+end
+
+local function new_progress_element()
+	return setmetatable({ _active_objective_array = {}, _active_objective_size = 0, _is_active = false, shown = {} },
+		ProgressElement)
+end
+
+-- The objectives a progress bar element shows, as a list.
+local function shown_objectives(progress)
+	local list = {}
+
+	for objective in pairs(progress._active_objective_array) do
+		list[#list + 1] = objective
+	end
+
+	return list
+end
 
 -- A boss health element (an instance of the fake class `Boss`) as the game's has it after three
 -- encounters: targets boss_1-3 on groups 2, 3 and 4 (hud_element_boss_health.lua:266-273); groups
@@ -396,6 +460,8 @@ local function new_game(t, options)
 						element = function(_, name)
 							if name == "HudElementBossHealth" then
 								return game.boss
+							elseif name == "HudElementObjectiveProgressBar" then
+								return game.progress
 							end
 
 							return name == "HudElementWorldMarkers" and element or nil
@@ -1781,5 +1847,288 @@ return {
 		t.ok(game.exec({ op = "boss_grudge", bar = 4 }).error, "no fourth bar")
 		t.ok(game.exec({ op = "boss_grudge", bar = 1 }).error, "a boss without a buff extension")
 		t.eq(#added, 3)
+	end },
+
+	{ "boss_dump: each top-line group's name and marks, bars 3 to 6's push and the element's move, from Healthbars' record", function(t)
+		local game = new_game(t, { boss = true })
+		local healthbars, groups = game.healthbars, game.boss._widget_groups
+		local G = game.globals
+
+		-- Group 2 in the layout with the name below the bar (8i): the name at 8, its first label moved 16
+		-- (the y Healthbars wrote recorded), its second label not moved and empty.
+		local left = groups[2].health
+
+		left.style.text.offset[2] = 8
+		left.content.healthbars_marks_under = true
+		left.content.grudge_mark_1, left.content.grudge_mark_2 = "Mark A", ""
+		left.style.grudge_mark_1 = { offset = { 0, 27, 3 }, healthbars_dy = 16, healthbars_y = 27 }
+		left.style.grudge_mark_2 = { offset = { 0, 43.5, 3 } }
+
+		-- Group 3 with Literal Blight Marks' first line: its label and its icon moved 23, and the lines'
+		-- bottom the mover recorded; its name where vanilla puts it.
+		local right = groups[3].health
+
+		right.content.grudge_mark_1, right.content.lbm_icon_1_on = "Mark B", true
+		right.content.healthbars_marks_bottom = 47.8
+		right.style.grudge_mark_1 = { offset = { 0, 34, 3 }, size = { 120, 29.6 }, healthbars_dy = 23, healthbars_y = 34 }
+		right.style.lbm_icon_1 = { offset = { -40, 34, 3 }, size = { 25.6, 25.6 }, healthbars_dy = 23, healthbars_y = 34 }
+
+		-- Bars 3 to 6's push (8h), in Healthbars' persistent table of pushed groups: group 4 by 25.
+		local tables = { boss_pushed_groups = setmetatable({ [groups[4]] = 25 }, { __mode = "k" }) }
+		local asked = {}
+
+		function healthbars:persistent_table(name)
+			asked[#asked + 1] = name
+
+			return tables[name]
+		end
+
+		-- The move's record of the HUD's element (Healthbars.lua, boss_push_record), mid-ease below a shown
+		-- compass, and Healthbars' occupant reader, which gives the compass's bottom while it shows.
+		local compass = { __class_name = "HudElementPlayerCompass", _show_compass = true }
+		local record = { version = 1, applied = 40, target = 58, from = 0, ease = 0.1, fall = 0, blocked = false,
+			top_rel = -73.5, under = true, center = 101, compass = compass, progress = { _is_active = false },
+			banner = false, visible = { HudElementBossHealth = true, HudElementPlayerCompass = true } }
+		local reads = {}
+
+		healthbars._boss_push_records = setmetatable({ [game.boss] = record }, { __mode = "k" })
+		healthbars._boss_occupant_bottom = function(r, render_settings)
+			reads[#reads + 1] = { record = r, scale = render_settings and render_settings.scale }
+
+			return r.compass and r.compass._show_compass and 81 or 0
+		end
+
+		-- The HUD scale the harness passes the reader: Hud.hud_scale() (scripts/utilities/ui/hud.lua:5-13).
+		local modules = { ["scripts/utilities/ui/hud"] = { hud_scale = function()
+			return 0.75
+		end } }
+
+		G.require = function(path)
+			return modules[path] or require(path)
+		end
+
+		local own = game.exec({ op = "boss_dump" }).own
+
+		t.same(own.push, {
+			recorded = true,
+			applied = 40,
+			target = 58,
+			blocked = false,
+			top_rel = -73.5,
+			under = true,
+			occupants = { compass = { show = true, visible = true }, progress = { active = false }, banner = false },
+			bottom = 81,
+			render_scale = 0.75,
+		})
+		t.eq(#reads, 1)
+		t.eq(reads[1].record, record, "the reader gets the element's record")
+		t.eq(reads[1].scale, 0.75, "at the HUD scale")
+
+		local top_left, top_right, single, bar3 = own.groups[2], own.groups[3], own.groups[1], own.groups[4]
+
+		t.eq(top_left.node, "health_bar")
+		t.eq(top_left.name_y, 8)
+		t.eq(top_left.under, true)
+		t.same(top_left.marks, {
+			{ id = "grudge_mark_1", y = 27, dy = 16, written = 27, text = "Mark A" },
+			{ id = "grudge_mark_2", y = 43.5, text = "" },
+		})
+		t.eq(top_left.marks_bottom, nil)
+		t.eq(top_left.push, nil, "a top-line group has no 8h push")
+		t.eq(top_right.name_y, -48)
+		t.eq(top_right.under, nil)
+		t.same(top_right.marks, {
+			{ id = "grudge_mark_1", y = 34, dy = 23, written = 34, text = "Mark B" },
+			{ id = "lbm_icon_1", y = 34, dy = 23, written = 34, shown = true },
+		})
+		t.eq(top_right.marks_bottom, 47.8)
+		t.eq(single.name_y, -48, "group 1, the single bar, is on the top line too")
+		t.same(single.marks, {})
+		t.eq(bar3.node, "extra_anchor_center")
+		t.eq(bar3.push, 25)
+		t.eq(bar3.name_y, nil, "bars 3 to 6 have no top-line fields")
+		t.eq(bar3.marks, nil)
+		t.same(asked, { "boss_pushed_groups" })
+
+		-- Reads only.
+		t.eq(left.style.text.offset[2], 8)
+		t.eq(left.style.grudge_mark_1.offset[2], 27)
+		t.eq(right.style.lbm_icon_1.healthbars_dy, 23)
+		t.eq(record.applied, 40)
+		t.eq(compass._show_compass, true)
+
+		-- A group without a push recorded: 0.
+		tables.boss_pushed_groups[groups[4]] = nil
+		t.eq(game.exec({ op = "boss_dump" }).own.groups[4].push, 0)
+
+		-- The compass hidden; the occupant gone from the record (collected: its references are weak).
+		compass._show_compass = false
+		record.visible.HudElementPlayerCompass = false
+
+		local hidden = game.exec({ op = "boss_dump" }).own.push
+
+		t.same(hidden.occupants.compass, { show = false, visible = false })
+		t.eq(hidden.bottom, 0)
+		record.compass = nil
+		t.eq(game.exec({ op = "boss_dump" }).own.push.occupants.compass, false)
+
+		-- A reader that throws: no bottom, the error instead; the rest is there.
+		healthbars._boss_occupant_bottom = function()
+			error("reader failed")
+		end
+
+		local failed = game.exec({ op = "boss_dump" }).own.push
+
+		t.eq(failed.bottom, nil)
+		t.ok(tostring(failed.bottom_error):find("reader failed", 1, true), "the reader's error")
+		t.eq(failed.applied, 40)
+
+		-- No reader and no HUD scale: the record without B.
+		healthbars._boss_occupant_bottom = nil
+		modules["scripts/utilities/ui/hud"] = nil
+
+		local plain = game.exec({ op = "boss_dump" }).own.push
+
+		t.eq(plain.bottom, nil)
+		t.eq(plain.bottom_error, nil)
+		t.eq(plain.render_scale, nil)
+		t.eq(plain.target, 58)
+
+		-- An element without a record yet (it has not updated since Healthbars loaded).
+		healthbars._boss_push_records[game.boss] = nil
+		t.same(game.exec({ op = "boss_dump" }).own.push, { recorded = false })
+	end },
+
+	{ "boss_dump with a Healthbars before the move's records: no record, no 8h push read, names and marks described", function(t)
+		local game = new_game(t, { boss = true })
+		local asked = 0
+
+		-- A DMF mod object has persistent_table; the harness must not make a table in an older Healthbars.
+		function game.healthbars:persistent_table()
+			asked = asked + 1
+
+			return {}
+		end
+
+		local own = game.exec({ op = "boss_dump" }).own
+
+		t.eq(own.push, nil, "no record")
+		t.eq(asked, 0, "no persistent table asked for")
+		t.eq(own.groups[4].push, nil)
+		t.eq(own.groups[4].node, "extra_anchor_center")
+		t.eq(own.groups[2].name_y, -48)
+		t.eq(own.groups[2].under, nil)
+		t.same(own.groups[2].marks, {})
+		t.eq(own.groups[2].marks_bottom, nil)
+		-- What boss_dump gave before stays as it was.
+		t.eq(own.groups[2].indicators.name, "healthbars_indicators_2")
+		t.eq(own.targets, 3)
+	end },
+
+	{ "progress_bar opens the HUD's objective progress bar with a stand-in objective, one at a time, and closes it", function(t)
+		local game = new_game(t, { boss = true })
+
+		t.eq(game.exec({ op = "progress_bar", open = true }).error, "no objective progress bar HUD element")
+		t.eq(game.persistent.healthbars_bench.state.progress_bar, nil)
+
+		local progress = new_progress_element()
+
+		game.progress = progress
+
+		local reply = game.exec({ op = "progress_bar", open = true })
+
+		t.same(reply, { progress_bar = "open", progress = 0.5, active = true })
+
+		local objectives = shown_objectives(progress)
+
+		t.eq(#objectives, 1)
+		t.eq(game.exec({ op = "status" }).boss.progress_bar_open, true)
+
+		-- The element's update calls the stand-in as it calls a mission objective.
+		progress:update()
+		t.same(progress.shown[objectives[1]], { title = "Healthbars bench", progression = 0.5, ui_state = "default" })
+
+		-- A second open is refused while the first is shown.
+		t.ok(game.exec({ op = "progress_bar", open = true }).error, "a second stand-in")
+		t.eq(#shown_objectives(progress), 1)
+
+		t.same(game.exec({ op = "progress_bar", open = false }), { progress_bar = "closed", active = false })
+		t.eq(#shown_objectives(progress), 0)
+		t.eq(progress._is_active, false)
+		t.eq(game.exec({ op = "status" }).boss.progress_bar_open, false)
+		t.same(game.exec({ op = "progress_bar", open = false }), { progress_bar = "none open", active = false })
+
+		-- Open again, at a given progress (clamped to 0-1).
+		t.eq(game.exec({ op = "progress_bar", open = true, progress = 0.25 }).progress, 0.25)
+		game.exec({ op = "progress_bar", open = false })
+		t.eq(game.exec({ op = "progress_bar", open = true, progress = 3 }).progress, 1)
+		progress:update()
+		t.eq(progress.shown[shown_objectives(progress)[1]].progression, 1)
+
+		-- remove (the harness's unload) closes it, and says so.
+		local report = game.exec({ op = "remove" })
+		local closed = false
+
+		for i = 1, #report do
+			closed = closed or report[i] == "progress bar stand-in: closed"
+		end
+
+		t.ok(closed, "remove reports the stand-in closed")
+		t.eq(#shown_objectives(progress), 0)
+		t.eq(progress._is_active, false)
+
+		-- Nothing open: remove reports nothing about it.
+		report = game.exec({ op = "remove" })
+
+		for i = 1, #report do
+			t.ok(not report[i]:find("progress bar", 1, true), "nothing to close: " .. report[i])
+		end
+	end },
+
+	{ "progress_bar: a stand-in left in a destroyed element dies with it, and a new HUD's element can show one", function(t)
+		local game = new_game(t, { boss = true })
+
+		game.progress = new_progress_element()
+		t.eq(game.exec({ op = "progress_bar", open = true }).progress_bar, "open")
+
+		-- A new HUD: the old element is destroyed with the stand-in in it. The next open goes to the new
+		-- element, and nothing is called on the old one.
+		local old = game.progress
+
+		game.progress = new_progress_element()
+		old.event_objective_progress_bar_close = function()
+			error("called on a destroyed element")
+		end
+		t.eq(game.exec({ op = "progress_bar", open = true }).progress_bar, "open")
+		t.eq(#shown_objectives(game.progress), 1)
+		t.eq(#shown_objectives(old), 1, "the old element is left as it was")
+		t.eq(game.exec({ op = "progress_bar", open = false }).progress_bar, "closed")
+		t.eq(#shown_objectives(game.progress), 0)
+
+		-- Open in an element that the HUD then drops: close leaves it alone and forgets the stand-in.
+		game.exec({ op = "progress_bar", open = true })
+		old = game.progress
+		game.progress = new_progress_element()
+		old.event_objective_progress_bar_close = function()
+			error("called on a destroyed element")
+		end
+		t.eq(game.exec({ op = "progress_bar", open = false }).progress_bar, "gone with its element")
+		t.eq(game.exec({ op = "status" }).boss.progress_bar_open, false)
+
+		-- The harness holds the element and the stand-in weakly: once the destroyed element is collected,
+		-- nothing is open any more.
+		game.exec({ op = "progress_bar", open = true })
+		game.progress = nil
+		old = nil
+
+		local state = game.persistent.healthbars_bench.state
+
+		t.ok(state.progress_bar.objective ~= nil, "open before the collection")
+		collectgarbage("collect")
+		collectgarbage("collect")
+		t.eq(state.progress_bar.objective, nil, "the stand-in died with its element")
+		t.eq(state.progress_bar.element, nil)
+		t.eq(game.exec({ op = "status" }).boss.progress_bar_open, false)
+		t.same(game.exec({ op = "progress_bar", open = false }), { progress_bar = "none open" })
 	end },
 }

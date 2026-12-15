@@ -14,15 +14,17 @@
 --   DoTs 9-16; with none, the DoTs fill 1-8. A ninth debuff has no slot.
 -- * Around a boss bar nothing is left out. The DoTs fill the row farther from the bar from slot 1
 --   and the debuffs the row nearest it; without debuffs the DoTs take the row nearest it. When
---   another mod moved the bar into a lower row, the top bar above one of bars 3 and 4 shows grudge
---   marks, or an on-demand bar (3-6) is off vanilla's centre anchor (single_row), only the row
---   nearest it is used: the DoTs first, then the debuffs.
+--   another mod moved the bar into a lower row, or an on-demand bar (3-6) is off vanilla's centre
+--   anchor (single_row), only the row nearest it is used: the DoTs first, then the debuffs.
 --   The row nearest the bar starts at slot 9 while it holds 8 or fewer (the slots of 26.10.24),
 --   else it ends at slot 16.
--- * Over a top boss bar whose name is known (Layout.boss_name_mode): Darktide 1.14 draws the name
---   between the two rows. While the longer row ends NAME_MARGIN or more left of the name, the two
---   rows stay; otherwise every placement, in the same order (the DoTs first), moves into one row
---   one stride above the name, from slot 1 at the rows' left end.
+-- * A top boss bar's layout is the two rows directly above the bar, with the boss name and grudge
+--   marks moved under the bar (Healthbars.lua decides it per bar and moves them); over a captain's
+--   Toughness bar both rows sit BOSS_LIFT higher (the row key ROW_LIFT).
+-- * The fallback for a top bar Healthbars cannot move the name of (Layout.boss_name_mode): Darktide
+--   1.14 draws the name between the two rows. While the longer row ends NAME_MARGIN or more left of
+--   the name, the two rows stay; otherwise every placement, in the same order (the DoTs first), moves
+--   into one row one stride above the name, from slot 1 at the rows' left end.
 -- * A boss row that holds more indicators than fit the widget's healthbars_row_width (the bar's
 --   width) at full size is shrunk just enough, its icons, gaps and numbers alike, to span the bar
 --   from its left end (Layout.boss_row_scale). A shrunk row above the name starts at slot 2, so that
@@ -54,7 +56,14 @@ local BOSS_NAME_Y, BOSS_ABOVE_Y, NAME_MARGIN
 -- The gap between two slots; the row nearest a boss bar; the row width a boss widget without its
 -- own (content.healthbars_row_width) gets: COLS slots at full size, 228, the row of 8 of 26.10.24.
 local GAP_X, BOSS_NEAR_Y, DEFAULT_ROW_WIDTH
+-- How much higher a top bar's two rows sit over a captain's Toughness bar, and the two rows' y there.
+local BOSS_LIFT, BOSS_BASE_Y_LIFTED, BOSS_NEAR_Y_LIFTED
 local ICON_IDS, TEXT_IDS, BOSS_ICON_IDS, BOSS_TEXT_IDS
+
+-- The row key of a top bar's two rows lifted by BOSS_LIFT (Layout.apply_boss).
+local ROW_LIFT = "lift"
+
+Layout.ROW_LIFT = ROW_LIFT
 
 -- The status engine the writers present through (deps.status). Its IS_DOT, present and mark_shown
 -- are read when a writer runs: Status.init, which builds IS_DOT, runs after Layout.init.
@@ -72,7 +81,8 @@ local PLACE_ENTRY, PLACE_SLOT = {}, {}
 --   lower the rows sit when the info label takes the row below the bar), boss_base_y = -61 (the
 --   boss row farther from the bar), boss_z = 100, boss_name_y = -48 (the centre of a top boss bar's
 --   name; the row above it sits one row stride higher), name_margin = gap_x (the least gap between
---   a boss row's last icon and the name);
+--   a boss row's last icon and the name), boss_lift = -15.5 (how much higher a top bar's two rows
+--   sit over a captain's Toughness bar, the row key ROW_LIFT);
 --   status = the status engine, for the writers (without it only the ids, grids and packers work).
 function Layout.init(deps)
 	deps = deps or {}
@@ -93,11 +103,15 @@ function Layout.init(deps)
 	GAP_X = deps.gap_x or 4
 	-- BOSS_BASE_Y + 1 * STRIDE_Y, the definition's expression for slots 9-16, as one number.
 	BOSS_NEAR_Y = BOSS_BASE_Y + STRIDE_Y
+	BOSS_LIFT = deps.boss_lift or -15.5
+	BOSS_BASE_Y_LIFTED = BOSS_BASE_Y + BOSS_LIFT
+	BOSS_NEAR_Y_LIFTED = BOSS_NEAR_Y + BOSS_LIFT
 	DEFAULT_ROW_WIDTH = COLS * STRIDE_X - GAP_X
 	STATUS = deps.status
 	Layout.BOSS_Z = deps.boss_z or 100
 	Layout.SLOTS, Layout.COLS, Layout.ICON_SIZE = SLOTS, COLS, ICON_SIZE
 	Layout.BOSS_NAME_Y, Layout.BOSS_ABOVE_Y, Layout.NAME_MARGIN = BOSS_NAME_Y, BOSS_ABOVE_Y, NAME_MARGIN
+	Layout.BOSS_BASE_Y, Layout.BOSS_NEAR_Y, Layout.BOSS_LIFT = BOSS_BASE_Y, BOSS_NEAR_Y, BOSS_LIFT
 
 	local icon_ids, text_ids, boss_icon_ids, boss_text_ids = {}, {}, {}, {}
 
@@ -458,13 +472,14 @@ end
 
 -- Every slot's position and box size in a boss bar's indicator widget. Slots before row_first: the
 -- definition's two rows at full size (the expressions of Layout.boss_grid, so the same numbers bit for
--- bit). From row_first on: one row, at BOSS_ABOVE_Y with `above`, else the row nearest the bar; at
--- scale 1 from left_x at the full stride (the definition's numbers again), else scaled from the bar's
--- left end (Layout.boss_row_scale). Set on every write, so a widget's layout follows from its last
--- write alone. left_x: slot 1's x, which no write changes (a shrunk row above the name starts at slot 2).
-local function place_boss_slots(style, left_x, above, row_first, scale)
+-- bit), or with `lift` the same two rows BOSS_LIFT higher. From row_first on: one row, at BOSS_ABOVE_Y
+-- with `above`, else the row nearest the bar (lifted with `lift`); at scale 1 from left_x at the full
+-- stride (the definition's numbers again), else scaled from the bar's left end
+-- (Layout.boss_row_scale). Set on every write, so a widget's layout follows from its last write alone.
+-- left_x: slot 1's x, which no write changes (a shrunk row above the name starts at slot 2).
+local function place_boss_slots(style, left_x, above, row_first, scale, lift)
 	local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
-	local row_y = above and BOSS_ABOVE_Y or BOSS_NEAR_Y
+	local row_y = above and BOSS_ABOVE_Y or lift and BOSS_NEAR_Y_LIFTED or BOSS_NEAR_Y
 	local half = ICON_SIZE * 0.5
 	local row_left, row_size = left_x - half, ICON_SIZE * scale
 
@@ -472,8 +487,9 @@ local function place_boss_slots(style, left_x, above, row_first, scale)
 		local x, y, size
 
 		if slot < row_first then
-			x, y, size = left_x + (slot - 1) % COLS * STRIDE_X, BOSS_BASE_Y + math_floor((slot - 1) / COLS) * STRIDE_Y,
-				ICON_SIZE
+			x, y, size = left_x + (slot - 1) % COLS * STRIDE_X, lift and
+				BOSS_BASE_Y_LIFTED + math_floor((slot - 1) / COLS) * STRIDE_Y or
+				BOSS_BASE_Y + math_floor((slot - 1) / COLS) * STRIDE_Y, ICON_SIZE
 		elseif scale == 1 then
 			x, y, size = left_x + (slot - row_first) * STRIDE_X, row_y, ICON_SIZE
 		else
@@ -516,14 +532,15 @@ end
 -- slot's font size.
 --
 -- row, the row key:
---   true      only the row nearest the bar is used: another mod moved the bar into a lower row, the
---             top bar above an on-demand bar (bar 3 or 4) shows grudge marks, or an on-demand bar is
---             off vanilla's centre anchor
---   false     the two rows: bars 3-6 on the centre anchor without marks above them, and a top bar
---             without a known boss name
---   a number  the boss name's left edge in the widget's frame: a top bar keeps the two rows while
---             they end left of it, else moves the indicators into one row above the name
---             (Layout.boss_name_mode); without the widget's healthbars_row_width, the two rows
+--   true      only the row nearest the bar is used: another mod moved the bar into a lower row, or an
+--             on-demand bar is off vanilla's centre anchor
+--   false     the two rows: a top bar with its name and marks under the bar (Healthbars.lua), bars 3-6
+--             on the centre anchor, and, in the fallback, a top bar without a known boss name
+--   ROW_LIFT  ("lift") the two rows BOSS_LIFT higher: a top bar with its name under the bar over a
+--             captain's Toughness bar; packed as the two rows, never by the name rule
+--   a number  the fallback only: the boss name's left edge in the widget's frame; a top bar keeps the
+--             two rows while they end left of it, else moves the indicators into one row above the
+--             name (Layout.boss_name_mode); without the widget's healthbars_row_width, the two rows
 --
 -- Nothing is written while all of these hold:
 --   not state.dirty                                  no poll or clear changed what the state shows
@@ -553,6 +570,7 @@ function Layout.apply_boss(widget, state, row, key)
 	local slot1 = style and style[BOSS_ICON_IDS[1]]
 	local left_x = slot1 and slot1.offset and slot1.offset[1]
 	local n = state.n
+	local lift = row == ROW_LIFT
 	local placed, above = 0, false
 	-- The row the placements may shrink in: its first slot (the row nearest the bar's, or the row above
 	-- the name's) and its scale (1: full size, the definition's numbers).
@@ -570,7 +588,8 @@ function Layout.apply_boss(widget, state, row, key)
 
 		placed, upper, row_first = pack_boss(state.list, n, status.IS_DOT, row == true, place_entry, place_slot)
 
-		if row ~= true and row and left_x and width then
+		-- The name rule takes a number only (the fallback): true and ROW_LIFT never reach it.
+		if row ~= true and row ~= ROW_LIFT and row and left_x and width then
 			above = boss_name_mode(place_slot, placed, upper, left_x, row)
 		end
 
@@ -618,7 +637,7 @@ function Layout.apply_boss(widget, state, row, key)
 	end
 
 	if left_x then
-		place_boss_slots(style, left_x, above, row_first, scale)
+		place_boss_slots(style, left_x, above, row_first, scale, lift)
 	end
 
 	local stamp = boss_stamp + 1

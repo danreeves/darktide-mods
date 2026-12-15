@@ -10,8 +10,9 @@
 -- pixel on screen; the world markers draw such rects every frame, Path R never does). Without
 -- --compare the file is as it always was.
 -- Usage: luajit -joff record.lua [--compare] <out file> <game source> <Healthbars folder> [scenario] [config] [frames] [options]
--- The options are bench.lua's (renderer=, los=, peer=, schedule=, boss=) and go to it as they are;
--- with boss=N the boss health element's draws are recorded with the rest, sorted (see boss_lines).
+-- The options are bench.lua's (renderer=, los=, peer=, schedule=, boss=, occupant=, marks=) and go to it
+-- as they are; with boss=N the boss health element's draws are recorded with the rest, sorted (see
+-- boss_lines).
 local COMPARE = false
 local args = {}
 

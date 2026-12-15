@@ -83,6 +83,9 @@ local ScriptUnit = ScriptUnit
 local Managers = Managers
 local pairs = pairs
 local math_min = math.min
+local math_ceil = math.ceil
+local math_abs = math.abs
+local rawget = rawget
 local setmetatable = setmetatable
 local table_remove = table.remove
 local type = type
@@ -962,15 +965,17 @@ local function place_boss_indicator(widget_group, widget)
 	end
 end
 
--- Bars 3 and 4 move down while the top bar above them shows grudge marks, so their two indicator
--- rows stay clear of the marks. Vanilla stacks a double bar's marks in a column of 16-px text below
--- it: the k-th label's offset y is 110 x (0.1, 0.25, 0.4)[k] = 11, 27.5 and 44 in the double bar's
--- frame, the one its name's -48 is in
--- (scripts/ui/hud/elements/boss_health/hud_element_boss_health.lua:543-571, 626-648;
--- hud_element_boss_health_definitions.lua:34-56), so at 1920x1080 and HUD scale 100 % the k-th
--- label's text ends at about y 116, 133 and 150 (FT-22's screenshots). Bars 3 and 4's upper row
--- starts at 109.5 (their node centred at 183, the row 61 above it), so the push for the bar's
--- count of marks is what puts that row 2 below the last label. UI units, so the HUD scale applies.
+-- Bars 3 and 4 move down while the top bar above them shows grudge marks at vanilla's place, so their
+-- two indicator rows stay clear of the marks: under a top bar in the fallback, where the name and
+-- the marks stay where vanilla put them (a top bar with the name under it has its own table,
+-- UNDER_MARK_PUSH below). Vanilla stacks a double bar's marks in a column of 16-px text below it: the
+-- k-th label's offset y is 110 x (0.1, 0.25, 0.4)[k] = 11, 27.5 and 44 in the double bar's frame,
+-- the one its name's -48 is in (scripts/ui/hud/elements/boss_health/hud_element_boss_health.lua:
+-- 543-571, 626-648; hud_element_boss_health_definitions.lua:34-56), so at 1920x1080 and HUD scale
+-- 100 % the k-th label's text ends at about y 116, 133 and 150 (FT-22's screenshots). Bars 3 and 4's
+-- upper row starts at 109.5 (their node centred at 183, the row 61 above it), so the push for the
+-- bar's count of marks is what puts that row 2 below the last label. UI units, so the HUD scale
+-- applies.
 local BOSS_MARK_PUSH = { 9, 26, 43 }
 
 -- The push applied to a widget's offset y, and the y it left there: a widget whose y differs has
@@ -1072,6 +1077,989 @@ local function push_boss_group(widget_group, push)
 	end
 end
 
+-- ---------------------------------------------------------------------------
+-- Top boss bars: the name and grudge marks under the bar, and the move of the boss HUD
+-- ---------------------------------------------------------------------------
+--
+-- On a top-line boss bar (the 640 single bar, the two 305 double bars and other mods' copies of them
+-- on the same line) Healthbars uses the classic layout: the two rows above the bar, the boss name and
+-- grudge marks under it. The indicators take the two rows of 26.10.24 directly above the bar, at full
+-- size, and the boss name and the grudge marks move under the bar, the marks under the name. A
+-- captain's Toughness bar lifts that bar's rows (Layout.ROW_LIFT). The update hook decides per bar
+-- (boss_top_mode); the name and the marks move at draw time, through a change function on vanilla's
+-- name pass, after every update-time writer and also on frames that draw without an update
+-- (move_boss_top). Bars 3-6 move down below the top bar whose name and marks are over them
+-- (top_group_need), and the whole boss HUD moves down while the Expedition compass, the spectator's
+-- "waiting to be rescued" banner or the large objective progress bar sits where the rows are
+-- (update_boss_push). The fallback, for a top bar the classic layout cannot apply to, is the earlier
+-- layout around the name (HealthbarMarker.lua's boss_name_left), with the name and the marks where
+-- vanilla put them. Everything is undone when the indicators go off (hide_boss_indicators_of; with
+-- every kind off or a Psykhanium flag, the update hook's restore and update_boss_push), and on
+-- disable, unload and reload (hide_boss_indicators_of), apart from the inert change function in
+-- vanilla's definitions.
+
+local boss_marks, install_top_mover, boss_top_mode, boss_lower_line, top_group_need, boss_push_record
+local update_boss_push, restore_boss_top_group, restore_boss_push, move_boss_top
+-- The top double bars' centres at a zero widget offset, the left one's and the right one's: half of
+-- their width and the 30 between them, (305 + 30) / 2 (hud_element_boss_health_definitions.lua:9,
+-- 57-58; hud_element_boss_health_settings.lua:16-19). Half the width of bars 3-6, floor(228.75) / 2
+-- (hud_element_boss_health_settings.lua:20-23). The update hook places bars 3-6 under the top bars
+-- with them.
+local TOP_X_LEFT, TOP_X_RIGHT, EXTRA_HALF = -167.5, 167.5, 114
+
+do
+	local _, BossLayout = MarkerTemplate.get_status()
+	local ROW_LIFT = BossLayout.ROW_LIFT
+	local ICON_HALF = BossLayout.ICON_SIZE * 0.5
+
+	-- The name's offset y: vanilla's (hud_element_boss_health_definitions.lua:31-39), and under the
+	-- bar, where its ink (from 10.25 above its centre at font 22, FT-21's screenshots) starts 4.75
+	-- under the bar's background (82-94 at the top bars' centre 101, :136-140, 187-209).
+	local NAME_Y_VANILLA = BossLayout.BOSS_NAME_Y
+	local NAME_Y_UNDER = 8
+	-- The name's ink below its centre per unit of its font size: 9.9 at font 22 (FT-21), scaled by the
+	-- live font size, which another mod may change. A mark's visible top keeps MARK_GAP below it.
+	local NAME_INK_PER_FONT = 0.45
+	local MARK_GAP = 3
+	-- A vanilla mark label's ink above its centre per unit of its font size: 6 at font 16 (FT-22).
+	local MARK_INK_ABOVE = 0.375
+	-- Literal Blight Marks' line box: its icon (1.2 x the line's size) and this gap
+	-- (Literal Blight Marks.lua:11, 347-350); half the icon is the line's visible half.
+	local LBM_LINE_GAP = 4
+	-- The top of the rows a top bar reserves, relative to its centre: the two rows (the upper row's
+	-- top), the row nearest the bar alone, each lifted over a captain's Toughness bar, and the
+	-- fallback's row above the name (Layout.boss_name_mode).
+	local TOP_REL_TWO = BossLayout.BOSS_BASE_Y - ICON_HALF
+	local TOP_REL_TWO_LIFT = TOP_REL_TWO + BossLayout.BOSS_LIFT
+	local TOP_REL_ONE = BossLayout.BOSS_NEAR_Y - ICON_HALF
+	local TOP_REL_ONE_LIFT = TOP_REL_ONE + BossLayout.BOSS_LIFT
+	local TOP_REL_FALLBACK = BossLayout.BOSS_ABOVE_Y - ICON_HALF
+	-- Bars 3 and 4's upper row top at rest, relative to the top bars' centre at 101 (36 + 130 / 2,
+	-- hud_element_boss_health_definitions.lua:86-106): their node's centre 3 (:114-124) plus vanilla's
+	-- 180 (hud_element_boss_health.lua:466-467), the row's top 73.5 above: 109.5, so 8.5. The margin
+	-- below the ink over them, as BOSS_MARK_PUSH keeps.
+	local BARS34_ROW_TOP = 3 + 180 - 101 + TOP_REL_TWO
+	local BARS34_MARGIN = 2
+	-- The push of a bar under a top bar with the name under it, by that bar's count of vanilla's marks:
+	-- the bar's upper row 2 below the moved name (ink to 118.9) or the last label's ink (moved 16
+	-- below vanilla's place: to 132, 149 and 166, FT-22), from 109.5.
+	local UNDER_MARK_PUSH = { [0] = 12, 25, 42, 59 }
+
+	-- The occupants' bottoms, in the boss element's UI units (absolute y), and the margin the rows
+	-- keep below them:
+	-- * the Expedition compass: its bounding box at 15, its background 5 below, its aquila from 7
+	--   above that and 68 high (hud_element_player_compass_definitions.lua:11-40, 101-118;
+	--   hud_element_player_compass_settings.lua:4);
+	-- * the large objective progress bar: its title centred at 40, font 22, with its shadow
+	--   (hud_element_objective_progress_bar_definitions.lua:8-45);
+	-- * the spectator's banner: its node at 15, 40 high, its frame 19 taller (5.5 to 64.5;
+	--   hud_element_spectator_text_definitions.lua:23-33, 140-152), in units without the HUD scale
+	--   (the element has no use_hud_scale, hud_elements_spectator.lua:22-29).
+	local COMPASS_BOTTOM = 81
+	local PROGRESS_BOTTOM = 53
+	local BANNER_BOTTOM = 64.5
+	local OCCUPANT_MARGIN = 4
+	-- A guard for future occupants: the HUD scale stops at 50 % (interface_settings.lua:744-752), where
+	-- 1.14.2's occupants need at most 122.
+	local PUSH_MAX = 128
+	-- The move's timing in seconds: a fall (the push shrinking) waits FALL_DELAY; the push grows
+	-- (the HUD moves down) over EASE_DOWN and shrinks over EASE_UP; SNAP_EPS is the time between two
+	-- updates that the later update's dt may leave uncovered before the move snaps.
+	local FALL_DELAY, EASE_DOWN, EASE_UP, SNAP_EPS = 1, 0.2, 0.45, 0.05
+
+	-- The vanilla mark styles of a top bar's health widget (hud_element_boss_health_definitions.lua:
+	-- 60-80, 218-220) and Literal Blight Marks' icon styles beside them (Literal Blight Marks.lua:58-66).
+	local MARK_TEXT_IDS = { "grudge_mark_1", "grudge_mark_2", "grudge_mark_3" }
+	local MARK_ICON_IDS = { "lbm_icon_1", "lbm_icon_2", "lbm_icon_3" }
+
+	-- .trampoline: the change function on the name pass, made by the first load of the game session;
+	-- .move: this load's mover (move_boss_top), nil while disabled or unloaded; .failed: true after a
+	-- mover error in this load, and .error that error (for marks_movable's warning).
+	boss_marks = mod:persistent_table("boss_marks")
+
+	-- Per boss element (weak keys; persistent, so a reload carries on from what is applied): its
+	-- record (boss_push_record).
+	local boss_push_records = mod:persistent_table("boss_push_records")
+
+	if getmetatable(boss_push_records) == nil then
+		setmetatable(boss_push_records, { __mode = "k" })
+	end
+
+	-- A record's references to HUD elements are weak: LuaJIT has no ephemerons, and the compass's
+	-- parent (the HUD) holds the boss element, the record's key, which strong values would keep alive.
+	local RECORD_META = { __mode = "v" }
+	local RECORD_VERSION = 1
+
+	-- Per health widget, whether its name pass carries the trampoline (marks_movable).
+	local boss_mark_ready = setmetatable({}, { __mode = "k" })
+
+	-- The change function vanilla's draw calls on every draw of a top bar's health widget whose name
+	-- pass is visible, unprotected (ui_widget.lua:427-454). It reaches only the persistent store, so
+	-- widgets made under an older load call the current load's mover; nothing replaces it within a game
+	-- session, so its code is the first load's: keep it to these lines.
+	local MARK_TRAMPOLINE = boss_marks.trampoline
+
+	if type(MARK_TRAMPOLINE) ~= "function" then
+		local store, pcall = boss_marks, pcall
+
+		MARK_TRAMPOLINE = function(content, style)
+			local move = store.move
+
+			if move ~= nil then
+				local ok, err = pcall(move, content, style)
+
+				if not ok then
+					store.move, store.failed, store.error = nil, true, err
+				end
+			end
+		end
+		boss_marks.trampoline = MARK_TRAMPOLINE
+	end
+
+	-- Puts the trampoline on a top bar health definition's name pass (style_id "text": after the bar,
+	-- ghost, max and background passes, before the three grudge-mark passes,
+	-- hud_element_boss_health_definitions.lua:128-220), only where the pass has no change function:
+	-- another mod's stays, and that bar keeps the fallback. Vanilla's boss passes have none, so the
+	-- name pass's runs on every draw of the widget (ui_widget.lua:427-453). UIWidget.init copies each
+	-- pass with it (ui_widget.lua:14-28, 231), and so does a mod's clone of the definition. Runs inside
+	-- require(), so it checks every table it touches.
+	install_top_mover = function(definition)
+		local passes = type(definition) == "table" and definition.passes
+
+		if type(passes) ~= "table" then
+			return
+		end
+
+		for i = 1, #passes do
+			local pass = passes[i]
+
+			if type(pass) == "table" and pass.style_id == "text" then
+				if pass.change_function == nil then
+					pass.change_function = MARK_TRAMPOLINE
+				end
+
+				return
+			end
+		end
+	end
+
+	local mover_failed_warned = false
+
+	-- Whether the mover can place a top bar's name and marks: it has not failed in this load, and the
+	-- health widget's name pass carries the trampoline (not a widget made before this version's first
+	-- load, nor one from a definition another mod replaced or gave its own change function). Looked
+	-- up once per widget.
+	local function marks_movable(health)
+		if boss_marks.failed then
+			if not mover_failed_warned then
+				mover_failed_warned = true
+				-- DMF formats the message (dmf/scripts/mods/dmf/modules/core/logging.lua:71-79), so the
+				-- error goes in as an argument.
+				mod:warning("Boss grudge marks could not be moved (%s); the top boss bars keep vanilla's name position",
+					tostring(boss_marks.error))
+			end
+
+			return false
+		end
+
+		local ready = boss_mark_ready[health]
+
+		if ready == nil then
+			local passes = health.passes
+
+			ready = false
+
+			if type(passes) == "table" then
+				for i = 1, #passes do
+					local pass = passes[i]
+
+					if type(pass) == "table" and pass.style_id == "text" then
+						ready = pass.change_function == MARK_TRAMPOLINE
+
+						break
+					end
+				end
+			end
+
+			boss_mark_ready[health] = ready
+		end
+
+		return ready
+	end
+
+	-- Applies `dy` to a mark style's offset y, from its base: vanilla's (or another mod's) value written
+	-- since, or the value under Healthbars' own move (healthbars_y, the y Healthbars wrote, carrying
+	-- healthbars_dy). dy 0 takes Healthbars' move off. Returns the y now, or nil without a style.
+	local function move_mark(entry, dy)
+		local offset = entry and entry.offset
+
+		if not offset then
+			return nil
+		end
+
+		local y = offset[2]
+		local written = entry.healthbars_y
+
+		if written ~= nil and y == written then
+			local applied = entry.healthbars_dy
+
+			-- Steady: nothing to do (the common case).
+			if applied == dy then
+				return y
+			end
+
+			-- The base under Healthbars' move.
+			y = y - applied
+		end
+
+		if dy == 0 then
+			if written ~= nil then
+				offset[2] = y
+				entry.healthbars_y, entry.healthbars_dy = nil, nil
+			end
+
+			return y
+		end
+
+		y = y + dy
+		offset[2] = y
+		entry.healthbars_y, entry.healthbars_dy = y, dy
+
+		return y
+	end
+
+	-- The move that puts the first mark's visible top at clear_y or below: its base less its visible
+	-- half, which is Literal Blight Marks' icon's half where it sized the line (its line box less the
+	-- gap) and vanilla's label ink above its centre otherwise. Never upwards: 0 for a mark that is low
+	-- enough. nil when the style holds no number.
+	local function boss_marks_dy(style1, clear_y)
+		local offset = style1 and style1.offset
+		local base = offset and offset[2]
+
+		if type(base) ~= "number" then
+			return nil
+		end
+
+		local applied = style1.healthbars_dy
+
+		if applied ~= nil and base == style1.healthbars_y then
+			base = base - applied
+		end
+
+		local size = style1.size
+		local half
+
+		if size == nil then
+			half = style1.font_size
+
+			if type(half) ~= "number" then
+				return nil
+			end
+
+			half = half * MARK_INK_ABOVE
+		else
+			half = size[2]
+
+			if type(half) ~= "number" then
+				return nil
+			end
+
+			half = (half - LBM_LINE_GAP) * 0.5
+		end
+
+		local dy = math_ceil(clear_y - (base - half))
+
+		-- Also 0 for NaN.
+		if dy > 0 then
+			return dy
+		end
+
+		return 0
+	end
+
+	-- The mover, store.move: called by the trampoline from vanilla's draw of a top bar's health widget,
+	-- on its name pass, which is drawn before the mark passes and Literal Blight Marks' icon passes
+	-- after them (Literal Blight Marks.lua:139-175), so every style it moves draws moved in this draw.
+	-- Vanilla sets style.parent just before the call (ui_widget.lua:422-426). It moves only a group the
+	-- update hook put into the layout (content.healthbars_marks_under):
+	-- * the name from vanilla's -48 (or a re-writer's) to NAME_Y_UNDER; any other value is a foreign
+	--   writer's, and nothing is touched (the next update puts the bar into the fallback);
+	-- * the marks and Literal Blight Marks' icons by one dy, from their bases (move_mark): vanilla
+	--   writes a double bar's mark y in every update (hud_element_boss_health.lua:626-649), Literal
+	--   Blight Marks every line's and icon's in its own hook on the update (Literal Blight
+	--   Marks.lua:332-381, 383-437), and a HUDTweaker tweak in every HudElementBase.update; the draw
+	--   comes after all of them, in any hook order, also on UIThrottle's frames without an update;
+	-- * the bottom of Literal Blight Marks' non-empty lines, for bars 3-6 under them
+	--   (content.healthbars_marks_bottom).
+	-- The flags that the restore keys on are set before the write they record, so a mover that throws
+	-- part way leaves a record the restore finds.
+	move_boss_top = function(content, name)
+		if content.healthbars_marks_under ~= true then
+			return
+		end
+
+		local name_offset = name.offset
+		local y = name_offset and name_offset[2]
+
+		if y ~= NAME_Y_UNDER then
+			if y ~= NAME_Y_VANILLA then
+				return
+			end
+
+			if not content.healthbars_name_moved then
+				content.healthbars_name_moved = true
+			end
+
+			name_offset[2] = NAME_Y_UNDER
+		elseif not content.healthbars_name_moved then
+			-- At +8, but not by Healthbars: a foreign writer's.
+			return
+		end
+
+		local style = name.parent
+
+		if style == nil then
+			return
+		end
+
+		local ink = NAME_Y_UNDER + NAME_INK_PER_FONT * (name.font_size or 22)
+		local first = style.grudge_mark_1
+		local dy = boss_marks_dy(first, ink + MARK_GAP)
+
+		if dy == nil then
+			return
+		end
+
+		if not content.healthbars_marks_moved then
+			content.healthbars_marks_moved = true
+		end
+
+		local lbm = first.size ~= nil
+		local bottom = ink
+
+		for i = 1, 3 do
+			local text_id = MARK_TEXT_IDS[i]
+			local text_style = style[text_id]
+			local mark_y = move_mark(text_style, dy)
+			local icon_style = style[MARK_ICON_IDS[i]]
+
+			if icon_style ~= nil then
+				move_mark(icon_style, dy)
+			end
+
+			-- Literal Blight Marks writes a line's size only for lines up to its count (Literal Blight
+			-- Marks.lua:352-379); an empty one draws nothing and does not count.
+			if lbm and mark_y and content[text_id] ~= "" then
+				local box = text_style.size
+
+				if box then
+					local line_bottom = mark_y + (box[2] - LBM_LINE_GAP) * 0.5
+
+					if line_bottom > bottom then
+						bottom = line_bottom
+					end
+				end
+			end
+		end
+
+		if lbm and content.healthbars_marks_bottom ~= bottom then
+			content.healthbars_marks_bottom = bottom
+		end
+	end
+
+	-- Takes the mover's move off a group's marks and icons, and its records. From the update hook and
+	-- the teardown, never from the draw.
+	local function restore_boss_marks(content, style)
+		if style then
+			for i = 1, 3 do
+				move_mark(style[MARK_TEXT_IDS[i]], 0)
+				move_mark(style[MARK_ICON_IDS[i]], 0)
+			end
+		end
+
+		content.healthbars_marks_moved = nil
+		content.healthbars_marks_bottom = nil
+	end
+
+	-- The name back at vanilla's -48 if it is where the mover put it.
+	local function restore_boss_name(health)
+		local name = health.style and health.style.text
+		local name_offset = name and name.offset
+
+		if name_offset and name_offset[2] == NAME_Y_UNDER then
+			name_offset[2] = NAME_Y_VANILLA
+		end
+
+		health.content.healthbars_name_moved = nil
+	end
+
+	-- A top bar's health widget as vanilla left it: the name and the marks back, no record left.
+	restore_boss_top_group = function(health)
+		local content = health.content
+
+		if not content then
+			return
+		end
+
+		if content.healthbars_name_moved then
+			restore_boss_name(health)
+		end
+
+		if content.healthbars_marks_moved then
+			restore_boss_marks(content, health.style)
+		end
+
+		if content.healthbars_marks_under ~= nil then
+			content.healthbars_marks_under = nil
+		end
+	end
+
+	-- Whether a target's bar shows a Toughness bar, vanilla's own test (hud_element_boss_health.lua:171,
+	-- 324-328; the extensions are set at the boss's init, boss_extension.lua:27-31, 226-228), computed
+	-- once per target. Not the toughness widget's visible flag: vanilla clears it when the boss's health
+	-- dies while its bar is still drawn (:374-380), which would move the rows in the death animation.
+	-- Vanilla asks the boss extension only while the boss's health is alive (:275-277, 312, 325); this
+	-- asks it at any time, so it skips an extension that is gone: a target that never ended (its boss
+	-- started itself again from the queue in its own end event, :219-224, fired from its destroy,
+	-- boss_extension.lua:101-102) keeps an extension that class.lua's delete left raising on any read
+	-- of a method (scripts/foundation/utilities/class.lua:5-11, 86-94). Vanilla draws such a bar
+	-- without a Toughness bar.
+	local function boss_toughness_bar(target)
+		local has = target.healthbars_toughness_bar
+
+		if has == nil then
+			local boss_extension = target.boss_extension
+
+			if boss_extension and rawget(boss_extension, "__deleted") then
+				has = false
+			else
+				has = target.toughness_extension and
+					not (boss_extension and boss_extension:boss_is_depleted_interrupter()) and true or false
+			end
+			target.healthbars_toughness_bar = has
+		end
+
+		return has
+	end
+
+	-- Whether another mod drew a bar below the top line: a group of bar 3 or later on the top bars'
+	-- node with a widget offset y above 0, lower on the screen (Recolor Boss Health Bars' lower lines,
+	-- RecolorBossHealthBars.lua:292-374; Literal Blight Marks' second row, Literal Blight
+	-- Marks.lua:17-18, 242-249, 433). Vanilla's bars 3-6 are on their own node. Empty with 1-2 bars.
+	boss_lower_line = function(widget_groups, num_bars)
+		for i = 3, num_bars do
+			local widget_group = widget_groups[i + 1]
+			local health = widget_group and widget_group.health
+
+			-- The node first: vanilla's bars 3-6 fail it without a read of their offset.
+			if health and health.scenegraph_id == "health_bar" then
+				local offset = health.offset
+
+				if offset and offset[2] > 0 then
+					return true
+				end
+			end
+		end
+
+		return false
+	end
+
+	-- A drawn group's layout on the top line, decided in every update: the row key for its indicator
+	-- widget (false or ROW_LIFT when its name and marks go under the bar, nil otherwise) and the top of
+	-- the rows it reserves relative to the bars' centre (nil off the top line or with the indicators
+	-- off). The name and the marks go under the bar while all of these hold: the indicators shown with
+	-- a kind enabled (under_on); the group on the top bars' node at offset y 0 and no lower line
+	-- (another mod's line below would meet the moved names); its indicator widget Healthbars' copy of
+	-- the static definition there; its name at vanilla's -48, or at NAME_Y_UNDER by the mover's record;
+	-- and its name pass carrying the trampoline. Otherwise anything moved is put back here, at update
+	-- time: move_mark puts back every mark and icon still at the y the mover wrote (a double bar's
+	-- slots beyond vanilla's count, any slot of a dying boss, the single bar's), and only drops the
+	-- record where vanilla or another mod rewrote it (vanilla writes a double bar's marks up to its
+	-- count while the boss's health is alive, hud_element_boss_health.lua:277-284, 631-647). A frame
+	-- that draws before the next update draws the name at -48 already, as the mover leaves a group
+	-- without healthbars_marks_under alone.
+	boss_top_mode = function(widget_group, widget, target, under_on, lower, two_rows)
+		local health = widget_group.health
+
+		if not health then
+			return nil, nil
+		end
+
+		local content = health.content
+
+		if health.scenegraph_id ~= "health_bar" then
+			-- Bars 3-6. Should a group with a moved name have been moved there, it is put back.
+			if content.healthbars_name_moved then
+				restore_boss_name(health)
+			end
+
+			if content.healthbars_marks_moved then
+				restore_boss_marks(content, health.style)
+			end
+
+			if content.healthbars_marks_under then
+				content.healthbars_marks_under = nil
+			end
+
+			return nil, nil
+		end
+
+		local offset = health.offset
+		local top = offset ~= nil and offset[2] == 0
+		local name = health.style.text
+		local name_offset = name and name.offset
+		local name_y = name_offset and name_offset[2]
+
+		if under_on and top and not lower and widget ~= nil and widget.content.healthbars_dynamic ~= true and
+			widget.scenegraph_id == "health_bar" and widget.offset[2] == 0 and
+			(name_y == NAME_Y_VANILLA or name_y == NAME_Y_UNDER and content.healthbars_name_moved) and
+			marks_movable(health) then
+			-- The mover writes the name and the marks at draw time; this only decides.
+			if content.healthbars_marks_under ~= true then
+				content.healthbars_marks_under = true
+			end
+
+			if boss_toughness_bar(target) then
+				return ROW_LIFT, two_rows and TOP_REL_TWO_LIFT or TOP_REL_ONE_LIFT
+			end
+
+			return false, two_rows and TOP_REL_TWO or TOP_REL_ONE
+		end
+
+		if content.healthbars_name_moved then
+			restore_boss_name(health)
+		end
+
+		if content.healthbars_marks_under then
+			content.healthbars_marks_under = nil
+		end
+
+		if content.healthbars_marks_moved then
+			restore_boss_marks(content, health.style)
+		end
+
+		if under_on and top then
+			return nil, TOP_REL_FALLBACK
+		end
+
+		return nil, nil
+	end
+
+	-- What one top bar needs from a bar of 3-6 under it: the push that puts that bar's upper row
+	-- BARS34_MARGIN below the top bar's lowest ink. `marks`: the top bar's target's num_grudge_marks,
+	-- vanilla's own count (0 from the target's start, at most 3, hud_element_boss_health.lua:169, 282).
+	-- * In the fallback (not `under`): BOSS_MARK_PUSH below vanilla's marks, none without marks.
+	-- * With Literal Blight Marks' lines, the mover's recorded bottom of them (a frame late when they
+	--   change).
+	-- * Otherwise below the moved name, or the last of vanilla's marks under it.
+	top_group_need = function(widget_group, marks, under)
+		if not under then
+			return marks and marks ~= 0 and BOSS_MARK_PUSH[marks < 3 and marks or 3] or 0
+		end
+
+		local health = widget_group.health
+		local first = health.style.grudge_mark_1
+		local bottom = health.content.healthbars_marks_bottom
+
+		if first and first.size ~= nil and type(bottom) == "number" then
+			return math_ceil(bottom + BARS34_MARGIN - BARS34_ROW_TOP)
+		end
+
+		if marks and marks > 0 then
+			return UNDER_MARK_PUSH[marks < 3 and marks or 3]
+		end
+
+		return UNDER_MARK_PUSH[0]
+	end
+
+	-- The record of a boss element: the push of the HUD (the nodes' moves, their timing and what was
+	-- written) and the layout state the update hook keeps per element (under, top_rel). Made at the
+	-- element's first active update. HUD elements are all made before any update (ui_hud.lua:56,
+	-- 208-212), so the siblings it caches are all there. Kept outside the element: UIThrottle scans an
+	-- element's fields when it wraps the element and at its first update (UIThrottle.lua:182-207,
+	-- 602, 693-698).
+	-- * health_bar_y, extra_y, center: the nodes' y in the element's scenegraph definition and the top
+	--   bars' centre (hud_element_base.lua:10-11; hud_element_boss_health_definitions.lua:86-124);
+	--   without them the record is blocked: it never moves a node;
+	-- * compass, progress, banner: the HUD's elements of those classes, false without (only the
+	--   expedition game mode's HUD has the compass, hud_elements_player.lua:129-142; only the spectator
+	--   HUD the banner); visible: the HUD's _currently_visible_elements (ui_hud.lua:20, 41, 263-306);
+	--   the HUD is the element's _parent (hud_element_base.lua:13);
+	-- * applied (the push on the nodes now), target, from, ease, duration, fall, last_t, scale.
+	-- A record of an older version (`old`) is replaced, keeping what it applied, so the new one can
+	-- undo it.
+	local function new_boss_push_record(self, old)
+		local definitions = self._definitions
+		local scenegraph_definition = type(definitions) == "table" and definitions.scenegraph_definition
+		local blocked, health_bar_y, extra_y, center = true, nil, nil, nil
+
+		if type(scenegraph_definition) == "table" then
+			local background = scenegraph_definition.background
+			local health_bar = scenegraph_definition.health_bar
+			local extra = scenegraph_definition.extra_anchor_center
+			local background_position = type(background) == "table" and background.position
+			local background_size = type(background) == "table" and background.size
+			local health_bar_position = type(health_bar) == "table" and health_bar.position
+			local extra_position = type(extra) == "table" and extra.position
+
+			if type(background_position) == "table" and type(background_position[2]) == "number" and
+				type(background_size) == "table" and type(background_size[2]) == "number" and
+				type(health_bar_position) == "table" and type(health_bar_position[2]) == "number" then
+				health_bar_y = health_bar_position[2]
+				center = background_position[2] + background_size[2] * 0.5 + health_bar_y
+				extra_y = type(extra_position) == "table" and type(extra_position[2]) == "number" and
+					extra_position[2] or nil
+				blocked = false
+			end
+		end
+
+		local parent = rawget(self, "_parent")
+		local elements = type(parent) == "table" and rawget(parent, "_elements")
+		local visible = type(parent) == "table" and rawget(parent, "_currently_visible_elements")
+
+		if type(elements) ~= "table" then
+			elements = nil
+		end
+
+		local record = setmetatable({
+			version = RECORD_VERSION,
+			applied = old and old.applied or 0,
+			target = 0,
+			from = 0,
+			ease = 0,
+			duration = EASE_DOWN,
+			fall = 0,
+			last_t = nil,
+			scale = old and old.scale or nil,
+			blocked = blocked,
+			under = old and old.under or false,
+			top_rel = nil,
+			health_bar_y = health_bar_y,
+			extra_y = extra_y,
+			center = center,
+			compass = elements and elements.HudElementPlayerCompass or false,
+			progress = elements and elements.HudElementObjectiveProgressBar or false,
+			banner = elements and elements.HudElementSpectatorText or false,
+			visible = type(visible) == "table" and visible or false,
+		}, RECORD_META)
+
+		boss_push_records[self] = record
+
+		return record
+	end
+
+	-- The record of a boss element, made at its first active update (new_boss_push_record).
+	boss_push_record = function(self)
+		local record = boss_push_records[self]
+
+		if record ~= nil and record.version == RECORD_VERSION then
+			return record
+		end
+
+		return new_boss_push_record(self, record)
+	end
+
+	-- The lowest bottom of the occupants over the boss bars now (0 for none), in the boss element's
+	-- units. The common case first: in a mission without the compass or the banner both are false,
+	-- and the progress bar is inactive.
+	-- * The compass while it shows (_show_compass, hud_element_player_compass.lua:303-314, 347) and is
+	--   visible in the HUD: the boss element is visible when the player is dead and the compass is not
+	--   (hud_elements_player.lua:42-47, 134-138), and _show_compass keeps its last value meanwhile.
+	-- * The banner whenever the spectator HUD has it, without a visibility check: holding the
+	--   communication wheel hides the banner and not the boss bars (hud_elements_spectator.lua:22-54),
+	--   which would move the boss HUD up and back for a banner that returns at once. Its units have no
+	--   HUD scale: RESOLUTION_LOOKUP.scale over the render scale converts them (ui_hud.lua:317-324).
+	-- * The progress bar while it is active (hud_element_objective_progress_bar.lua:76-110, 178-180).
+	-- UIHud updates its elements in an order its unstable sort leaves open (ui_hud.lua:12-14, 54), so
+	-- a flag can be a frame old.
+	local function boss_occupant_bottom(record, render_settings)
+		local bottom = 0
+		local visible = record.visible
+		local compass = record.compass
+
+		if compass and compass._show_compass == true and (not visible or visible.HudElementPlayerCompass == true) then
+			bottom = COMPASS_BOTTOM
+		end
+
+		local banner = record.banner
+
+		if banner then
+			local lookup = rawget(_G, "RESOLUTION_LOOKUP")
+			local scale = render_settings and render_settings.scale
+
+			if scale and scale > 0 then
+				local banner_bottom = BANNER_BOTTOM * (lookup and lookup.scale or 1) / scale
+
+				if banner_bottom > bottom then
+					bottom = banner_bottom
+				end
+			end
+		end
+
+		local progress = record.progress
+
+		if progress and progress._is_active == true and bottom < PROGRESS_BOTTOM then
+			bottom = PROGRESS_BOTTOM
+		end
+
+		return bottom
+	end
+
+	-- The game's scenegraph module, required at its first use in a load (a restore can be the first).
+	local UIScenegraph
+
+	local function get_scenegraph()
+		local scenegraph_module = UIScenegraph
+
+		if scenegraph_module == nil then
+			scenegraph_module = require("scripts/managers/ui/ui_scenegraph")
+			UIScenegraph = scenegraph_module
+		end
+
+		return scenegraph_module
+	end
+
+	local push_blocked_logged = false
+
+	-- Another writer moved one of the nodes: Healthbars takes its own push off once, as a delta (for a
+	-- writer that added its own move after Healthbars', the node ends at its definition plus that
+	-- move), and never moves this element's nodes again. Vanilla never writes them
+	-- (hud_element_boss_health.lua:1-664), and the scenegraph is built once, at the element's init
+	-- (hud_element_base.lua:15).
+	local function block_boss_push(record, scenegraph, health_bar_position, extra_position, scale)
+		local applied = record.applied
+		local wrote = false
+
+		if applied ~= 0 then
+			if health_bar_position and type(health_bar_position[2]) == "number" then
+				health_bar_position[2] = health_bar_position[2] - applied
+				wrote = true
+			end
+
+			if extra_position and record.extra_y and type(extra_position[2]) == "number" then
+				extra_position[2] = extra_position[2] - applied
+				wrote = true
+			end
+
+			if wrote then
+				get_scenegraph().update_scenegraph(scenegraph, scale or record.scale)
+			end
+		end
+
+		record.blocked, record.applied, record.target, record.fall = true, 0, 0, 0
+
+		if not push_blocked_logged then
+			push_blocked_logged = true
+			mod:info("Another mod moves the boss health bars; Healthbars no longer moves them in that HUD")
+		end
+	end
+
+	-- Moves both nodes, health_bar (the top bars, their names and marks and everything on them) and
+	-- extra_anchor_center (bars 3-6), to their definition's y plus `push`, written absolute so no
+	-- rounding builds up; only while each holds what Healthbars last wrote (else block_boss_push). A
+	-- node's position is its local_position (ui_scenegraph.lua:47-48, 71); the scenegraph is strict
+	-- (ui_scenegraph.lua:116), so its nodes are read raw. The scenegraph is computed again at once, as
+	-- vanilla's own recompute does (hud_element_base.lua:214-219), at the update's render scale, the
+	-- HUD scale (ui_hud.lua:317-324, 380-390): vanilla's update recomputes only on its
+	-- _update_scenegraph flag (hud_element_base.lua:132-134), so the move would otherwise not show.
+	local function set_boss_push(self, record, push, render_settings)
+		local applied = record.applied
+
+		if push == applied then
+			return
+		end
+
+		local scenegraph = self._ui_scenegraph
+		local health_bar = type(scenegraph) == "table" and rawget(scenegraph, "health_bar")
+		local health_bar_position = health_bar and health_bar.position
+		local extra = type(scenegraph) == "table" and rawget(scenegraph, "extra_anchor_center")
+		local extra_position = extra and extra.position
+		local extra_y = record.extra_y
+		local scale = render_settings and render_settings.scale
+
+		if not health_bar_position or health_bar_position[2] ~= record.health_bar_y + applied or
+			extra_position and extra_y and extra_position[2] ~= extra_y + applied then
+			return block_boss_push(record, scenegraph, health_bar_position, extra_position, scale)
+		end
+
+		health_bar_position[2] = record.health_bar_y + push
+
+		if extra_position and extra_y then
+			extra_position[2] = extra_y + push
+		end
+
+		record.applied = push
+		record.scale = scale
+		get_scenegraph().update_scenegraph(scenegraph, scale)
+	end
+
+	-- The move of the boss HUD, once per update after the bars: `top_rel`, the top of the rows the top
+	-- line reserves (nil with none), against the occupants' bottom gives the push it needs. A larger
+	-- need starts at once and eases down over EASE_DOWN; a smaller one waits FALL_DELAY (the wait
+	-- starts again whenever the need is back) and eases up over EASE_UP; smoothstep. dt is the update's
+	-- own, which UIThrottle sums over the frames it skips (UIThrottle.lua:71-96, 209-213, 245-247), so
+	-- the timing is real time at any rate. Its bypass (chat, the cursor, a view, its toggle key) and
+	-- its rate 0 drop that sum instead and run the update with the frame's dt alone, after setting its
+	-- timer's fps to false (pacing_reset, UIThrottle.lua:66-69, 234-243): in such an update the time
+	-- since the last update stands for dt. The HUD's t is the main timer, which advances with dt
+	-- (state_game.lua:375-383, 513; ui_manager.lua:1155-1161).
+	update_boss_push = function(self, record, dt, t, render_settings, top_rel)
+		local want = 0
+
+		if top_rel ~= nil and not record.blocked then
+			local bottom = boss_occupant_bottom(record, render_settings)
+
+			if bottom > 0 then
+				want = math_ceil(bottom + OCCUPANT_MARGIN - (record.center + top_rel))
+
+				if want < 0 then
+					want = 0
+				elseif want > PUSH_MAX then
+					want = PUSH_MAX
+				end
+			end
+		end
+
+		local last_t = record.last_t
+
+		record.last_t = t
+
+		local last_rel = record.top_rel
+
+		if top_rel ~= last_rel then
+			record.top_rel = top_rel
+		end
+
+		local target = record.target
+
+		-- Steady, the common case.
+		if want == target and record.applied == target then
+			if record.fall ~= 0 then
+				record.fall = 0
+			end
+
+			return
+		end
+
+		-- UIThrottle's bypass or rate 0 (see above): the time it dropped is its own gap, not a missed
+		-- update. Read only here, off the steady path; without UIThrottle the field is nil.
+		if t ~= nil and last_t ~= nil then
+			local throttle = rawget(self, "_ui_throttle_timer")
+
+			if type(throttle) == "table" and throttle.fps == false then
+				dt = t - last_t
+			end
+		end
+
+		-- The move snaps:
+		-- * off (the indicators or every kind off): at once, vanilla's look;
+		-- * at the element's first update, or without a time (direct calls);
+		-- * after missed updates: time between two updates that this update's dt does not cover. The
+		--   hook returns before the record while the element is inactive, so an encounter's first
+		--   frame after a pause snaps, and so does the HUD after being hidden (the Tab overlay, a
+		--   view); UIThrottle's gaps never snap (its summed dt, or the time since the last update in
+		--   its bypass, which steps the move through a hidden period before a bypass update instead
+		--   of snapping it), and a hitch is one long dt;
+		-- * when rows are newly reserved on the top line (none before, or higher: a captain's bar
+		--   joining, a kind enabled), whose bar appears at once, and the push must grow past the
+		--   applied one. Rows freed take the normal fall, and so does a push that shrinks meanwhile (a
+		--   fall waiting or an ease up goes on).
+		if top_rel == nil or t == nil or last_t == nil or t - last_t - dt > SNAP_EPS or last_rel == nil or
+			top_rel < last_rel and want > record.applied then
+			record.target, record.fall = want, 0
+
+			return set_boss_push(self, record, want, render_settings)
+		end
+
+		if want > target then
+			record.target, record.fall, record.from, record.ease = want, 0, record.applied, 0
+			-- Down (the push growing) over EASE_DOWN; a want above a falling target and still below the
+			-- applied push moves the HUD up, so it takes EASE_UP.
+			record.duration = want > record.applied and EASE_DOWN or EASE_UP
+		elseif want < target then
+			local fall = record.fall + dt
+
+			if fall < FALL_DELAY then
+				record.fall = fall
+			else
+				record.target, record.fall, record.from, record.ease = want, 0, record.applied, 0
+				record.duration = want > record.applied and EASE_DOWN or EASE_UP
+			end
+		elseif record.fall ~= 0 then
+			record.fall = 0
+		end
+
+		target = record.target
+
+		if record.applied == target then
+			return
+		end
+
+		local ease = record.ease + dt
+
+		record.ease = ease
+
+		local from = record.from
+		local f = ease / record.duration
+
+		if f >= 1 then
+			return set_boss_push(self, record, target, render_settings)
+		end
+
+		return set_boss_push(self, record, from + (target - from) * f * f * (3 - 2 * f), render_settings)
+	end
+
+	-- The nodes back at their definition's y, and the record ready to decide afresh at the element's
+	-- next active update. Through block_boss_push on a node another writer moved. Vanilla's own flag
+	-- makes its next update compute the scenegraph again at the live scale
+	-- (hud_element_base.lua:132-134, 214-220).
+	restore_boss_push = function(element)
+		local record = boss_push_records[element]
+
+		if record == nil then
+			return
+		end
+
+		record.last_t, record.top_rel, record.under = nil, nil, false
+
+		local applied = record.applied
+
+		if applied ~= 0 then
+			local scenegraph = element._ui_scenegraph
+			local health_bar = type(scenegraph) == "table" and rawget(scenegraph, "health_bar")
+			local health_bar_position = health_bar and health_bar.position
+			local extra = type(scenegraph) == "table" and rawget(scenegraph, "extra_anchor_center")
+			local extra_position = extra and extra.position
+			local extra_y = record.extra_y
+
+			if not health_bar_position or health_bar_position[2] ~= record.health_bar_y + applied or
+				extra_position and extra_y and extra_position[2] ~= extra_y + applied then
+				block_boss_push(record, scenegraph, health_bar_position, extra_position, nil)
+			else
+				health_bar_position[2] = record.health_bar_y
+
+				if extra_position and extra_y then
+					extra_position[2] = extra_y
+				end
+
+				get_scenegraph().update_scenegraph(scenegraph, record.scale)
+			end
+
+			element._update_scenegraph = true
+		end
+
+		record.applied, record.target, record.fall = 0, 0, 0
+	end
+
+	-- For the in-game harness (tests/Healthbars/bench).
+	mod._boss_push_records = boss_push_records
+	mod._boss_occupant_bottom = boss_occupant_bottom
+
+	-- This load's mover: set here, as the tests and the bench never call on_enabled, and again in
+	-- mod.on_enabled; the teardown takes it away.
+	boss_marks.move, boss_marks.failed, boss_marks.error = move_boss_top, nil, nil
+end
+
 local function hide_boss_indicators_of(boss_health)
 	local widget_groups = usable_element(boss_health) and boss_health._widget_groups
 	local hide_indicator = MarkerTemplate.hide_vanilla_boss_indicator
@@ -1093,7 +2081,15 @@ local function hide_boss_indicators_of(boss_health)
 		if widget_group and boss_pushed_groups[widget_group] then
 			push_boss_group(widget_group, 0)
 		end
+
+		-- A top bar's name and marks back where vanilla put them, drawn now or not.
+		if widget_group and widget_group.health then
+			restore_boss_top_group(widget_group.health)
+		end
 	end
+
+	-- The boss HUD's nodes back at their definition's place.
+	restore_boss_push(boss_health)
 end
 
 -- The live HUDs: the player's own and, while spectating, the spectator HUD.
@@ -1240,6 +2236,9 @@ local function teardown(restore_vanilla_bars)
 	unregister_animation_events_definitions(get_mod("animation_events"))
 	hide_existing_boss_indicators()
 	mod._boss_health_element = nil
+	-- The name pass's trampoline stays in vanilla's definitions (it persists through hook_require, as
+	-- the indicator definitions do) and does nothing without a mover.
+	boss_marks.move = nil
 end
 
 local function setting_requires_marker_resync(setting_id)
@@ -1432,6 +2431,8 @@ end
 -- already attached when it runs. On a reload the world-marker element is tracked in both renderers,
 -- so the resync can reconcile the Psykhanium's vanilla bars.
 mod.on_enabled = function()
+	-- The top bars' mover back (the teardown took it away), unless it failed in this load.
+	boss_marks.move = not boss_marks.failed and move_boss_top or nil
 	MarkerTemplate.on_settings_changed()
 	refresh_cached_settings()
 	current_psykhanium_behavior()
@@ -1505,6 +2506,18 @@ end)
 
 -- Runs inside require() and can't be disabled, so it checks every table it touches.
 mod:hook_require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_definitions", function(instance)
+	-- The top bars' name passes get the trampoline first, with checks of their own, so the settings'
+	-- sizes below do not gate it.
+	if type(instance) == "table" then
+		local single = instance.single_target_widget_definitions
+		local left = instance.left_double_target_widget_definitions
+		local right = instance.right_double_target_widget_definitions
+
+		install_top_mover(type(single) == "table" and single.health)
+		install_top_mover(type(left) == "table" and left.health)
+		install_top_mover(type(right) == "table" and right.health)
+	end
+
 	local HudElementBossHealthSettings = require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_settings")
 	local size = HudElementBossHealthSettings and HudElementBossHealthSettings.size
 	local size_small = HudElementBossHealthSettings and HudElementBossHealthSettings.size_small
@@ -1540,6 +2553,7 @@ end)
 -- the new load's function), so the hook reads them from upvalues instead of the template per bar.
 local update_vanilla_boss_indicator = MarkerTemplate.update_vanilla_boss_indicator
 local boss_indicators_shown = MarkerTemplate.boss_indicators_shown
+local refresh_boss_status = MarkerTemplate.refresh_boss_status
 
 -- Bars 3-6 of Darktide 1.14. Vanilla makes their widget groups on demand, each with only a health and
 -- a toughness widget (hud_element_boss_health.lua:493-513), and lays them out on its extra_anchor_*
@@ -1554,9 +2568,10 @@ local boss_indicators_shown = MarkerTemplate.boss_indicators_shown
 -- the two rows above the bar, 8 to a row at full size; and the mark healthbars_dynamic in its
 -- content, which tells Healthbars' widgets from other mods' and gives them their own row rule
 -- (HealthbarMarker.lua's update_vanilla_boss_indicator: the two rows on vanilla's centre anchor, one
--- row by the bar on another node) and, on bars 3 and 4, the move below a top bar's grudge marks (the
--- update hook). nil when the settings lack the width: no on-demand bar gets a widget then, and
--- nothing is logged.
+-- row by the bar on another node) and, on vanilla's centre anchor, the move below the name and the
+-- grudge marks of a top bar over it (the update hook: bars 3 and 4 at vanilla's places, bars 5 and 6
+-- too where another mod spaced the top bars out). nil when the settings lack the width: no on-demand
+-- bar gets a widget then, and nothing is logged.
 local function dynamic_boss_indicator_definition()
 	local HudElementBossHealthSettings = require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_settings")
 	local size_extra = type(HudElementBossHealthSettings) == "table" and HudElementBossHealthSettings.size_extra
@@ -1640,7 +2655,22 @@ local function add_dynamic_boss_indicator(element, widget_group, widget_group_in
 	return widget
 end
 
-mod:hook_safe("HudElementBossHealth", "update", function(self, dt, t, ui_renderer)
+-- The boss bars' indicators, layout and move, after vanilla's update of the element (render_settings:
+-- vanilla's fifth argument, hud_element_boss_health.lua:259, with the HUD scale, ui_hud.lua:317-324):
+-- * what the top line reserves: the classic layout (the name and marks under the bars) while the
+--   indicators are shown with a kind enabled (refresh_boss_status: the flags current in this frame),
+--   two rows with a DoT kind and a debuff kind enabled, else one; never with another mod's line
+--   below the top line;
+-- * per drawn bar, its layout (boss_top_mode) and its indicator widget's write and place;
+-- * bars 3-6 under the top bar whose name and marks are over them (top_group_need), each top bar's
+--   ink spanning half the distance between the two top bars (another mod may space them out: Literal
+--   Blight Marks places them by its own ranks, Literal Blight Marks.lua:409-436) plus half the bar
+--   below; at vanilla's places bar 3 (x +170, :466-482) sits under the right top bar, bar 4 (x -170)
+--   under the left one, and bars 5 and 6 (x +/-510) under neither;
+-- * the boss HUD's move below the occupants over it (update_boss_push).
+-- Groups 2 and 3 come before groups 4-7 in the loop, so bars 3-6 read the top bars' needs of this
+-- frame.
+mod:hook_safe("HudElementBossHealth", "update", function(self, dt, t, ui_renderer, render_settings)
 	-- An inactive element shows no bar: vanilla's update returned at once and its draw draws nothing
 	-- (hud_element_boss_health.lua:76-81, 259-264). It is inactive from its init and after its last
 	-- target ended, active from a start (:37, 161, 213). Compared with false, so the indicators keep
@@ -1663,9 +2693,35 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt, t, ui_rendere
 	end
 
 	local num_active_targets = #active_targets_array
-	local num_health_bars_to_update = math_min(num_active_targets, self._max_health_bars or 2)
+	local num_bars = math_min(num_active_targets, self._max_health_bars or 2)
+	local shown = boss_indicators_shown()
+	local any = shown and refresh_boss_status()
+	local under_on = any and any[3] == true
+	local two_rows = under_on and any[1] == true and any[2] == true
+	local lower = under_on and num_bars > 2 and boss_lower_line(widget_groups, num_bars)
+	local record = boss_push_record(self)
 
-	for i = 1, num_health_bars_to_update do
+	if not under_on and record.under then
+		-- The classic layout just went off (every kind off, or a Psykhanium flag, which do not pass
+		-- through hide_existing_boss_indicators): every group back, drawn now or not, once.
+		for k = 1, #widget_groups do
+			local widget_group = widget_groups[k]
+
+			if widget_group and widget_group.health then
+				restore_boss_top_group(widget_group.health)
+			end
+		end
+	end
+
+	if record.under ~= under_on then
+		record.under = under_on
+	end
+
+	-- The top of the rows the top line reserves (the lowest value); the top bars' needs from bars 3-6
+	-- under them and their centres; how far a top bar's ink reaches to the side.
+	local top_rel, need2, need3, x2, x3, reach
+
+	for i = 1, num_bars do
 		local widget_group_index = num_active_targets > 1 and i + 1 or i
 		local widget_group = widget_groups[widget_group_index]
 		local widget = widget_group and boss_indicator_of(widget_group)
@@ -1676,31 +2732,62 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt, t, ui_rendere
 			widget = add_dynamic_boss_indicator(self, widget_group, widget_group_index)
 		end
 
+		local target = active_targets_array[i]
+		local top_key, rel
+
+		if widget_group then
+			top_key, rel = boss_top_mode(widget_group, widget, target, under_on, lower, two_rows)
+
+			if rel ~= nil and (top_rel == nil or rel < top_rel) then
+				top_rel = rel
+			end
+		end
+
 		if widget then
 			-- The update's renderer (hud_element_boss_health.lua:259, from UIHud.update) measures a top
-			-- bar's boss name once; the group's health widget holds the name.
-			update_vanilla_boss_indicator(widget, active_targets_array[i], dt, ui_renderer, widget_group.health)
+			-- bar's boss name once in the fallback; the group's health widget holds the name.
+			update_vanilla_boss_indicator(widget, target, dt, ui_renderer, widget_group.health, top_key)
 			-- After the write, before vanilla's draw: in the group if it shows something, parked if not.
 			place_boss_indicator(widget_group, widget)
 		end
 
-		-- Bars 3 and 4 (groups 4 and 5) sit under the top double bars, which with three or more bosses
-		-- are groups 2 and 3 (:271): bar 3 (x +170) under the right one, the second target's, and bar 4
-		-- (x -170) under the left one, the first target's (:468-476). While that bar shows grudge marks,
-		-- bar 3 or 4 moves down below them (BOSS_MARK_PUSH), while Healthbars' own indicators are shown
-		-- on it, on vanilla's centre anchor. The count is target.num_grudge_marks: 0 from the target's
-		-- start (:169), at most 3, updated by vanilla's update before this hook runs (:282, while the
-		-- boss's health is alive; a dying boss keeps showing its last marks). Bars 5 and 6 sit under
-		-- neither top bar. No marks, the usual case, is tested first.
-		if widget_group_index == 4 or widget_group_index == 5 then
-			local above = active_targets_array[widget_group_index == 4 and 2 or 1]
-			local marks = above and above.num_grudge_marks
-			local push = 0
+		if widget_group_index == 2 or widget_group_index == 3 then
+			-- The top double bars with three or more bosses (:271): what a bar under each needs, from its
+			-- target's count of marks (target.num_grudge_marks, updated by vanilla's update before this
+			-- hook, :282, while the boss's health is alive), and where each is. Only bars 3-6 read them.
+			if num_bars > 2 and widget_group and widget_group.health then
+				local need = top_group_need(widget_group, target and target.num_grudge_marks, top_key ~= nil)
+				local x = widget_group.health.offset[1]
 
-			if marks and marks ~= 0 and widget and widget.content.healthbars_dynamic == true and
-				widget_group.health and widget_group.health.scenegraph_id == "extra_anchor_center" and
-				boss_indicators_shown() then
-				push = BOSS_MARK_PUSH[marks < 3 and marks or 3] or 0
+				if widget_group_index == 2 then
+					need2, x2 = need, TOP_X_LEFT + x
+				else
+					need3, x3 = need, TOP_X_RIGHT + x
+				end
+			end
+		elseif widget_group_index > 3 and widget_group then
+			-- Bars 3-6: below the top bars whose ink spans them, while Healthbars' own indicators are
+			-- shown on them with a kind enabled (with every kind off they show nothing, so nothing moves),
+			-- on vanilla's centre anchor; the largest need of those top bars. The bar's x
+			-- is read from its indicator widget, which copies it (follow_boss_bar), so this path reads
+			-- of the bar's health widget only its node, as 8h's did.
+			local push = 0
+			local health = widget_group.health
+
+			if under_on and x2 and x3 and widget and widget.content.healthbars_dynamic == true and health and
+				health.scenegraph_id == "extra_anchor_center" then
+				reach = reach or math_abs(x3 - x2) * 0.5 + EXTRA_HALF
+
+				local x = widget.offset[1]
+
+				-- The right top bar first: bars 3 and 5, and 3 bosses, the usual case.
+				if math_abs(x - x3) < reach then
+					push = need3
+				end
+
+				if math_abs(x - x2) < reach and need2 > push then
+					push = need2
+				end
 			end
 
 			if push ~= 0 or boss_pushed_groups[widget_group] then
@@ -1708,14 +2795,19 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt, t, ui_rendere
 			end
 		end
 	end
+
+	update_boss_push(self, record, dt, t, render_settings, under_on and top_rel or nil)
 end)
 
 -- Vanilla lays out its on-demand bars again whenever it adds one (:508-510). The method is also
 -- registered as an event (:36), which Managers.event would call by name (event_manager.lua:60-66),
--- though no 1.14.2 script sends it. Healthbars' own indicator widgets follow their bars. Widgets without the mark (Recolor's copies) stay where their
--- mod put them. A bar moved below grudge marks is back at vanilla's place now (the event sets its
--- offsets), so it moves down again at once: vanilla's draw can lay the bars out too (:397, 508-510),
--- in a frame without an update (UIThrottle), and the update hook would only move it back in the next.
+-- though no 1.14.2 script sends it. Healthbars' own indicator widgets follow their bars. Widgets
+-- without the mark (Recolor's copies) stay where their mod put them. A bar moved below a top bar's
+-- name and grudge marks (the update hook's push, recorded per group: bars 3 and 4 under a top bar,
+-- and bars 5 and 6 where another mod spaced the top bars out) is back at vanilla's place now (the
+-- event sets its offsets), so it moves down again at once: vanilla's draw can lay the bars out too
+-- (:397, 508-510), in a frame without an update (UIThrottle), and the update hook would only move it
+-- back in the next.
 -- Off the centre anchor it stays where vanilla put it.
 mod:hook_safe("HudElementBossHealth", "event_boss_hud_update_dynamic_bar_anchors", function(self)
 	local widget_groups = self._widget_groups

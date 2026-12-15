@@ -18,6 +18,9 @@
 --       mod's session flag (see README.md); a tree without the flag ignores it
 --     boss=N (default 0): N Plague Ogryns with boss health bars, drawn by the game's own
 --       HudElementBossHealth (see README.md)
+--     occupant=compass (with boss=N): a stand-in for the Expedition compass in the HUD's element
+--       maps, shown and hidden every 3 s (see README.md)
+--     marks=M (with boss=N; 0 to 3, default 0): every boss carries M grudge marks (see README.md)
 -- The fight is the same in every config: enemies carry debuffs whether or not the mod shows them.
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
 local POSITIONAL, OPTIONS = {}, {}
@@ -40,10 +43,12 @@ local LOS = OPTIONS.los or "default"
 local PEER = OPTIONS.peer or "default"
 local SCHEDULE = OPTIONS.schedule or "staggered"
 local BOSS = tonumber(OPTIONS.boss or "0")
+local OCCUPANT = OPTIONS.occupant
+local MARKS = tonumber(OPTIONS.marks or "0")
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 
 if not SOURCE_ROOT or not MOD_ROOT then
-	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy] [boss=N]\n")
+	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy] [boss=N] [occupant=compass] [marks=N]\n")
 	os.exit(1)
 end
 
@@ -56,7 +61,7 @@ for name in pairs(RENDER_CONFIGS) do
 	KNOWN_CONFIGS[name] = true
 end
 
-local KNOWN_OPTIONS = { renderer = true, los = true, peer = true, schedule = true, boss = true }
+local KNOWN_OPTIONS = { renderer = true, los = true, peer = true, schedule = true, boss = true, occupant = true, marks = true }
 local bad_option
 
 for key in pairs(OPTIONS) do
@@ -68,8 +73,10 @@ end
 if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (MODE ~= "time" and MODE ~= "count")
 	or bad_option or (RENDERER ~= "markers" and RENDERER ~= "r") or (LOS ~= "default" and LOS ~= "assume_clear")
 	or (PEER ~= "default" and PEER ~= "client") or (SCHEDULE ~= "staggered" and SCHEDULE ~= "legacy")
-	or not BOSS or BOSS < 0 or BOSS > 12 or BOSS % 1 ~= 0 then
-	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12\n")
+	or not BOSS or BOSS < 0 or BOSS > 12 or BOSS % 1 ~= 0
+	or (OCCUPANT ~= nil and OCCUPANT ~= "compass") or not MARKS or MARKS < 0 or MARKS > 3 or MARKS % 1 ~= 0
+	or ((OCCUPANT ~= nil or MARKS > 0) and BOSS == 0) then
+	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12, occupant=compass and marks=0..3 (both with boss=1 or more)\n")
 	os.exit(1)
 end
 
@@ -1138,6 +1145,30 @@ end
 -- HUD init after the mod, as in a mission: DMF hooks on HudElementWorldMarkers.init are in place.
 create_hud()
 
+-- occupant=compass: the Expedition compass, as a stand-in in the element maps UIHud keeps, its
+-- elements by class name and whether each is visible (ui_hud.lua:20, 41, 263-266, 293-306), which
+-- the bench's HUD parent then has too, with every element in it. The compass shows and hides itself
+-- through _show_compass (hud_element_player_compass.lua:347); the stand-in starts shown and flips
+-- it every 3 s, outside the timed span, so a boss HUD that moves out of the compass's way moves
+-- down and back up all through the measured frames. The stand-in is neither updated nor drawn.
+-- Without the option the HUD parent has no element maps, as before.
+local COMPASS_TOGGLE_FRAMES = 180
+local compass
+
+if OCCUPANT == "compass" then
+	local by_name, visible = {}, {}
+
+	for i = 1, #elements do
+		local name = elements[i].__class_name
+
+		by_name[name], visible[name] = elements[i], true
+	end
+
+	compass = { __class_name = "HudElementPlayerCompass", _parent = hud_parent, _show_compass = true }
+	by_name.HudElementPlayerCompass, visible.HudElementPlayerCompass = compass, true
+	hud_parent._elements, hud_parent._currently_visible_elements = by_name, visible
+end
+
 -- The fight -----------------------------------------------------------------------------------------
 local SCENARIOS = {
 	light = { elites = 8, horde = 40 },
@@ -1293,8 +1324,20 @@ end
 -- (:137-158, 325), its health extension's max health, the difficulty's for its breed, so the name
 -- is not "weakened" (:140-146), and its current health percent (:291), its buff extension (:179,
 -- 596); no toughness (:171, 326).
+-- With marks=N every boss carries, from its start to its end, the buffs of the first N of the
+-- bench's grudge mark templates, which never expire. The element's scan then finds N grudge marks
+-- (:584-624): it writes their texts, and on a double bar their offset y, in every update
+-- (:277-283, 626-649), and Healthbars places its indicators and bars 3 to 6 around them. They are
+-- buffs of the bench's own kind with no keyword or stat, so the fight's debuffs and what the
+-- indicators show stay the same.
 local BOSS_BREED = breeds.chaos_plague_ogryn
 local BOSS_CYCLE_FRAMES = 360
+local GRUDGE_BUFF_TEMPLATES = {}
+
+for i = 1, MARKS do
+	GRUDGE_BUFF_TEMPLATES[i] = { name = "bench_grudge_mark_" .. i }
+end
+
 local boss_active = {}
 local boss_started = 0
 local boss_rng = 97531
@@ -1323,6 +1366,16 @@ local function new_boss()
 		},
 		buff_system = buff_extension(),
 	}
+
+	local buffs = boss.extensions.buff_system._buffs
+
+	for i = 1, MARKS do
+		local template = GRUDGE_BUFF_TEMPLATES[i]
+
+		buffs[i] = setmetatable({ _template = template, _template_name = template.name,
+			_template_context = { stack_count = 1 }, _start = N.now or 0, _until = math.huge }, Buff)
+	end
+
 	ALIVE[boss] = true
 	HEALTH_ALIVE[boss] = true
 	boss_started = boss_started + 1
@@ -1540,6 +1593,11 @@ end
 
 local boss_writes_at_start, boss_shrinks_at_start
 local boss_update_total, boss_draw_total = 0, 0
+-- The boss element's update and draw ticks of every measured frame, for their median and p99: a
+-- move of the boss HUD (occupant=compass) or a grudge mark write (marks=N) costs in a few frames,
+-- which the mean hides. Sized before the run.
+local boss_update_series = BOSS > 0 and require("table.new")(FRAMES, 0) or nil
+local boss_draw_series = BOSS > 0 and require("table.new")(FRAMES, 0) or nil
 -- Path R's counters, from its runtime's dev_snapshot.
 local snapshot = {}
 local r_records, r_candidates, r_bars_drawn = 0, 0, 0
@@ -1567,6 +1625,10 @@ for frame = 1, WARMUP + FRAMES do
 		boss_step(frame, DT, t)
 	end
 
+	if compass and frame % COMPASS_TOGGLE_FRAMES == 0 then
+		compass._show_compass = not compass._show_compass
+	end
+
 	if LOS == "assume_clear" and RENDERER == "markers" then
 		N.counting = false
 		settle_new_markers()
@@ -1591,6 +1653,12 @@ for frame = 1, WARMUP + FRAMES do
 		total_ticks = total_ticks + spent
 		boss_update_total = boss_update_total + tonumber(boss_update_ticks)
 		boss_draw_total = boss_draw_total + tonumber(boss_draw_ticks)
+
+		if boss_update_series then
+			boss_update_series[counted_frames] = tonumber(boss_update_ticks)
+			boss_draw_series[counted_frames] = tonumber(boss_draw_ticks)
+		end
+
 		marker_samples = marker_samples + #world_markers._markers
 
 		local drawn = 0
@@ -1660,8 +1728,18 @@ end
 
 table.sort(frame_ticks)
 
+-- The value at fraction p of a sorted series of ticks, in microseconds.
+local function pct_of(series, p)
+	return series[math.max(1, math.floor(#series * p))] * TICK_US
+end
+
 local function pct(p)
-	return frame_ticks[math.max(1, math.floor(#frame_ticks * p))] * TICK_US
+	return pct_of(frame_ticks, p)
+end
+
+if boss_update_series then
+	table.sort(boss_update_series)
+	table.sort(boss_draw_series)
 end
 
 local status_at_end = status_at_start and status_counters()
@@ -1678,6 +1756,8 @@ local result = {
 	peer = CLIENT and PEER or nil,
 	schedule = OPTIONS.schedule,
 	boss = OPTIONS.boss,
+	occupant = OCCUPANT,
+	marks = OPTIONS.marks,
 	frames = counted_frames,
 	mean_us = total_ticks * TICK_US / counted_frames,
 	median_us = pct(0.5),
@@ -1698,6 +1778,10 @@ local result = {
 	boss_us = BOSS > 0 and (boss_update_total + boss_draw_total) * TICK_US / counted_frames or nil,
 	boss_update_us = BOSS > 0 and boss_update_total * TICK_US / counted_frames or nil,
 	boss_draw_us = BOSS > 0 and boss_draw_total * TICK_US / counted_frames or nil,
+	boss_update_median_us = boss_update_series and pct_of(boss_update_series, 0.5) or nil,
+	boss_update_p99_us = boss_update_series and pct_of(boss_update_series, 0.99) or nil,
+	boss_draw_median_us = boss_draw_series and pct_of(boss_draw_series, 0.5) or nil,
+	boss_draw_p99_us = boss_draw_series and pct_of(boss_draw_series, 0.99) or nil,
 	boss_writes = BOSS > 0 and boss_writes_at_end and (boss_writes_at_end - boss_writes_at_start) / counted_frames or nil,
 	boss_shrinks = BOSS > 0 and boss_shrinks_at_end and (boss_shrinks_at_end - boss_shrinks_at_start) / counted_frames or
 		nil,
@@ -1731,7 +1815,7 @@ if MODE == "count" then
 	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "schedule", "boss", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_draw_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "schedule", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do

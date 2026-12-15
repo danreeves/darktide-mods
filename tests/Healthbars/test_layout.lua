@@ -614,6 +614,13 @@ return {
 		t.eq(Layout.BOSS_ABOVE_Y, -77)
 		t.eq(Layout.NAME_MARGIN, 4)
 
+		-- A top bar's two rows (increment 8i): the row farther from the bar and the row nearest it, and
+		-- both lifted over a captain's Toughness bar by the row key ROW_LIFT.
+		t.eq(Layout.BOSS_BASE_Y, -61)
+		t.eq(Layout.BOSS_NEAR_Y, -32)
+		t.eq(Layout.BOSS_LIFT, -15.5)
+		t.eq(Layout.ROW_LIFT, "lift")
+
 		-- A boss row's scale: exactly 1 while the row fits its bar at full size, else the factor that
 		-- makes it the bar's width.
 		t.ok(Layout.boss_row_scale(8, 228) == 1, "8 over 228")
@@ -657,6 +664,22 @@ return {
 		other.init({ gap_y = 2, name_margin = 1 })
 		t.eq(other.NAME_MARGIN, 1)
 		t.eq(other.BOSS_ABOVE_Y, -75)
+		other = load_layout(t)
+		other.init({ boss_lift = -10, boss_base_y = -60 })
+		t.eq(other.BOSS_LIFT, -10)
+		t.eq(other.BOSS_BASE_Y, -60)
+		t.eq(other.BOSS_NEAR_Y, -31)
+		t.eq(other.ROW_LIFT, "lift")
+
+		-- The marker file's: the lift puts the row nearest a top bar 2 above a captain's Toughness bar.
+		-- That bar's node is top-aligned 13 + (8 + 6) = 27 above the top of the health bar's node, which
+		-- is 4 above the bar's centre; it is 6 high, centred 3 below its top, with a background 4 taller
+		-- (hud_element_boss_health_definitions.lua:20-24, 107-113, 222-300;
+		-- hud_element_boss_toughness_settings.lua:11-14): the background's top at -4 - 27 + 3 - 5 = -33.
+		-- The row nearest the bar ends half a box below its centre.
+		t.eq(MarkerLayout.BOSS_LIFT, -15.5)
+		t.eq(MarkerLayout.BOSS_NEAR_Y + MarkerLayout.BOSS_LIFT + MarkerLayout.ICON_SIZE * 0.5, -33 - 2)
+		t.eq(MarkerLayout.ROW_LIFT, "lift")
 	end },
 
 	{ "the grids are the oracle's positions, bit for bit", function(t)
@@ -1875,6 +1898,122 @@ return {
 		at("eight without a width", false)
 		t.eq(#shown(), 8, "eight without a width")
 		t.eq(shown()[1].slot, 9, "eight without a width")
+	end },
+
+	{ "the lifted rows: the two rows 15.5 higher, packed as the two rows, never by the name rule", function(t)
+		local env, template, Status, Layout = load_marker(t)
+		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
+		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
+		local fake = Fake.new({ templates = fixture.templates, expire = false })
+		local definition = template.create_vanilla_boss_indicator_definition(305, 0)
+		local widget = new_widget(env, definition)
+		local content, style = widget.content, widget.style
+		local st = Status.new_state(Parity.BREEDS.plague_ogryn, 0)
+		local counters = Layout.counters
+		local icon_ids, text_ids = Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS
+		local lift = Layout.ROW_LIFT
+
+		Status.refresh(template.get_settings_revision(), false)
+
+		local key = Status.counters.resolves
+
+		-- The name rule, spied on: apply_boss's own upvalue, put back at the end.
+		local index, original
+		local name_rule_calls = 0
+
+		for i = 1, 200 do
+			local name, value = debug.getupvalue(Layout.apply_boss, i)
+
+			if name == nil then
+				break
+			elseif name == "boss_name_mode" then
+				index, original = i, value
+			end
+		end
+
+		t.ok(index, "apply_boss's name rule")
+		debug.setupvalue(Layout.apply_boss, index, function(...)
+			name_rule_calls = name_rule_calls + 1
+
+			return original(...)
+		end)
+
+		local function write(row)
+			local before = counters.boss_writes
+			local placed = Layout.apply_boss(widget, st, row, key)
+
+			return { placed, counters.boss_writes - before }
+		end
+
+		-- Every slot, the empty ones too, at the definition's x and full size, at the definition's y
+		-- (bit for bit) or that y plus the lift.
+		local function at(label, dy)
+			for slot = 1, 16 do
+				for _, id in ipairs({ icon_ids[slot], text_ids[slot] }) do
+					local offset, box = style[id].offset, style[id].size
+					local d = definition.style[id].offset
+					local y = dy and d[2] + dy or d[2]
+
+					t.ok(same_number(offset[1], d[1]) and same_number(offset[2], y) and box[1] == 25 and box[2] == 25,
+						string.format("%s: %s at %s, %s size %s, expected %s, %s", label, id, offset[1], offset[2], box[1],
+							d[1], y))
+				end
+			end
+		end
+
+		local function occupied_slots()
+			local list = {}
+
+			for slot = 1, 16 do
+				if content[icon_ids[slot]] ~= nil then
+					list[#list + 1] = slot
+				end
+			end
+
+			return list
+		end
+
+		-- Two DoTs and a debuff: the DoTs over the bar (slots 1 and 2, y -76.5), the debuff by it (slot 9,
+		-- y -47.5), with the widget's width known (which the name rule needs).
+		content.healthbars_row_width = 305
+		fake:add("bleed", 0, 3)
+		fake:add("flamer_assault", 0, 2)
+		fake:add("rending_debuff", 0, 1)
+		fake:update(0)
+		Status.poll(st, fake, "boss", 3)
+
+		t.same(write(lift), { 3, 1 }, "lifted")
+		at("lifted", -15.5)
+		t.eq(style.boss_status_icon_1.offset[2], -76.5)
+		t.eq(style.boss_status_icon_9.offset[2], -47.5)
+		t.same(occupied_slots(), { 1, 2, 9 }, "lifted")
+		t.eq(st.applied_label_row, lift)
+		t.same(write(lift), { false, 0 }, "the same key")
+
+		-- false <-> lift: one write each way; false is the definition's grid, bit for bit.
+		t.same(write(false), { 3, 1 }, "not lifted")
+		at("not lifted", nil)
+		t.same(occupied_slots(), { 1, 2, 9 }, "not lifted")
+		t.same(write(false), { false, 0 }, "not lifted again")
+		t.same(write(lift), { 3, 1 }, "lifted again")
+		at("lifted again", -15.5)
+		t.same(write(lift), { false, 0 }, "lifted again, the same key")
+
+		-- DoTs only: the row nearest the bar, lifted (-47.5), from slot 9.
+		fake:remove("rending_debuff", 1)
+		fake:update(0)
+		Status.poll(st, fake, "boss", 3)
+		t.same(write(lift), { 2, 1 }, "DoTs only")
+		at("DoTs only", -15.5)
+		t.same(occupied_slots(), { 9, 10 }, "DoTs only")
+		t.eq(style.boss_status_icon_9.offset[2], -47.5)
+
+		-- A number (the fallback's name edge) still goes through the name rule; the lift never did.
+		t.eq(name_rule_calls, 0, "the name rule with the lift")
+		t.same(write(-1e9), { 2, 1 }, "a name edge")
+		t.eq(name_rule_calls, 1, "the name rule with a number")
+		debug.setupvalue(Layout.apply_boss, index, original)
 	end },
 
 	{ "a boss row's boxes and numbers shrink with it, through the engine, and come back", function(t)

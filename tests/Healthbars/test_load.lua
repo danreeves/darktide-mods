@@ -323,10 +323,26 @@ return {
 
 		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
 		local _, Layout = template.get_status()
+		-- The top bars' name and mark mover and the trampoline that calls it from vanilla's draw, through
+		-- the persistent table the update hook's functions share (increment 8i).
+		local boss_marks = env.persistent.Healthbars and env.persistent.Healthbars.boss_marks or {}
+		local move_boss_top = boss_marks.move
+		-- Upvalue chains from the update hook; `print` stands in for a missing link, so a lookup fails as
+		-- "not found" instead of raising.
+		local function chain(fn, ...)
+			for i = 1, select("#", ...) do
+				fn = upvalue(fn or print, (select(i, ...)))
+			end
+
+			return fn
+		end
+
 		-- The update hook, the boss bar's update with its first gate, a top bar's row key, the move of
 		-- bars 3 and 4 below grudge marks (a group, and each of its widgets), and the writer, whose early
-		-- return is the quiet frame's path, with its packing, name rule, row scale and slot positions.
-		-- Each with a count its code is above, so that a stub fails the check.
+		-- return is the quiet frame's path, with its packing, name rule, row scale and slot positions;
+		-- the top bars' layout decisions, the move of the boss HUD and its readers and writers, the
+		-- restores, and the draw-time mover with its trampoline (8i). Each with a count its code is
+		-- above, so that a stub fails the check.
 		local functions = {
 			{ "the update hook", update, 20 },
 			{ "update_vanilla_boss_indicator", template.update_vanilla_boss_indicator, 20 },
@@ -339,7 +355,35 @@ return {
 			{ "Layout.boss_name_mode", Layout.boss_name_mode, 20 },
 			{ "Layout.boss_row_scale", Layout.boss_row_scale, 6 },
 			{ "place_boss_slots", upvalue(Layout.apply_boss, "place_boss_slots"), 20 },
+			{ "template.refresh_boss_status", template.refresh_boss_status, 8 },
+			{ "the hook's refresh_boss_status", upvalue(update, "refresh_boss_status"), 8 },
+			{ "boss_top_mode", upvalue(update, "boss_top_mode"), 40 },
+			{ "boss_lower_line", upvalue(update, "boss_lower_line"), 10 },
+			{ "top_group_need", upvalue(update, "top_group_need"), 15 },
+			{ "boss_push_record", upvalue(update, "boss_push_record"), 5 },
+			{ "restore_boss_top_group", upvalue(update, "restore_boss_top_group"), 10 },
+			{ "update_boss_push", upvalue(update, "update_boss_push"), 40 },
+			{ "boss_occupant_bottom", chain(update, "update_boss_push", "boss_occupant_bottom"), 15 },
+			{ "set_boss_push", chain(update, "update_boss_push", "set_boss_push"), 20 },
+			{ "block_boss_push", chain(update, "update_boss_push", "set_boss_push", "block_boss_push"), 15 },
+			{ "get_scenegraph", chain(update, "update_boss_push", "set_boss_push", "get_scenegraph"), 4 },
+			{ "boss_toughness_bar", chain(update, "boss_top_mode", "boss_toughness_bar"), 6 },
+			{ "marks_movable", chain(update, "boss_top_mode", "marks_movable"), 10 },
+			{ "restore_boss_name", chain(update, "boss_top_mode", "restore_boss_name"), 6 },
+			{ "restore_boss_marks", chain(update, "boss_top_mode", "restore_boss_marks"), 8 },
+			{ "move_boss_top", move_boss_top, 40 },
+			{ "move_mark", upvalue(move_boss_top or print, "move_mark"), 15 },
+			{ "boss_marks_dy", upvalue(move_boss_top or print, "boss_marks_dy"), 15 },
+			{ "the trampoline", boss_marks.trampoline, 6 },
+			{ "the trampoline the installer puts on",
+				chain(update, "boss_top_mode", "marks_movable", "MARK_TRAMPOLINE"), 6 },
 		}
+
+		-- The mover in the persistent table is this load's, and the one trampoline is the one the hook's
+		-- functions compare with.
+		t.eq(chain(update, "boss_top_mode", "marks_movable", "MARK_TRAMPOLINE"), boss_marks.trampoline,
+			"the trampoline in the persistent table")
+		t.eq(chain(update, "boss_top_mode", "marks_movable", "boss_marks"), boss_marks, "the persistent table")
 		local banned = { TNEW = true, TDUP = true, FNEW = true, CAT = true }
 
 		for _, entry in ipairs(functions) do

@@ -329,6 +329,12 @@ Layout.init({
 	-- The top boss bars' name, centred 48 above the bar's centre since Darktide 1.14
 	-- (hud_element_boss_health_definitions.lua:31-39).
 	boss_name_y = -48,
+	-- A top bar's two rows over a captain's Toughness bar. That bar's node is top-aligned at
+	-- -13 - (8 + 6) = -27 from the health bar's node (hud_element_boss_health_definitions.lua:20-24,
+	-- 107-113), 6 high with 4 more of background (hud_element_boss_toughness_settings.lua:11-14), so
+	-- its background spans 68-78 at the top bars' 101: its top 33 above their centre. The row nearest
+	-- the bar ends 2 above that, at -35: 15.5 higher than without the lift (-32 + 12.5).
+	boss_lift = -15.5,
 	-- The writers present the indicators through it.
 	status = Status,
 })
@@ -1040,6 +1046,27 @@ end
 
 template.boss_indicators_shown = boss_indicators_shown
 
+-- The status engine's flags of what is enabled (Status.ANY: [1] a debuff kind, [2] a DoT kind, [3]
+-- either), resolved first if the settings or the Psykhanium's full-debug flag changed since: the
+-- same check update_vanilla_boss_indicator makes before its poll. Healthbars.lua's update hook calls
+-- it once per frame, after boss_indicators_shown, so it decides a top bar's layout and the boss HUD's
+-- move from current flags, also in the first frame of a session or after a settings change.
+local function refresh_boss_status()
+	local full_debug_display = mod._psykhanium_full_debug_display == true
+
+	if status_revision ~= settings_revision or status_debug ~= full_debug_display then
+		Status_refresh(settings_revision, full_debug_display)
+		status_revision, status_debug = settings_revision, full_debug_display
+	end
+
+	return STATUS_ANY
+end
+
+template.refresh_boss_status = refresh_boss_status
+
+-- The fallback's name rule (top bars Healthbars cannot put into the layout with the name under the
+-- bar, Healthbars.lua): the two functions below run only there.
+--
 -- The boss name's box: its text pass has no size, so the box is its node, the 640-wide health_bar
 -- (hud_element_boss_health_settings.lua:12-15; hud_element_boss_health_definitions.lua:13-17,
 -- 211-217). A name at least as wide wraps into two lines, which the row above the name would meet.
@@ -1138,9 +1165,12 @@ end
 -- polled every 0.1 s, from the first update on, and written into the bar's widget when the widget
 -- does not hold the state's last write with the current settings and row key (Layout.apply_boss,
 -- which also shows or hides the widget). Called every frame for every bar the boss element updates.
--- health: the bar's health widget (the group's), whose name the top bars' indicators keep clear of;
--- ui_renderer: the boss element's update renderer, which measures the name once.
-template.update_vanilla_boss_indicator = function(widget, target, dt, ui_renderer, health)
+-- top_key: a top bar's row key when Healthbars.lua put it into the layout with the name and marks
+-- under the bar (false, or Layout.ROW_LIFT over a captain's Toughness bar); nil otherwise, and then
+-- the rules below decide: bars 3-6's, another mod's lower line, or the fallback's name rule.
+-- health: the bar's health widget (the group's), whose name the fallback's rows keep clear of;
+-- ui_renderer: the boss element's update renderer, which measures the name once in the fallback.
+template.update_vanilla_boss_indicator = function(widget, target, dt, ui_renderer, health, top_key)
 	if not widget or not target or not boss_indicators_shown() then
 		Layout_hide_boss(widget)
 
@@ -1199,13 +1229,17 @@ template.update_vanilla_boss_indicator = function(widget, target, dt, ui_rendere
 
 	local row
 
-	if widget.content.healthbars_dynamic == true then
+	if top_key ~= nil then
+		-- A top bar with its name and marks under the bar (Healthbars.lua decided it, and moves them):
+		-- the two rows directly above the bar at full size, lifted over a captain's Toughness bar.
+		row = top_key
+	elseif widget.content.healthbars_dynamic == true then
 		-- Bars 3-6, Healthbars' own widgets on vanilla's on-demand groups (Healthbars.lua): the two rows
 		-- of 26.10.24 above the bar, 8 to a row filling its 228 at full size, the row nearest the bar
-		-- 2 units clear of a toughness bar's background. Bars 3 and 4 keep them under the grudge marks
-		-- of the top bar above, as Healthbars.lua moves those bars down below the marks. One row, the
-		-- row nearest the bar, only on another node than the centre anchor, whose bars (a patch's left
-		-- or right anchor) stack 70 apart (:466-467), too close for two rows.
+		-- 2 units clear of a toughness bar's background. Bars under a top bar keep them below that bar's
+		-- name and grudge marks, as Healthbars.lua moves those bars down. One row, the row nearest the
+		-- bar, only on another node than the centre anchor, whose bars (a patch's left or right anchor)
+		-- stack 70 apart (:466-467), too close for two rows.
 		row = widget.scenegraph_id ~= "extra_anchor_center"
 	else
 		-- A non-zero widget Y offset means another mod moved this bar into a lower row, where
@@ -1214,8 +1248,9 @@ template.update_vanilla_boss_indicator = function(widget, target, dt, ui_rendere
 
 		row = widget_offset ~= nil and widget_offset[2] ~= 0
 
-		-- A top bar (two rows): the boss name's left edge is the row key, and Layout.apply_boss keeps
-		-- the two rows while they end left of the name, else moves the indicators into one row above it.
+		-- The fallback for a top bar (two rows): the boss name's left edge is the row key, and
+		-- Layout.apply_boss keeps the two rows while they end left of the name, else moves the
+		-- indicators into one row above it.
 		if not row and health then
 			row = boss_name_left(widget, target, health, ui_renderer)
 		end
