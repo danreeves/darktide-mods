@@ -287,10 +287,21 @@ end
 local NAME_INK_BELOW, NAME_FONT = 9.9, 22
 local MARK_INK_ABOVE = 0.375
 local MARK_INK_BELOW = { 4, 4.5, 5 }
+-- FT-24's pixel rows at 1920x1080 and HUD scale 100 % (2026-12-15/16, steps 1, 3 and 6) [measured]:
+-- the name's last ink row under the bar (118 in English and in Japanese), and the first mark label's
+-- first ink row with the marks moved `dy` (13 on the single bar, 16 on the double bars: a gap of 3
+-- then), in English (`en`) and in Japanese (`ja`, whose labels start 1-2 rows higher). The
+-- maintainer's minimum of empty rows between the two in both languages (2026-12-16).
+local FT24_NAME_LAST_ROW = 118
+local FT24_FIRST_ROW = { single = { dy = 13, en = 122, ja = 120 }, double = { dy = 16, en = 122, ja = 121 } }
+local MIN_INK_GAP = 8
 -- Increment 8i's design: the name's centre under the bar, the gap a mark's visible top keeps below
--- the name's ink (the move is the smallest integer that keeps it, so the gap is from 3 to under 4),
--- and the gap an on-demand bar's upper row keeps below the ink over it.
-local NAME_Y_UNDER, MARK_GAP, BARS_GAP = 8, 3, 2
+-- the name's ink, one for every language: the minimum plus the most the Japanese labels start higher
+-- than the measured Latin ink (the move is the smallest integer that keeps it, so the gap is from 10
+-- to under 11), and the gap an on-demand bar's upper row keeps below the ink over it.
+local NAME_Y_UNDER, BARS_GAP = 8, 2
+local MARK_GAP = MIN_INK_GAP + math.max(FT24_FIRST_ROW.single.en - FT24_FIRST_ROW.single.ja,
+	FT24_FIRST_ROW.double.en - FT24_FIRST_ROW.double.ja)
 -- Vanilla's Vertical layout of a double bar's marks: label k at this fraction of the spacing below
 -- its frame's place (hud_element_boss_health.lua:542-572, 626-649).
 local MARK_LAYOUT = { 0.1, 0.25, 0.4 }
@@ -1100,8 +1111,10 @@ local MARK_ICON_IDS = { "lbm_icon_1", "lbm_icon_2", "lbm_icon_3" }
 -- * the name at NAME_Y_UNDER in the classic layout, else vanilla's -48, or the foreign y a test
 --   planted;
 -- * the marks whose text is not empty: in the classic layout all moved by one dy from the observer's
---   bases, the first one's visible top (vanilla's label ink, or Literal Blight Marks' icon box) 3 to
---   under 4 below the name's ink (at least 3 where no move is needed); otherwise at their bases;
+--   bases, the first one's visible top (vanilla's label ink, or Literal Blight Marks' icon box)
+--   MARK_GAP to under MARK_GAP + 1 below the name's ink (at least MARK_GAP where no move is needed);
+--   otherwise at their bases; Literal Blight Marks' icons moved with them while shown, at their bases
+--   while hidden;
 -- * in the classic layout the indicator rows directly above the bar: the row nearest it ends 0.5
 --   above the bar's background, or 2 above the single bar's Toughness background with the lift (and 2
 --   or more above this bar's), the row farther from it one stride higher; one row while the settings
@@ -1160,15 +1173,23 @@ local function check_top(t, world, element, label)
 			end
 
 			for i = 1, 3 do
-				if (content[MARK_TEXT_IDS[i]] or "") ~= "" then
-					for _, id in ipairs({ MARK_TEXT_IDS[i], MARK_ICON_IDS[i] }) do
-						local entry = style[id]
-						local base = world:mark_base(element, index, id)
+				local text_id, icon_id = MARK_TEXT_IDS[i], MARK_ICON_IDS[i]
+				local text, icon = style[text_id], style[icon_id]
+				local text_base = world:mark_base(element, index, text_id)
+				local icon_base = world:mark_base(element, index, icon_id)
 
-						if entry and entry.offset and base then
-							t.eq(entry.offset[2], base + dy, string.format("%s: %s at its base %s + %s", where, id, base, dy))
-						end
-					end
+				if (content[text_id] or "") ~= "" and text and text.offset and text_base then
+					t.eq(text.offset[2], text_base + dy, string.format("%s: %s at its base %s + %s", where, text_id, text_base,
+						dy))
+				end
+
+				-- Literal Blight Marks' icon moved while it shows, at its base while hidden.
+				if icon and icon.offset and icon_base then
+					local shown = content[icon_id .. "_on"] == true
+					local y = shown and icon_base + dy or icon_base
+
+					t.eq(icon.offset[2], y, string.format("%s: %s (%s) at %s, its base %s", where, icon_id,
+						shown and "shown" or "hidden", y, icon_base))
 				end
 			end
 
@@ -1709,7 +1730,7 @@ local function allocation_test(t, classic)
 	frames(6)
 	world:set_grudge_marks(marked, 2)
 	frames(6)
-	t.eq(element._widget_groups[5].health.offset[2], classic and 222 or 206, "bar 4 below the marks after the warm-up")
+	t.eq(element._widget_groups[5].health.offset[2], classic and 229 or 206, "bar 4 below the marks after the warm-up")
 	-- The compass over the bars all along: the boss HUD moved down, by the oracle.
 	check_push(t, world, element, "after the warm-up: ")
 	t.ok(world:node(element, "health_bar").position[2] > world.definitions.scenegraph_definition.health_bar.position[2],
@@ -1951,10 +1972,12 @@ end
 
 -- Bars 3 and 4's y on the centre anchor under a top bar with 0 to 3 grudge marks (vanilla's count):
 -- below the name and the marks moved under it (8i), or below vanilla's marks in the fallback (8h).
--- expected_push gives the same from the stand-ins' geometry (check_bars).
+-- expected_push gives the same from the stand-ins' geometry (check_bars). With the gap of 8 px or more
+-- under the name (MARK_GAP 10) the marks sit 7 lower than in FT-23's run (205, 222 and 239, with a gap
+-- of 3), and so do the bars under them.
 local function bars34_y(classic)
 	if classic then
-		return { [0] = 192, 205, 222, 239 }
+		return { [0] = 192, 212, 229, 246 }
 	end
 
 	return { [0] = 180, 189, 206, 223 }
@@ -2956,6 +2979,22 @@ local function single_marks_dy(world)
 	return marks_dy(first.offset[2], label_half(first))
 end
 
+-- The empty pixel rows between the name's ink and the first mark label's, in English and in Japanese,
+-- with the marks of the single bar or of a double bar (`bar`) moved `dy`: FT-24's measured rows moved
+-- by the difference from that run's move, at 1920x1080 and HUD scale 100 % (one UI unit a pixel).
+-- Pinned to `en` and `ja`, and MIN_INK_GAP or more in both.
+local function expect_ft24_gaps(t, bar, dy, en, ja)
+	local run = FT24_FIRST_ROW[bar]
+	local gaps = {
+		en = run.en + dy - run.dy - FT24_NAME_LAST_ROW - 1,
+		ja = run.ja + dy - run.dy - FT24_NAME_LAST_ROW - 1,
+	}
+
+	t.same(gaps, { en = en, ja = ja }, bar .. ": the empty rows under the name in English and in Japanese")
+	t.ok(gaps.en >= MIN_INK_GAP and gaps.ja >= MIN_INK_GAP,
+		string.format("%s: %d and %d empty rows under the name, %d or more", bar, gaps.en, gaps.ja, MIN_INK_GAP))
+end
+
 -- An element of the world held weakly (`key`: the world's field that holds it), in a function of its own
 -- so that no register of the caller keeps it.
 local function hold_element(world, key)
@@ -3147,8 +3186,9 @@ end
 
 -- The pushes of bars 3-6 under Literal Blight Marks' lines at full size, by the lines over them (0 to
 -- 3): the bar's upper row 2 below the moved name, or the last line's icon box (the stand-in's line of
--- font 16 x 4 / 3, its icon 1.2 times that, 4 between lines, the first from 11, moved 23).
-local LBM_BAR_PUSH = { [0] = 12, 41, 70, 100 }
+-- font 16 x 4 / 3, its icon 1.2 times that, 4 between lines, the first from 11, moved 30; CMP-14's
+-- 41, 70 and 100 in the game were with a gap of 3 under the name, 7 less).
+local LBM_BAR_PUSH = { [0] = 12, 48, 77, 107 }
 
 -- 8i (8): 3, 4 or 6 bosses under the stand-in in `order`: its places of the top bars, bars 3-6 below
 -- the lines of the top bar over them (the right one's count may be anything), its error each frame.
@@ -4746,7 +4786,8 @@ return {
 	end },
 
 	-- 8i (1). Planted defects #1 (the name not moved), #4 (the mover returning at once: the marks not
-	-- moved) and #7 (one move of 16 for every kind of mark: the single bar's labels need 13).
+	-- moved) and #7 (one move of 23 for every kind of mark: the single bar's labels need 20); the gap
+	-- of 8 or more under the name in both languages (FT-24 (6)).
 	{ "one boss: the name and the grudge marks under the bar, its two rows above it at full size", function(t)
 		local world = world_of(t)
 		local element = world.element
@@ -4759,7 +4800,8 @@ return {
 		-- the definition's y 15, vanilla writes only their x) and the name's measured ink.
 		t.eq(g.far_y, -61, "the row farther from the bar")
 		t.eq(g.near_y, -32, "the row nearest the bar")
-		t.eq(dy, 13, "the single bar's marks move 13")
+		t.eq(dy, 20, "the single bar's marks move 20")
+		expect_ft24_gaps(t, "single", dy, 10, 8)
 
 		for m = 0, 3 do
 			local label = m .. " marks"
@@ -4811,10 +4853,12 @@ return {
 		t.same(slot_rows(world:indicator(right.group)), lifted, "the captain's rows")
 		expect_names(t, world, element, 2, 3, NAME_Y_UNDER, "two")
 
-		-- Vanilla's marks on both double bars, moved 16 (from 11, font 16, below the name's ink).
+		-- Vanilla's marks on both double bars, moved 23 (from 11, font 16, below the name's ink), 8 or
+		-- more under the name in both languages (FT-24 (6)).
 		local dy = double_marks_dy(world)
 
-		t.eq(dy, 16, "a double bar's marks move 16")
+		t.eq(dy, 23, "a double bar's marks move 23")
+		expect_ft24_gaps(t, "double", dy, 10, 9)
 		world:set_grudge_marks(ogryn, 3)
 		world:set_grudge_marks(captain, 3)
 		run(t, world, 6, "marks")
@@ -4976,7 +5020,7 @@ return {
 
 	-- 8i (4). Planted defects #11 (the on-demand bars' node not moved), #16 (bars 3 and 4 pushed by 8h's
 	-- table under the names) and #37 (8h's gate on marks kept: no push without marks under a name).
-	{ "bars 3-6: bars 3 and 4 below the names and marks over them (192 to 239), across the anchor event and a top bar in the fallback", function(t)
+	{ "bars 3-6: bars 3 and 4 below the names and marks over them (192 to 246), across the anchor event and a top bar in the fallback", function(t)
 		local world = world_of(t, { compass = true })
 		local element = world.element
 		local g = geometry(world)
@@ -5422,9 +5466,11 @@ return {
 		expect_single_marks(t, world, element, 3, 0, "group 1 drawn before an update")
 	end },
 
-	-- 8i (8). Planted defects #6 (Literal Blight Marks' icons not moved), #7 (one move of 16 for every
-	-- kind of mark: its lines need 21 and 23) and #36 (bars 3-6 under the top bar of 8h's fixed mapping
-	-- rather than the ones whose lines span them).
+	-- 8i (8). Planted defects #6 (Literal Blight Marks' icons not moved), #7 (one move of 23 for every
+	-- kind of mark: its lines need 28 and 30) and #36 (bars 3-6 under the top bar of 8h's fixed mapping
+	-- rather than the ones whose lines span them); with MARK_GAP 10, a hidden icon moved (check_top:
+	-- the left top bar's first icon, moved 11 from 0 without lines, took its line's first write at 11
+	-- for no write and was drawn at 30, its top 0.7 into the name's ink, for one draw).
 	{ "Literal Blight Marks (stand-in): its lines under the names in both hook orders, bars 3-6 below the lines over them, a reload that flips the order", function(t)
 		-- 1 and 2 bosses, 0-3 lines, in both orders side by side: the same lines drawn in every frame.
 		local worlds = { world_of(t, { lbm = "before" }), world_of(t, { lbm = "after" }) }
@@ -5471,7 +5517,7 @@ return {
 			step("one boss, " .. m .. " lines", 6)
 
 			if m > 0 then
-				t.eq(moves(1, "one boss, " .. m .. " lines"), 21, "one boss, " .. m .. " lines: the move")
+				t.eq(moves(1, "one boss, " .. m .. " lines"), 28, "one boss, " .. m .. " lines: the move")
 			end
 		end
 
@@ -5487,11 +5533,11 @@ return {
 			step("two bosses, " .. m .. " and " .. 3 - m .. " lines", 6)
 
 			if m > 0 then
-				t.eq(moves(2, "two bosses, " .. m .. " lines"), 23, "two bosses: the left top bar's move")
+				t.eq(moves(2, "two bosses, " .. m .. " lines"), 30, "two bosses: the left top bar's move")
 			end
 
 			if m < 3 then
-				t.eq(moves(3, "two bosses, " .. 3 - m .. " lines"), 23, "two bosses: the right top bar's move")
+				t.eq(moves(3, "two bosses, " .. 3 - m .. " lines"), 30, "two bosses: the right top bar's move")
 			end
 		end
 
@@ -5505,7 +5551,7 @@ return {
 
 		local small = moves(2, "two bosses, long texts")
 
-		t.ok(small < 23 and small > 0, "two bosses, long texts: a smaller move " .. small)
+		t.ok(small < 30 and small > 0, "two bosses, long texts: a smaller move " .. small)
 		each(function(world, u)
 			world:despawn(u[2])
 			world:finish(u[2])
@@ -5513,7 +5559,7 @@ return {
 		end)
 		step("one boss, long texts", 6)
 		small = moves(1, "one boss, long texts")
-		t.ok(small < 21 and small > 0, "one boss, long texts: a smaller move " .. small)
+		t.ok(small < 28 and small > 0, "one boss, long texts: a smaller move " .. small)
 
 		-- 3, 4 and 6 bosses, in both orders.
 		for _, order in ipairs({ "before", "after" }) do
@@ -6428,7 +6474,7 @@ return {
 
 		local dy = double_marks_dy(world, 26)
 
-		t.eq(dy, 18, "the move at font 26")
+		t.eq(dy, 25, "the move at font 26")
 		frames(60, "the writer at -48, font 26", NAME_Y_UNDER, dy)
 	end },
 

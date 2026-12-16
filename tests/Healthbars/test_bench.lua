@@ -1854,27 +1854,27 @@ return {
 		local healthbars, groups = game.healthbars, game.boss._widget_groups
 		local G = game.globals
 
-		-- Group 2 in the layout with the name below the bar (8i): the name at 8, its first label moved 16
+		-- Group 2 in the layout with the name below the bar (8i): the name at 8, its first label moved 23
 		-- (the y Healthbars wrote recorded), its second label not moved and empty.
 		local left = groups[2].health
 
 		left.style.text.offset[2] = 8
 		left.content.healthbars_marks_under = true
 		left.content.grudge_mark_1, left.content.grudge_mark_2 = "Mark A", ""
-		left.style.grudge_mark_1 = { offset = { 0, 27, 3 }, healthbars_dy = 16, healthbars_y = 27 }
-		left.style.grudge_mark_2 = { offset = { 0, 43.5, 3 } }
+		left.style.grudge_mark_1 = { offset = { 0, 34, 3 }, healthbars_dy = 23, healthbars_y = 34 }
+		left.style.grudge_mark_2 = { offset = { 0, 50.5, 3 } }
 
-		-- Group 3 with Literal Blight Marks' first line: its label and its icon moved 23, and the lines'
+		-- Group 3 with Literal Blight Marks' first line: its label and its icon moved 30, and the lines'
 		-- bottom the mover recorded; its name where vanilla puts it.
 		local right = groups[3].health
 
 		right.content.grudge_mark_1, right.content.lbm_icon_1_on = "Mark B", true
-		right.content.healthbars_marks_bottom = 47.8
-		right.style.grudge_mark_1 = { offset = { 0, 34, 3 }, size = { 120, 29.6 }, healthbars_dy = 23, healthbars_y = 34 }
-		right.style.lbm_icon_1 = { offset = { -40, 34, 3 }, size = { 25.6, 25.6 }, healthbars_dy = 23, healthbars_y = 34 }
+		right.content.healthbars_marks_bottom = 53.8
+		right.style.grudge_mark_1 = { offset = { 0, 41, 3 }, size = { 120, 29.6 }, healthbars_dy = 30, healthbars_y = 41 }
+		right.style.lbm_icon_1 = { offset = { -40, 41, 3 }, size = { 25.6, 25.6 }, healthbars_dy = 30, healthbars_y = 41 }
 
-		-- Bars 3 to 6's push (8h), in Healthbars' persistent table of pushed groups: group 4 by 25.
-		local tables = { boss_pushed_groups = setmetatable({ [groups[4]] = 25 }, { __mode = "k" }) }
+		-- Bars 3 to 6's push (8h), in Healthbars' persistent table of pushed groups: group 4 by 32.
+		local tables = { boss_pushed_groups = setmetatable({ [groups[4]] = 32 }, { __mode = "k" }) }
 		local asked = {}
 
 		function healthbars:persistent_table(name)
@@ -1930,30 +1930,30 @@ return {
 		t.eq(top_left.name_y, 8)
 		t.eq(top_left.under, true)
 		t.same(top_left.marks, {
-			{ id = "grudge_mark_1", y = 27, dy = 16, written = 27, text = "Mark A" },
-			{ id = "grudge_mark_2", y = 43.5, text = "" },
+			{ id = "grudge_mark_1", y = 34, dy = 23, written = 34, text = "Mark A" },
+			{ id = "grudge_mark_2", y = 50.5, text = "" },
 		})
 		t.eq(top_left.marks_bottom, nil)
 		t.eq(top_left.push, nil, "a top-line group has no 8h push")
 		t.eq(top_right.name_y, -48)
 		t.eq(top_right.under, nil)
 		t.same(top_right.marks, {
-			{ id = "grudge_mark_1", y = 34, dy = 23, written = 34, text = "Mark B" },
-			{ id = "lbm_icon_1", y = 34, dy = 23, written = 34, shown = true },
+			{ id = "grudge_mark_1", y = 41, dy = 30, written = 41, text = "Mark B" },
+			{ id = "lbm_icon_1", y = 41, dy = 30, written = 41, shown = true },
 		})
-		t.eq(top_right.marks_bottom, 47.8)
+		t.eq(top_right.marks_bottom, 53.8)
 		t.eq(single.name_y, -48, "group 1, the single bar, is on the top line too")
 		t.same(single.marks, {})
 		t.eq(bar3.node, "extra_anchor_center")
-		t.eq(bar3.push, 25)
+		t.eq(bar3.push, 32)
 		t.eq(bar3.name_y, nil, "bars 3 to 6 have no top-line fields")
 		t.eq(bar3.marks, nil)
 		t.same(asked, { "boss_pushed_groups" })
 
 		-- Reads only.
 		t.eq(left.style.text.offset[2], 8)
-		t.eq(left.style.grudge_mark_1.offset[2], 27)
-		t.eq(right.style.lbm_icon_1.healthbars_dy, 23)
+		t.eq(left.style.grudge_mark_1.offset[2], 34)
+		t.eq(right.style.lbm_icon_1.healthbars_dy, 30)
 		t.eq(record.applied, 40)
 		t.eq(compass._show_compass, true)
 

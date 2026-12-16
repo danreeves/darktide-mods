@@ -1118,9 +1118,12 @@ do
 	local NAME_Y_VANILLA = BossLayout.BOSS_NAME_Y
 	local NAME_Y_UNDER = 8
 	-- The name's ink below its centre per unit of its font size: 9.9 at font 22 (FT-21), scaled by the
-	-- live font size, which another mod may change. A mark's visible top keeps MARK_GAP below it.
+	-- live font size, which another mod may change. A mark's visible top keeps MARK_GAP below it, one
+	-- gap for every language: with a MARK_GAP of 3 the gap was exactly 3 px in English, and Japanese
+	-- labels start 1-2 px higher than Latin capitals at both mark font sizes, 18 and 16 (FT-24 (6),
+	-- 2026-12-16), so 10 keeps 10 px in English and 8 or more in Japanese.
 	local NAME_INK_PER_FONT = 0.45
-	local MARK_GAP = 3
+	local MARK_GAP = 10
 	-- A vanilla mark label's ink above its centre per unit of its font size: 6 at font 16 (FT-22).
 	local MARK_INK_ABOVE = 0.375
 	-- Literal Blight Marks' line box: its icon (1.2 x the line's size) and this gap
@@ -1141,9 +1144,11 @@ do
 	local BARS34_ROW_TOP = 3 + 180 - 101 + TOP_REL_TWO
 	local BARS34_MARGIN = 2
 	-- The push of a bar under a top bar with the name under it, by that bar's count of vanilla's marks:
-	-- the bar's upper row 2 below the moved name (ink to 118.9) or the last label's ink (moved 16
-	-- below vanilla's place: to 132, 149 and 166, FT-22), from 109.5.
-	local UNDER_MARK_PUSH = { [0] = 12, 25, 42, 59 }
+	-- the bar's upper row BARS34_MARGIN below the moved name's ink (to 118.9) or the last label's ink
+	-- (at vanilla's place to 116, 133 and 150, FT-22; moved 23, the move that keeps the first label's
+	-- ink, from 6 above its centre at 112 (11 below the bars' centre), MARK_GAP below the name's: to
+	-- 139, 156 and 173), from 109.5: ceil(ink + 2 - 109.5).
+	local UNDER_MARK_PUSH = { [0] = 12, 32, 49, 66 }
 
 	-- The occupants' bottoms, in the boss element's UI units (absolute y), and the margin the rows
 	-- keep below them:
@@ -1168,9 +1173,11 @@ do
 	local FALL_DELAY, EASE_DOWN, EASE_UP, SNAP_EPS = 1, 0.2, 0.45, 0.05
 
 	-- The vanilla mark styles of a top bar's health widget (hud_element_boss_health_definitions.lua:
-	-- 60-80, 218-220) and Literal Blight Marks' icon styles beside them (Literal Blight Marks.lua:58-66).
+	-- 60-80, 218-220) and Literal Blight Marks' icon styles beside them, with the content flags its
+	-- icons show by (Literal Blight Marks.lua:58-66, 135-137).
 	local MARK_TEXT_IDS = { "grudge_mark_1", "grudge_mark_2", "grudge_mark_3" }
 	local MARK_ICON_IDS = { "lbm_icon_1", "lbm_icon_2", "lbm_icon_3" }
+	local MARK_SHOW_IDS = { "lbm_icon_1_on", "lbm_icon_2_on", "lbm_icon_3_on" }
 
 	-- .trampoline: the change function on the name pass, made by the first load of the game session;
 	-- .move: this load's mover (move_boss_top), nil while disabled or unloaded; .failed: true after a
@@ -1384,7 +1391,7 @@ do
 	-- update hook put into the layout (content.healthbars_marks_under):
 	-- * the name from vanilla's -48 (or a re-writer's) to NAME_Y_UNDER; any other value is a foreign
 	--   writer's, and nothing is touched (the next update puts the bar into the fallback);
-	-- * the marks and Literal Blight Marks' icons by one dy, from their bases (move_mark): vanilla
+	-- * the marks and Literal Blight Marks' shown icons by one dy, from their bases (move_mark): vanilla
 	--   writes a double bar's mark y in every update (hud_element_boss_health.lua:626-649), Literal
 	--   Blight Marks every line's and icon's in its own hook on the update (Literal Blight
 	--   Marks.lua:332-381, 383-437), and a HUDTweaker tweak in every HudElementBase.update; the draw
@@ -1443,8 +1450,13 @@ do
 			local mark_y = move_mark(text_style, dy)
 			local icon_style = style[MARK_ICON_IDS[i]]
 
+			-- An icon moves only while it shows, and a hidden one goes back to its base: Literal Blight
+			-- Marks writes an icon's y only when it shows it (Literal Blight Marks.lua:216-239, 372-379),
+			-- and a write equal to the y a move left on a hidden icon would read as no write (move_mark),
+			-- so for one draw the icon would be moved from its old base instead of its new one (a double
+			-- bar's first icon, moved 11 from 0 without lines, then written at 11: drawn at 30, not 41).
 			if icon_style ~= nil then
-				move_mark(icon_style, dy)
+				move_mark(icon_style, content[MARK_SHOW_IDS[i]] and dy or 0)
 			end
 
 			-- Literal Blight Marks writes a line's size only for lines up to its count (Literal Blight
