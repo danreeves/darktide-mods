@@ -21,8 +21,9 @@
 --
 -- A record makes damage numbers by the marker's rules (HealthbarsNumbers.lua), coloured from the
 -- health extension's last hit where it has one (the host) and otherwise from the attack reports
--- (a client). A record that goes back to the candidates keeps its numbers, frozen, as a numbered
--- candidate (the numc list, design-R2-D1.md); they carry on when it becomes a record again.
+-- (a client). A record that goes back to the candidates keeps its numbers as a numbered candidate
+-- (the numc list), as a transparent marker keeps its list [src HM:1696-1706]; they carry on when
+-- it becomes a record again.
 --
 -- Nothing here requires a file or reads an engine global at load. Records.new gets the game's
 -- functions through `deps`, and ALIVE and HEALTH_ALIVE are read on every call, because the game
@@ -205,15 +206,17 @@ local function reset_entry(e)
 	e.ay = 0
 	e.az = 0
 	e.d2 = 0
-	-- The last attack report on the unit, for R2's damage numbers.
+	-- A client's colours for the next damage number, from the attack reports with damage since the
+	-- last health change (on_report): the last one's weak spot, the critical hits of its poll OR'd,
+	-- and that poll's time (-1 = none). The host keeps none: hit_colour reads its health extension.
 	e.hit_ws = false
 	e.hit_crit = false
 	e.hit_t = -1
-	-- R2's texts (design-R2.md 4.1). The damage numbers: whether the entry makes them, the newest
-	-- (a list linked through the numbers, newest first), how many, and whether the next damage starts
-	-- a new one (HM's content.add_on_next_number). The info label: its text (false = none), whether
-	-- it follows the hit zone, and the zone of the last hit (false = HM's default). trev is the
-	-- settings revision the flags were taken at; dps_text the DPS report's text, once made.
+	-- R2's texts. The damage numbers: whether the entry makes them, the newest (a list linked
+	-- through the numbers, newest first), how many, and whether the next damage starts a new one
+	-- (HM's content.add_on_next_number). The info label: its text (false = none), whether it follows
+	-- the hit zone, and the zone of the last hit (false = HM's default). trev is the settings
+	-- revision the flags were taken at; dps_text the DPS report's text, once made.
 	e.nums_on = false
 	e.num_head = false
 	e.n_num = 0
@@ -373,8 +376,8 @@ local function remove_seed(st, e)
 	e.si = 0
 end
 
--- Candidates that kept live damage numbers from their time as a record (design-R2-D1.md). Dense
--- with swap-remove, like the watch list; e.ni is the index, 0 = not listed.
+-- Candidates that kept live damage numbers from their time as a record. Dense with swap-remove,
+-- like the watch list; e.ni is the index, 0 = not listed.
 local function push_numc(st, e)
 	local n = st.n_numc + 1
 
@@ -563,8 +566,9 @@ local function refresh_text(st, e)
 end
 
 -- The entry's health extension while it is still the unit's, or nil. A removed extension is deleted,
--- after which every field read on it raises an error, methods included [src script_unit.lua:76-82;
--- class.lua:5-11, 86-95]; a client's unit can lose it before its death is read (health_gone).
+-- after which a method call, or a read of any field it does not hold itself, raises an error
+-- [src script_unit.lua:76-87; class.lua:5-11, 86-95]; a client's unit can lose it before its death
+-- is read (health_gone).
 -- ScriptUnit.has_extension is two table reads [src script_unit.lua:37-41, 61].
 local function live_ext(st, e)
 	local ext = e.ext
@@ -612,8 +616,9 @@ end
 -- ghost's animation) [src hud_health_bar_logic.lua:58-71]. Initialising it again would not reset
 -- it: init() keeps _bar_progress [src hud_health_bar_logic.lua:14-33].
 --
--- A numbered candidate's numbers carry on as the record's (design-R2-D1.md). The text flags are
--- taken again when the settings changed since, before trigger_damage adds a number.
+-- A numbered candidate's numbers carry on as the record's. The text flags are taken again when the
+-- settings changed since, as the revision pass takes only the records', before trigger_damage adds
+-- a number.
 local function promote(st, e, t)
 	remove_cand(st, e)
 
@@ -1148,7 +1153,7 @@ function Records.new(deps)
 		n_recs = 0,
 		watch = new_array(64),
 		n_watch = 0,
-		-- Candidates that kept live damage numbers from their time as a record (design-R2-D1.md).
+		-- Candidates that kept live damage numbers from their time as a record.
 		numc = new_array(64),
 		n_numc = 0,
 		-- The damage numbers of every entry.

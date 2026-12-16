@@ -1355,7 +1355,7 @@ test("an entry keeps its unit's breed and the damage of its first read, from the
 end)
 
 -- ---------------------------------------------------------------------------
--- Damage numbers (design-R2.md 4.2, 6.2-6.5) and numbered candidates (design-R2-D1.md)
+-- Damage numbers and numbered candidates
 -- ---------------------------------------------------------------------------
 
 -- A world whose records make damage numbers: the global and the breed's switches on, and the
@@ -1909,6 +1909,48 @@ test("numbers turned off clear numbered candidates at the next update, and nothi
 	t.eq(st.n_numc, 0, "draws_numbers off")
 	t.eq(ea.n_num + eb.n_num, 0)
 	w:check_invariants(t, { after_update = true })
+end)
+
+test("a candidate takes the settings changed while it was one at its promotion", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = numbers_world(t, { is_server = is_server, settings = { show_damage_numbers = false } })
+		local unit = w:spawn()
+
+		w:frame()
+		w:hit(unit, 100)
+		w:frame()
+
+		local e = w:entry(unit)
+
+		t.eq(e.nums_on, false, where)
+		run_until_demoted(t, w, e)
+		t.eq(e.ni, 0, where .. ": a plain candidate")
+
+		-- Turned on while it is a candidate: the revision pass takes only the records' flags, so
+		-- the promotion has to.
+		w:set("show_damage_numbers", true)
+		w:frame()
+		t.ok(e.trev ~= w.cfg.rev, where .. ": not taken while a candidate")
+		w:hit(unit, 10)
+		w:frame()
+		t.eq(e.nums_on, true, where .. ": taken at its promotion")
+		t.same(values_of(e), { 10 }, where)
+
+		-- Turned off while it is a numbered candidate: cleared, and a hit makes none.
+		run_until_demoted(t, w, e)
+		t.eq(e.ni, 1, where)
+		w:set("show_damage_numbers", false)
+		w:frame()
+		t.eq(e.ni, 0, where)
+		t.ok(e.trev ~= w.cfg.rev, where .. ": a numbered candidate's flags are not taken either")
+		w:hit(unit, 10)
+		w:frame()
+		t.eq(e.state, w.Records.REC, where)
+		t.eq(e.nums_on, false, where)
+		t.eq(e.n_num, 0, where .. ": no number while off")
+		w:check_invariants(t, { after_update = true })
+	end
 end)
 
 test("a breed turned off and on before the sweep comes leaves its numbered candidate without numbers", function(t)

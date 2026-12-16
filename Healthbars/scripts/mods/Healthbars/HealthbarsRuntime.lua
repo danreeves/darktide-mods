@@ -238,7 +238,7 @@ function Runtime.new(deps)
 
 		for unit, extension in pairs(unit_to_extension_map) do
 			if health_alive[unit] then
-				-- Both results: a call inside an argument list would keep only the first.
+				-- Both results: a call in the middle of an argument list keeps only its first.
 				local features, breed = features_of(unit)
 
 				if Records_spawn(records, unit, extension, features, true, breed) then

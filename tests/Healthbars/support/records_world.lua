@@ -436,10 +436,11 @@ end
 -- The invariants of the records, checked from the containers: every entry is in exactly one of the
 -- pool, the candidates or the records; by_unit maps exactly the live ones; records are in spawn
 -- order; the watch and seed lists and lane B's list hold only candidates; the numbered candidates
--- (design-R2-D1.md 1.5, N1-N4) are candidates with live numbers; every damage number is in one
--- list, an entry's or the pool's free one (N5, design-R2.md LC1). options.after_update: the
--- caller checks right after Records.update, with no draw since, when every numbered candidate
--- still has a number (a draw can let its last one expire). Returns the number of live entries.
+-- are candidates with live numbers, not dying, with their post-kill texts shown and transparent;
+-- every damage number is in one list, an entry's or the pool's free one, and free + live ==
+-- created. options.after_update: the caller checks right after Records.update, with no draw
+-- since, when every numbered candidate still has a number (a draw can let its last one expire)
+-- and every record's numbers flag is up to date. Returns the number of live entries.
 function World:check_invariants(t, options)
 	local st = self.st
 	local Records = self.Records
@@ -465,12 +466,13 @@ function World:check_invariants(t, options)
 		t.eq(e.state, Records.CAND, "candidate state")
 		t.eq(e.ci, i, "candidate index")
 		t.eq(st.by_unit[e.unit], e, "by_unit of a candidate")
-		-- N2: a candidate with numbers is a numbered candidate.
+		-- A candidate with numbers is a numbered candidate.
 		t.ok(e.n_num == 0 or e.ni > 0, "a candidate with numbers is in numc")
 		live = live + 1
 	end
 
 	local last_seq = -1
+	local cfg = st.cfg
 
 	for i = 1, st.n_recs do
 		local e = st.recs[i]
@@ -482,6 +484,14 @@ function World:check_invariants(t, options)
 		t.eq(st.by_unit[e.unit], e, "by_unit of a record")
 		t.ok(e.seq > last_seq, "records are in seq order")
 		t.eq(e.ni, 0, "a record is not a numbered candidate")
+
+		-- Right after an update, a record's numbers flag is that of the current settings (the
+		-- revision pass and promote), as HealthbarsRecords.lua's numbers_on reads them.
+		if after_update then
+			t.eq(e.nums_on, st.draws_numbers and e.pk_visible and cfg.show_numbers and
+				(cfg.full_debug or e.features.show_damage_numbers == true) or false, "a record's numbers flag")
+		end
+
 		last_seq = e.seq
 		live = live + 1
 	end
@@ -511,9 +521,8 @@ function World:check_invariants(t, options)
 		t.eq(e.seeded, false, "a seeded entry left the seed list")
 	end
 
-	-- The numbered candidates: N1 (a candidate, listed once at its index), N3 (not dying, its
-	-- post-kill texts not hidden), N4 (transparent) and, right after an update, N2's other half
-	-- (it has a number).
+	-- The numbered candidates: candidates, each listed once at its index, not dying, their
+	-- post-kill texts not hidden, transparent and, right after an update, with a number.
 	local numbered = {}
 
 	for i = 1, st.n_numc do

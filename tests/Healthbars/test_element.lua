@@ -582,6 +582,33 @@ test("the settings snapshot follows the settings", function(t)
 	t.eq(w.runtime.cfg.post_kill, 10, "clamped as the marker clamps it")
 end)
 
+test("until the draw draws damage numbers, the runtime's records make none", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = world(t, {
+			is_server = is_server,
+			settings = { show_damage_numbers = true },
+			features = { show_damage_numbers = true },
+		})
+		local unit = w:spawn()
+
+		w:create_hud()
+		w:hit(unit, 100)
+		w:frame()
+
+		local records = w.runtime.records
+		local e = w:entry(unit)
+
+		t.eq(e.state, w.Records.REC, where)
+		t.eq(w.runtime.cfg.show_numbers, true, where .. ": the setting is on")
+		t.eq(e.features.show_damage_numbers, true, where .. ": and the breed's")
+		t.eq(records.draws_numbers, false, where)
+		t.eq(e.nums_on, false, where)
+		t.eq(e.n_num, 0, where)
+		t.eq(records.num_pool.n_added, 0, where)
+	end
+end)
+
 -- ---------------------------------------------------------------------------
 -- The HUD-created check and the counters
 -- ---------------------------------------------------------------------------
