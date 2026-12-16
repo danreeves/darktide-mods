@@ -241,8 +241,9 @@ local function new_churn(w, units, shielded, revive, look_away)
 		fading = 0,
 		dying = 0,
 		animating = 0,
-		-- Bars drawn and numbered candidates advanced in view, over the frames.
+		-- Bars and texts drawn and numbered candidates advanced in view, over the frames.
 		bars = 0,
+		texts = 0,
 		nc_view = 0,
 	}
 
@@ -350,6 +351,7 @@ local function churn_frame(churn)
 
 	if runtime then
 		churn.bars = churn.bars + runtime.n_drawn
+		churn.texts = churn.texts + runtime.n_texts
 		churn.nc_view = churn.nc_view + runtime.n_nc_view
 	end
 end
@@ -456,7 +458,7 @@ local function measure_churn(t, is_server, element, numbers)
 	local promotions, demotions, releases = st.n_promotions, st.n_demotions, st.n_releases
 	local fading, dying, animating = churn.fading, churn.dying, churn.animating
 	local added, merged, created = pool.n_added, pool.n_merged, pool.n_created
-	local numbered, nc_view, bars = st.n_numbered, churn.nc_view, churn.bars
+	local numbered, nc_view, bars, texts = st.n_numbered, churn.nc_view, churn.bars, churn.texts
 
 	churn_frames(churn, FRAMES)
 
@@ -479,7 +481,7 @@ local function measure_churn(t, is_server, element, numbers)
 		if element then
 			t.ok(st.n_numbered - numbered >= 5, where .. ": numbered candidates")
 			t.ok(churn.nc_view - nc_view > 0, where .. ": numbered candidates advanced in view")
-			t.ok(w.runtime.drawing.n_texts > 0 or churn.nc_view > 0, where .. ": texts drawn")
+			t.ok(churn.texts - texts > 0, where .. ": texts drawn in the measured frames")
 			t.eq(pool.n_created, created, where .. ": no number made after the warm-up")
 			t.eq(made_bytes, 0)
 		end

@@ -768,6 +768,95 @@ test("a record that goes back to the candidates keeps its numbers, frozen out of
 	t.eq(w.counts["Camera.local_position"], nil)
 end)
 
+-- The quiet second after the window and the fade, before the demotion: the record shows nothing, and
+-- with no other record and no numbered candidate only its numbers keep the runtime's draw running
+-- (HealthbarsRuntime.lua R.draw's n_want gate).
+test("a record in its quiet second with numbers is wanted, so they advance in view with nothing else to draw", function(t)
+	local w = numbers_world(t)
+	local unit = w:spawn({ position = { 0, 8, 0 } })
+
+	w:create_hud()
+	w:frames(2)
+	w:hit(unit, 100)
+	w:frames(3)
+
+	local e = w:entry(unit)
+
+	look_away(w, true)
+
+	for _ = 1, 900 do
+		if e.vis == 0 then
+			break
+		end
+
+		w:frame()
+	end
+
+	t.eq(e.vis, 0, "the window and the fade ran out")
+	w:frames(6)
+	t.eq(e.state, w.Records.REC, "not demoted yet")
+	t.eq(e.n_num, 1)
+	t.eq(w.st.n_numc, 0)
+	look_away(w, false)
+
+	local time = e.num_head.time
+
+	w:frame()
+	t.eq(w.st.n_want, 1)
+	t.near(e.num_head.time, time + 1 / 60, 1e-12, "advanced in view")
+end)
+
+-- R2's fields of an entry, as test_records.lua counts them.
+local TEXT_FIELDS = {
+	breed = true, damage0 = true, ni = true, hit_ws = true, hit_crit = true, hit_t = true, nums_on = true,
+	num_head = true, n_num = true, num_next = true, label = true, label_zoned = true, zone = true, trev = true,
+	dps_text = true,
+}
+
+test("with every text off, the runtime's update and draw read no text field of a record in its quiet frames", function(t)
+	local w = settling(world(t, {
+		settings = { show_damage_numbers = false, show_armour_type = false, show_dps = false },
+	}))
+	local unit = w:spawn()
+
+	w:create_hud()
+	w:frames(2)
+	w:hit(unit, 100)
+	w:frames(3)
+	t.eq(w.runtime.cfg.text, false)
+
+	-- The entry's fields move into a shadow table behind a metatable that counts the reads of R2's.
+	local e = w:entry(unit)
+	local shadow, reads = {}, 0
+
+	for k, v in pairs(e) do
+		shadow[k] = v
+	end
+
+	for k in pairs(shadow) do
+		e[k] = nil
+	end
+
+	setmetatable(e, {
+		__index = function(_, key)
+			if TEXT_FIELDS[key] then
+				reads = reads + 1
+			end
+
+			return shadow[key]
+		end,
+		__newindex = function(_, key, value)
+			shadow[key] = value
+		end,
+	})
+
+	w:clear_counts()
+	w:frames(60)
+	t.eq(shadow.state, w.Records.REC, "still a record")
+	t.ok(w.counts["Gui2.rect"], "its bar drawn")
+	t.eq(reads, 0, "no text field read")
+end)
+
 test("sleep freezes the numbered candidates' numbers as the records'", function(t)
 	local w = numbers_world(t)
 	local unit = w:spawn({ position = { 0, 8, 0 } })

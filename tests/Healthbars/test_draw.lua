@@ -1166,7 +1166,13 @@ test("numbered candidates are in view exactly where records are, over the cullin
 		end
 	end
 
+	-- The frustum knob's checks of the records alone, then with the candidates.
 	st.dev = { frustum_check = true }
+	draw_texts(Draw, st, e, recs, 0.01, {})
+
+	local record_checks = st.n_frustum_checks
+
+	st.n_frustum_checks = 0
 	draw_texts(Draw, st, e, recs, 0.01, candidates)
 
 	local in_view = 0
@@ -1178,8 +1184,8 @@ test("numbered candidates are in view exactly where records are, over the cullin
 
 	t.ok(in_view >= 60, "anchors in view: " .. in_view)
 	t.eq(st.n_nc_view, in_view)
-	-- The frustum knob counts the candidates in reach as it counts the records.
-	t.eq(st.n_frustum_checks % 2, 0)
+	t.ok(record_checks > 0)
+	t.eq(st.n_frustum_checks, 2 * record_checks, "the candidates in reach are counted as the records are")
 	t.eq(st.n_frustum_mismatches, 0)
 end)
 

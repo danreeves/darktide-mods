@@ -275,9 +275,9 @@ function Draw.new(deps)
 		Camera_inside_frustum = deps.Camera_inside_frustum,
 		Camera_world_to_screen = deps.Camera_world_to_screen,
 		dev = deps.dev or false,
-		-- The frustum_check knob's counts (check_frustum): records tested, those on which the draw's
-		-- test and Camera.inside_frustum disagreed, and these split by which side said in view and,
-		-- for the engine's, which half of the draw's test said no.
+		-- The frustum_check knob's counts (check_frustum): records and numbered candidates tested,
+		-- those on which the draw's test and Camera.inside_frustum disagreed, and these split by
+		-- which side said in view and, for the engine's, which half of the draw's test said no.
 		n_frustum_checks = 0,
 		n_frustum_mismatches = 0,
 		n_frustum_draw_only = 0,
@@ -904,11 +904,11 @@ end
 
 Draw.texts = texts
 
--- The frustum_check knob, for a record in reach: Camera.inside_frustum's answer for `anchor` against
--- the draw's own, `in_view`. `by_depth` is whether the draw's depth test already said no (behind
--- the camera or not in front of its near plane), so an engine "inside" there points at the near
--- half of the test and one past the depth test at the screen half (the pixel space or the field of
--- view).
+-- The frustum_check knob, for a record or numbered candidate in reach: Camera.inside_frustum's
+-- answer for `anchor` against the draw's own, `in_view`. `by_depth` is whether the draw's depth
+-- test already said no (behind the camera or not in front of its near plane), so an engine "inside"
+-- there points at the near half of the test and one past the depth test at the screen half (the
+-- pixel space or the field of view).
 local function check_frustum(st, camera, anchor, in_view, by_depth)
 	st.n_frustum_checks = st.n_frustum_checks + 1
 
@@ -948,8 +948,8 @@ end
 -- anchor point that is the frustum's four sides and its near plane; its far plane lies far beyond
 -- the 25 m reach [inferred]. That saves Camera.inside_frustum, the dearest engine call of a bar
 -- (0.23 µs, R-00). The development knob frustum_check also asks Camera.inside_frustum for every
--- record in reach, before the depth test as well as after it, and counts the records on which the
--- two disagree (check_frustum), to check the equivalence in the game.
+-- record and numbered candidate in reach, before the depth test as well as after it, and counts the
+-- ones on which the two disagree (check_frustum), to check the equivalence in the game.
 function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, numc, n_numc)
 	-- No font, no text.
 	if text and not st.font_path then

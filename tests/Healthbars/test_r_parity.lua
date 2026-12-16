@@ -1445,7 +1445,7 @@ tests[#tests + 1] = { "the number comparison fails for each planted defect of th
 
 	local function source(path)
 		local file = assert(io.open(t.root .. MOD_DIR .. path, "rb"))
-		local text = file:read("*a")
+		local text = file:read("*a"):gsub("\r\n", "\n")
 
 		file:close()
 

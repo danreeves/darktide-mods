@@ -99,8 +99,9 @@ function Runtime.new(deps)
 		-- Every ray result counts as clear, for as long as it is set. The rays still go out, so a
 		-- measurement keeps their cost while every bar in view is drawn (the R1 gate).
 		los_clear = false,
-		-- The draw also asks Camera.inside_frustum for every record in reach and counts the records
-		-- on which it and the draw's own test disagree, by direction (HealthbarsDraw.lua).
+		-- The draw also asks Camera.inside_frustum for every record and numbered candidate in reach
+		-- and counts the ones on which it and the draw's own test disagree, by direction
+		-- (HealthbarsDraw.lua).
 		frustum_check = false,
 	}
 

@@ -763,6 +763,8 @@ test("a candidate death that would draw nothing is released at once", function(t
 	w:set("show_damage_numbers", false)
 	t.eq(killed_candidate({ features = numbers_on }), nil, "numbers off")
 	w:set("show_damage_numbers", true)
+	t.eq(killed_candidate({ features = { enabled = true, show_healthbar = false, show_damage_numbers = false } }), nil,
+		"the breed's numbers off")
 	w.st.draws_numbers = false
 	t.eq(killed_candidate({ features = numbers_on }), nil, "numbers not drawn")
 	w:set("show_dps", true)
