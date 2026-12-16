@@ -131,6 +131,12 @@ iteration.
 | `color_create` | `Color.create(a, r, g, b)` |
 | `rect_on`, `rect_off_alpha0` | `Gui2.rect`, 1 × 1 px in the top left corner at alpha 255; far off screen at alpha 0 |
 | `bitmap_on`, `bitmap_off_alpha0` | `Gui2.bitmap` of the bar's end cap (`content/ui/materials/bars/simple/end`), the same two ways |
+| `text_number_17`, `text_number_56` | `Gui2.slug_text` of the number `42` at 17 and 56.4 px: a damage number at its default size, and the newest number's size when its expand starts, (17 + 30) × 1.2 |
+| `text_string_17`, `text_string_56` | The same with the string `"42"` |
+| `text_label`, `text_dps` | `"Unyielding"` (10 glyphs, a label) and `"123 DPS"` at 14.4 px |
+| `text_empty` | `""` at 14.4 px. Healthbars never draws it; it shows what a call costs without glyphs |
+| `text_negative` | The number `42` at -17/60 px with alpha -255/60: a damage number's last frame at 60 fps, which the world markers draw with a size and alpha below 0 |
+| `localize` | `Localize("loc_glossary_armour_type_resistant")`, a Lua function that answers from the localization manager's cache, as the world markers' info label calls it in every frame |
 | `world_position_to_elements` | `Unit.world_position` of a minion's head node, then `Vector3.to_elements` |
 | `has_extension` | `ScriptUnit.has_extension`, a Lua function |
 | `game_object_field` | `GameSession.game_object_field(session, id, "damage")`, the read behind a client's health getters [src `scripts/extension_systems/health/husk_health_extension.lua:57-59`] |
@@ -142,9 +148,18 @@ iteration.
 - `hhbl_update_idle_bytes` is the Lua memory one idle `HudHealthBarLogic:update` allocates, in bytes.
 - The unit calls need a live minion: the harness's own enemies first, then any other. Without a minion, a game object
   or a camera, the calls that need it are listed in `skipped` with the reason, and `world_to_screen` uses the origin.
-- The `Gui2` loops draw 2,000 one-pixel rects and 2,000 end caps in the top left corner for one frame. With the B0
-  numbers, the probe's frame takes about 13 ms longer [expected]. `call_costs` is left out while a run is in
-  progress, so no recorded frame stalls.
+  Without the font manager's data for the texts' font, the `text_*` calls are listed there too, and `localize` before
+  the localization manager has set up `Localize`.
+- The texts are drawn as Healthbars' logic pass draws its damage numbers, DPS reports and labels through
+  `UIRenderer.draw_text` on the HUD renderer: the pass's font (`UIFontSettings.nameplates`) with the path array and render
+  flags of `Managers.font:data_by_type`, the pass's box of 600 × 6, and the options `UIRenderer.script_draw_text` sets:
+  material flags 0, the font's render flags, the colour, no render pass and no pixel snap, the values the HUD renderer
+  gives them (B0 found no render pass flag and no base render pass, see `hud_render_pass`) [src
+  `scripts/managers/ui/ui_renderer.lua:387-443`]. Each is white, 100 px below the top of the screen.
+- The `Gui2` loops draw 2,000 one-pixel rects, 2,000 end caps and 2,000 of each text near the top left corner for one
+  frame. With the B0 numbers the rects and end caps make the probe's frame about 13 ms longer, and the 48,000 texts of
+  the three rounds about 19 to 96 ms more at 0.4 to 2.0 µs a text [expected]. `call_costs` is left out while a run is
+  in progress, so no recorded frame stalls.
 - `scale_floor` is `Gui.scale_vector3(Vector3(0.3, 0.3, 7), scale)`, the function UIRenderer scales positions and
   sizes with [src `scripts/managers/ui/ui_renderer.lua:837-838`], at `hud_scale` and at 1. `hud_scale` is
   `Hud.hud_scale()`, the scale UIHud sets for an element with `use_hud_scale` [src

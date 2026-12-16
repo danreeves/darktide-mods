@@ -568,11 +568,34 @@ local COST_MS = {
 	local_rotation = 0.00003,
 	quaternion_to_elements = 0.00003,
 	hhbl_update = 0.000175,
+	-- Gui2.slug_text: the call, plus each character of the text as a string, plus a number's
+	-- conversion, plus each px of the font size (its absolute value), so every text of the probe
+	-- has a cost of its own.
+	slug_text = 0.0008,
+	slug_text_char = 0.00001,
+	slug_text_number = 0.0001,
+	slug_text_px = 0.000001,
+	localize = 0.00005,
+}
+
+-- The font type the stand-in UIFontSettings gives the nameplates, the font manager's data for it,
+-- and the texts' expected costs in µs (COST_MS, rounded to 0.001 µs as the probe rounds them).
+local NAMEPLATES_FONT = "nameplates_font"
+local TEXT_COSTS_US = {
+	text_number_17 = 0.937,
+	text_number_56 = 0.976,
+	text_string_17 = 0.837,
+	text_string_56 = 0.876,
+	text_label = 0.914,
+	text_dps = 0.884,
+	text_empty = 0.814,
+	text_negative = 0.92,
 }
 
 -- Engine stand-ins for the call-cost probe: a HUD with a renderer and a camera, units, a game
--- session and the bar logic. options.units maps unit → breed_type; options.own_units is the
--- harness's spawned list; options.camera = false and options.game_object = false remove those.
+-- session, the bar logic, the font manager and Localize. options.units maps unit → breed_type;
+-- options.own_units is the harness's spawned list; options.camera = false, options.game_object =
+-- false, options.font = false and options.localize = false remove those.
 local function add_engine(game, options)
 	options = options or {}
 
@@ -666,6 +689,19 @@ local function add_engine(game, options)
 				position = position,
 			})
 			spend(on and COST_MS.bitmap_on or COST_MS.bitmap_off_alpha0)
+		end,
+		slug_text = function(gui_arg, text, font, font_size, position, size, gui_options)
+			count("slug_text", {
+				gui = gui_arg,
+				text = text,
+				font = font,
+				font_size = font_size,
+				position = position,
+				size = size,
+				options = gui_options,
+			})
+			spend(COST_MS.slug_text + COST_MS.slug_text_char * #tostring(text) +
+				(type(text) == "number" and COST_MS.slug_text_number or 0) + COST_MS.slug_text_px * math.abs(font_size))
 		end,
 	}
 	-- The engine's floor: positive x and y become at least 1, z keeps its value
@@ -773,7 +809,32 @@ local function add_engine(game, options)
 				return 1.3333
 			end,
 		},
+		["scripts/managers/ui/ui_font_settings"] = {
+			nameplates = { font_type = NAMEPLATES_FONT },
+		},
 	}
+
+	-- The font manager's data: a path array and render flags, as UIFontManager builds them
+	-- (scripts/managers/ui/ui_font_manager.lua:74-101); data only for the nameplates' font.
+	game.font_data = { path = { "content/ui/fonts/" .. NAMEPLATES_FONT, "content/ui/fonts/darktide_custom_regular" },
+		render_flags = 3 }
+
+	if options.font ~= false then
+		G.Managers.font = {
+			data_by_type = function(_, font_type)
+				return font_type == NAMEPLATES_FONT and game.font_data or nil
+			end,
+		}
+	end
+
+	if options.localize ~= false then
+		G.Localize = function(key)
+			count("localize", key)
+			spend(COST_MS.localize)
+
+			return key
+		end
+	end
 
 	G.require = function(path)
 		return modules[path] or require(path)
@@ -1148,7 +1209,12 @@ return {
 			inside_frustum = 0.1,
 			rotation_to_elements = 0.06,
 			hhbl_update_idle = 0.175,
+			localize = 0.05,
 		}
+
+		for name, us in pairs(TEXT_COSTS_US) do
+			expected[name] = us
+		end
 
 		for name, us in pairs(expected) do
 			t.near(costs.us[name], us, 1e-9, name)
@@ -1195,6 +1261,49 @@ return {
 		t.eq(calls.world_to_screen[1].camera, game.camera)
 		t.same(calls.world_to_screen[1].position, { 1, 2, 3 }, "the minion's head position")
 
+		-- The texts, as the logic pass draws them on the HUD renderer: eight loops of 2,000 calls,
+		-- three rounds, the nameplates' font data, the pass's box and UIRenderer.script_draw_text's
+		-- option keys with the HUD's values (no render pass key).
+		local texts = {
+			{ 42, 17, 255 },
+			{ 42, 56.4, 255 },
+			{ "42", 17, 255 },
+			{ "42", 56.4, 255 },
+			{ "Unyielding", 14.4, 255 },
+			{ "123 DPS", 14.4, 255 },
+			{ "", 14.4, 255 },
+			{ 42, -17 / 60, -4.25 },
+		}
+
+		t.eq(#calls.slug_text, 3 * 8 * 2000)
+
+		for i = 1, #texts do
+			local text, font_size, alpha = texts[i][1], texts[i][2], texts[i][3]
+
+			for round = 1, 3 do
+				local first = (round - 1) * 8 * 2000 + (i - 1) * 2000
+
+				for _, call in ipairs({ calls.slug_text[first + 1], calls.slug_text[first + 2000] }) do
+					t.eq(call.gui, game.gui)
+					t.eq(call.text, text, "text " .. i)
+					t.eq(type(call.text), type(text), "a number stays a number, a string a string")
+					t.eq(call.font, game.font_data.path, "the font manager's path array")
+					t.eq(call.font_size, font_size)
+					t.same(call.position, { 20, 100, 999 })
+					t.same(call.size, { 600, 6, 0 })
+					t.same(call.options, {
+						material_flags = 0,
+						flags = 3,
+						color = { alpha, 255, 255, 255 },
+						snap_pixel_positions = false,
+					})
+				end
+			end
+		end
+
+		t.eq(#calls.localize, 6000)
+		t.eq(calls.localize[1], "loc_glossary_armour_type_resistant")
+
 		-- The bar logic runs with the marker template's own settings.
 		local env = t.Env.new({ settings = {} })
 
@@ -1211,9 +1320,10 @@ return {
 		add_engine(game, { units = { own = "minion" }, own_units = { "own" } })
 		game.exec({ op = "probe" })
 
-		-- One loop makes 2,000 temporaries; the setup keeps four (two positions, the size and the
-		-- minion's head position). Without the frees the rounds would hold 30,000.
-		t.eq(game.temp_peak, (2000 + 4) * 16)
+		-- One loop makes 2,000 temporaries; the setup keeps six (the rects' two positions and size,
+		-- the texts' position and box, and the minion's head position). Without the frees the rounds
+		-- would hold 30,000.
+		t.eq(game.temp_peak, (2000 + 6) * 16)
 	end },
 
 	{ "the probe skips the calls whose unit, game object or camera is missing", function(t)
@@ -1242,6 +1352,34 @@ return {
 
 		t.same(costs.skipped, { game_object_field = "no game object or game session" })
 		t.ok(costs.us.world_position_to_elements, "found a minion that isn't the harness's")
+	end },
+
+	{ "the probe skips the texts without the font's data, and Localize before it exists", function(t)
+		local game = new_game(t)
+
+		add_engine(game, { units = { own = "minion" }, own_units = { "own" }, font = false, localize = false })
+
+		local costs = game.exec({ op = "probe" }).call_costs
+		local skipped = { localize = "no Localize" }
+
+		for name in pairs(TEXT_COSTS_US) do
+			skipped[name] = "no font data"
+			t.eq(costs.us[name], nil, name)
+		end
+
+		t.same(costs.skipped, skipped)
+		t.eq(costs.us.localize, nil)
+		t.eq(game.calls.slug_text, nil)
+		t.ok(costs.us.rect_on and costs.us.world_position_to_elements, "the other calls still run")
+
+		-- The font manager without data for the nameplates' font.
+		game = new_game(t)
+		add_engine(game, { units = { own = "minion" }, own_units = { "own" } })
+		game.font_data = nil
+		costs = game.exec({ op = "probe" }).call_costs
+		t.eq(costs.skipped.text_label, "no font data")
+		t.eq(game.calls.slug_text, nil)
+		t.ok(costs.us.localize, "Localize still runs")
 	end },
 
 	{ "the probe leaves the call costs out while a run is in progress", function(t)

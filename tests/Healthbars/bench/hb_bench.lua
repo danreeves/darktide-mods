@@ -1762,6 +1762,29 @@ local CALL_COST_CALLS = 2000
 local CALL_COST_ROUNDS = 3
 local CAP_MATERIAL = "content/ui/materials/bars/simple/end"
 local HEALTH_BAR_LOGIC = "scripts/ui/hud/elements/hud_health_bar_logic"
+local UI_FONT_SETTINGS = "scripts/managers/ui/ui_font_settings"
+
+-- The texts the probe draws with Gui2.slug_text, as Healthbars' logic pass draws them: name, text,
+-- font size in px, alpha. A two-digit damage number at its default size, 17, and at 56.4, the
+-- newest number's size when its expand starts ((17 + 30) * 1.2), each as a number, which is how
+-- the pass hands it over, and as a string; a label of 10 glyphs and a DPS report at 14.4; the empty
+-- string; and a number in its last frame at 60 fps, where the shrink factor is 1 - (3 + 1/60 - 2) =
+-- -1/60, so its size and alpha are below 0
+-- (Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:150-173, 452, 525-558, 573).
+local TEXT_CASES = {
+	{ "text_number_17", 42, 17, 255 },
+	{ "text_number_56", 42, 56.4, 255 },
+	{ "text_string_17", "42", 17, 255 },
+	{ "text_string_56", "42", 56.4, 255 },
+	{ "text_label", "Unyielding", 14.4, 255 },
+	{ "text_dps", "123 DPS", 14.4, 255 },
+	{ "text_empty", "", 14.4, 255 },
+	{ "text_negative", 42, -17 / 60, -255 / 60 },
+}
+
+-- The label of a resistant enemy's armour type, which the world markers localize in every frame
+-- (HealthbarMarker.lua:186-193, 225-236).
+local LABEL_LOC_KEY = "loc_glossary_armour_type_resistant"
 
 -- A copy of template.bar_settings in Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua.
 local BAR_SETTINGS = {
@@ -1881,6 +1904,59 @@ local function call_costs()
 			Gui2_bitmap(gui, CAP_MATERIAL, 0, off_position, size, off_options)
 		end
 	end)
+
+	-- Gui2.slug_text as Healthbars' logic pass reaches it through UIRenderer.draw_text on the HUD
+	-- renderer: the pass style's font (UIFontSettings.nameplates, HealthbarMarker.lua:672-698) with
+	-- its path array and render flags from the font manager (scripts/managers/ui/ui_fonts.lua:11-13),
+	-- the pass's box of 600 x 6, and the option keys UIRenderer.script_draw_text writes
+	-- (scripts/managers/ui/ui_renderer.lua:419-431) with the HUD's values: material flags 0, as
+	-- UIWidget leaves them (scripts/managers/ui/ui_widget.lua:344-367), the font's flags without
+	-- Gui.RenderPass and no render pass, as the HUD renderer has neither (B0's hud_render_pass), the
+	-- colour, and no pixel snap (ui_renderer.lua:17, 413-417). Each text is on screen, 100 px below
+	-- the top of the screen.
+	local font_manager = Managers.font
+	local font_data = font_manager and font_manager:data_by_type(require(UI_FONT_SETTINGS).nameplates.font_type)
+
+	if font_data then
+		local Gui2_slug_text = Gui2.slug_text
+		local font, flags = font_data.path, font_data.render_flags or 0
+		local text_position, box = Vector3(20, 100, 999), Vector3(600, 6, 0)
+
+		for i = 1, #TEXT_CASES do
+			local case = TEXT_CASES[i]
+			local text, font_size = case[2], case[3]
+			local options = {
+				material_flags = 0,
+				flags = flags,
+				color = Color_create(case[4], 255, 255, 255),
+				snap_pixel_positions = false,
+			}
+
+			add(case[1], function()
+				for _ = 1, n do
+					Gui2_slug_text(gui, text, font, font_size, text_position, box, options)
+				end
+			end)
+		end
+	else
+		for i = 1, #TEXT_CASES do
+			skipped[TEXT_CASES[i][1]] = "no font data"
+		end
+	end
+
+	-- Localize is a Lua function that answers from the localization manager's string cache after
+	-- the first call (scripts/managers/localization/localization_manager.lua:125-127, 245-250).
+	local localize = rawget(_G, "Localize")
+
+	if localize then
+		add("localize", function()
+			for _ = 1, n do
+				local _ = localize(LABEL_LOC_KEY)
+			end
+		end)
+	else
+		skipped.localize = "no Localize"
+	end
 
 	local unit = find_probe_minion()
 	local anchor
