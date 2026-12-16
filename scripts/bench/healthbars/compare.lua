@@ -8,10 +8,11 @@
 -- the bars it draws (hud_element_world_markers.lua:603-606; HealthbarsDraw.lua). Numbers compare
 -- within the tolerance.
 --
--- A text (Gui2.slug_text) pairs by its text, font, box, options without the colour, and pass; its
--- position, font size and colour compare within the tolerance, its font size where a rect's size
--- does. A number text and the same digits as a string do not pair: record.lua writes the number
--- with five decimals.
+-- A text (Gui2.slug_text) pairs by its text, font, box, options without the colour, and pass, which
+-- for a text is taken modulo 10 (a damage number's order can pass the 10 places); its position, font
+-- size and colour compare within the tolerance, its font size where a rect's size does. A number
+-- text and the same digits as a string do not pair: record.lua writes the number with five
+-- decimals.
 --
 -- A call without an equal one on the other side is paired with the closest kind of difference:
 -- - LOS transition: the same rect, bitmap or text at the same place with only the colour's alpha
@@ -176,6 +177,13 @@ local function parse(line, start_layer)
 	z = floor(z + 0.5) - start_layer
 
 	local pass = z >= 303 and z - 303 or (z - 3) % 10
+
+	-- A damage number's pass is 2 plus its order (HealthbarMarker.lua:553, 694), which can pass the 10
+	-- places of a bar's layers: from the 9th number on, it is 10 or more at the layer cap and wraps
+	-- below it, and the two renderers count layers differently. So a text's pass is taken modulo 10.
+	if name == "slug_text" then
+		pass = pass % 10
+	end
 
 	return {
 		name = name,

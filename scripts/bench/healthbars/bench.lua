@@ -90,6 +90,10 @@ local WITH_MOD = MOD_ROOT ~= "none"
 -- and walls that block the line of sight of a changing third of the bars, so that those paths run
 -- too.
 local FULL = CONFIG == "full" or CONFIG == "full_alt" or CONFIG == "text" or CONFIG == "text_alt"
+-- The text configs also let those hits reach the damage numbers and labels on the host's path: their
+-- breeds get a weak spot and an armour override on the head (see the breed table), and a unit's
+-- critical flag is cleared at the start of the fight's step, not at its end (see world_step).
+local TEXT_CONFIG = CONFIG == "text" or CONFIG == "text_alt"
 -- A client: hits leave no last damaging unit on the husk, which only the host sets
 -- (husk_health_extension.lua:105-118), and some attack reports name no unit (see hit()). Without
 -- it, the bench's session still says client (is_server false), but a hit records what a host knows,
@@ -257,6 +261,15 @@ do
 			armor_type = "armored",
 			hit_zones = {},
 		}
+
+		-- The text configs: a weak spot and super armour on the head, as the game's breeds give them
+		-- (renegade_berzerker_breed.lua:450-452, chaos_ogryn_houndmaster_breed.lua:441-442), so that
+		-- a head hit colours its damage number and changes the armour label. Added after the
+		-- constructor, so the other configs' breeds keep the shape they always had.
+		if TEXT_CONFIG then
+			breed.hit_zone_weakspot_types = { head = "headshot" }
+			breed.hitzone_armor_override = { head = "super_armor" }
+		end
 
 		breeds[name] = breed
 		breed_list[#breed_list + 1] = breed
@@ -1471,6 +1484,16 @@ end
 local function world_step(dt, t)
 	N.now = t
 
+	-- The text configs clear a unit's critical flag at the start of the frame, as the game's health
+	-- extensions do in pre_update (health_extension.lua:45-46, husk_health_extension.lua:25-26), so a
+	-- critical hit in this step is still flagged when the HUD reads it later in the frame. The other
+	-- configs clear it at the end of the step (below), as they always have.
+	if TEXT_CONFIG then
+		for i = 1, #units do
+			units[i].extensions.health_system._was_hit_by_critical_hit_this_render_frame = false
+		end
+	end
+
 	-- The camera sweeps +-40 degrees around +y and pitches a little.
 	camera.rot = N.quat(math.pi * 0.5 + math.sin(t * 0.4) * 0.7, math.sin(t * 0.23) * 0.1)
 
@@ -1531,10 +1554,12 @@ local function world_step(dt, t)
 		end
 	end
 
-	for i = 1, #units do
-		local ext = units[i].extensions.health_system
+	if not TEXT_CONFIG then
+		for i = 1, #units do
+			local ext = units[i].extensions.health_system
 
-		ext._was_hit_by_critical_hit_this_render_frame = false
+			ext._was_hit_by_critical_hit_this_render_frame = false
+		end
 	end
 end
 

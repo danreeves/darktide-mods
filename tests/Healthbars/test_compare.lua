@@ -113,6 +113,46 @@ local function compare(t, a, b, ...)
 	return counts, output, ok
 end
 
+local CAP_LINE = "bitmap content/ui/materials/bars/simple/end "
+
+-- Counts the calls of a text config's recording by kind: its texts, and among them the damage
+-- numbers (number texts, written with five decimals), DPS reports and labels (loc keys in the
+-- bench), the numbers drawn yellow (a weakspot hit) or orange (a critical hit), the labels that show
+-- super armour; and the calls that are neither a bar's rect or end cap nor a text.
+local function count_kinds(lines)
+	local kinds = { texts = 0, numbers = 0, dps = 0, labels = 0, yellow = 0, orange = 0, super_armour = 0, others = 0 }
+
+	for i = 1, #lines do
+		local line = lines[i]
+
+		if line:sub(1, 10) == "slug_text " then
+			kinds.texts = kinds.texts + 1
+
+			if line:match("^slug_text %-?%d+%.%d%d%d%d%d ") then
+				kinds.numbers = kinds.numbers + 1
+
+				if line:find(",2=255.00000,3=255.00000,4=0.00000}", 1, true) then
+					kinds.yellow = kinds.yellow + 1
+				elseif line:find(",2=255.00000,3=165.00000,4=0.00000}", 1, true) then
+					kinds.orange = kinds.orange + 1
+				end
+			elseif line:match("^slug_text %d+ DPS ") then
+				kinds.dps = kinds.dps + 1
+			elseif line:match("^slug_text loc_") then
+				kinds.labels = kinds.labels + 1
+
+				if line:find("^slug_text loc_weapon_stats_display_super_armor ") then
+					kinds.super_armour = kinds.super_armour + 1
+				end
+			end
+		elseif line:sub(1, 1) ~= "#" and line:sub(1, 5) ~= "rect " and line:sub(1, #CAP_LINE) ~= CAP_LINE then
+			kinds.others = kinds.others + 1
+		end
+	end
+
+	return kinds
+end
+
 return {
 	{ "the same bars in another order and on other layers are equal", function(t)
 		-- Side a counts 31 bars before this one (k = 31, past the cap: start + 303 + pass), side b
@@ -245,6 +285,37 @@ return {
 		t.eq(counts.only_b, 1)
 	end },
 
+	{ "a text's font and box are part of its key", function(t)
+		local a = recording(0, { { text(70, 40, 80, 5, 17) } })
+		local other_font = text(70, 40, 80, 5, 17):gsub("proxima_nova_bold", "other_font")
+		local other_box = text(70, 40, 80, 5, 17):gsub("{1=600%.00000,2=6%.00000", "{1=800.00000,2=6.00000")
+
+		t.ok(other_font ~= text(70, 40, 80, 5, 17) and other_box ~= text(70, 40, 80, 5, 17), "the lines changed")
+
+		local counts, output, ok = compare(t, a, recording(0, { { other_font } }))
+
+		t.ok(not ok, "another font:\n" .. output)
+		t.eq(counts.equal, 0)
+		t.eq(counts.only_a, 1)
+		t.eq(counts.only_b, 1)
+
+		counts, output, ok = compare(t, a, recording(0, { { other_box } }))
+		t.ok(not ok, "another box:\n" .. output)
+		t.eq(counts.equal, 0)
+		t.eq(counts.only_a, 1)
+		t.eq(counts.only_b, 1)
+	end },
+
+	{ "a damage number past the 10 places of a layer pairs at the layer cap and below it", function(t)
+		-- The 9th number (order 8, pass 2 + 8): at the cap z = start + 303 + 10, on the third drawn
+		-- record z = start + 3 + 20 + 10, which wraps to place 0.
+		local counts, output, ok = compare(t, recording(0, { { text(9, 1000, 640.5, 303 + 10, 17) } }),
+			recording(0, { { text(9, 1000, 640.5, 23 + 10, 17) } }))
+
+		t.ok(ok, output)
+		t.eq(counts.equal, 1)
+	end },
+
 	{ "a text with spaces is read from the end, and pairs only with the same text", function(t)
 		local a = recording(0, { { text("123 DPS", 40, 80, 5, 14.4), text("Flak Armour", 40, 46, 5, 14.4) } })
 		local same = recording(0, { { text("Flak Armour", 40.0004, 46, 5, 14.4), text("123 DPS", 40, 80, 5, 14.4) } })
@@ -367,7 +438,7 @@ return {
 		-- A copy with every text moved 0.0004 px right, within the tolerance: only a text that
 		-- compare.lua parses still pairs; one it compared as a line would not.
 		local file = assert(io.open(markers, "rb"))
-		local lines, texts, dps, labels = {}, 0, 0, 0
+		local lines = {}
 
 		for line in file:lines() do
 			if line:sub(1, 10) == "slug_text " then
@@ -375,9 +446,6 @@ return {
 
 				t.ok(head, line)
 				line = head .. string.format("{1=%.5f,", tonumber(x) + 0.0004) .. tail
-				texts = texts + 1
-				dps = dps + (head:find(" DPS ", 1, true) and 1 or 0)
-				labels = labels + (head:find("^slug_text loc_") and 1 or 0)
 			end
 
 			lines[#lines + 1] = line
@@ -397,8 +465,51 @@ return {
 		t.ok(line, "compare.lua printed no result:\n" .. compared)
 		t.ok(ok, compared)
 		t.eq(tonumber(line:match(" equal=(%d+)")), tonumber(line:match("lines_a=(%d+)")), line)
-		-- Damage numbers, DPS reports and labels, and no DoT or debuff indicator (those are off).
-		t.ok(texts > 1000 and dps > 0 and labels > 0 and texts > dps + labels, texts .. " " .. dps .. " " .. labels)
+
+		-- Damage numbers, DPS reports and labels, and no DoT or debuff indicator (those are off): every
+		-- call is a bar's rect or end cap or one of those texts.
+		local kinds = count_kinds(lines)
+
+		t.ok(kinds.texts > 1000 and kinds.numbers > 0 and kinds.dps > 0 and kinds.labels > 0,
+			kinds.texts .. " " .. kinds.numbers .. " " .. kinds.dps .. " " .. kinds.labels)
+		t.eq(kinds.others, 0, "calls that are neither a bar nor a damage number, DPS report or label")
+		t.eq(kinds.texts, kinds.numbers + kinds.dps + kinds.labels, "texts that are none of the three")
+		-- On the host's way, which the default peer takes, the text configs' head hits and critical hits
+		-- reach the numbers and the labels (scripts/bench/healthbars/README.md).
+		t.ok(kinds.yellow > 0 and kinds.orange > 0 and kinds.super_armour > 0,
+			kinds.yellow .. " " .. kinds.orange .. " " .. kinds.super_armour)
 		t.eq(lines[1]:match("config=(%S+)"), "text")
+	end },
+
+	{ "the bench's text config as a client with reports=full colours the numbers from the reports", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source():gsub("[/\\]+$", "")
+		local markers = temp_path("text_client.txt")
+		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
+			t.root .. "Healthbars", "heavy", "text", "60", "los=assume_clear", "peer=client", "reports=full")
+
+		t.ok(ok, "record.lua, markers:\n" .. output)
+
+		local file = assert(io.open(markers, "rb"))
+		local lines = {}
+
+		for line in file:lines() do
+			lines[#lines + 1] = line
+		end
+
+		file:close()
+		os.remove(markers)
+
+		local kinds = count_kinds(lines)
+
+		t.eq(lines[1]:match("config=(%S+)"), "text")
+		t.ok(kinds.numbers > 1000, kinds.numbers)
+		-- With peer=client a hit leaves no last damaging unit on the husk, which only the host sets
+		-- (bench.lua, hit(); husk_health_extension.lua:105-118). So the world markers colour the
+		-- numbers from the attack reports through the mod's hook (Healthbars.lua:2320-2331), and the
+		-- label keeps the body armour, as no hit zone is read (HealthbarMarker.lua:288-295).
+		t.ok(kinds.yellow > 0 and kinds.orange > 0, kinds.yellow .. " " .. kinds.orange)
+		t.eq(kinds.super_armour, 0)
 	end },
 }
