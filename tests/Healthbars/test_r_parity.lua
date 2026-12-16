@@ -468,7 +468,7 @@ function Twin:set_full_debug(on)
 	self.Records.read_settings(self.st.cfg, self.d.env.mod)
 end
 
--- The resync after a breed's switch (Healthbars.lua:822-823): a unit whose marker went gets a new
+-- The resync after a breed's switch (Healthbars.lua:824-825): a unit whose marker went gets a new
 -- one, read at once (Driver:renew), and a unit without an entry gets one from the runtime's ensure,
 -- read at once (Records.spawn with seed_now).
 function Twin:resync()
@@ -1460,6 +1460,67 @@ CASES.labels = function(t, client)
 	return twin
 end
 
+-- A zone named by a report without a health change while a candidate, then a shield change brings
+-- it back without reading the zone: the host's reports keep a candidate's zone.
+CASES.zone_shield = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 61, shield = { 100, 100 } })
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.3)
+	demote_off_screen(twin)
+
+	if not client then
+		twin.d:set_last_hit("teammate", "head", false)
+	end
+
+	twin:report(0, true)
+	twin:run(0.2)
+	twin:shield(60)
+	twin:report(0)
+	twin:run(0.5)
+	t.eq(twin:entry().state, twin.Records.REC, "the shield change brings it back")
+
+	return twin
+end
+
+-- The zone named while the label follows none (the enemy-name mode, the numbers off), then the
+-- armour type mode: the marker reads the zone in every update, Path R at the refresh.
+CASES.zone_untracked = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 62,
+		settings = { show_damage_numbers = false }, features = { info_label_content = "enemy_name" } })
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.3)
+	twin:hit(50, { zone = "head" })
+	twin:run(0.3)
+	twin:set_feature("info_label_content", "armour_type")
+	twin:run(0.5)
+
+	return twin
+end
+
+-- Settings changed during the post-kill time: the numbers off, the label's mode, the label off.
+CASES.post_kill_settings = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 63,
+		settings = { post_kill_display_duration = 2, show_dps = true, dps_report_duration = 3 } })
+
+	twin:run(0.2)
+	twin:hit(100, { zone = "head" })
+	twin:run(0.3)
+	twin:kill()
+	twin:run(0.3)
+	twin:set("show_damage_numbers", false)
+	twin:run(0.3)
+	twin:set_feature("info_label_content", "enemy_name")
+	twin:run(0.3)
+	twin:set("show_armour_type", false)
+	twin:run_to_removal(5)
+
+	return twin
+end
+
 for _, client in ipairs({ false, true }) do
 	local where = client and "client" or "host"
 
@@ -1727,8 +1788,17 @@ tests[#tests + 1] = { "the text comparison fails for each planted defect of the 
 			"(e.bar_on or n_num > 0 or text and (e.dps_text or e.label))", "(e.bar_on or n_num > 0 or text and e.dps_text)",
 			"labels" },
 		{ "no zone read at a report", "HealthbarsRecords.lua",
-			"\telseif e.label_zoned then\n\t\tread_zone(st, e, live_ext(st, e))", "\telseif false then\n\t\tread_zone(st, e, live_ext(st, e))",
-			"labels" },
+			"\telseif e.label_zoned and e.trev == st.cfg.rev then\n\t\tread_zone(st, e, live_ext(st, e))",
+			"\telseif false then\n\t\tread_zone(st, e, live_ext(st, e))", "labels" },
+		{ "the zone read at reports for records only", "HealthbarsRecords.lua",
+			"\telseif e.label_zoned and e.trev == st.cfg.rev then",
+			"\telseif e.label_zoned and e.trev == st.cfg.rev and e.state == REC then", "zone_shield" },
+		{ "no zone read at a refresh", "HealthbarsRecords.lua",
+			"\t\tif zoned then\n\t\t\tread_zone(st, e, live_ext(st, e))\n\t\tend\n", "", "zone_untracked" },
+		{ "the revision pass skips dying records", "HealthbarsRecords.lua",
+			"\tfor i = 1, st.n_recs do\n\t\trefresh_text(st, recs[i])\n\tend",
+			"\tfor i = 1, st.n_recs do\n\t\tif not recs[i].dying then\n\t\t\trefresh_text(st, recs[i])\n\t\tend\n\tend",
+			"post_kill_settings" },
 		{ "no zone read at a health change without a number", "HealthbarsRecords.lua",
 			"\telseif e.label_zoned then\n\t\tlocal ext = e.ext", "\telseif false then\n\t\tlocal ext = e.ext", "labels" },
 		{ "a zone change that leaves the label", "HealthbarsRecords.lua",

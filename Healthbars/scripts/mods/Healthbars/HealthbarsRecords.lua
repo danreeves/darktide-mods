@@ -1166,13 +1166,16 @@ end
 -- too.
 --
 -- On a client the reports also colour the damage numbers, as Healthbars.lua's attack-report hook
--- does for the markers [src Healthbars.lua:2326-2337]: only reports with damage, the last one's
+-- does for the markers [src Healthbars.lua:2337-2348]: only reports with damage, the last one's
 -- weak spot, critical hits OR'd within one poll (the hook ORs within one gameplay time), until
 -- the next health change uses them up (trigger_damage). The host takes the colours from the
 -- health extension (hit_colour) and keeps no such cache, as the hook is off there. On the host a
 -- label that follows the hit zone reads it: a hit without a health change (a shield block, 0
--- damage) can name another zone, which HM reads in its next update [src HM:1436-1439]. The host
--- writes every report right after its damage [src attack.lua:391-396].
+-- damage) can name another zone, which HM reads in its next update [src HM:1436-1439]. A
+-- candidate's too, as a promotion by a shield change reads none (trigger_shield). Only with the
+-- flags of the current settings: an entry whose flags wait for the revision pass or its promotion
+-- (trev stale) reads its zone there, in refresh_text. The host writes every report right after
+-- its damage [src attack.lua:391-396].
 local function on_report(st, e, t, own_hit, weakspot, critical, damage)
 	if own_hit then
 		e.rep_local = true
@@ -1184,7 +1187,7 @@ local function on_report(st, e, t, own_hit, weakspot, critical, damage)
 			e.hit_ws = weakspot
 			e.hit_t = t
 		end
-	elseif e.label_zoned then
+	elseif e.label_zoned and e.trev == st.cfg.rev then
 		read_zone(st, e, live_ext(st, e))
 	end
 
@@ -1614,13 +1617,13 @@ end
 -- ---------------------------------------------------------------------------
 
 -- When the settings revision moved: a setting, full debug or the game state changed (Healthbars.lua
--- calls read_settings then, and after a breed's switch also the resync, Healthbars.lua:2448-2475).
+-- calls read_settings then, and after a breed's switch also the resync, Healthbars.lua:2450-2477).
 --
 -- A candidate of a breed turned off goes now, as HM removes every marker of the breed at its next
 -- update [src HM:1308-1318] (a record goes in this update's records pass). The resync gives the unit
 -- a new entry when the breed is turned on again, as it gives it a new marker, so its damage
 -- numbers, DPS report baseline and clock, bar logic and line of sight start afresh, as on the new
--- marker [src HM:866-888; Healthbars.lua:822-823]. Left to the sweep, a candidate the breed came
+-- marker [src HM:866-888; Healthbars.lua:824-825]. Left to the sweep, a candidate the breed came
 -- back for within its 0.2 s would keep them. Backwards: a release moves the last candidate, already
 -- visited, into this slot.
 --

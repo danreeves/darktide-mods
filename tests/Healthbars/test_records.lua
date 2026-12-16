@@ -2208,7 +2208,7 @@ test("a breed turned off lets go of its candidates at the next update; turned on
 		w:check_invariants(t, { after_update = true })
 
 		-- On again: the resync gives each unit a new entry, read at once, as it gives a new marker
-		-- (Healthbars.lua:822-823; HealthbarMarker.lua:866-888): the damage so far is the baseline,
+		-- (Healthbars.lua:824-825; HealthbarMarker.lua:866-888): the damage so far is the baseline,
 		-- no number, no DPS clock.
 		w.features.enabled = true
 		Records.read_settings(w.cfg, w.env.mod)
@@ -2791,6 +2791,53 @@ test("a numbered candidate keeps its label through the revision pass; a promotio
 	w:hit(unit, 30)
 	w:frame()
 	t.eq(e.label, "Flak Armour")
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("a candidate whose flags wait for its promotion reads no zone at a report; the promotion reads it", function(t)
+	local w = label_world(t, { is_server = true })
+	local unit = w:spawn({ breed = LABEL_BREED })
+
+	w:frame()
+	w:hit(unit, 100)
+	w:frame()
+
+	local e = w:entry(unit)
+
+	run_until_demoted(t, w, e)
+	t.eq(e.label_zoned, true)
+
+	-- Every text off: the candidate keeps the flags of its demotion until it is a record again.
+	w:set("show_armour_type", false)
+	w:set("show_dps", false)
+	w:set("show_damage_numbers", false)
+	w:frame()
+	t.eq(e.label_zoned, true, "the flags of its demotion")
+	t.ok(e.trev ~= w.cfg.rev, "its flags wait")
+
+	local hit_info, localized = w.reads.hit_info, w.n_localize
+
+	w:hit(unit, 0, { zone = "head" })
+	w:frame()
+	t.eq(e.state, w.Records.CAND)
+	t.eq(w.reads.hit_info, hit_info, "no zone read at the report")
+	t.eq(w.n_localize, localized, "nothing localized")
+	t.eq(e.label, "Flak Armour", "the label of its demotion")
+
+	-- The label on again: the promotion reads the zone the report named.
+	w:set("show_armour_type", true)
+	w:heal(unit, 50)
+	w:report(unit, { damage = 0 })
+
+	local frames = 0
+
+	while e.state ~= w.Records.REC and frames < 100 do
+		w:frame()
+		frames = frames + 1
+	end
+
+	t.eq(e.state, w.Records.REC, "the heal brings it back")
+	t.eq(e.label, "Carapace", "the zone read at the promotion")
 	w:check_invariants(t, { after_update = true })
 end)
 

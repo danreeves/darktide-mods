@@ -562,7 +562,7 @@ return {
 		t.ok(kinds.numbers > 1000, kinds.numbers)
 		-- With peer=client a hit leaves no last damaging unit on the husk, which only the host sets
 		-- (bench.lua, hit(); husk_health_extension.lua:105-118). So the world markers colour the
-		-- numbers from the attack reports through the mod's hook (Healthbars.lua:2320-2331), and the
+		-- numbers from the attack reports through the mod's hook (Healthbars.lua:2337-2348), and the
 		-- label keeps the body armour, as no hit zone is read (HealthbarMarker.lua:288-295).
 		t.ok(kinds.yellow > 0 and kinds.orange > 0, kinds.yellow .. " " .. kinds.orange)
 		t.eq(kinds.super_armour, 0)

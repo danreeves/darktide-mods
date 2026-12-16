@@ -105,7 +105,7 @@ local CLIENT = PEER == "client"
 -- reports=full: every attack report carries the hit's weakspot (a head hit) and critical hit, and a
 -- report leaves out its unit only where the game's does, for a client's killing blow (see hit()).
 -- The world markers' attack-report hook and Path R's ring then have the colours a client's damage
--- numbers take from the reports (Healthbars.lua:2320-2331). Without it the reports carry neither,
+-- numbers take from the reports (Healthbars.lua:2337-2348). Without it the reports carry neither,
 -- as they always have.
 local REPORTS_FULL = REPORTS == "full"
 local DT = 1 / 60
