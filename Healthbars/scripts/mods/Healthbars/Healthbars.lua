@@ -1772,13 +1772,48 @@ do
 	-- * The progress bar while it is active (hud_element_objective_progress_bar.lua:76-110, 178-180).
 	-- UIHud updates its elements in an order its unstable sort leaves open (ui_hud.lua:12-14, 54), so
 	-- a flag can be a frame old.
+	-- A new HUD's compass (a HUD made again after a rescue or by another mod) has no _show_compass until
+	-- its first update, which can come after the boss element's first update in the same frame. Read as
+	-- hidden, that frame would put the boss HUD at its place and the next ease it down over the compass
+	-- (seen in the game after a rescue). Until the compass has decided, Healthbars decides as its first
+	-- update will: the game mode's navigation handler, shown while that is active or when there is none
+	-- (hud_element_player_compass.lua:303-314, 319-331, 347). The compass exists in Expeditions only
+	-- (hud_elements_player.lua:129-142), whose game mode has the handler. Visibility is decided before
+	-- any element updates (ui_hud.lua:351), so it needs no such care.
+	local function compass_first_show()
+		local state = Managers.state
+		local game_mode_manager = state and state.game_mode
+		local game_mode = game_mode_manager and game_mode_manager:game_mode()
+
+		if game_mode == nil then
+			return false
+		end
+
+		local get_navigation_handler = game_mode.get_navigation_handler
+		local navigation_handler = get_navigation_handler and get_navigation_handler(game_mode)
+
+		if navigation_handler and navigation_handler.is_active then
+			return navigation_handler:is_active() == true
+		end
+
+		return true
+	end
+
 	local function boss_occupant_bottom(record, render_settings)
 		local bottom = 0
 		local visible = record.visible
 		local compass = record.compass
 
-		if compass and compass._show_compass == true and (not visible or visible.HudElementPlayerCompass == true) then
-			bottom = COMPASS_BOTTOM
+		if compass then
+			local show = compass._show_compass
+
+			if show == nil then
+				show = compass_first_show()
+			end
+
+			if show == true and (not visible or visible.HudElementPlayerCompass == true) then
+				bottom = COMPASS_BOTTOM
+			end
 		end
 
 		local banner = record.banner

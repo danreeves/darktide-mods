@@ -364,6 +364,7 @@ return {
 			{ "restore_boss_top_group", upvalue(update, "restore_boss_top_group"), 10 },
 			{ "update_boss_push", upvalue(update, "update_boss_push"), 40 },
 			{ "boss_occupant_bottom", chain(update, "update_boss_push", "boss_occupant_bottom"), 15 },
+			{ "compass_first_show", chain(update, "update_boss_push", "boss_occupant_bottom", "compass_first_show"), 15 },
 			{ "set_boss_push", chain(update, "update_boss_push", "set_boss_push"), 20 },
 			{ "block_boss_push", chain(update, "update_boss_push", "set_boss_push", "block_boss_push"), 15 },
 			{ "get_scenegraph", chain(update, "update_boss_push", "set_boss_push", "get_scenegraph"), 4 },

@@ -24,7 +24,10 @@
 --     base_grudge_marks_templates.lua and live_event_saints_grudge_grudge_marks_templates.lua);
 --     the element scans them per bar per frame (hud_element_boss_health.lua:595-604).
 --   * Managers.state.game_mode: game_mode_name() (hud_element_boss_health.lua:89; Healthbars.lua's
---     Psykhanium check) and game_mode():extension(name), nil: no Havoc (:516).
+--     Psykhanium check) and game_mode():extension(name), nil: no Havoc (:516). With the compass
+--     option also game_mode():get_navigation_handler(): world.navigation, is_active() from its
+--     `active` (true at start), as an Expedition's (game_mode_expedition.lua; the compass reads it at
+--     its update, hud_element_player_compass.lua:303-314, 319-331); without it the game mode has none.
 --   * Managers.state.difficulty:get_minion_max_health(breed_name) (:144): the unit's own max health,
 --     so no name gets the "weakened" prefix (:146-149).
 --   * Each boss unit's extensions: unit_data_system:breed() (:99); boss_system: display_name()
@@ -58,6 +61,16 @@
 --     one in the spectator HUD); make occupants before the first frame (a reader caches them then).
 --   world:set_compass(shown, visible): the compass's _show_compass, and its HUD visibility (default
 --     true; false as in the "dead" group, hud_elements_player.lua:42-47, 134-138).
+--   world:set_navigation_active(active): the Expedition navigation handler's state (compass option).
+--   world:new_own_hud(): the own HUD made again, as the game creates it after a rescue
+--     (human_gameplay.lua:514-515; the game destroyed the old one when spectating began, :483-492,
+--     505-509, and destroys the spectator HUD at the rescue, :469-477, 541-549). The world destroys its
+--     old own boss element here instead and leaves any spectator HUD alone: a new HUD with new
+--     occupants (a compass whose _show_compass is unset until world:compass_update(), as before its
+--     first update; a progress bar active as the old one was, as its init opens the bar of every
+--     active objective that has one, hud_element_objective_progress_bar.lua:18-30) and a new boss
+--     element, and every encounter still on started again for it.
+--   world:compass_update(): the compass's update decides _show_compass from the navigation handler.
 --   world:set_progress(active): the progress bar's _is_active.
 --   world:set_banner_visible(visible): the spectator HUD's visibility entry of the banner only.
 --   world:set_hud_scale(s): render_settings.scale = RESOLUTION_LOOKUP.scale * s (and inverse_scale),
@@ -700,6 +713,18 @@ local function install_game(world, env)
 			return nil
 		end,
 	}
+
+	if world.options.compass then
+		world.navigation = {
+			active = true,
+			is_active = function(self)
+				return self.active
+			end,
+		}
+		world.game_mode.get_navigation_handler = function()
+			return world.navigation
+		end
+	end
 	G.Managers.state.difficulty = {
 		get_minion_max_health = function(_, breed_name)
 			return world.max_health[breed_name] or 1000
@@ -1435,6 +1460,51 @@ function BossWorld:set_grudge_marks(unit, n)
 			fake:add(name, self.now, 1)
 		elseif i > n and held then
 			fake:remove(name)
+		end
+	end
+end
+
+function BossWorld:set_navigation_active(active)
+	assert(self.navigation, "boss_world: no navigation handler (option compass)").active = active
+end
+
+-- The compass's update: _show_compass from the navigation handler, as _show_element decides it
+-- (hud_element_player_compass.lua:303-314, 347).
+function BossWorld:compass_update()
+	local compass = assert(self.compass, "boss_world: no compass stand-in (option compass)")
+
+	compass._show_compass = self.navigation == nil or self.navigation:is_active() == true
+end
+
+-- The own HUD made again (see the header): a new HUD, new occupants (the compass without
+-- _show_compass, the progress bar as active as the old one), a new boss element, the encounters still
+-- on started again.
+function BossWorld:new_own_hud()
+	local active = {}
+	local old = self.element
+	local progress_active = self.progress and self.progress._is_active == true
+
+	for i = 1, #old._active_targets_array do
+		active[old._active_targets_array[i].unit] = true
+	end
+
+	old:destroy(self.ui_renderer)
+
+	self.hud = new_hud()
+
+	if self.options.compass then
+		self.compass = self:add_occupant(self.hud, BossWorld.COMPASS, {})
+	end
+
+	if self.options.progress then
+		self.progress = self:add_occupant(self.hud, BossWorld.PROGRESS, { _is_active = progress_active })
+	end
+
+	self.element = self:new_element(self.hud)
+
+	for _, unit in ipairs(self.order) do
+		if active[unit] then
+			self:start(unit)
 		end
 	end
 end

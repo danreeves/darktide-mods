@@ -530,15 +530,23 @@ end
 
 -- The lowest bottom of the occupants over an element (absolute, its units; 0 for none), from the
 -- stand-ins in its HUD as they are now: the compass while it shows and is visible, the banner always
--- (converted from units without the HUD scale), the progress bar while it is active.
+-- (converted from units without the HUD scale), the progress bar while it is active. A compass that
+-- has not updated yet (a new HUD's, no _show_compass) shows as its first update will decide: from the
+-- navigation handler, shown while active or when there is none (hud_element_player_compass.lua:
+-- 303-314, 347).
 local function occupant_bottom(world, element, render_settings)
 	local hud = element == world.spectator and world.spectator_hud or world.hud
 	local elements = hud and hud._elements or {}
 	local visible = hud and hud._currently_visible_elements or {}
 	local bottom = 0
 	local compass = elements[BossWorld.COMPASS]
+	local shows = compass and compass._show_compass
 
-	if compass and compass._show_compass == true and visible[BossWorld.COMPASS] == true then
+	if compass and shows == nil then
+		shows = world.navigation == nil or world.navigation:is_active() == true
+	end
+
+	if shows == true and visible[BossWorld.COMPASS] == true then
 		bottom = COMPASS_BOTTOM
 	end
 
@@ -5613,6 +5621,88 @@ return {
 		set_kinds(world, true, true)
 		run(t, world, 1, "a debuff kind enabled")
 		t.eq(push_now(t, world, world.element, "a debuff kind enabled: "), two, "a debuff kind enabled: the next frame")
+	end },
+
+	-- 8i (9b), after the in-game run (FT-25 (5), LC-13: after a rescue the new HUD's boss HUD started at
+	-- its place and eased down over the compass). A new HUD's compass has no _show_compass before its
+	-- first update, which can come after the boss element's in the same frame. Planted defects: the
+	-- fallback removed (the first frame at 0, then an ease down), the fallback without the visibility
+	-- check (a move while the player is dead), the fallback also for a compass that decided it hides;
+	-- and a fallback decided once and kept for every later new HUD (the navigation is switched on and
+	-- off within a mission, game_mode_expedition.lua:1139-1140, 1573-1574, 1645-1646), so each world
+	-- makes a second new HUD with the navigation the other way.
+	{ "a new HUD's compass before its first update: the boss HUD in place from the new HUD's first frame", function(t)
+		local world = world_of(t, { compass = true })
+		local g = geometry(world)
+		local two = design_push(world, COMPASS_BOTTOM, g.top_two)
+
+		full_boss(world, 1)
+		run(t, world, 30, "the old own HUD")
+		t.eq(push_now(t, world, world.element, "the old own HUD: "), two, "the old own HUD")
+
+		-- The rescue: a new own HUD, whose compass has not decided in that HUD's first frame.
+		world:new_own_hud()
+		t.eq(world.compass._show_compass, nil, "the new compass before its first update")
+		run(t, world, 1, "the new HUD's first frame")
+		t.eq(push_now(t, world, world.element, "the new HUD's first frame: "), two,
+			"the new HUD's first frame: in place at once")
+		world:compass_update()
+		hold_push(t, world, world.element, two, 30, "after the compass's first update")
+
+		-- The navigation off, then another new HUD: its compass will hide, so it moves nothing.
+		world:set_navigation_active(false)
+		world:compass_update()
+		run(t, world, 200, "the navigation off")
+		t.eq(push_now(t, world, world.element, "the navigation off: "), 0, "the navigation off: back at its place")
+		world:new_own_hud()
+		t.eq(world.compass._show_compass, nil, "the second new compass before its first update")
+		run(t, world, 1, "the second new HUD's first frame")
+		t.eq(push_now(t, world, world.element, "the second new HUD: "), 0, "the second new HUD moves nothing")
+		world:compass_update()
+		hold_push(t, world, world.element, 0, 30, "the second new HUD: after the compass's first update")
+
+		-- In the safe zone the navigation is off: the new compass will hide, so a new HUD moves nothing.
+		world = world_of(t, { compass = true })
+		full_boss(world, 1)
+		run(t, world, 5, "the safe zone: before")
+		world:set_navigation_active(false)
+		world:compass_update()
+		run(t, world, 200, "the safe zone: the compass hidden")
+		t.eq(push_now(t, world, world.element, "the safe zone: "), 0, "the safe zone: back at its place")
+		world:new_own_hud()
+		run(t, world, 1, "the safe zone: the new HUD's first frame")
+		t.eq(push_now(t, world, world.element, "the safe zone, new HUD: "), 0, "the safe zone: a new HUD moves nothing")
+		world:compass_update()
+		hold_push(t, world, world.element, 0, 30, "the safe zone: after the compass's first update")
+
+		-- The navigation on again, then another new HUD: its compass will show, so it is in place at once.
+		world:set_navigation_active(true)
+		world:compass_update()
+		run(t, world, 200, "the navigation on again")
+		t.eq(push_now(t, world, world.element, "the navigation on again: "), two, "the navigation on again: moved")
+		world:new_own_hud()
+		t.eq(world.compass._show_compass, nil, "the safe zone's second new compass before its first update")
+		run(t, world, 1, "the navigation on, the second new HUD's first frame")
+		t.eq(push_now(t, world, world.element, "the navigation on, second new HUD: "), two,
+			"the navigation on: the second new HUD in place at once")
+		world:compass_update()
+		hold_push(t, world, world.element, two, 30, "the navigation on: after the compass's first update")
+
+		-- A new HUD while the player is dead: the compass not visible, so no move with the navigation on.
+		world = world_of(t, { compass = true })
+		full_boss(world, 1)
+		run(t, world, 5, "dead: before")
+		world:new_own_hud()
+		world.hud._currently_visible_elements[BossWorld.COMPASS] = false
+		run(t, world, 1, "dead: the new HUD's first frame")
+		t.eq(push_now(t, world, world.element, "dead: "), 0, "dead: no move for a compass the HUD hides")
+
+		-- A compass that decided it hides keeps that, also while the navigation is on.
+		world = world_of(t, { compass = true })
+		world:set_compass(false)
+		full_boss(world, 1)
+		run(t, world, 1, "a hidden compass")
+		t.eq(push_now(t, world, world.element, "a hidden compass: "), 0, "a hidden compass's own decision wins")
 	end },
 
 	-- 8i (10). Planted defects #9 (no fall delay), #28 (a snap instead of an ease), #29 (the wait not
