@@ -149,7 +149,7 @@ test("a horde spawned in one frame is seeded at the next update, so a hit after 
 			t.ok(e.window >= 0, where .. ": window of " .. i)
 		end
 
-		w:check_invariants(t)
+		w:check_invariants(t, { after_update = true })
 	end
 end)
 
@@ -1263,17 +1263,93 @@ test("the settings snapshot follows the marker's rules", function(t)
 	t.eq(cfg.show_dps, false)
 	t.eq(cfg.post_kill, 1, "an unset post-kill time is 1 s, as the marker's")
 	t.eq(cfg.dps_dur, 3)
+	t.eq(cfg.show_numbers, false)
+	t.eq(cfg.show_label, false)
+	t.eq(cfg.text, false, "no text can show")
 
 	w:set("post_kill_display_duration", 25)
 	t.eq(cfg.post_kill, 10)
 	w:set("dps_report_duration", -1)
 	t.eq(cfg.dps_dur, 0)
 
+	-- Each text's global switch, and any of them makes cfg.text.
+	for _, case in ipairs({
+		{ "show_damage_numbers", "show_numbers" },
+		{ "show_armour_type", "show_label" },
+		{ "show_dps", "show_dps" },
+	}) do
+		local setting_id, field = case[1], case[2]
+
+		w:set(setting_id, true)
+		t.eq(cfg[field], true, setting_id)
+		t.eq(cfg.text, true, setting_id .. " makes a text possible")
+		w:set(setting_id, 1)
+		t.eq(cfg[field], false, setting_id .. ": only true counts, as _feature_enabled")
+		t.eq(cfg.text, false)
+	end
+
+	-- Every read moves the settings revision.
+	local rev = cfg.rev
+
+	w.Records.read_settings(cfg, w.env.mod)
+	t.eq(cfg.rev, rev + 1)
+
 	w.env.mod._psykhanium_full_debug_display = true
 	w.Records.read_settings(cfg, w.env.mod)
 	t.eq(cfg.full_debug, true)
 	t.eq(cfg.show_bar, true)
 	t.eq(cfg.show_dps, true)
+	t.eq(cfg.show_numbers, true, "full debug turns every text on")
+	t.eq(cfg.show_label, true)
+	t.eq(cfg.text, true)
+	t.eq(cfg.rev, rev + 2)
+end)
+
+test("an entry keeps its unit's breed and the damage of its first read, from the init hook and from the scan", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = world(t, { settings = settings(), is_server = is_server })
+		local breed = { name = "chaos_ogryn_executor", hit_zone_weakspot_types = { head = "headshot" } }
+
+		-- The init hook: read at the next update, with what the unit took before it.
+		local hooked = w:spawn({ breed = breed, damage = 50 })
+		local e = w:entry(hooked)
+
+		t.eq(e.breed, breed, where .. ": the breed, from spawn")
+		t.eq(e.damage0, 0, where .. ": not read yet")
+		w:hit(hooked, 120)
+		w:frame()
+		t.eq(e.damage0, 170, where .. ": the damage at the first read")
+		t.eq(e.damage, 170)
+
+		-- Later damage does not move it.
+		w:hit(hooked, 100)
+		w:frame()
+		t.eq(e.state, w.Records.REC, where)
+		t.eq(e.damage, 270)
+		t.eq(e.damage0, 170, where .. ": kept")
+
+		-- The scan and the resync read at once; the default breed.
+		local scanned = w:spawn({ seed_now = true, damage = 300 })
+		local s = w:entry(scanned)
+
+		t.eq(s.breed, World.BREED, where)
+		t.eq(s.damage0, 300, where .. ": the damage at the scan")
+
+		-- Capped at max health, as the damage is.
+		local capped = w:spawn({ seed_now = true, max = 200, damage = 500 })
+
+		t.eq(w:entry(capped).damage0, 200, where .. ": capped")
+
+		-- A released entry lets go of both.
+		w:kill(hooked)
+		w:delete(hooked)
+		w:frame()
+		t.eq(e.state, w.Records.FREE)
+		t.eq(e.breed, false)
+		t.eq(e.damage0, 0)
+		w:check_invariants(t, { after_update = true })
+	end
 end)
 
 -- ---------------------------------------------------------------------------
@@ -1362,7 +1438,7 @@ local function property_run(t, seed, dt, is_server)
 			local unit = units[i]
 
 			if w.G.HEALTH_ALIVE[unit] then
-				w.Records.spawn(w.st, unit, w.units[unit].extension, w.features)
+				w.Records.spawn(w.st, unit, w.units[unit].extension, w.features, false, w:breed(unit))
 			end
 		end
 	end
@@ -1471,7 +1547,7 @@ local function property_run(t, seed, dt, is_server)
 
 		w:frame(dt)
 
-		local live = w:check_invariants(t)
+		local live = w:check_invariants(t, { after_update = true })
 		local st = w.st
 
 		t.eq(live + st.n_pool, st.n_created, "every entry is live or pooled")

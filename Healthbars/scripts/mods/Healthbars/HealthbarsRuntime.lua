@@ -52,7 +52,8 @@ local EXCLUDED_GAME_MODES = Runtime.EXCLUDED_GAME_MODES
 --   Records, Sight, Draw  HealthbarsRecords.lua, HealthbarsSight.lua, HealthbarsDraw.lua
 --   HudHealthBarLogic  the game's class (scripts/ui/hud/elements/hud_health_bar_logic)
 --   template           HealthbarMarker.lua's template
---   features_of        function(unit): the unit's breed features (Healthbars.lua), or nil
+--   features_of        function(unit): the unit's breed features (Healthbars.lua), or nil, and its
+--                      breed
 --   refresh_behavior   function(): brings the mod's Psykhanium flags up to date, before the
 --                      settings snapshot reads them (Healthbars.lua's current_psykhanium_behavior)
 --   natives            function(): the engine's functions, called once at the first attach:
@@ -233,8 +234,13 @@ function Runtime.new(deps)
 		local count = 0
 
 		for unit, extension in pairs(unit_to_extension_map) do
-			if health_alive[unit] and Records_spawn(records, unit, extension, features_of(unit), true) then
-				count = count + 1
+			if health_alive[unit] then
+				-- Both results: a call inside an argument list would keep only the first.
+				local features, breed = features_of(unit)
+
+				if Records_spawn(records, unit, extension, features, true, breed) then
+					count = count + 1
+				end
 			end
 		end
 
@@ -321,7 +327,9 @@ function Runtime.new(deps)
 			return
 		end
 
-		Records_spawn(records, unit, extension, features_of(unit))
+		local features, breed = features_of(unit)
+
+		Records_spawn(records, unit, extension, features, false, breed)
 	end
 
 	-- The resync's adapter (Healthbars.lua): whether a unit is tracked, track it, stop tracking it.
@@ -340,8 +348,10 @@ function Runtime.new(deps)
 			return false
 		end
 
+		local features, breed = features_of(unit)
+
 		-- Read at once, as the marker the resync would add reads its unit in on_enter.
-		return Records_spawn(records, unit, extension, features_of(unit), true) ~= nil
+		return Records_spawn(records, unit, extension, features, true, breed) ~= nil
 	end
 
 	function R.drop(unit)

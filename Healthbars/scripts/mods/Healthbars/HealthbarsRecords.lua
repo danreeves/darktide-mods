@@ -117,18 +117,25 @@ local function reset_entry(e)
 	e.unit = false
 	e.ext = false
 	e.features = false
-	-- Index in cands / recs / watch / seed, 0 = absent.
+	-- The unit's breed (Records.spawn): its weak spots and armour for the damage numbers and the
+	-- info label.
+	e.breed = false
+	-- Index in cands / recs / watch / seed / numc, 0 = absent.
 	e.ci = 0
 	e.ri = 0
 	e.wi = 0
 	e.si = 0
+	e.ni = 0
 	-- Lane B's list of candidates.
 	e.lb_prev = false
 	e.lb_next = false
 	-- Health: the unit's own max health, read once, and the damage at the last read, capped at it.
+	-- damage0 is the damage at the first read, which the DPS report leaves out (HM's
+	-- content.damage_taken_at_enter [src HM:874, 1357-1364]).
 	e.seeded = false
 	e.max_health = 0
 	e.damage = 0
+	e.damage0 = 0
 	e.probe_t = 0
 	e.shielded = false
 	e.shield = -1
@@ -194,16 +201,30 @@ local function reset_entry(e)
 	e.hit_ws = false
 	e.hit_crit = false
 	e.hit_t = -1
+	-- R2's texts (design-R2.md 4.1). The damage numbers: whether the entry makes them, the newest
+	-- (a list linked through the numbers, newest first), how many, and whether the next damage starts
+	-- a new one (HM's content.add_on_next_number). The info label: its text (false = none), whether
+	-- it follows the hit zone, and the zone of the last hit (false = HM's default). trev is the
+	-- settings revision the flags were taken at; dps_text the DPS report's text, once made.
+	e.nums_on = false
+	e.num_head = false
+	e.n_num = 0
+	e.num_next = false
+	e.label = false
+	e.label_zoned = false
+	e.zone = false
+	e.trev = -1
+	e.dps_text = false
 end
 
 -- The constructor lists every field that reset_entry writes, so the table gets its shape at
 -- creation.
 local function new_entry(st)
 	local e = {
-		state = FREE, gen = 0, seq = 0, unit = false, ext = false, features = false,
-		ci = 0, ri = 0, wi = 0, si = 0, lb_prev = false, lb_next = false,
-		seeded = false, max_health = 0, damage = 0, probe_t = 0, shielded = false, shield = -1, shield_max = 0,
-		shield_frac = 0,
+		state = FREE, gen = 0, seq = 0, unit = false, ext = false, features = false, breed = false,
+		ci = 0, ri = 0, wi = 0, si = 0, ni = 0, lb_prev = false, lb_next = false,
+		seeded = false, max_health = 0, damage = 0, damage0 = 0, probe_t = 0, shielded = false, shield = -1,
+		shield_max = 0, shield_frac = 0,
 		watch_offsets = HOST_WATCH, watch_k = 0, watch_t0 = 0, watch_due = 0, read_until = -1, next_probe = 0,
 		died_seen = false, rep_local = false,
 		logic = false, logic_health = -1, fh = 1, fg = 1, settled = true,
@@ -215,6 +236,8 @@ local function new_entry(st)
 		los_stale = false,
 		node = 0, in_view = false, ax = 0, ay = 0, az = 0, d2 = 0,
 		hit_ws = false, hit_crit = false, hit_t = -1,
+		nums_on = false, num_head = false, n_num = 0, num_next = false,
+		label = false, label_zoned = false, zone = false, trev = -1, dps_text = false,
 	}
 
 	st.n_created = st.n_created + 1
@@ -688,6 +711,7 @@ local function seed_read(st, e, t)
 
 	e.max_health = max_health
 	e.damage = damage
+	e.damage0 = damage
 	e.seeded = true
 	e.probe_t = t
 	e.shielded = st.has_extension(e.unit, "shield_system") ~= nil
@@ -896,6 +920,13 @@ function Records.read_settings(cfg, mod)
 	cfg.show_dps = full_debug or mod:get("show_dps") == true
 	cfg.post_kill = math_clamp(mod:get("post_kill_display_duration") or DEFAULT_POST_KILL, 0, MAX_DURATION)
 	cfg.dps_dur = math_clamp(mod:get("dps_report_duration") or DEFAULT_DPS_REPORT, 0, MAX_DURATION)
+	-- R2's texts: _feature_enabled("show_damage_numbers") and _feature_enabled("show_armour_type")
+	-- [src HM:228-230, 1325-1330], and whether any of the three texts can show.
+	cfg.show_numbers = full_debug or mod:get("show_damage_numbers") == true
+	cfg.show_label = full_debug or mod:get("show_armour_type") == true
+	cfg.text = cfg.show_numbers or cfg.show_label or cfg.show_dps
+	-- The settings revision: the records take their text flags again when it moves.
+	cfg.rev = (cfg.rev or 0) + 1
 end
 
 -- deps:
@@ -950,6 +981,9 @@ function Records.new(deps)
 		n_recs = 0,
 		watch = new_array(64),
 		n_watch = 0,
+		-- Candidates that kept live damage numbers from their time as a record (design-R2-D1.md).
+		numc = new_array(64),
+		n_numc = 0,
 		watch_cursor = 1,
 		due = new_array(WATCH_PER_FRAME),
 		seed = new_array(256),
@@ -980,6 +1014,8 @@ function Records.new(deps)
 		n_boosts = 0,
 		n_promotions = 0,
 		n_demotions = 0,
+		-- Demotions that kept damage numbers (numc).
+		n_numbered = 0,
 		n_releases = 0,
 	}
 
@@ -1065,8 +1101,8 @@ end
 -- is no hit. From the scan and the resync (seed_now true) the unit already has its extension, and
 -- the candidate is read at once, as such a marker reads it at creation: a hit before the next
 -- update then shows. On a client that is two or three game-object reads per unit, once, as the
--- marker's on_enter makes.
-function Records.spawn(st, unit, ext, features, seed_now)
+-- marker's on_enter makes. `breed` is the unit's breed, which features_of gives with the features.
+function Records.spawn(st, unit, ext, features, seed_now, breed)
 	local old = st.by_unit[unit]
 
 	if old then
@@ -1090,6 +1126,7 @@ function Records.spawn(st, unit, ext, features, seed_now)
 	e.unit = unit
 	e.ext = ext
 	e.features = features
+	e.breed = breed or false
 	-- Created after the last update. Before the first update after bind there is no time yet;
 	-- Records.update then counts every candidate as read in its frame.
 	e.probe_t = st.last_t >= 0 and st.last_t or 0

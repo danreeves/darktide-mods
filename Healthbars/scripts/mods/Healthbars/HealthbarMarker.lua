@@ -201,6 +201,30 @@ local DEFAULT_DPS_REPORT_DURATION = 3
 local MIN_DPS_REPORT_DURATION = 0
 local MAX_DPS_REPORT_DURATION = 10
 
+-- The look of the damage numbers, the DPS report and the info label: the logic pass's style, in UI
+-- units before the HUD scale. The marker widget's logic pass is built from it
+-- (create_widget_defintion), and a renderer that draws the texts without world markers reads the
+-- same values. Handed out by functions, as get_bar_style is (see there), so no marker copies them.
+local TEXT_FONT_SETTINGS = UIFontSettings.nameplates
+local TEXT_STYLE = {
+	font_type = TEXT_FONT_SETTINGS.font_type,
+	text_color = TEXT_FONT_SETTINGS.text_color,
+	offset = { -size[1] * 0.5, -size[2], 2 },
+	size = { 600, size[2] },
+}
+
+template.get_text_style = function()
+	return TEXT_STYLE
+end
+
+-- The info label's loc key per armour type, the hit zone it assumes without one, and its name mode.
+template.get_armor_type_loc_keys = function()
+	return armor_type_string_lookup
+end
+
+template.default_hit_zone_name = DEFAULT_HIT_ZONE_NAME
+template.LABEL_ENEMY_NAME = LABEL_DISPLAY_MODE_ENEMY_NAME
+
 local function _feature_enabled(setting_id)
 	return mod._psykhanium_full_debug_display == true or _setting(setting_id) == true
 end
@@ -441,6 +465,10 @@ local function _named_color(name)
 	return color
 end
 
+-- The damage numbers' colours by name (damage_number_settings' default_color, weakspot_color and
+-- crit_color), for another renderer.
+template.named_color = _named_color
+
 local function _draw_damage_label(template, ui_renderer, ui_style, ui_content, position)
 	if not _damage_label_enabled(ui_content) or not _damage_label_visible(ui_content) then
 		return
@@ -671,12 +699,15 @@ end
 template.create_widget_defintion = function(template, scenegraph_id)
 	local header_font_setting_name = "nameplates"
 	local header_font_settings = UIFontSettings[header_font_setting_name]
-	local header_font_color = header_font_settings.text_color
 
 	local bar_style = template.get_bar_style()
 	local colors = bar_style.colors
 	local bar_size = { bar_style.width, bar_style.height }
 	local bar_offset = { -bar_style.width * 0.5, 0, 0 }
+	-- The logic pass's style takes the text style's values into tables of its own.
+	local text_style = template.get_text_style()
+	local text_offset = text_style.offset
+	local text_size = text_style.size
 
 	local passes = {
 		{
@@ -691,10 +722,10 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				text_vertical_alignment = "bottom",
 				text_horizontal_alignment = "left",
 				vertical_alignment = "center",
-				offset = { -template.size[1] * 0.5, -template.size[2], 2 },
-				font_type = header_font_settings.font_type,
-				text_color = header_font_color,
-				size = { 600, template.size[2] },
+				offset = { text_offset[1], text_offset[2], text_offset[3] },
+				font_type = text_style.font_type,
+				text_color = text_style.text_color,
+				size = { text_size[1], text_size[2] },
 			},
 		},
 		{

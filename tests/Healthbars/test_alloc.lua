@@ -358,7 +358,7 @@ local function churn_world(t, is_server, element)
 		end
 	else
 		revive = function(unit, extension)
-			w.Records.spawn(w.st, unit, extension, w.features)
+			w.Records.spawn(w.st, unit, extension, w.features, false, w:breed(unit))
 		end
 	end
 

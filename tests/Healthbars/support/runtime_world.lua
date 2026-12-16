@@ -373,7 +373,9 @@ function RWorld.new(t, options)
 		HudHealthBarLogic = w.deps.HudHealthBarLogic,
 		template = w.template,
 		features_of = function(unit)
-			return w.unit_features[unit]
+			local info = w.units[unit]
+
+			return w.unit_features[unit], info and info.breed
 		end,
 		refresh_behavior = function()
 			w.behavior_refreshes = (w.behavior_refreshes or 0) + 1

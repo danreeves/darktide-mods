@@ -111,7 +111,7 @@ local function new_twin(t, options)
 
 	Records.bind(st, true, G.Managers.state.game_session, G.Managers.state.unit_spawner, twin.manager)
 	-- The health extension's init hook: the marker's on_enter ran in Driver.new without the extension.
-	Records.spawn(st, d.unit, d.health_extension, d.features)
+	Records.spawn(st, d.unit, d.health_extension, d.features, false, d.breed)
 
 	return twin
 end

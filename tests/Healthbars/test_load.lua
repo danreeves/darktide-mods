@@ -244,6 +244,79 @@ return {
 		t.eq(cap_material, "cap_material")
 	end },
 
+	{ "the marker template exports the texts' look and label data, and the widget's logic pass is built from it", function(t)
+		local env = t.Env.new()
+
+		load_localization(env)
+
+		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
+		local text_style = template.get_text_style()
+		local loc_keys = template.get_armor_type_loc_keys()
+		local nameplates = env.G.require("scripts/managers/ui/ui_font_settings").nameplates
+
+		-- Handed out by functions, as the bar style: the clones share them and no marker copies them
+		-- (test_status checks that the template's table fields stay as they were).
+		t.eq(rawget(template, "text_style"), nil)
+		t.eq(rawget(template, "armor_type_loc_keys"), nil)
+
+		local clone = env.G.table.clone(template)
+
+		t.eq(clone.get_text_style(), text_style)
+		t.eq(clone.get_armor_type_loc_keys(), loc_keys)
+
+		-- The values the logic pass held before the text style existed.
+		t.eq(text_style.font_type, nameplates.font_type)
+		t.eq(text_style.text_color, nameplates.text_color)
+		t.same(text_style.offset, { -60, -6, 2 })
+		t.same(text_style.size, { 600, 6 })
+		t.same(loc_keys, {
+			disgustingly_resilient = "loc_weapon_stats_display_disgustingly_resilient",
+			super_armor = "loc_weapon_stats_display_super_armor",
+			armored = "loc_weapon_stats_display_armored",
+			resistant = "loc_glossary_armour_type_resistant",
+			berserker = "loc_weapon_stats_display_berzerker",
+			unarmored = "loc_weapon_stats_display_unarmored",
+		})
+		t.eq(template.default_hit_zone_name, "center_mass")
+		t.eq(template.LABEL_ENEMY_NAME, "enemy_name")
+
+		-- The colours by name, made once and shared.
+		local orange = template.named_color("orange")
+
+		t.eq(template.named_color("orange"), orange)
+		t.eq(clone.named_color, template.named_color)
+		t.eq(orange[1], 255)
+
+		-- The logic pass (the first, without a style id) is built from the text style.
+		local definition = template.create_widget_defintion(template, "pivot")
+
+		t.eq(definition.passes[1].pass_type, "logic")
+
+		local style = definition.style.style_id_1
+
+		t.same(style.offset, { -60, -6, 2 })
+		t.same(style.size, { 600, 6 })
+		t.eq(style.font_type, text_style.font_type)
+		t.same(style.text_color, text_style.text_color)
+		t.eq(style.horizontal_alignment, "left")
+		t.eq(style.vertical_alignment, "center")
+
+		-- Another text style reaches it.
+		local custom_style = { font_type = "custom_font", text_color = { 1, 2, 3, 4 }, offset = { -7, -8, 9 },
+			size = { 10, 11 } }
+		local custom = setmetatable({
+			get_text_style = function()
+				return custom_style
+			end,
+		}, { __index = template })
+
+		style = template.create_widget_defintion(custom, "pivot").style.style_id_1
+		t.same(style.offset, { -7, -8, 9 })
+		t.same(style.size, { 10, 11 })
+		t.eq(style.font_type, "custom_font")
+		t.same(style.text_color, { 1, 2, 3, 4 })
+	end },
+
 	{ "the main file loads and registers its hooks", function(t)
 		local env = t.Env.new()
 

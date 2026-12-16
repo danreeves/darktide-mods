@@ -206,6 +206,7 @@ function Driver.new(t, options)
 		health = health,
 		health_extension = health_extension,
 		features = features,
+		breed = breed,
 		unit = unit,
 		t = 0,
 		-- The update function's renderer, with the fields a stand-in needs; dt is set on every update.

@@ -651,7 +651,11 @@ local runtime = HealthbarsRuntime.new({
 	features_of = function(unit)
 		local breed = healthbar_breed(unit)
 
-		return breed and breed_features_by_breed[breed.name] or nil
+		if not breed then
+			return nil
+		end
+
+		return breed_features_by_breed[breed.name], breed
 	end,
 	refresh_behavior = current_psykhanium_behavior,
 	natives = path_r_natives,

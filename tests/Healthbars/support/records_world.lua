@@ -23,6 +23,9 @@ local BREED = {
 	hit_zone_weakspot_types = {},
 }
 
+-- The breed every spawn gets unless it names another (options.breed).
+World.BREED = BREED
+
 -- options:
 --   is_server  = boolean (default true)
 --   settings   = { setting_id = value }
@@ -200,8 +203,8 @@ local function make_extension(world, unit, health)
 end
 
 -- Spawns an enemy and runs the health extension's init hook (Records.spawn). Options: max (1000),
--- damage (before the hook), shield = { health, max }, features (a table), no_hook, seed_now (the
--- unit is tracked as the attach scan and the resync track it: read at once).
+-- damage (before the hook), shield = { health, max }, features (a table), breed (World.BREED),
+-- no_hook, seed_now (the unit is tracked as the attach scan and the resync track it: read at once).
 function World:spawn(options)
 	options = options or {}
 
@@ -211,10 +214,11 @@ function World:spawn(options)
 	local G = self.G
 	local health = { max = options.max or 1000, damage = options.damage or 0, dead = false }
 	local extension = make_extension(self, unit, health)
+	local breed = options.breed or BREED
 	local unit_data = {
 		owned = false,
 		breed = function()
-			return BREED
+			return breed
 		end,
 		is_owned_by_death_manager = function(self_)
 			return self_.owned
@@ -222,7 +226,7 @@ function World:spawn(options)
 	}
 
 	self.env.units[unit] = { unit_data_system = unit_data, health_system = extension }
-	self.units[unit] = { health = health, extension = extension, unit_data = unit_data }
+	self.units[unit] = { health = health, extension = extension, unit_data = unit_data, breed = breed }
 	G.ALIVE[unit] = 1
 	G.HEALTH_ALIVE[unit] = true
 
@@ -236,7 +240,8 @@ function World:spawn(options)
 	end
 
 	if not options.no_hook then
-		self.Records.spawn(self.st, unit, extension, options.features or self.features, options.seed_now == true)
+		self.Records.spawn(self.st, unit, extension, options.features or self.features, options.seed_now == true,
+			breed)
 	end
 
 	return unit
@@ -244,6 +249,10 @@ end
 
 function World:health(unit)
 	return self.units[unit].health
+end
+
+function World:breed(unit)
+	return self.units[unit].breed
 end
 
 function World:entry(unit)
@@ -366,13 +375,16 @@ end
 
 -- The invariants of the records, checked from the containers: every entry is in exactly one of the
 -- pool, the candidates or the records; by_unit maps exactly the live ones; records are in spawn
--- order; the watch and seed lists and lane B's list hold only candidates. Returns the number of live
--- entries.
-function World:check_invariants(t)
+-- order; the watch and seed lists and lane B's list hold only candidates; the numbered candidates
+-- (design-R2-D1.md 1.5, N1-N4) are candidates with live numbers. options.after_update: the caller
+-- checks right after Records.update, with no draw since, when every numbered candidate still has
+-- a number (a draw can let its last one expire). Returns the number of live entries.
+function World:check_invariants(t, options)
 	local st = self.st
 	local Records = self.Records
 	local seen = {}
 	local live = 0
+	local after_update = options and options.after_update == true
 
 	for i = 1, st.n_pool do
 		local e = st.pool[i]
@@ -381,6 +393,7 @@ function World:check_invariants(t)
 		seen[e] = "pool"
 		t.eq(e.state, Records.FREE, "pool entry state")
 		t.eq(e.unit, false, "a pooled entry keeps no unit")
+		t.eq(e.ni, 0, "a pooled entry is not a numbered candidate")
 	end
 
 	for i = 1, st.n_cands do
@@ -391,6 +404,8 @@ function World:check_invariants(t)
 		t.eq(e.state, Records.CAND, "candidate state")
 		t.eq(e.ci, i, "candidate index")
 		t.eq(st.by_unit[e.unit], e, "by_unit of a candidate")
+		-- N2: a candidate with numbers is a numbered candidate.
+		t.ok(e.n_num == 0 or e.ni > 0, "a candidate with numbers is in numc")
 		live = live + 1
 	end
 
@@ -405,6 +420,7 @@ function World:check_invariants(t)
 		t.eq(e.ri, i, "record index")
 		t.eq(st.by_unit[e.unit], e, "by_unit of a record")
 		t.ok(e.seq > last_seq, "records are in seq order")
+		t.eq(e.ni, 0, "a record is not a numbered candidate")
 		last_seq = e.seq
 		live = live + 1
 	end
@@ -434,7 +450,30 @@ function World:check_invariants(t)
 		t.eq(e.seeded, false, "a seeded entry left the seed list")
 	end
 
-	t.ok(st.cands[st.n_cands + 1] == nil and st.recs[st.n_recs + 1] == nil, "no entry past the counts")
+	-- The numbered candidates: N1 (a candidate, listed once at its index), N3 (not dying, its
+	-- post-kill texts not hidden), N4 (transparent) and, right after an update, N2's other half
+	-- (it has a number).
+	local numbered = {}
+
+	for i = 1, st.n_numc do
+		local e = st.numc[i]
+
+		t.ok(not numbered[e], "a numbered candidate is listed once")
+		numbered[e] = true
+		t.eq(e.ni, i, "numc index")
+		t.eq(seen[e], "cand", "only candidates are numbered candidates")
+		t.eq(e.dying, false, "a numbered candidate is not dying")
+		t.eq(e.pk_visible, true, "a numbered candidate's texts are not hidden")
+		t.eq(e.vis, 0, "a numbered candidate is transparent")
+		t.eq(e.alpha, 0, "a numbered candidate's alpha")
+
+		if after_update then
+			t.ok(e.n_num > 0, "a numbered candidate has a number after the update")
+		end
+	end
+
+	t.ok(st.cands[st.n_cands + 1] == nil and st.recs[st.n_recs + 1] == nil and st.numc[st.n_numc + 1] == nil,
+		"no entry past the counts")
 
 	-- Lane B's list holds every candidate once, linked both ways.
 	local listed, prev = 0, false

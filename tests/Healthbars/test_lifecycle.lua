@@ -893,6 +893,8 @@ return {
 	{ "Path R: the HUD's element tracks the live enemies and the init hook the new ones; no marker is added", function(t)
 		local game = new_game()
 
+		-- A second breed with Healthbars, for the init hook's enemy.
+		game.settings.chaos_hound_enabled = true
 		add_enemy(game, "rager_1")
 		add_enemy(game, "rager_2")
 
@@ -912,10 +914,21 @@ return {
 		t.eq(env.mod._world_markers, game.world_markers, "the world-marker element is tracked")
 
 		-- A new enemy: the health extension's init hook.
-		add_enemy(game, "rager_3")
+		add_enemy(game, "rager_3", { breed = "chaos_hound" })
 		find_hook(env, "hook_safe", "HealthExtension", "init")(game.units.rager_3.health_system, nil, "rager_3")
 		t.eq(runtime.has("rager_3"), true)
 		t.eq(game.world_markers:count(), 0)
+
+		-- Every entry keeps its unit's breed (features_of gives it with the features): from the scan,
+		-- the init hook and the resync's ensure.
+		local by_unit = runtime.records.by_unit
+
+		t.eq(by_unit.rager_1.breed.name, "renegade_berzerker", "the scan")
+		t.eq(by_unit.rager_3.breed.name, "chaos_hound", "the init hook")
+		runtime.drop("rager_2")
+		t.eq(runtime.has("rager_2"), false)
+		t.eq(runtime.ensure("rager_2"), true)
+		t.eq(by_unit.rager_2.breed.name, "renegade_berzerker", "the resync")
 
 		-- A Healthbars marker that something still asks for is refused.
 		env.G.Managers.event:trigger("add_world_marker_unit", HB_TYPE, "rager_1")
