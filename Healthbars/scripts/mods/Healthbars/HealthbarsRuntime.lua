@@ -10,7 +10,7 @@
 -- - intake: the health extension's init hook (Healthbars.lua), the resync's ensure and drop, and the
 --   unit_died event the element registers;
 -- - per frame: the attack report ring and the records in the element's update, the bars, the
---   damage numbers, the DPS reports and the rays in its draw;
+--   damage numbers, the DPS reports, the info labels and the rays in its draw;
 -- - the settings snapshot, the development knobs and the counters.
 --
 -- The element forwards to the functions of the runtime table, read at every call, so a harness can
@@ -63,8 +63,8 @@ local EXCLUDED_GAME_MODES = Runtime.EXCLUDED_GAME_MODES
 --                      Camera_local_position, Camera_local_rotation, Quaternion_forward,
 --                      Camera_near_range, Camera_inside_frustum, Camera_world_to_screen, Actor_unit,
 --                      has_extension, game_object_field, RENDER_PASS_LAYER, bor, resolution,
---                      new_array, new_map, and font_data (function(font_type): the font manager's
---                      data for a font, Managers.font:data_by_type)
+--                      new_array, new_map, Localize, and font_data (function(font_type): the font
+--                      manager's data for a font, Managers.font:data_by_type)
 --   warning            function(text), optional; mod:warning by default
 --   los_policy         optional, HealthbarsRecords.lua's line-of-sight policy
 function Runtime.new(deps)
@@ -185,6 +185,8 @@ function Runtime.new(deps)
 			Numbers = deps.Numbers,
 			draws_numbers = true,
 			draws_dps = true,
+			draws_labels = true,
+			Localize = natives.Localize,
 		})
 		sight = Sight.new({
 			Actor_unit = natives.Actor_unit,

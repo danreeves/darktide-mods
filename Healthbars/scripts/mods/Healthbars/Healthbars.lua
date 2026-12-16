@@ -642,6 +642,8 @@ local function path_r_natives()
 		resolution = RESOLUTION_LOOKUP,
 		new_array = Script.new_array,
 		new_map = Script.new_map,
+		-- The info label's texts, as the marker template localizes them (HealthbarMarker.lua:249-260).
+		Localize = Localize,
 		-- A font's path array and render flags, as UIRenderer reads them for a text
 		-- (scripts/managers/ui/ui_fonts.lua:11-13).
 		font_data = function(font_type)

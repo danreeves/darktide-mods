@@ -30,11 +30,12 @@
 -- material flags are the render settings' plus GUI_RENDER_PASS_LAYER with a render pass flag.
 --
 -- Texts, when Draw.draw is given `text` (the settings allow one): a record's damage numbers, newest
--- first, then its DPS report, before its bar, as the marker widget's logic pass, its first, draws
--- them [src HealthbarMarker.lua:498-606, 712-730]. The pass sits as UIWidget places it:
--- left-aligned on the pivot, vertically centred on it ((0 - 6) / 2), then moved by its style's
--- offset; a number then x_offset right and y_offset down, each older one x_offset_between_numbers
--- further right and one layer up, the DPS report dps_y_offset above the newest's place.
+-- first, then its DPS report, then its info label, before its bar, as the marker widget's logic
+-- pass, its first, draws them [src HealthbarMarker.lua:472-606, 712-730]. The pass sits as UIWidget
+-- places it: left-aligned on the pivot, vertically centred on it ((0 - 6) / 2), then moved by its
+-- style's offset; a number then x_offset right and y_offset down, each older one
+-- x_offset_between_numbers further right and one layer up, the DPS report dps_y_offset and the
+-- label has_taken_damage_timer_y_offset above the newest's place.
 -- UIRenderer.draw_text scales the position and the 600 x 6 box with UIResolution's 1-px floor and
 -- leaves z alone, and script_draw_text adds the start layer, multiplies the colour's alpha by the
 -- render settings' alpha and its RGB by the intensity, and fills five option keys:
@@ -104,7 +105,7 @@ local CAP = 5
 
 -- Slots of the damage numbers' colours, as their own and as shared per frame: the default, weak
 -- spot and critical colours [src HealthbarMarker.lua:155-164, 543-550]. The texts' own colour, the
--- logic pass's text_color (the DPS report's), is shared in the slot after them.
+-- logic pass's text_color (the DPS report's and the label's), is shared in the slot after them.
 local NUM_WHITE = 1
 local NUM_YELLOW = 2
 local NUM_ORANGE = 3
@@ -115,7 +116,8 @@ local TEXT_COLOR = 4
 -- 712-730]. T_*: the pass's offset, its vertical centring on the pivot and its box. N_*: a number's
 -- place, font sizes, timers, scales, and the alpha of the default colour, which a shrinking number
 -- lowers for itself and every older one [src HealthbarMarker.lua:528-573]; the DPS report's font
--- size and offset [src HealthbarMarker.lua:513, 595].
+-- size, which the label shares, the report's and the label's offsets [src HealthbarMarker.lua:480,
+-- 490, 513, 595].
 local T_OX = 0
 local T_OY = 0
 local T_OZ = 0
@@ -137,6 +139,7 @@ local N_CRIT_SCALE = 1
 local N_ALPHA = 255
 local N_DPS_FS = 0
 local N_DPS_Y = 0
+local N_LABEL_Y = 0
 
 -- This frame's constants, set by Draw.begin_frame and read by the bar functions below as upvalues
 -- rather than as fields of the state: the game runs Lua without its JIT compiler, where a field
@@ -262,6 +265,7 @@ function Draw.new(deps)
 	N_CRIT_SCALE = Numbers.CRIT_SCALE
 	N_DPS_FS = dns.dps_font_size
 	N_DPS_Y = dns.dps_y_offset
+	N_LABEL_Y = dns.has_taken_damage_timer_y_offset
 
 	local default_color = named_color(dns.default_color)
 
@@ -927,9 +931,9 @@ end
 -- The texts of record `e` at pixel (X, Y), at alpha A, as the k-th record drawn (from 0): the logic
 -- pass's place in UIWidget's order (the pivot, the centring, the offset) and HM's offsets after it.
 -- The steps of y stay apart: (y - 3) - 6 is not always y - 9 in floating point. In the logic pass's
--- order: the damage numbers, then the DPS report while it shows, at the numbers' x and z and
--- dps_y_offset above them, at the DPS font size, in the pass's text colour [src
--- HealthbarMarker.lua:498-606].
+-- order: the damage numbers, then the DPS report while it shows, then the info label, both at the
+-- numbers' x and z, dps_y_offset and has_taken_damage_timer_y_offset above them, at the DPS font
+-- size, in the pass's text colour [src HealthbarMarker.lua:472-494, 498-606, 714-717].
 local function texts(e, X, Y, A, k, dt)
 	local layer = k * LAYER_STEP
 
@@ -950,6 +954,12 @@ local function texts(e, X, Y, A, k, dt)
 	if dps_text then
 		text_at(dps_text, f_fs_dps, x0, y0 - N_DPS_Y, z0, text_color(A))
 		f_n_dps = f_n_dps + 1
+	end
+
+	local label = e.label
+
+	if label then
+		text_at(label, f_fs_dps, x0, y0 - N_LABEL_Y, z0, text_color(A))
 	end
 end
 
@@ -985,12 +995,12 @@ end
 -- (st.seen[1..st.n_seen]) and keeps the camera position (st.camera_position, st.cx, st.cy, st.cz)
 -- for HealthbarsSight.dispatch.
 --
--- With `text` (the settings allow a text; dt is the frame's) a record's damage numbers and DPS
--- report are drawn before its bar, and a record with numbers is projected whatever it shows: in
--- view, its numbers advance, drawn or not. Every record drawn takes a layer, a text-only one too.
--- The numbered candidates numc[1..n_numc] are projected after the records, only to advance their
--- numbers in view (st.n_nc_view counts them). Without `text` (R1's callers pass none of the four)
--- only bars are drawn, and no text field of a record is read.
+-- With `text` (the settings allow a text; dt is the frame's) a record's damage numbers, DPS report
+-- and info label are drawn before its bar, and a record with numbers is projected whatever it
+-- shows: in view, its numbers advance, drawn or not. Every record drawn takes a layer, a text-only
+-- one too. The numbered candidates numc[1..n_numc] are projected after the records, only to
+-- advance their numbers in view (st.n_nc_view counts them). Without `text` (R1's callers pass none
+-- of the four) only bars are drawn, and no text field of a record is read.
 --
 -- In view, as the world-marker element decides it for a marker of this template: in reach, not
 -- behind the camera, and inside the frustum [src hud_element_world_markers.lua:339-431]. The
@@ -1040,7 +1050,7 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 		local in_view = false
 		local n_num = text and e.n_num or 0
 		-- Something to draw at an alpha above 0; numbers are projected for their timers anyway.
-		local shows = e.vis > 0 and (e.bar_on or n_num > 0 or text and e.dps_text)
+		local shows = e.vis > 0 and (e.bar_on or n_num > 0 or text and (e.dps_text or e.label))
 
 		if shows or n_num > 0 then
 			local unit = e.unit
@@ -1115,7 +1125,7 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 						-- bar() draws exactly when A > 0 and the bar is on, so without texts k counts
 						-- the bars drawn, as before.
 						if A > 0 then
-							if n_num > 0 or text and e.dps_text then
+							if n_num > 0 or text and (e.dps_text or e.label) then
 								texts(e, X, Y, A, k, dt)
 							end
 

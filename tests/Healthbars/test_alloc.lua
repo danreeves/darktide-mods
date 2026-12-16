@@ -18,7 +18,8 @@
 -- code and allocates at event rate (a new object, an animation table); the bytes inside it are
 -- counted apart, and everything else must stay at zero.
 --
--- The churn again with damage numbers on: hits that make and merge numbers in the measured frames;
+-- The churn again with damage numbers and the info label on: hits that make and merge numbers in
+-- the measured frames;
 -- with the element, a camera that looks away for 10 s in every 20, so records go back to the
 -- candidates with their numbers frozen, those numbered candidates are hit (and come back) or die,
 -- and in view their numbers advance and run out. A number the pool makes is event-rate; the
@@ -216,6 +217,16 @@ local function count_bar_logic_bytes(HudHealthBarLogic)
 end
 
 local CHURN_DT = 1 / 30
+-- With the texts on, the enemies' breed has an armour type and armour by hit zone, so their labels
+-- show and follow the zone.
+local LABEL_BREED = {
+	name = "renegade_berzerker",
+	display_name = "loc_breed_display_name_renegade_berzerker",
+	tags = { minion = true, elite = true },
+	hit_zone_weakspot_types = { head = "headshot" },
+	armor_type = "armored",
+	hitzone_armor_override = { head = "super_armor" },
+}
 local HIT_REPORT = { attacker = "teammate", attack_type = "melee" }
 local KILL = {}
 
@@ -276,6 +287,13 @@ local function churn_frame(churn)
 				health.damage = health.damage + 150
 			else
 				health.damage = math.max(0, health.damage - 500)
+			end
+
+			-- With the texts on, the host's extension names the hit's owner and zone, every second hit
+			-- the head, so the labels follow it.
+			if churn.look_away ~= nil then
+				health.last_unit = "teammate"
+				health.zone = f % 8 == 0 and "head" or nil
 			end
 
 			w:report(unit, HIT_REPORT)
@@ -374,11 +392,13 @@ local function churn_world(t, is_server, element, numbers)
 		is_server = is_server,
 		settings = {
 			show_bar = true, show_dps = true, post_kill_display_duration = 2, dps_report_duration = 3,
-			show_damage_numbers = numbers == true,
+			show_damage_numbers = numbers == true, show_armour_type = numbers == true,
 		},
-		features = numbers and { show_damage_numbers = true } or nil,
+		features = numbers and { show_damage_numbers = true, show_info_label = true } or nil,
 		draws_numbers = numbers == true,
 		draws_dps = numbers == true,
+		draws_labels = numbers == true,
+		localize = { loc_weapon_stats_display_armored = "Flak Armour" },
 	}
 	local w
 
@@ -392,7 +412,7 @@ local function churn_world(t, is_server, element, numbers)
 	local units, shielded = {}, {}
 
 	for i = 1, 60 do
-		units[i] = w:spawn({ shield = i % 10 == 0 and { 100, 100 } or nil })
+		units[i] = w:spawn({ shield = i % 10 == 0 and { 100, 100 } or nil, breed = numbers and LABEL_BREED or nil })
 
 		if i % 10 == 0 then
 			shielded[#shielded + 1] = units[i]
@@ -484,6 +504,7 @@ local function measure_churn(t, is_server, element, numbers)
 	local before = heap_bytes()
 	local logic_before, numbers_before = bar_logic.bytes, number_bytes.bytes
 	local dps_before, dps_calls = dps.bytes, dps.calls
+	local localized = w.n_localize
 	local promotions, demotions, releases = st.n_promotions, st.n_demotions, st.n_releases
 	local fading, dying, animating = churn.fading, churn.dying, churn.animating
 	local added, merged, created = pool.n_added, pool.n_merged, pool.n_created
@@ -505,6 +526,10 @@ local function measure_churn(t, is_server, element, numbers)
 		(numbers and ", numbers" or "")
 
 	if numbers then
+		-- Every label the churn shows was localized in the warm-up: no cache miss in the measured
+		-- frames.
+		t.ok(localized > 0, where .. ": labels localized")
+		t.eq(w.n_localize, localized, where .. ": no label localized in the measured frames")
 		t.ok(pool.n_added - added >= 50, where .. ": numbers made")
 		t.ok(pool.n_merged - merged >= 50, where .. ": numbers merged")
 		t.eq(pool.n_free + pool.n_live, pool.n_created, where .. ": the pool's count")

@@ -21,23 +21,31 @@
 -- whether a number is drawn, only advanced or frozen is each side's own decision. The enemy stands
 -- 5 m ahead of the camera, on the screen's centre at a distance fade of 1, or 5 m behind it while
 -- off screen (the marker's marker.draw false). Every frame the number lists are compared field by
--- field, num_next against add_on_next_number, and every text drawn, damage numbers and DPS reports,
--- in order (text, font size, position, colour). The host's numbers take their colours from the
--- health extension's last hit; a client's (client = true) from the attack reports, which feed the
--- marker's caches through a copy of the mod's hook (support/client_hook.lua) and Path R's through
--- the ring; there every health change comes with its report in the same frame. The info label is
--- not compared yet: Path R does not draw it.
+-- field, num_next against add_on_next_number, and every text drawn, damage numbers, DPS reports and
+-- info labels, in order (text, font size, position, colour). The host's numbers take their colours,
+-- and its armour labels their zone, from the health extension's last hit; a client's numbers
+-- (client = true) take theirs from the attack reports, which feed the marker's caches through a copy
+-- of the mod's hook (support/client_hook.lua) and Path R's through the ring, and its labels never
+-- name a zone; there every health change comes with its report in the same frame. The enemy's
+-- breed has flak armour, super armour on the head, and a name, all localized.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local HEALTH_BAR_LOGIC = "scripts/ui/hud/elements/hud_health_bar_logic"
 local RING_SIZE = 2048
--- The enemy's breed: a weak spot and super armour on the head.
+-- The enemy's breed: flak armour, a weak spot and super armour on the head; and what Localize
+-- gives for its name and armour types (the info label).
 local BREED = {
 	name = "renegade_berzerker",
 	display_name = "loc_breed_display_name_renegade_berzerker",
 	tags = { minion = true, elite = true },
 	hit_zone_weakspot_types = { head = "headshot" },
+	armor_type = "armored",
 	hitzone_armor_override = { head = "super_armor" },
+}
+local LOCALIZE = {
+	loc_weapon_stats_display_armored = "Flak Armour",
+	loc_weapon_stats_display_super_armor = "Carapace",
+	loc_breed_display_name_renegade_berzerker = "Scab Rager",
 }
 -- The font manager's data for the texts' font.
 local FONT_DATA = { path = { "content/ui/fonts/proxima_nova_bold" }, render_flags = 3 }
@@ -66,6 +74,7 @@ local function new_twin(t, options)
 		game_modules = { HEALTH_BAR_LOGIC },
 		breed = BREED,
 		sources = options.sources,
+		localize = LOCALIZE,
 	})
 	local env, G = d.env, d.G
 
@@ -117,6 +126,8 @@ local function new_twin(t, options)
 		Numbers = Numbers,
 		draws_numbers = true,
 		draws_dps = true,
+		draws_labels = true,
+		Localize = G.Localize,
 	})
 
 	-- Path R's draw, over the same template.
@@ -173,7 +184,7 @@ local function new_twin(t, options)
 		-- frames with a numbered candidate.
 		numbers = {
 			drawn = 0, crit = 0, weakspot = 0, merged = 0, shrinking = 0, advanced = 0, frozen = 0, numbered = 0,
-			removed = 0, dps = 0,
+			removed = 0, dps = 0, labels = 0, super_armour = 0, names = 0,
 		},
 	}, Twin)
 
@@ -515,7 +526,8 @@ function Twin:compare_numbers()
 		t.eq(#list, 0, where .. ": the marker's numbers without an entry")
 	end
 
-	-- Every text drawn, in order: the marker's (its numbers, then its DPS report) against Path R's.
+	-- Every text drawn, in order: the marker's (its numbers, its DPS report, its label) against Path
+	-- R's.
 	local texts = d.texts
 	local draws = self.stubs.draws
 	local drawn = {}
@@ -548,6 +560,10 @@ function Twin:compare_numbers()
 			counts.shrinking = counts.shrinking + (hm.font_size < 17 and 1 or 0)
 		elseif hm.text:find(" DPS$") then
 			counts.dps = counts.dps + 1
+		else
+			counts.labels = counts.labels + 1
+			counts.super_armour = counts.super_armour + (hm.text == "Carapace" and 1 or 0)
+			counts.names = counts.names + (hm.text == "Scab Rager" and 1 or 0)
 		end
 	end
 
@@ -651,7 +667,7 @@ local function main_fight(twin, shielded)
 	twin:run_to_removal(15)
 end
 
--- The damage numbers are on in every case.
+-- The damage numbers and the info label are on in every case.
 local function matrix_case(t, index, post_kill, show_dps, dps_duration, show_bar, show_healthbar, full_debug)
 	local shielded = index % 2 == 1
 	local twin = new_twin(t, {
@@ -662,8 +678,9 @@ local function matrix_case(t, index, post_kill, show_dps, dps_duration, show_bar
 			dps_report_duration = dps_duration,
 			show_bar = show_bar,
 			show_damage_numbers = true,
+			show_armour_type = true,
 		},
-		features = { show_healthbar = show_healthbar, show_dps = true, show_damage_numbers = true },
+		features = { show_healthbar = show_healthbar, show_dps = true, show_damage_numbers = true, show_info_label = true },
 		full_debug = full_debug,
 		shield = shielded and { 100, 100 } or nil,
 	})
@@ -720,9 +737,10 @@ tests[#tests + 1] = { "records match the marker over the settings matrix", funct
 		t.ok((drawn[id] or 0) > 0, id .. " was compared while drawn")
 	end
 
-	-- The numbers were compared drawn, as weak spot and critical ones too.
-	for _, id in ipairs({ "drawn", "crit", "weakspot", "shrinking" }) do
-		t.ok((drawn["numbers_" .. id] or 0) > 0, "numbers " .. id .. " were compared")
+	-- The numbers were compared drawn, as weak spot and critical ones too, and so were the DPS
+	-- reports and the labels, a head's super armour among them.
+	for _, id in ipairs({ "drawn", "crit", "weakspot", "shrinking", "dps", "labels", "super_armour" }) do
+		t.ok((drawn["numbers_" .. id] or 0) > 0, "texts " .. id .. " were compared")
 	end
 end }
 
@@ -944,13 +962,14 @@ end }
 -- Damage numbers and numbered candidates
 -- ---------------------------------------------------------------------------
 
--- A twin with the damage numbers on (the setting and the breed's switch). options as new_twin's;
--- settings and features are added to.
+-- A twin with the damage numbers and the info label (armour type) on (the settings and the breed's
+-- switches). options as new_twin's; settings and features are added to.
 local function numbers_twin(t, options)
 	options = options or {}
 
-	local settings = { show_bar = true, show_damage_numbers = true, show_dps = false, post_kill_display_duration = 2 }
-	local features = { show_healthbar = true, show_damage_numbers = true, show_dps = true }
+	local settings = { show_bar = true, show_damage_numbers = true, show_dps = false, post_kill_display_duration = 2,
+		show_armour_type = true }
+	local features = { show_healthbar = true, show_damage_numbers = true, show_dps = true, show_info_label = true }
 
 	for k, v in pairs(options.settings or {}) do
 		settings[k] = v
@@ -1368,6 +1387,79 @@ CASES.breed_toggle = function(t, client)
 	return twin
 end
 
+-- The info label: the armour type by the zone of the last hit on the host (a client's is never
+-- named), one without a health change, the enemy's name, full debug, off and on, through a
+-- demotion and a promotion, and its post-kill hide.
+CASES.labels = function(t, client)
+	local twin = numbers_twin(t, {
+		client = client,
+		seed = 50,
+		settings = { show_damage_numbers = false, show_dps = true, dps_report_duration = 2, post_kill_display_duration = 0 },
+	})
+	local d = twin.d
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.2)
+	twin:hit(50, { zone = "head" })
+	twin:run(0.2)
+	twin:hit(50, { zone = "torso" })
+	twin:run(0.2)
+
+	-- On the host, damage with no report names a zone too (Damage.deal_damage outside an attack, as
+	-- grudge_marks_utils.lua:547 deals it); the host reads its records every frame. A client sees
+	-- every health change with its report here.
+	if not client then
+		twin:hit(25, { zone = "head", no_report = true })
+		twin:run(0.2)
+		twin:hit(25, { zone = "torso", no_report = true })
+		twin:run(0.2)
+	end
+
+	-- A hit on the head with no health change, and its report.
+	if not client then
+		d:set_last_hit("teammate", "head", false)
+	end
+
+	twin:report(0, true)
+	twin:run(0.2)
+	twin:set_feature("info_label_content", "enemy_name")
+	twin:run(0.2)
+	twin:set_full_debug(true)
+	twin:run(0.2)
+	twin:set_full_debug(false)
+	twin:set_feature("info_label_content", "armour_type")
+	twin:set("show_armour_type", false)
+	twin:run(0.2)
+	twin:set("show_armour_type", true)
+	twin:run(0.2)
+	-- Through a demotion, with the zone moved and the mode changed while a candidate.
+	twin:set("show_damage_numbers", true)
+	twin:hit(40, { zone = "head" })
+	twin:run(0.3)
+	demote_off_screen(twin)
+	twin:set_feature("info_label_content", "enemy_name")
+	twin:run(0.2)
+	twin:hit(30)
+	twin:run(0.5)
+	twin:set_feature("info_label_content", "armour_type")
+	twin:hit(30, { zone = "head" })
+	twin:run(0.5)
+	-- The breed's bar off: the label shows without it, alone once the numbers ran out.
+	twin:set_feature("show_healthbar", false)
+	twin:hit(20)
+	twin:run(3.5)
+	twin:set_feature("show_healthbar", true)
+	-- The kill at post-kill 0 with the DPS report: the label goes with the post-kill hide.
+	twin:kill()
+	twin:run_to_removal(4)
+	t.ok(twin.numbers.labels > 30, "labels compared: " .. twin.numbers.labels)
+	t.ok(twin.numbers.names > 0, "the enemy's name compared")
+	t.ok((twin.numbers.super_armour > 0) == not client, "super armour on the host only: " .. twin.numbers.super_armour)
+
+	return twin
+end
+
 for _, client in ipairs({ false, true }) do
 	local where = client and "client" or "host"
 
@@ -1396,42 +1488,50 @@ for _, client in ipairs({ false, true }) do
 	end }
 end
 
-tests[#tests + 1] = { "damage numbers over the switches: global, per enemy, full debug, post-kill, DPS (32 cases)", function(t)
+tests[#tests + 1] = { "texts over the switches: numbers and label, global and per enemy, label mode, full debug, post-kill (128 cases)", function(t)
 	t.need_game_source()
 
 	local index = 0
+	local labels, names = 0, 0
 
-	for _, global in ipairs({ true, false }) do
-		for _, per_enemy in ipairs({ true, false }) do
-			for _, full_debug in ipairs({ false, true }) do
-				for _, post_kill in ipairs({ 0, 2 }) do
-					for _, show_dps in ipairs({ true, false }) do
-						index = index + 1
+	for _, numbers in ipairs({ true, false }) do
+		for _, numbers_enemy in ipairs({ true, false }) do
+			for _, label in ipairs({ true, false }) do
+				for _, label_enemy in ipairs({ true, false }) do
+					for _, mode in ipairs({ "armour_type", "enemy_name" }) do
+						for _, full_debug in ipairs({ false, true }) do
+							for _, post_kill in ipairs({ 0, 2 }) do
+								index = index + 1
 
-						local ok, err = pcall(function()
-							local twin = numbers_twin(t, {
-								seed = 2000 + index,
-								settings = { show_damage_numbers = global, post_kill_display_duration = post_kill,
-									show_dps = show_dps, dps_report_duration = 3 },
-								features = { show_damage_numbers = per_enemy },
-								full_debug = full_debug,
-							})
+								local ok, err = pcall(function()
+									local twin = numbers_twin(t, {
+										seed = 2000 + index,
+										settings = { show_damage_numbers = numbers, show_armour_type = label,
+											post_kill_display_duration = post_kill, show_dps = true, dps_report_duration = 3 },
+										features = { show_damage_numbers = numbers_enemy, show_info_label = label_enemy,
+											info_label_content = mode },
+										full_debug = full_debug,
+									})
 
-							twin:run(0.2)
-							twin:hit(200, { zone = "head" })
-							twin:frame()
-							twin:hit(50)
-							twin:run(0.4)
-							twin:hit(120, { crit = true })
-							twin:run(1)
-							twin:kill()
-							twin:run_to_removal(6)
-						end)
+									twin:run(0.2)
+									twin:hit(200, { zone = "head" })
+									twin:frame()
+									twin:hit(50)
+									twin:run(0.4)
+									twin:hit(120, { crit = true })
+									twin:run(1)
+									twin:kill()
+									twin:run_to_removal(6)
+									labels = labels + twin.numbers.labels
+									names = names + twin.numbers.names
+								end)
 
-						if not ok then
-							t.fail(string.format("global %s, per enemy %s, full debug %s, post-kill %s, DPS %s: %s",
-								tostring(global), tostring(per_enemy), tostring(full_debug), tostring(post_kill),
-								tostring(show_dps), tostring(err)))
+								if not ok then
+									t.fail(string.format("numbers %s/%s, label %s/%s, %s, full debug %s, post-kill %s: %s",
+										tostring(numbers), tostring(numbers_enemy), tostring(label), tostring(label_enemy), mode,
+										tostring(full_debug), tostring(post_kill), tostring(err)))
+								end
+							end
 						end
 					end
 				end
@@ -1439,7 +1539,8 @@ tests[#tests + 1] = { "damage numbers over the switches: global, per enemy, full
 		end
 	end
 
-	t.eq(index, 32)
+	t.eq(index, 128)
+	t.ok(labels > 0 and names > 0, "labels compared: " .. labels .. ", names " .. names)
 end }
 
 -- I2 for a numbered candidate: killed with nothing to draw (post-kill 0, DPS off), it is released;
@@ -1615,6 +1716,31 @@ tests[#tests + 1] = { "the text comparison fails for each planted defect of the 
 		{ "candidates of a breed turned off kept until the sweep", "HealthbarsRecords.lua",
 			"\t\tif e.features.enabled ~= true then\n\t\t\trelease(st, e)\n\t\tend\n\tend\n\n\tlocal recs",
 			"\tend\n\n\tlocal recs", "breed_toggle" },
+	})
+end }
+
+tests[#tests + 1] = { "the text comparison fails for each planted defect of the info label", function(t)
+	check_defects(t, {
+		{ "drawn at the numbers' height", "HealthbarsDraw.lua",
+			"x0, y0 - N_LABEL_Y, z0", "x0, y0, z0", "labels" },
+		{ "a record with only its label not drawn", "HealthbarsDraw.lua",
+			"(e.bar_on or n_num > 0 or text and (e.dps_text or e.label))", "(e.bar_on or n_num > 0 or text and e.dps_text)",
+			"labels" },
+		{ "no zone read at a report", "HealthbarsRecords.lua",
+			"\telseif e.label_zoned then\n\t\tread_zone(st, e, live_ext(st, e))", "\telseif false then\n\t\tread_zone(st, e, live_ext(st, e))",
+			"labels" },
+		{ "no zone read at a health change without a number", "HealthbarsRecords.lua",
+			"\telseif e.label_zoned then\n\t\tlocal ext = e.ext", "\telseif false then\n\t\tlocal ext = e.ext", "labels" },
+		{ "a zone change that leaves the label", "HealthbarsRecords.lua",
+			"\t\tif e.label_zoned then\n\t\t\te.label = armour_label(st, e)", "\t\tif false then\n\t\t\te.label = armour_label(st, e)",
+			"labels" },
+		{ "the post-kill hide keeps the label", "HealthbarsRecords.lua",
+			"\te.nums_on = false\n\te.label = false\n", "\te.nums_on = false\n", "labels" },
+		{ "full debug keeps the name mode", "HealthbarsRecords.lua",
+			"if not full_debug and e.features.info_label_content == st.label_name_mode then",
+			"if e.features.info_label_content == st.label_name_mode then", "labels" },
+		{ "no refresh at a promotion", "HealthbarsRecords.lua",
+			"\tif e.trev ~= st.cfg.rev then\n\t\trefresh_text(st, e)", "\tif false then\n\t\trefresh_text(st, e)", "labels" },
 	})
 end }
 

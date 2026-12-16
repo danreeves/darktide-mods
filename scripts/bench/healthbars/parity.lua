@@ -359,8 +359,9 @@ for i = 1, MARKERS do
 		damage_taken = function() return health.damage end,
 		total_damage_taken = function() return health.damage end,
 		max_health = function() return health.max end,
-		last_damaging_unit = function() return nil end,
-		last_hit_zone_name = function() return nil end,
+		-- The texts' labels: the last hit's owner and zone, set per frame (none in the bars' run).
+		last_damaging_unit = function() return unit.last_unit end,
+		last_hit_zone_name = function() return unit.zone end,
 		was_hit_by_critical_hit_this_render_frame = function() return false end,
 	}
 	objects_by_id[i] = { shield_health = 0, shield_max_health = 100 }
@@ -377,7 +378,7 @@ for i, marker in ipairs(world_markers._markers_by_type[template.name]) do
 	entries[i] = {
 		unit = marker.unit, node = 0, vis = 0, alpha = 0, bar_on = false, w_h = 0, w_g = 0, off_g = 0, w_b = 0,
 		off_b = 0, off_cap = 0, w_s = 0, in_view = false, ax = 0, ay = 0, az = 0, d2 = 0, state = 2,
-		num_head = false, n_num = 0, num_next = false, dps_text = false,
+		num_head = false, n_num = 0, num_next = false, dps_text = false, label = false,
 	}
 end
 
@@ -467,6 +468,16 @@ end
 -- record gets the report's text from HealthbarsRecords.lua (dps_text_of, HM's format) while the
 -- report's timer runs.
 --
+-- The info label is on for markers 1 to 34 (35 has a breed with it off), in either mode, which
+-- alternates every two frames: the drawing markers' breed (also the transparent and numbered
+-- markers') has a flak armour body, super armour on the head and none named on the torso, which
+-- localizes to "", and a name that cycles through one with a space, one Localize leaves
+-- unlocalized and one it gives as ""; the text-only markers' breed always has a label, so a text-only
+-- marker with no number still draws something. Every frame each unit's health extension names no
+-- last hit (the marker keeps its last zone), a hit without a zone, on the head or on the torso.
+-- Path R's record gets the label from HealthbarsRecords.lua (label_text, with its cache) for the
+-- marker's breed, mode and zone after the update, as the records would.
+--
 -- Each frame has its own cell: RESOLUTION_LOOKUP.scale {1, 0.75, 1.5} x HUD scale {1, 1.3333, 0.75}
 -- x renderer alpha {1, 0.5} x pixel snap {none, on} x render pass {none, "rp", "rp" with hdr} x
 -- render pass flag {none, on} x start layer {0, 7} (432 frames); the render settings' alpha, colour
@@ -479,16 +490,61 @@ end
 local function run_texts()
 	local dns = template.damage_number_settings
 	local BREED_TEXT = { name = "chaos_ogryn_executor", display_name = "loc_breed_display_name_chaos_ogryn_executor",
-		tags = { minion = true, elite = true }, hit_zone_weakspot_types = {} }
+		tags = { minion = true, elite = true }, hit_zone_weakspot_types = {}, armor_type = "berserker" }
+	local BREED_EMPTY = { name = "cultist_mutant", display_name = "loc_breed_display_name_cultist_mutant",
+		tags = { minion = true, special = true }, hit_zone_weakspot_types = {}, armor_type = "armored" }
 	local breed_features = mod._healthbar_breed_features
+	local NAMES = { "loc_breed_display_name_renegade_berzerker", "loc_breed_display_name_unknown",
+		"loc_breed_display_name_empty" }
+	local LOC = {
+		loc_weapon_stats_display_armored = "Flak Armour",
+		loc_weapon_stats_display_super_armor = "Carapace",
+		loc_weapon_stats_display_unarmored = "",
+		loc_weapon_stats_display_berzerker = "Maniac",
+		loc_breed_display_name_renegade_berzerker = "Scab Rager",
+		loc_breed_display_name_chaos_ogryn_executor = "Crusher",
+		loc_breed_display_name_empty = "",
+	}
+	local LABELS = { "Flak Armour", "Carapace", "Maniac", "Scab Rager", "Crusher" }
 
+	-- The game's Localize, which the template reads at every call.
+	Localize = function(key)
+		return LOC[key] or "<unlocalized " .. tostring(key) .. ">"
+	end
+
+	BREED_SHOWN.armor_type = "armored"
+	BREED_SHOWN.hitzone_armor_override = { head = "super_armor", torso = "unarmored" }
 	settings.show_damage_numbers = true
 	settings.show_dps = true
+	settings.show_armour_type = true
 	breed_features[BREED_SHOWN.name].show_damage_numbers = true
 	breed_features[BREED_SHOWN.name].show_dps = true
+	breed_features[BREED_SHOWN.name].show_info_label = true
 	breed_features[BREED_TEXT.name] = features(false)
 	breed_features[BREED_TEXT.name].show_damage_numbers = true
 	breed_features[BREED_TEXT.name].show_dps = true
+	breed_features[BREED_TEXT.name].show_info_label = true
+	breed_features[BREED_EMPTY.name] = features(false)
+	breed_features[BREED_EMPTY.name].show_damage_numbers = true
+	breed_features[BREED_EMPTY.name].show_dps = true
+
+	-- The records' label texts.
+	local label_state = Records.new({
+		HudHealthBarLogic = {},
+		template = template,
+		cfg = {},
+		dev = {},
+		has_extension = ScriptUnit.has_extension,
+		game_object_field = GameSession.game_object_field,
+		new_array = function() return {} end,
+		new_map = function() return {} end,
+		Numbers = Numbers,
+		draws_labels = true,
+		Localize = function(key)
+			return Localize(key)
+		end,
+	})
+	local label_entry = { breed = false, features = false, zone = false }
 
 	local DRAWS, TEXT_ONLY, TRANSPARENT, EMPTY, NUMBERED = 1, 2, 3, 4, 5
 	local roles, recs, numc = {}, {}, {}
@@ -498,7 +554,8 @@ local function run_texts()
 			NUMBERED
 
 		roles[j] = role
-		markers[j].widget.content.breed = (role == TEXT_ONLY or role == EMPTY) and BREED_TEXT or BREED_SHOWN
+		markers[j].widget.content.breed = role == TEXT_ONLY and BREED_TEXT or role == EMPTY and BREED_EMPTY or
+			BREED_SHOWN
 
 		if role == NUMBERED then
 			entries[j].state = 1
@@ -574,7 +631,8 @@ local function run_texts()
 		elseif role == DRAWS then
 			return (f + j) % 5
 		elseif role == TEXT_ONLY then
-			return (f + j) % 4 + 1
+			-- None in some frames: the label still draws.
+			return (f + j) % 4
 		elseif role == EMPTY then
 			return 0
 		end
@@ -615,6 +673,8 @@ local function run_texts()
 		frames = 0, numbers = 0, crit = 0, weakspot = 0, expand = 0, shrink = 0, below_zero = 0, removal = 0, order8 = 0,
 		text_only = 0, transparent_in_view = 0, numbered = 0, numbered_in_view = 0, capped = 0, calls = 0,
 		dps = 0, dps_total = 0, dps_alone = 0, dps_ended = 0, post_kill_bars = 0,
+		labels = 0, labels_armour = 0, labels_name = 0, labels_super_armour = 0, labels_spaced = 0, labels_none = 0,
+		labels_only = 0,
 		differences = 0, view_differences = 0, list_differences = 0,
 	}
 	local reported = 0
@@ -662,8 +722,13 @@ local function run_texts()
 		t = t + dt
 		RESOLUTION_LOOKUP.scale = cell.res_scale
 		world_markers._draw_layer = cell.start_layer
+		-- The labels' modes and the drawing breed's name.
+		breed_features[BREED_SHOWN.name].info_label_content = f % 4 < 2 and "armour_type" or "enemy_name"
+		breed_features[BREED_TEXT.name].info_label_content = (f % 4 == 1 or f % 4 == 2) and "enemy_name" or
+			"armour_type"
+		BREED_SHOWN.display_name = NAMES[f % #NAMES + 1]
 
-		-- The frame's bars, places and numbers.
+		-- The frame's bars, places, numbers and last hits.
 		for j = 1, MARKERS do
 			local marker = markers[j]
 			local content = marker.widget.content
@@ -689,6 +754,14 @@ local function run_texts()
 
 			content.fade_delay = nil
 			unit.x, unit.y, unit.z = place(f, j, cell.scale)
+
+			-- The last hit: none named (the marker keeps its zone), none with a zone, the head or the
+			-- torso. The name the marker took at its creation goes, so it localizes the breed's of now.
+			local hit = (f + 2 * j) % 4
+
+			unit.last_unit = hit > 0 and "player" or nil
+			unit.zone = hit == 2 and "head" or hit == 3 and "torso" or nil
+			content.enemy_name_text = nil
 
 			-- Alive, or dead as the update's death branch left it, its timers one dt above what they
 			-- will be after this update.
@@ -782,6 +855,20 @@ local function run_texts()
 			else
 				e.dps_text = false
 			end
+
+			-- The label while it is on and no post-kill hide took it (the records' hide_post_kill, also
+			-- when this update hid it after taking the flag), for the breed, mode and zone the update
+			-- left.
+			if content.healthbars_show_info_label == true and content.post_kill_ui_visible ~= false then
+				local breed = content.breed
+
+				label_entry.breed = breed
+				label_entry.features = breed_features[breed.name]
+				label_entry.zone = content.last_hit_zone_name or false
+				e.label = Records.label_text(label_state, label_entry, false)
+			else
+				e.label = false
+			end
 		end
 
 		local marker_calls = {}
@@ -820,8 +907,23 @@ local function run_texts()
 			local call = marker_calls[i]
 
 			if call:sub(1, 10) == "slug_text " then
+				local label = false
+
+				for k = 1, #LABELS do
+					if call:find(" " .. LABELS[k] .. " {", 1, true) then
+						label = LABELS[k]
+					end
+				end
+
 				if call:find(" DPS {", 1, true) then
 					counts.dps = counts.dps + 1
+				elseif label then
+					counts.labels = counts.labels + 1
+					counts.labels_name = counts.labels_name + ((label == "Scab Rager" or label == "Crusher") and 1 or 0)
+					counts.labels_armour = counts.labels_armour +
+						((label == "Scab Rager" or label == "Crusher") and 0 or 1)
+					counts.labels_super_armour = counts.labels_super_armour + (label == "Carapace" and 1 or 0)
+					counts.labels_spaced = counts.labels_spaced + (label:find(" ", 1, true) and 1 or 0)
 				else
 					counts.numbers = counts.numbers + 1
 				end
@@ -841,7 +943,17 @@ local function run_texts()
 			if role == NUMBERED then
 				projected = n > 0
 			else
-				projected = e.vis > 0 and (e.bar_on or n > 0 or e.dps_text) or n > 0
+				projected = e.vis > 0 and (e.bar_on or n > 0 or e.dps_text or e.label) or n > 0
+			end
+
+			-- The labels on and drawn, or with no text.
+			if marker.draw and widget.visible and widget.content.healthbars_show_info_label == true and
+				widget.content.post_kill_ui_visible ~= false then
+				if not e.label then
+					counts.labels_none = counts.labels_none + 1
+				elseif role == TEXT_ONLY and n == 0 and not e.dps_text then
+					counts.labels_only = counts.labels_only + 1
+				end
 			end
 
 			-- The death states drawn.
@@ -943,16 +1055,19 @@ local function run_texts()
 	local text = format(
 		"parity-texts: frames=%d numbers=%d crit=%d weakspot=%d expand=%d shrink=%d below_zero=%d removal=%d " ..
 		"order8=%d text_only=%d transparent_in_view=%d numbered=%d numbered_in_view=%d capped_frames=%d " ..
-		"dps=%d dps_total=%d dps_alone=%d dps_ended=%d post_kill_bars=%d calls=%d " ..
+		"dps=%d dps_total=%d dps_alone=%d dps_ended=%d post_kill_bars=%d labels=%d labels_armour=%d " ..
+		"labels_name=%d labels_super_armour=%d labels_spaced=%d labels_none=%d labels_only=%d calls=%d " ..
 		"differences=%d view_differences=%d list_differences=%d",
 		counts.frames, counts.numbers, counts.crit, counts.weakspot, counts.expand, counts.shrink, counts.below_zero,
 		counts.removal, counts.order8, counts.text_only, counts.transparent_in_view, counts.numbered,
 		counts.numbered_in_view, counts.capped, counts.dps, counts.dps_total, counts.dps_alone, counts.dps_ended,
-		counts.post_kill_bars, counts.calls, counts.differences, counts.view_differences, counts.list_differences)
+		counts.post_kill_bars, counts.labels, counts.labels_armour, counts.labels_name, counts.labels_super_armour,
+		counts.labels_spaced, counts.labels_none, counts.labels_only, counts.calls, counts.differences,
+		counts.view_differences, counts.list_differences)
 
 	print(text)
 	os.exit((counts.differences == 0 and counts.view_differences == 0 and counts.list_differences == 0 and
-		counts.numbers > 0 and counts.dps > 0) and 0 or 1)
+		counts.numbers > 0 and counts.dps > 0 and counts.labels > 0) and 0 or 1)
 end
 
 if TEXTS then

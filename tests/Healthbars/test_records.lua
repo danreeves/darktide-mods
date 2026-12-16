@@ -2488,6 +2488,313 @@ test("no getter runs on a removed extension: deaths read after the extension wen
 end)
 
 -- ---------------------------------------------------------------------------
+-- The info label
+-- ---------------------------------------------------------------------------
+
+-- A breed with an armour type, super armour on the head, and a name.
+local LABEL_BREED = {
+	name = "renegade_berzerker",
+	display_name = "loc_breed_display_name_renegade_berzerker",
+	tags = { minion = true, elite = true },
+	hit_zone_weakspot_types = { head = "headshot" },
+	armor_type = "armored",
+	hitzone_armor_override = { head = "super_armor" },
+}
+
+local LOCALIZE = {
+	loc_weapon_stats_display_armored = "Flak Armour",
+	loc_weapon_stats_display_super_armor = "Carapace",
+	loc_breed_display_name_renegade_berzerker = "Scab Rager",
+}
+
+-- A world whose records keep the info label: the setting and the breed's switch on, in the armour
+-- type mode, and the renderer's draws_labels. options: is_server, settings, features (added to),
+-- localize, draws_numbers, draws_dps.
+local function label_world(t, options)
+	options = options or {}
+
+	local features = { show_info_label = true, info_label_content = "armour_type" }
+	local overrides = { show_armour_type = true }
+
+	for k, v in pairs(options.features or {}) do
+		features[k] = v
+	end
+
+	for k, v in pairs(options.settings or {}) do
+		overrides[k] = v
+	end
+
+	return world(t, {
+		settings = settings(overrides),
+		features = features,
+		is_server = options.is_server,
+		draws_labels = true,
+		draws_numbers = options.draws_numbers,
+		draws_dps = options.draws_dps,
+		localize = options.localize or LOCALIZE,
+	})
+end
+
+test("the info label: the armour type, by the hit zone on the host; the enemy's name; full debug's armour type", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = label_world(t, { is_server = is_server })
+		local unit = w:spawn({ breed = LABEL_BREED })
+
+		w:frame()
+
+		local e = w:entry(unit)
+
+		t.eq(e.label, false, where .. ": a candidate takes its label at its promotion")
+		w:hit(unit, 100)
+		w:frame()
+		t.eq(e.state, w.Records.REC, where)
+		t.eq(e.label, "Flak Armour", where .. ": the body armour, no zone named yet")
+		t.eq(e.label_zoned, true, where)
+
+		-- A client's zone is never named (husk_health_extension.lua:105-126): its label stays the body
+		-- armour, as HM's "center_mass".
+		w:hit(unit, 50, { zone = "head" })
+		w:frame()
+		t.eq(e.label, is_server and "Carapace" or "Flak Armour", where .. ": the head's armour")
+		w:hit(unit, 50, { zone = "torso" })
+		w:frame()
+		t.eq(e.label, "Flak Armour", where .. ": no armour by zone for the torso")
+		-- A hit without a health change names a zone too: read at its report, on the host only (a
+		-- client's reads nothing of the extension).
+		local hit_info = w.reads.hit_info
+
+		w:hit(unit, 0, { zone = "head" })
+		w:frame()
+		t.eq(e.damage, 200, where)
+		t.eq(e.label, is_server and "Carapace" or "Flak Armour", where .. ": read at the report")
+		t.eq(w.reads.hit_info > hit_info, is_server, where .. ": the last hit's getters")
+
+		-- The enemy-name mode follows no zone.
+		w.features.info_label_content = "enemy_name"
+		w:set("show_armour_type", true)
+		w:frame()
+		t.eq(e.label, "Scab Rager", where)
+		t.eq(e.label_zoned, false, where)
+
+		-- Full debug takes the armour type, whatever the mode.
+		w.env.mod._psykhanium_full_debug_display = true
+		w.Records.read_settings(w.cfg, w.env.mod)
+		w:frame()
+		t.eq(e.label, is_server and "Carapace" or "Flak Armour", where .. ": full debug")
+		t.eq(e.label_zoned, true, where)
+		w.env.mod._psykhanium_full_debug_display = nil
+		w.features.info_label_content = "armour_type"
+
+		-- Off by the setting or the breed's switch, and not kept while the renderer does not draw it.
+		w:set("show_armour_type", false)
+		w:frame()
+		t.eq(e.label, false, where .. ": the setting off")
+		t.eq(e.label_zoned, false, where)
+		w:set("show_armour_type", true)
+		w:frame()
+		t.ok(e.label, where)
+		w.features.show_info_label = false
+		w:set("show_armour_type", true)
+		w:frame()
+		t.eq(e.label, false, where .. ": the breed's switch off")
+		w.features.show_info_label = true
+		w.st.draws_labels = false
+		w:set("show_armour_type", true)
+		w:frame()
+		t.eq(e.label, false, where .. ": not drawn")
+		w:check_invariants(t, { after_update = true })
+	end
+end)
+
+test("the label's texts: Localize once per key and HUD, none for an empty or unlocalized text", function(t)
+	local w = label_world(t, {
+		localize = {
+			loc_weapon_stats_display_armored = "Flak Armour",
+			loc_weapon_stats_display_unarmored = "",
+			loc_breed_display_name_renegade_berzerker = "Scab Rager",
+		},
+	})
+
+	local function label_of(breed, mode)
+		w.features.info_label_content = mode or "armour_type"
+		w:set("show_armour_type", true)
+
+		local unit = w:spawn({ breed = breed })
+
+		w:frame()
+		w:hit(unit, 10)
+		w:frame()
+
+		return w:entry(unit).label
+	end
+
+	t.eq(label_of(LABEL_BREED), "Flak Armour")
+
+	local calls = w.n_localize
+
+	for _ = 1, 5 do
+		t.eq(label_of(LABEL_BREED), "Flak Armour")
+	end
+
+	t.eq(w.n_localize, calls, "localized once for the HUD")
+	-- HM's _localize_or_fallback with "" (HealthbarMarker.lua:249-260, 305-324).
+	t.eq(label_of({ name = "a", armor_type = "berserker" }), false, "unlocalized")
+	t.eq(label_of({ name = "b", armor_type = "unarmored" }), false, "an empty text")
+	t.eq(label_of({ name = "c", armor_type = "no_such_type" }), false, "an armour type without a loc key")
+	t.eq(label_of({ name = "d" }), false, "no armour type")
+	t.eq(label_of({ name = "e", display_name = "" }, "enemy_name"), false, "an empty name key")
+	t.eq(label_of({ name = "f" }, "enemy_name"), false, "no name")
+	t.eq(label_of({ name = "g", display_name = "loc_x" }, "enemy_name"), false, "an unlocalized name")
+	t.eq(label_of(LABEL_BREED, "enemy_name"), "Scab Rager")
+
+	-- A second HUD localizes again (I11: a language change shows from the next HUD on).
+	calls = w.n_localize
+	w:attach()
+	t.eq(label_of(LABEL_BREED, "enemy_name"), "Scab Rager")
+	t.eq(w.n_localize, calls + 1, "the next HUD localizes again")
+end)
+
+test("the post-kill hide takes the label away for good; a dying candidate is kept for its label", function(t)
+	local w = label_world(t, { settings = { post_kill_display_duration = 0, show_dps = true }, draws_dps = true })
+	local unit = w:spawn({ breed = LABEL_BREED })
+
+	w:frame()
+	w:hit(unit, 100)
+	w:frame()
+
+	local e = w:entry(unit)
+
+	t.eq(e.label, "Flak Armour")
+	w:kill(unit)
+	w:frame()
+	t.eq(e.dying, true)
+	t.eq(e.pk_visible, false)
+	t.eq(e.label, false, "hidden with the bar")
+	t.eq(e.label_zoned, false)
+	w:set("show_armour_type", true)
+	w:frame()
+	t.eq(e.label, false, "the refresh keeps it off")
+
+	-- A candidate killed with only its label to show for the post-kill time is kept for it, and
+	-- shows it (HealthbarMarker.lua:1329-1330, 472-494); without the label it is released.
+	w:set("post_kill_display_duration", 2)
+	w:set("show_dps", false)
+
+	local quiet = { enabled = true, show_healthbar = false, show_info_label = true, info_label_content = "armour_type" }
+	local labelled = w:spawn({ breed = LABEL_BREED, features = quiet })
+
+	w:frame()
+	w:kill(labelled)
+	w:frame()
+
+	local l = w:entry(labelled)
+
+	t.eq(l.state, w.Records.REC, "kept for its label")
+	t.eq(l.bar_on, false)
+	t.eq(l.label, "Flak Armour")
+	t.eq(w.st.n_want, 1, "wanted for its label")
+
+	quiet.show_info_label = false
+
+	local bare = w:spawn({ breed = LABEL_BREED, features = quiet })
+
+	w:frame()
+	w:kill(bare)
+	w:frame()
+	t.eq(w:entry(bare), nil, "nothing to show: released")
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("no getter runs on a removed extension with a zoned label: reports, settings and deaths after it went", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = label_world(t, { is_server = is_server })
+		local record_unit, candidate_unit = w:spawn({ breed = LABEL_BREED }), w:spawn({ breed = LABEL_BREED })
+
+		w:frame()
+		w:hit(record_unit, 100, { zone = "head" })
+		w:hit(candidate_unit, 100)
+		w:frame()
+
+		local record, candidate = w:entry(record_unit), w:entry(candidate_unit)
+
+		run_until_demoted(t, w, candidate)
+		w:hit(record_unit, 50, { zone = "head" })
+		w:frame()
+		t.eq(record.label_zoned, true, where)
+		t.eq(candidate.label_zoned, true, where)
+
+		-- The extensions go before the deaths are read (the world's extensions now raise an error on
+		-- any getter): reports on both, a settings change (every record's flags again), and the
+		-- deaths with their killing blows.
+		for _, unit in ipairs({ record_unit, candidate_unit }) do
+			if is_server then
+				w:kill(unit, { hit = { zone = "torso" } })
+				w:remove_extension(unit)
+				w:report(unit, { damage = 0 })
+			else
+				w:kill(unit, { strip = true })
+				w:report(unit, { damage = 900 })
+			end
+		end
+
+		w:set("show_armour_type", true)
+		w:frame()
+		t.eq(record.dying, true, where)
+		t.eq(candidate.dying, true, where .. ": promoted as dying")
+		t.eq(candidate.label, "Flak Armour", where .. ": the label of its last read zone")
+		w:report(record_unit, { damage = 0 })
+		w:set("show_armour_type", true)
+		w:run(0.5)
+		w:check_invariants(t, { after_update = true })
+	end
+end)
+
+test("a numbered candidate keeps its label through the revision pass; a promotion takes the label anew", function(t)
+	local w = label_world(t, { draws_numbers = true, settings = { show_damage_numbers = true },
+		features = { show_damage_numbers = true } })
+	local unit = w:spawn({ breed = LABEL_BREED })
+
+	w:frame()
+	w:hit(unit, 100)
+	w:frame()
+
+	local e = w:entry(unit)
+
+	run_until_demoted(t, w, e)
+	t.ok(e.ni > 0)
+	t.eq(e.label, "Flak Armour")
+
+	local trev = e.trev
+
+	-- The revision pass clears only a member's numbers that are off; its label, zone flag and
+	-- revision stay until it is a record again.
+	w:set("show_armour_type", false)
+	w:frame()
+	t.eq(e.ni > 0 and e.n_num > 0, true, "still a numbered candidate")
+	t.eq(e.label, "Flak Armour")
+	t.eq(e.label_zoned, true)
+	t.eq(e.trev, trev)
+	w:hit(unit, 30)
+	w:frame()
+	t.eq(e.state, w.Records.REC)
+	t.eq(e.label, false, "the promotion takes the settings of now")
+	t.eq(e.trev, w.cfg.rev)
+
+	-- And the other way: the label turned on while it is a numbered candidate shows at its promotion.
+	run_until_demoted(t, w, e)
+	t.ok(e.ni > 0)
+	w:set("show_armour_type", true)
+	w:frame()
+	t.eq(e.label, false)
+	w:hit(unit, 30)
+	w:frame()
+	t.eq(e.label, "Flak Armour")
+	w:check_invariants(t, { after_update = true })
+end)
+
+-- ---------------------------------------------------------------------------
 -- Pool and containers
 -- ---------------------------------------------------------------------------
 
@@ -2724,11 +3031,12 @@ local TEXT_FIELDS = {
 	dps_text = true,
 }
 
--- The reads an event on the entry may make with every text off: trigger_damage's numbers flag,
--- on_report's colours on a client, promote's list index and settings revision (and the numbers
--- count of refresh_text when that is stale), and the numbers count and list index of demote,
--- release and the post-kill hide.
-local EVENT_READS = { nums_on = true, hit_t = true, hit_crit = true, ni = true, trev = true, n_num = true }
+-- The reads an event on the entry may make with every text off: trigger_damage's numbers flag and
+-- label zone flag, on_report's colours on a client and label zone flag on the host, promote's list
+-- index and settings revision (and the numbers count of refresh_text when that is stale), and the
+-- numbers count and list index of demote, release and the post-kill hide.
+local EVENT_READS = { nums_on = true, label_zoned = true, hit_t = true, hit_crit = true, ni = true, trev = true,
+	n_num = true }
 
 for _, is_server in ipairs({ true, false }) do
 	local where = is_server and "host" or "client"

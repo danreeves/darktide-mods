@@ -745,6 +745,45 @@ test("the runtime's records keep a candidate killed for its DPS report alone, an
 	t.eq(w.counts["Camera.local_position"], nil, "nothing to show, no camera call")
 end)
 
+test("the runtime's records keep the info label, localized once per HUD, and its draw draws it", function(t)
+	local breed = { name = "renegade_berzerker", display_name = "loc_breed_display_name_renegade_berzerker",
+		hit_zone_weakspot_types = {}, armor_type = "armored" }
+	local w = settling(world(t, {
+		settings = { show_armour_type = true },
+		features = { enabled = true, show_healthbar = true, show_info_label = true, info_label_content = "armour_type" },
+	}))
+
+	w.env.localize.loc_weapon_stats_display_armored = "Flak Armour"
+
+	local a, b = w:spawn({ breed = breed }), w:spawn({ breed = breed })
+
+	w:create_hud()
+	w:frames(2)
+	t.eq(w.runtime.records.draws_labels, true)
+	w:hit(a, 100)
+	w:hit(b, 100)
+	w:frames(3)
+	t.eq(w:entry(a).label, "Flak Armour")
+	t.eq(w.n_localize, 1, "one key, localized once")
+	w:clear_counts()
+	w:frame()
+
+	local texts = texts_of(w)
+
+	t.eq(#texts, 2)
+	t.eq(texts[1].text, "Flak Armour")
+	t.eq(w.runtime.n_texts, 2)
+
+	-- A new HUD localizes again.
+	w:destroy_hud()
+	w:create_hud()
+	w:frames(2)
+	w:hit(a, 100)
+	w:frames(2)
+	t.eq(w:entry(a).label, "Flak Armour")
+	t.eq(w.n_localize, 2)
+end)
+
 -- The camera looks away from every enemy (they are all behind it), or back.
 local function look_away(w, away)
 	w.camera.pos[2] = away and 100 or 0

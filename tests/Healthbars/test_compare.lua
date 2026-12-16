@@ -481,53 +481,59 @@ return {
 		t.eq(lines[1]:match("config=(%S+)"), "text")
 	end },
 
-	{ "the bench's text config has no walls: every bar, damage number and DPS report of the world markers pairs with Path R's", function(t)
+	{ "the bench's text configs have no walls: every bar and text of the world markers pairs with Path R's", function(t)
 		t.need_game_source()
 
 		local source = t.Env.game_source():gsub("[/\\]+$", "")
-		local markers, r = temp_path("text_markers.txt"), temp_path("text_r.txt")
-		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-			t.root .. "Healthbars", "heavy", "text", "60", "los=assume_clear")
 
-		t.ok(ok, "record.lua, markers:\n" .. output)
-		output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", r, source, t.root .. "Healthbars",
-			"heavy", "text", "60", "renderer=r", "los=assume_clear")
-		t.ok(ok, "record.lua, Path R:\n" .. output)
+		-- text, text_alt (enemy names), and text as a client whose reports carry the colours.
+		for _, case in ipairs({ { "text" }, { "text_alt" }, { "text", "peer=client", "reports=full" } }) do
+			local config, where = case[1], table.concat(case, " ")
+			local markers, r = temp_path("text_markers.txt"), temp_path("text_r.txt")
+			local options = { "los=assume_clear", unpack(case, 2) }
+			local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
+				t.root .. "Healthbars", "heavy", config, "60", unpack(options))
 
-		local file = assert(io.open(markers, "rb"))
-		local lines = {}
+			t.ok(ok, where .. ": record.lua, markers:\n" .. output)
+			output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", r, source, t.root .. "Healthbars",
+				"heavy", config, "60", "renderer=r", unpack(options))
+			t.ok(ok, where .. ": record.lua, Path R:\n" .. output)
 
-		for line in file:lines() do
-			lines[#lines + 1] = line
+			local file = assert(io.open(markers, "rb"))
+			local lines = {}
+
+			for line in file:lines() do
+				lines[#lines + 1] = line
+			end
+
+			file:close()
+
+			local compared = run(t, "scripts/bench/healthbars/compare.lua", markers, r)
+
+			os.remove(markers)
+			os.remove(r)
+
+			local line = compared:match("compare: [^\n]*")
+			local kinds = count_kinds(lines)
+
+			t.ok(line, where .. ": compare.lua printed no result:\n" .. compared)
+
+			local function count(name)
+				return tonumber(line:match(" " .. name .. "=(%d+)"))
+			end
+
+			-- Walls would block a different third of the bars for each renderer (bench.lua, world_step):
+			-- without them every bar pairs, with no LOS transition, and so does every damage number, DPS
+			-- report and label.
+			t.eq(count("frames"), 660, where)
+			t.ok(count("equal") > 1000, line)
+			t.eq(count("equal"), count("lines_a"), line)
+			t.eq(count("equal"), count("lines_b"), line)
+			t.eq(count("los_transition"), 0, line)
+			t.eq(count("position") + count("size") + count("colour") + count("only_a") + count("only_b"), 0, line)
+			t.ok(kinds.numbers > 1000 and kinds.dps > 0 and kinds.labels > 0, where .. ": " .. kinds.numbers .. " " ..
+				kinds.dps .. " " .. kinds.labels)
 		end
-
-		file:close()
-
-		local compared = run(t, "scripts/bench/healthbars/compare.lua", markers, r)
-
-		os.remove(markers)
-		os.remove(r)
-
-		local line = compared:match("compare: [^\n]*")
-		local kinds = count_kinds(lines)
-
-		t.ok(line, "compare.lua printed no result:\n" .. compared)
-
-		local function count(name)
-			return tonumber(line:match(" " .. name .. "=(%d+)"))
-		end
-
-		-- Walls would block a different third of the bars for each renderer (bench.lua, world_step):
-		-- without them every bar pairs, with no LOS transition, and so does every damage number and
-		-- DPS report. Path R draws no label yet, so those of the world markers are only_a.
-		t.eq(count("frames"), 660)
-		t.ok(count("equal") > 1000, line)
-		t.eq(count("equal"), count("lines_b"), line)
-		t.eq(count("los_transition"), 0, line)
-		t.eq(count("position") + count("size") + count("colour") + count("only_b"), 0, line)
-		t.ok(kinds.numbers > 1000 and kinds.dps > 0 and kinds.labels > 0, kinds.numbers .. " " .. kinds.dps .. " " ..
-			kinds.labels)
-		t.eq(count("only_a"), kinds.labels, line)
 	end },
 
 	{ "the bench's text config as a client with reports=full colours the numbers from the reports", function(t)

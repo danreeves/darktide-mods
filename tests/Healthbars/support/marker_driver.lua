@@ -63,6 +63,7 @@ end
 --                                                  an armour type)
 --   buff_extension = table                      -- the unit's buff_system extension (default: none)
 --   full_debug    = true                        -- the Psykhanium's full-debug flag
+--   localize      = { key = text }              -- what Localize returns (Env.new's localize)
 function Driver.new(t, options)
 	options = options or {}
 
@@ -93,7 +94,7 @@ function Driver.new(t, options)
 		},
 	}
 	local env = Env.new({ settings = options.settings or {}, game_modules = options.game_modules,
-		sources = options.sources, modules = modules })
+		sources = options.sources, modules = modules, localize = options.localize })
 	local G = env.G
 	local breed = options.breed or BREED
 	local template_path = options.template_path or TEMPLATE_PATH

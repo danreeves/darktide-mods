@@ -381,6 +381,13 @@ function RWorld.new(t, options)
 	end
 	natives.bor = G.bit.bor
 	natives.resolution = { scale = 1, inverse_scale = 1, width = 1920, height = 1080 }
+	-- The environment's Localize (env.localize, "<unlocalized ...>" otherwise), counted.
+	w.n_localize = 0
+	natives.Localize = function(key)
+		w.n_localize = w.n_localize + 1
+
+		return G.Localize(key)
+	end
 	natives.new_array = w.deps.new_array
 	natives.new_map = w.deps.new_map
 	w.natives = natives

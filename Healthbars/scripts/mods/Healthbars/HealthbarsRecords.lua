@@ -23,7 +23,9 @@
 -- health extension's last hit where it has one (the host) and otherwise from the attack reports
 -- (a client). A record that goes back to the candidates keeps its numbers as a numbered candidate
 -- (the numc list), as a transparent marker keeps its list [src HM:1696-1706]; they carry on when
--- it becomes a record again. A dying record makes its DPS report's text once (death_step).
+-- it becomes a record again. A dying record makes its DPS report's text once (death_step). A record
+-- with the info label keeps its text (refresh_text), localized once per HUD, and on the host the
+-- hit zone it follows (read_zone).
 --
 -- Nothing here requires a file or reads an engine global at load. Records.new gets the game's
 -- functions through `deps`, and ALIVE and HEALTH_ALIVE are read on every call, because the game
@@ -39,7 +41,9 @@ local math_clamp = math.clamp
 local math_floor = math.floor
 local math_max = math.max
 local math_min = math.min
+local pairs = pairs
 local rawget = rawget
+local string_find = string.find
 local string_format = string.format
 local type = type
 
@@ -557,33 +561,8 @@ Records.dps_text_of = dps_text_of
 Records.format_dps = format_dps
 
 -- ---------------------------------------------------------------------------
--- Texts: the damage numbers' flags and colours
+-- The health extension
 -- ---------------------------------------------------------------------------
-
--- Whether entry `e` makes damage numbers: HM's show_damage_numbers [src HM:1326-1327], once the
--- renderer draws them (st.draws_numbers). cfg.show_numbers already holds full debug.
-local function numbers_on(st, e)
-	local cfg = st.cfg
-
-	return st.draws_numbers and e.pk_visible and cfg.show_numbers and
-		(cfg.full_debug or e.features.show_damage_numbers == true) or false
-end
-
--- A record's text flags, taken again when the settings revision moved (Records.update) or at a
--- promotion, never per frame: nothing they read changes in between but at the post-kill hide,
--- which writes its own result. Numbers turned off are cleared, as HM clears them at its next
--- update [src HM:1333-1335]; nothing comes back when they are turned on again.
-local function refresh_text(st, e)
-	local nums = numbers_on(st, e)
-
-	e.nums_on = nums
-
-	if not nums and e.n_num > 0 then
-		st.Numbers.clear(st.num_pool, e)
-	end
-
-	e.trev = st.cfg.rev
-end
 
 -- The entry's health extension while it is still the unit's, or nil. A removed extension is deleted,
 -- after which a method call, or a read of any field it does not hold itself, raises an error
@@ -600,17 +579,152 @@ local function live_ext(st, e)
 	return nil
 end
 
+-- ---------------------------------------------------------------------------
+-- Texts: the info label
+-- ---------------------------------------------------------------------------
+
+-- The text for loc key `key`, as HM's _localize_or_fallback with the fallback "" gives it [src
+-- HM:249-260], or false where that is "": no key, an empty key, or a text Localize leaves empty or
+-- unlocalized. Kept per key for the HUD (the cache is emptied at Records.bind), as HM localizes an
+-- enemy's name once per marker [src HM:896].
+local function label_of(st, key)
+	if not key or key == "" then
+		return false
+	end
+
+	local cache = st.label_cache
+	local text = cache[key]
+
+	if text == nil then
+		text = st.Localize(key)
+
+		if not text or text == "" or string_find(text, "<unlocalized") then
+			text = false
+		end
+
+		cache[key] = text
+	end
+
+	return text
+end
+
+-- The armour type label of entry `e` [src HM:312-323]: the breed's armour type, or its armour for
+-- the zone of the last hit (the default zone without one) where the breed has armour by hit zone,
+-- by the armour types' loc keys.
+local function armour_label(st, e)
+	local breed = e.breed
+	local armor_type = breed.armor_type
+	local override = breed.hitzone_armor_override
+
+	if override then
+		local zoned = override[e.zone or st.default_zone]
+
+		if zoned then
+			armor_type = zoned
+		end
+	end
+
+	return label_of(st, armor_type and st.loc_keys[armor_type] or "")
+end
+
+-- The info label's text of entry `e` with the label on [src HM:305-324]: the enemy's name, or with
+-- full debug or the armour type mode its armour type.
+local function label_text(st, e, full_debug)
+	if not full_debug and e.features.info_label_content == st.label_name_mode then
+		return label_of(st, e.breed.display_name)
+	end
+
+	return armour_label(st, e)
+end
+
+Records.label_text = label_text
+
+-- The zone of the last hit, `zone` (false: none named), as HM keeps it in last_hit_zone_name; a
+-- label that follows it takes it at once.
+local function set_zone(st, e, zone)
+	if zone ~= e.zone then
+		e.zone = zone
+
+		if e.label_zoned then
+			e.label = armour_label(st, e)
+		end
+	end
+end
+
+-- The zone from a live health extension (nil: none), once a hit with an owner set its last
+-- damaging unit, as HM reads it in every update while it needs it [src HM:1436-1439]. Only the
+-- host's hits set it [src husk_health_extension.lua:105-126]: a client's zone stays false, HM's
+-- default "center_mass".
+local function read_zone(st, e, ext)
+	if ext and ext:last_damaging_unit() then
+		set_zone(st, e, ext:last_hit_zone_name() or false)
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Texts: the damage numbers' and the label's flags, the numbers' colours
+-- ---------------------------------------------------------------------------
+
+-- Whether entry `e` makes damage numbers: HM's show_damage_numbers [src HM:1326-1327], once the
+-- renderer draws them (st.draws_numbers). cfg.show_numbers already holds full debug.
+local function numbers_on(st, e)
+	local cfg = st.cfg
+
+	return st.draws_numbers and e.pk_visible and cfg.show_numbers and
+		(cfg.full_debug or e.features.show_damage_numbers == true) or false
+end
+
+-- A record's text flags, taken again when the settings revision moved (Records.update) or at a
+-- promotion, never per frame: nothing they read changes in between but at the post-kill hide,
+-- which writes its own result, and the hit zone, which read_zone keeps. Numbers turned off are
+-- cleared, as HM clears them at its next update [src HM:1333-1335]; nothing comes back when they
+-- are turned on again. The info label: HM's show_info_label and its mode [src HM:1329-1331], once
+-- the renderer draws it (st.draws_labels); a label that follows the hit zone takes the zone as it
+-- is now.
+local function refresh_text(st, e)
+	local nums = numbers_on(st, e)
+
+	e.nums_on = nums
+
+	if not nums and e.n_num > 0 then
+		st.Numbers.clear(st.num_pool, e)
+	end
+
+	local cfg = st.cfg
+	local full_debug = cfg.full_debug
+
+	if st.draws_labels and e.pk_visible and cfg.show_label and
+		(full_debug or e.features.show_info_label == true) then
+		local zoned = (full_debug or e.features.info_label_content ~= st.label_name_mode) and
+			e.breed.hitzone_armor_override ~= nil
+
+		e.label_zoned = zoned
+
+		if zoned then
+			read_zone(st, e, live_ext(st, e))
+		end
+
+		e.label = label_text(st, e, full_debug)
+	else
+		e.label = false
+		e.label_zoned = false
+	end
+
+	e.trev = cfg.rev
+end
+
 -- A damage number's weak spot and critical flags, as HM takes them [src HM:1427-1452]: from the
 -- health extension once a hit with an owner set its last damaging unit (the host's; a client's is
 -- never set [src husk_health_extension.lua:105-126]), the weak spot by the zone of that hit; else
 -- from the attack reports since the last health change (on_report, the hook's cache in HM); else
--- white. The extension's zone is kept for the info label. `ext` is a live extension or nil.
+-- white. The extension's zone is kept, for the info label (set_zone). `ext` is a live extension or
+-- nil.
 local function hit_colour(st, e, ext)
 	if ext and ext:last_damaging_unit() then
 		local zone = ext:last_hit_zone_name() or false
 		local spots = e.breed.hit_zone_weakspot_types
 
-		e.zone = zone
+		set_zone(st, e, zone)
 
 		return spots and spots[zone or st.default_zone] and true or false,
 			ext:was_hit_by_critical_hit_this_render_frame() == true
@@ -735,9 +849,10 @@ local function open_window(st, e, t)
 end
 
 -- A health change. An increase makes a damage number of the increase, rounded up, as HM's update
--- does [src HM:1460-1505]; a kill's is the health that was left (health_gone). A caller with a live
--- unit has checked its extension; a dying entry's may be gone (live_ext). Every change uses up the
--- attack reports' colours, as HM clears the hook's cache [src HM:1516-1518].
+-- does [src HM:1460-1505]; a kill's is the health that was left (health_gone). Without one, a label
+-- that follows the hit zone reads it (the number's colours read it too). A caller with a live unit
+-- has checked its extension; a dying entry's may be gone (live_ext). Every change uses up the attack
+-- reports' colours, as HM clears the hook's cache [src HM:1516-1518].
 local function trigger_damage(st, e, damage, t, dt)
 	if e.state == CAND then
 		promote(st, e, t)
@@ -759,6 +874,14 @@ local function trigger_damage(st, e, damage, t, dt)
 		local ws, crit = hit_colour(st, e, ext)
 
 		st.Numbers.add(st.num_pool, e, math_ceil(damage - old), t, ws, crit, e.max_health)
+	elseif e.label_zoned then
+		local ext = e.ext
+
+		if e.dying then
+			ext = live_ext(st, e)
+		end
+
+		read_zone(st, e, ext)
 	end
 
 	e.hit_t = -1
@@ -809,11 +932,12 @@ local function entry_show_dps(st, e)
 end
 
 -- Whether a dying candidate would draw anything as a record: for the post-kill time its bar while
--- the bar is on [src HM:2271-2272, 2700-2708], and its kill number while the numbers are on (they
--- show as long as the post-kill hide has not cleared them, numbers_on [src HM:1326-1327, 372-378]);
--- its DPS report for the report's time, once the renderer draws it (st.draws_dps). Without that, a
--- record kept for the report alone would run its bar logic, timers and fades for the report's time
--- (3 s by default) with nothing on screen, for every one-shot kill.
+-- the bar is on [src HM:2271-2272, 2700-2708], its kill number while the numbers are on and its
+-- info label while the label is on (they show as long as the post-kill hide has not cleared them,
+-- refresh_text [src HM:1326-1330, 372-378]); its DPS report for the report's time. The texts count
+-- once the renderer draws them (st.draws_numbers, draws_labels, draws_dps). Without that, a record
+-- kept for the report alone would run its bar logic, timers and fades for the report's time (3 s by
+-- default) with nothing on screen, for every one-shot kill.
 local function death_draws(st, e)
 	local cfg = st.cfg
 
@@ -826,6 +950,10 @@ local function death_draws(st, e)
 		end
 
 		if st.draws_numbers and cfg.show_numbers and (full_debug or features.show_damage_numbers == true) then
+			return true
+		end
+
+		if st.draws_labels and cfg.show_label and (full_debug or features.show_info_label == true) then
 			return true
 		end
 	end
@@ -1041,16 +1169,23 @@ end
 -- does for the markers [src Healthbars.lua:2326-2337]: only reports with damage, the last one's
 -- weak spot, critical hits OR'd within one poll (the hook ORs within one gameplay time), until
 -- the next health change uses them up (trigger_damage). The host takes the colours from the
--- health extension (hit_colour) and keeps no such cache, as the hook is off there.
+-- health extension (hit_colour) and keeps no such cache, as the hook is off there. On the host a
+-- label that follows the hit zone reads it: a hit without a health change (a shield block, 0
+-- damage) can name another zone, which HM reads in its next update [src HM:1436-1439]. The host
+-- writes every report right after its damage [src attack.lua:391-396].
 local function on_report(st, e, t, own_hit, weakspot, critical, damage)
 	if own_hit then
 		e.rep_local = true
 	end
 
-	if not st.is_server and damage > 0 then
-		e.hit_crit = critical or e.hit_t == t and e.hit_crit
-		e.hit_ws = weakspot
-		e.hit_t = t
+	if not st.is_server then
+		if damage > 0 then
+			e.hit_crit = critical or e.hit_t == t and e.hit_crit
+			e.hit_ws = weakspot
+			e.hit_t = t
+		end
+	elseif e.label_zoned then
+		read_zone(st, e, live_ext(st, e))
 	end
 
 	if e.state == REC then
@@ -1138,6 +1273,9 @@ end
 --                      then kept for it, and the report's text is made
 --   format_dps         optional, function(dps): the DPS report's text; HM's string.format by
 --                      default (Records.format_dps)
+--   draws_labels       true once the renderer draws the info label (R2); until then no entry has
+--                      one
+--   Localize           the game's Localize, for the info label (with draws_labels)
 function Records.new(deps)
 	local template = deps.template
 	local style = template.get_bar_style()
@@ -1162,6 +1300,13 @@ function Records.new(deps)
 		draws_numbers = deps.draws_numbers == true,
 		draws_dps = deps.draws_dps == true,
 		format_dps = deps.format_dps or format_dps,
+		draws_labels = deps.draws_labels == true,
+		Localize = deps.Localize or false,
+		-- The info label's texts by loc key (false: none), for one HUD (label_of); the armour types'
+		-- loc keys and the enemy-name mode [src HM:186-196].
+		label_cache = new_map(32),
+		loc_keys = template.get_armor_type_loc_keys(),
+		label_name_mode = template.LABEL_ENEMY_NAME,
 		-- The hit zone HM takes when the extension names none [src HM:194, 1438].
 		default_zone = template.default_hit_zone_name,
 		-- HM's constants: the bar width, the gap next to the fill, half the end cap, the window, its
@@ -1246,6 +1391,13 @@ end
 function Records.bind(st, is_server, session_manager, unit_spawner, attack_report)
 	if st.bound then
 		Records.wipe(st)
+	end
+
+	-- Labels are localized once per HUD.
+	local label_cache = st.label_cache
+
+	for key in pairs(label_cache) do
+		label_cache[key] = nil
 	end
 
 	st.bound = true
@@ -1680,10 +1832,13 @@ end
 
 local function hide_post_kill(st, e)
 	-- HM's _hide_post_kill_ui [src HM:372-396]: the bar passes and the window's fade go, and the
-	-- damage numbers, which stay off (numbers_on needs pk_visible). R3 clears its status slots here.
+	-- damage numbers and the info label, which stay off (refresh_text needs pk_visible) [src
+	-- HM:1326-1330]. R3 clears its status slots here.
 	e.pk_visible = false
 	e.fade = -1
 	e.nums_on = false
+	e.label = false
+	e.label_zoned = false
 
 	if e.n_num > 0 then
 		st.Numbers.clear(st.num_pool, e)
@@ -1943,9 +2098,9 @@ local function records_pass(st, dt, t)
 			e.vis = vis
 			e.alpha = e.los * vis
 
-			-- What the draw has to see: a visible bar or DPS report, or damage numbers, whose timers
-			-- advance while the record is in view whatever it shows (HealthbarsDraw.lua).
-			if vis > 0 and (bar_on or text and e.dps_text) or text and e.n_num > 0 then
+			-- What the draw has to see: a visible bar, DPS report or label, or damage numbers, whose
+			-- timers advance while the record is in view whatever it shows (HealthbarsDraw.lua).
+			if vis > 0 and (bar_on or text and (e.dps_text or e.label)) or text and e.n_num > 0 then
 				want = want + 1
 			end
 

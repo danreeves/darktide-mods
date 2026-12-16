@@ -41,6 +41,9 @@ World.BREED = BREED
 --                fractions follow the health at once and need no copy of the game's source
 --   draws_numbers = true: the records make damage numbers (the runtime's draws_numbers)
 --   draws_dps  = true: the records make the DPS report's text (the runtime's draws_dps)
+--   draws_labels = true: the records keep the info label (the runtime's draws_labels), localized
+--                through the environment's Localize (Env.new's localize), counted in world.n_localize
+--   localize   = { key = text }: what Localize returns
 function World.new(t, options)
 	options = options or {}
 
@@ -50,7 +53,8 @@ function World.new(t, options)
 		t.need_game_source()
 	end
 
-	local env = t.Env.new({ settings = options.settings or {}, game_modules = game_logic and { HEALTH_BAR_LOGIC } or nil })
+	local env = t.Env.new({ settings = options.settings or {}, game_modules = game_logic and { HEALTH_BAR_LOGIC } or nil,
+		localize = options.localize })
 	local G = env.G
 
 	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
@@ -93,6 +97,8 @@ function World.new(t, options)
 		game_object_ids = {},
 		-- Engine reads, by kind (game-object fields on a client; the last hit's getters).
 		reads = { damage_taken = 0, max_health = 0, field = 0, hit_info = 0 },
+		-- Localize calls.
+		n_localize = 0,
 	}, World)
 
 	-- Each entry has room for every field a report writes, as the game's Script.new_map(11) gives it
@@ -152,6 +158,12 @@ function World.new(t, options)
 		Numbers = Numbers,
 		draws_numbers = options.draws_numbers == true,
 		draws_dps = options.draws_dps == true,
+		draws_labels = options.draws_labels == true,
+		Localize = function(key)
+			world.n_localize = world.n_localize + 1
+
+			return G.Localize(key)
+		end,
 	}
 
 	Records.read_settings(world.cfg, env.mod)
