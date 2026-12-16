@@ -1,6 +1,6 @@
 # Healthbars performance report
 
-**Status: baseline of 2026-12-09, updated for checkpoint A, for R1 of Path R, for increment 6, for checkpoint C's first session, for increment 8 offline, for checkpoint C's second session and for increments 8e (the top boss bars' adaptive layout), 8f (no indicator left out on a boss bar), 8g (two indicator rows on boss bars 3-6), 8h (boss bars 3 and 4 below grudge marks) and 8i (the classic layout on the top boss bars and the move of the boss HUD) offline.** This report states the goal and the method, models the cost of Healthbars 26.10.24 from the source, records what PR #352 changed and measured, and ranks what is left. Checkpoint A (2026-12-11) filled parts of section 7 and chose Path R. R1 of Path R is built behind a development flag and was measured in the game at checkpoint B (7.10); section 6 models its cost from engine call costs measured in the game (7.1) and Lua times measured offline, and 7.9 compares it offline with the world markers. Increment 6 (the status engine) is measured offline (7.11), and increments 6 and 7 in the game in checkpoint C's first session (7.12). Increment 8 (the boss bars) is measured offline (7.13) and in the game at checkpoint C's second session (7.14); its last parts, 8e, 8f, 8g and 8h, offline only (7.13), and 8i offline only (7.15), where FT-25's runs in the game on Darktide 1.14.3 recorded the move without timings. Every result cell that has not been measured reads Pending.
+**Status: baseline of 2026-12-09, updated for checkpoint A, for R1 of Path R, for increment 6, for checkpoint C's first session, for increment 8 offline, for checkpoint C's second session and for increments 8e (the top boss bars' adaptive layout), 8f (no indicator left out on a boss bar), 8g (two indicator rows on boss bars 3-6), 8h (boss bars 3 and 4 below grudge marks) and 8i (the classic layout on the top boss bars and the move of the boss HUD) offline, and for R2 of Path R (damage numbers, DPS report and info label) offline.** This report states the goal and the method, models the cost of Healthbars 26.10.24 from the source, records what PR #352 changed and measured, and ranks what is left. Checkpoint A (2026-12-11) filled parts of section 7 and chose Path R. R1 of Path R is built behind a development flag and was measured in the game at checkpoint B (7.10); section 6 models its cost from engine call costs measured in the game (7.1) and Lua times measured offline, and 7.9 compares it offline with the world markers. Increment 6 (the status engine) is measured offline (7.11), and increments 6 and 7 in the game in checkpoint C's first session (7.12). Increment 8 (the boss bars) is measured offline (7.13) and in the game at checkpoint C's second session (7.14); its last parts, 8e, 8f, 8g and 8h, offline only (7.13), and 8i offline only (7.15), where FT-25's runs in the game on Darktide 1.14.3 recorded the move without timings. R2 of Path R is built behind the development flag and measured offline only: section 6 models its cost ("R2 cost model"), and 7.9 compares it offline with the world markers. Every result cell that has not been measured reads Pending.
 
 ## Claim labels
 
@@ -14,7 +14,7 @@
 | `[measured, offline]` | A number from the offline bench or the unit tests' stand-ins: LuaJIT with the JIT off on one PC, engine calls replaced by Lua stand-ins. Lua time only. |
 | `[inferred]` | Follows from the cited code but was not observed. |
 
-Plans, method descriptions and revision metadata carry no label. Citations: game code as `scripts/….lua:LINE` (1.14.1), mod code as `Healthbars/scripts/mods/Healthbars/X.lua:LINE` with its revision (26.10.24, #352, R1, or inc8 for the end of increment 8's code, `c02174c`), DMF as `dmf/scripts/mods/dmf/…:LINE`. In running text, a citation that starts with `:` continues the file of the full citation before it.
+Plans, method descriptions and revision metadata carry no label. Citations: game code as `scripts/….lua:LINE` (1.14.1), mod code as `Healthbars/scripts/mods/Healthbars/X.lua:LINE` with its revision (26.10.24, #352, R1, inc8 for the end of increment 8's code, `c02174c`, or R2 for the end of R2's, `6d26b2d`), DMF as `dmf/scripts/mods/dmf/…:LINE`. In running text, a citation that starts with `:` continues the file of the full citation before it.
 
 | Item | Revision |
 |---|---|
@@ -28,6 +28,7 @@ Plans, method descriptions and revision metadata carry no label. Citations: game
 | Game at checkpoint C's first session | Darktide 1.14.2, the hotfix of 2026-12-10 (Steam build 27237733; its console log reports `game_version = 1.14.0-b840071`) |
 | Healthbars increment 8 (boss bars) | branch `healthbars-modernization` at `c02174c` (mod code as `d439ed4`); offline (7.13), game source `eed37a4` (1.14.2) |
 | Healthbars increment 8i (the classic layout on the top bars, the move of the boss HUD) | branch `healthbars-modernization` at `62f7b5d`, the commit after `274bc75` (8h); offline (7.15), game source 1.14.2 (the mirror at `7c17251`, which differs from `eed37a4` only in its README); in the game at FT-25 on Darktide 1.14.3 (Steam build 27321032), without timings (7.15) |
+| Healthbars R2 (Path R's damage numbers, DPS report and info label, behind a development flag) | branch `healthbars-modernization` at `6d26b2d`; offline (section 6, 7.9), game source 1.14.3 (the mirror at `f465567`); not run in the game |
 | Healthbars at checkpoint C's second session (increment 8) | branch `healthbars-modernization` at `017dbe2` (mod code as `d439ed4`), the same game build as the first session (7.14) |
 | DMF | the current Nexus release (mod 8), with `.mod`-declared packages |
 
@@ -146,6 +147,8 @@ Increment 6 replaces all of this with the status engine (`Healthbars/scripts/mod
 ### 3.5 Damage numbers, DPS report and info label
 
 Per drawn marker and frame while they show (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua`, 26.10.24) [source]: 3 colour tables and a clone (`:392-395`; `Color[name](255, true)` builds a new table, `scripts/foundation/utilities/color.lua:2638-2652`), an options table per text (`Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:362, 449, 467-468`) and a `string.format` for the DPS report (`:465`). Their timers advance only while the marker is drawn (`:404, 429, 455-459`).
+
+Since R2, Path R draws them with its own element (section 6, "R2 cost model"; `Healthbars/scripts/mods/Healthbars/HealthbarsDraw.lua:769-964`, R2) [source]: per text a `Vector3`, a `Color` unless the frame's shared one fits, and `Gui2.slug_text`, with one options table for the element's life and the box and the shared colours once per frame; no Lua table or string per frame. The DPS text is formatted once per death and a label localized once per loc key and HUD (`Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua:551-558, 590-638`, R2). Numbers are taken from a pool at a hit. A record's text flags are worked out when the settings change or at its promotion, not per frame.
 
 ### 3.6 Creation and retention
 
@@ -306,6 +309,74 @@ The two `Gui2` calls are 0.72 µs of a full bar's 1.21. In the offline bench's h
 1. Skip `HudHealthBarLogic:update` for a settled record whose health has not changed. With no animation running and an unchanged value it sets no fraction (`scripts/ui/hud/elements/hud_health_bar_logic.lua:41-44, 133-167`) [source], so the bars stay exact. It saves 0.175 µs per record per frame, 14 µs at 80 [measured in B0, × 80]. R1 calls the logic every frame, as its design says; the skip needs the maintainer's agreement.
 2. Until R2 draws the DPS report, release a dying record that R1 cannot draw: about 18.5 µs per frame in the kill-heavy row [measured, offline].
 
+### R2 cost model (Path R)
+
+What R2's texts (damage numbers, DPS report and info label; modernization plan, "R2 status") should cost in the game on top of R1, built as R1's model from engine call costs measured in the game (7.1) and Lua times measured offline, with 7.10's lesson that the game's Lua runs at about a third of the offline speed. Every total is [expected]; each input carries its own label. Regression row R-17 measures R2 in the game; until then its column reads Pending.
+
+**Inputs.**
+
+- Lua per text, offline (the design's CO2) [measured, offline]: a micro-bench of the real `Draw.texts` (`Healthbars/scripts/mods/Healthbars/HealthbarsDraw.lua:937-964`, R2) over 80 records, LuaJIT with the JIT off, the stand-ins' cost subtracted, the minimum of 9 runs, in three repetitions. The design's limits were 0.25 µs for a number and 0.20 for a label or a DPS report; every case is within them.
+
+  | Text | Lua µs per text, offline |
+  |---|---|
+  | A damage number, one per record, at the frame's alpha | 0.164-0.166 |
+  | The same at another alpha | 0.177-0.183 |
+  | The same while it expands | 0.183-0.185 |
+  | A critical one | 0.190-0.194 |
+  | Damage numbers, three per record | 0.126-0.129 each |
+  | A DPS report alone, at the frame's alpha / at another | 0.108-0.113 / 0.111-0.125 |
+  | A label alone, at the frame's alpha / at another | 0.110-0.113 / 0.120-0.128 |
+  | A record with a number, a DPS report and a label | 0.102-0.103 per text |
+
+- Lua in the game is taken at three times the offline time [hypothesis: R1's Lua ran at about a third of the offline speed in the game, 7.10; R2's design took 2.5 times].
+- Engine calls per text [source, counted: `Healthbars/scripts/mods/Healthbars/HealthbarsDraw.lua:769-844`, R2]: a `Vector3`, `Gui2.slug_text`, and a `Color.create` unless the text's alpha is the frame's. The model counts a `Color` for every text, as in the offline fight most numbers' alpha is below the frame's (the distance fade, the line of sight, the shrink) [measured, offline: 7.9]. `Vector3` and `Color.create` cost 0.03 µs each [measured, B0 in 7.1].
+- `Gui2.slug_text`, S: not measured [hypothesis: 0.8 µs, in a range of 0.4-2.0, as `Gui2.rect` costs 0.33-0.43 µs]. The harness's `probe` times it since R2 (R-00).
+- Per frame with texts: the box's `Vector3` and up to four shared colours, with their Lua, about 0.2 µs [expected].
+
+**Per text** [expected]:
+
+| Text | Lua (3 × offline) | `Vector3` and `Color` | R2's own | With S = 0.8 |
+|---|---:|---:|---:|---:|
+| A label or a DPS report | 0.36 (0.12 offline) | 0.06 | **0.42** | 1.22 |
+| A damage number, one per enemy | 0.54 (0.18 offline) | 0.06 | **0.60** | 1.40 |
+| A damage number, three per enemy | 0.39 (0.13 offline) | 0.06 | 0.45 | 1.25 |
+
+A record drawn for its texts alone (a breed with its bar off, or a dying record shown for its DPS report) adds R1's projection, about 0.3 µs [expected].
+
+**Scenes, R2 on top of R1**, µs per frame: every one of N bars visible with a label and one number each, and a DPS report on 7 % of them, the ratio of the offline bench's heavy fight. R2 = 0.2 + 1.07 N (0.42 + S) + n N (0.60 + S) with n numbers per enemy (0.45 + S each with three):
+
+| Enemies | R2 off | Numbers off | Defaults (n = 1) | Heavy fire (n = 3) | Defaults, S 0.4-2.0 | Measured (R-17) |
+|---:|---:|---:|---:|---:|---|---|
+| 8 | 0 | 10.6 | **21.8** | 40.6 | 15.2-41.7 | Pending |
+| 30 | 0 | 39.4 | **81.4** | 151.9 | 56.5-155.9 | Pending |
+| 80 | 0 | 104.6 | **216.6** | 404.6 | 150.4-415.4 | Pending |
+
+- At 2.5 times the offline time the defaults come to 20.6 / 76.7 / 204.3 µs.
+- **With R1:** R1 costs 232 µs at 80 visible bars [measured, 7.10]; at 8 and 30 about 31 and 93, R1's model rows scaled by the measured 232 against the expected 175 [inferred]. With the defaults that makes about **53 / 174 / 449 µs**, and with numbers off about 42 / 132 / 337.
+- **Against the targets** (decision D2, 2026-12-16): the 30 / 100 / 250 µs targets of section 1 stay healthbar-only, and with the defaults the totals are reported, not gated. R2 off is 0 by design: with every text setting off no frame without an event reads a text field [measured, offline: the unit tests' proxy entry]. Offline, Path R's Lua in the heavy `bars` fight still grows by about 1-3 µs per frame, at the edge of the runs' spread (7.9); R-17's run with R2 off measures it against R-03's 232 µs.
+- **Where the time goes:** at S = 0.8, S is 57-66 % of a text and about three fifths of the defaults' total. At 80 enemies the defaults draw about 166 texts a frame, so each 0.1 µs of S moves them by about 17 µs.
+- **D2's limit of 0.5 µs per text above the text call** (the design's CO3, R-17): labels and DPS reports about 0.42 µs; numbers about 0.60 with one per enemy (0.54 of it Lua) and 0.45 with three; averaged over the defaults' texts about 0.51. So numbers may miss it at a third of the offline speed; at 2.5 times the offline time the three figures are 0.36, 0.51 and 0.43 [expected].
+- **Against the world markers** (D2's third limit, at most half their cost per text): offline, in the heavy `text` fight, a world-marker text costs about 4.1 µs of Lua and 8.1 engine calls and a Path R text about 1.1 µs and 4.1 engine calls, about a quarter (7.9) [measured, offline]. R2's design estimated a world-marker text at about 2.2-2.5 µs in the game at S = 0.8 [expected], against 1.22-1.40 here.
+- **Numbered candidates** (decision D1). Per candidate and frame, its share of the update's numbered step included. The offline Lua is from a micro-bench of the design's block before it was built (LuaJIT with the JIT off, 80 candidates, the stand-ins' cost subtracted, three runs) [measured, offline]; the game's column takes that Lua at 2.5-3 times and adds the engine calls at 7.1's costs (`Unit.world_position` with `to_elements` 0.042 µs, `Vector3` 0.03, `Camera.world_to_screen` with `to_elements` 0.154) [expected]:
+
+  | A numbered candidate, per frame | Lua, offline | In the game |
+  |---|---|---|
+  | In view, 1 number | 0.142-0.146 | **0.63-0.73** |
+  | In view, 1 number expanding, or a critical one | 0.157-0.169 | 0.67-0.80 |
+  | Each further number in view | +0.041-0.048 | +0.10-0.14 |
+  | In front, within reach, off screen | 0.069-0.074 | 0.45-0.51 |
+  | Behind the camera | 0.063-0.066 | **0.25-0.30** |
+  | Beyond 25 m | 0.051-0.054 | 0.22-0.27 |
+  | The numbered step alone (in the update) | 0.020-0.022 | — |
+  | A frame in which only numbered candidates need the draw (the camera reads, `begin_frame`) | — | about 0.5-1, once |
+
+  In view a candidate's numbers run out within 3 s of in-view time, so the out-of-view rows are the usual ones: a horde of 30 left behind the camera with numbers costs about 8-9 µs per frame, where holding their records back from the candidates (D1's alternative) would have cost about 42.
+- **Events** [expected]: a number about 1 µs (a pool take, about ten writes and, on the host, three extension calls); a DPS text about 1.5 µs per death; a zone read about 0.2 µs per attack report, only on the host and for labels that follow the hit zone; `refresh_text` about 0.3 µs per record per settings change. The settings revision also walks every candidate once, 0.01-0.02 µs each offline [measured, offline]; a slider drag revises the settings in every frame of the drag (DMF calls `on_setting_changed` per frame).
+- **Dying records kept for their DPS report:** R1 keeps them already (R1 cost model, kill-heavy row: 0.62 µs per dying record offline, so about 1.9 µs in the game [expected]); R2 adds their report's text while they are in view.
+- **Offline, the heavy `text` fight:** R2's design expected about 3.5 µs per frame for the texts. At the numbers' commit (`23a6be6`) they took 10.7-11.5 µs for 10.4 texts per frame, and with all three texts about 20 µs for 18.2 (7.9) [measured, offline]: the bench's `Vector3` and `Color` stand-ins allocate a table per call, and the texts bring 74.6 engine calls per frame, among them the projections of records drawn for their texts alone, of dying records and of numbered candidates [measured, offline]. So the bench's time is not a per-text Lua figure; the micro-bench above is.
+
+**Allocation:** none per frame [measured, offline]: 0 bytes over 1,000 frames of steady and churning fights with all three texts, numbered candidates, deaths with DPS reports and labels following the hit zone, through the records and through the whole element, host and client (`tests/Healthbars/test_alloc.lua`), and 0 bytes in `Draw.draw` with texts over 1,000 frames (`tests/Healthbars/test_draw.lua`). Event-rate bytes are counted apart: `HudHealthBarLogic`, one DPS string per death and the number pool's growth, which is 0 after the warm-up through the element. Whether the engine itself makes a string of a number text per call is not visible offline [hypothesis]; R-19 measures the allocation per frame in the game.
+
 ### Increments
 
 Expected effects are [expected] throughout.
@@ -321,7 +392,7 @@ Expected effects are [expected] throughout.
 | 6 | Status engine and layout modules | poll cost follows the buffs an enemy carries, not the effects Healthbars supports; no per-poll strings or record tables; slots rebuilt only on real changes; staggered poll phases, at the price of about 17 % more polls at 60 fps; draw calls unchanged at the legacy schedule (recorder, `schedule=legacy`); built, offline numbers in 7.11 | C |
 | 7 | 1.14 status corrections | negligible: two more sources of increased damage taken, dead fallback lookups removed | C |
 | 8 | Boss bars | built (modernization plan, "Increment 8 status"; offline numbers in 7.13): indicators written only when they change, so a bar in a frame without a change makes 6 Lua calls and about 25 reads, writes only its poll timer and nothing into the widget; the update hook returns at once without a boss, which leaves DMF's dispatch; bars 3-6 gain an indicator widget each, paid in the draw while those bars show: a fixed part per widget, also with the setting off once it exists, and about 6 µs per shown indicator in the game; at six bosses with 12 effects each about 680 µs for the boss element plus the widgets' fixed part, against 516 µs at `306816e`; one or two bosses slightly cheaper. Measured in the game (7.14) [measured]: 745 µs at six bosses, 155 and 281 µs with one and two; a hidden widget still costs about 17 µs, which parking hidden widgets out of their groups removes (built after the session, 7.13). 8e, the top bars' adaptive layout: a call and about 18 table reads per top bar and frame, one name measurement per boss, the draw unchanged [source]; offline about 1 µs more update at six bosses (7.13) [measured, offline]; not measured in the game. 8f, no indicator left out on a boss bar: a write sets 64 numbers more (both box sizes of every slot), and a shrunk row adds a division and a multiplication per slot and per placed font [source]; the draw grows by each indicator 8e left out, about 6 µs each in the game, so at six bosses with 12 effects each about 775 µs by 7.13's model instead of 680 [expected]; offline update and draw within the runs' spread (7.13) [measured, offline]; not measured in the game (FT-21 checked its layout only). 8g (the commit after `dd20a4c`), two indicator rows on boss bars 3-6: two more table reads per bar and frame, and on bars 3-6 a node read and a call of a few reads in place of the widget offset's two reads, no allocation [source]; the same indicators drawn, only bars 3-6's in two rows, and no measurable change in the offline update (7.13) [measured, offline], so 7.13's model stands [inferred]; not measured in the game (FT-22 checked its layout only). 8h (the commit after `a8697e3`), bars 3 and 4 below grudge marks: per frame three table reads for bars 3 and 4, and while marks show the gates' call and reads, two calls that read the bar's and the Toughness bar's records and a loop over the moved group's few widgets, a call and four to six reads each, the push tables written only when the push changes, no allocation [source; the allocation test, with the bars moving, 0 bytes: measured, offline]; no measurable change in the offline update, where the bench gives no grudge marks (7.13) [measured, offline]; not measured in the game (FT-23 checked its layout only, on 8i's `62f7b5d`). 8i (`62f7b5d`), the classic layout on the top bars and the move of the boss HUD: offline numbers in 7.15 [measured, offline]; not measured in the game (FT-23 to FT-25 and CMP-14 checked its layout and the move's timing only, 7.15) | C |
-| 9-12 | Renderer, gate R | the main reduction for healthbar-only; see above | B, C |
+| 9-12 | Renderer, gate R | the main reduction for healthbar-only; see above. R2 (built, offline only): its texts add about 22 / 81 / 217 µs at 8 / 30 / 80 visible bars with the defaults and nothing with every text off (R2 cost model) | B, C |
 | 13 | Sanctification | one more effect in the status engine, paid only when enabled | D1 |
 | 14 | Timers (#157, #159) | text work only for timed slots that are shown | D1 |
 | 15 | Width scale (#191) | applied on a settings change, nothing per frame | D2 |
@@ -333,7 +404,7 @@ Expected effects are [expected] throughout.
 
 ## 7. Results
 
-Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, and the B0 probe after it added the engine call costs to 7.1. 7.9 adds R1's offline comparison with the world markers, 7.10 checkpoint B, 7.11 increment 6 offline, 7.12 checkpoint C (increments 6 and 7 in the game), 7.13 increment 8 offline, and 7.14 checkpoint C's second session (increment 8 in the game). Everything else is still pending. Columns follow section 2.
+Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, and the B0 probe after it added the engine call costs to 7.1. 7.9 adds R1's and R2's offline comparisons with the world markers, 7.10 checkpoint B, 7.11 increment 6 offline, 7.12 checkpoint C (increments 6 and 7 in the game), 7.13 increment 8 offline, and 7.14 checkpoint C's second session (increment 8 in the game). Everything else is still pending. Columns follow section 2.
 
 **How the checkpoint A numbers were taken** [measured]. One session per build, the game restarted between them, minimal load order (DMF, Healthbars, LuaExec; UIThrottle not loaded), the Psykhanium as host with its own enemy loop stopped. 80 passive Ragers on a grid 10-20 m ahead of a fixed camera (in the #352 session five of them stood at 21.5-22 m, because five grid points were off the navmesh); all 80 healthbar markers were in range and drawn. Healthbar-only settings, applied by the harness and restored afterwards. Each scene is 16 blocks in ABBA order, 8 with Healthbars enabled and 8 with it disabled through DMF, 300 recorded frames each after 60 dropped ones. A µs value is the median of the enabled blocks' medians minus the same for the disabled blocks; Mean is the same difference of block means; P95 and P99 are differences of the medians of the per-block percentiles. Allocations are the median per frame of `collectgarbage("count")` deltas inside the world-marker update and draw. The engine-call column comes only from the offline bench (7.8), a different scene.
 
@@ -344,7 +415,7 @@ Checkpoint A (2026-12-11) filled 7.1, 7.2 and the forced-visible rows of 7.4, an
 | Game build | `game_version = 1.14.0-b840071` in the console log, engine branch `Patch1.14.x` [runtime-confirmed]: Darktide 1.14.2, the hotfix of 2026-12-10 (Steam build 27237733), whose version string stayed at 1.14.0 |
 | LuaJIT version and JIT status (`jit.version`, `jit.status()`) | `LuaJIT 2.1.1771479498`, JIT off [runtime-confirmed] |
 | Clock resolution and read overhead | `Application.query_performance_counter` and `time_since_query`: about 1 µs resolution; one read 0.04 µs, a mark and a read 0.064 µs [measured]. A handle is a slot that doesn't outlive the frame (a handle kept to a later frame read −1) [runtime-confirmed], so the harness takes frame time from the `dt` the HUD passes |
-| Cost of one engine call | The engine calls Path R makes, from the B0 probe: table below [measured]. `Gui2.slug_text` (R2's text) is not measured yet |
+| Cost of one engine call | The engine calls Path R makes, from the B0 probe: table below [measured]. `Gui2.slug_text` (R2's text) is not measured yet: the harness's `probe` times it since R2 (R-00, not run since) |
 | `Gui.scale_vector3` and the 1-px floor | `Gui.scale_vector3(Vector3(0.3, 0.3, 7), 1.3333)` returns `(1, 1, 7)`, and at scale 1 `(0.3, 0.3)` becomes `(1, 1)`: x and y have a floor of 1 px, z is not scaled [runtime-confirmed, B0] |
 | The HUD renderer's render pass | `render_pass_flag` and `base_render_pass` are nil on the HUD's renderer [runtime-confirmed, B0] |
 | Frame rate in the acceptance scene | 26.10.24, all 80 bars forced visible: frame time 13-15 ms with Healthbars enabled and about 7 ms with it disabled (six samples of the main timer's `dt`, not a block statistic) [measured] |
@@ -517,7 +588,7 @@ The last column records whether the draw-call recording is byte-identical to the
 | 7 1.14 status corrections | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 8 Boss bars | Pending | Pending | Pending | Pending | Pending | Pending | Byte-identical to the parent's in every config for every commit but `f416cd6`, 8e (`c85e96e`) and 8g (the commit after `dd20a4c`), from `b35f689` on also with six bosses (`boss=6`, heavy fight, 600 frames). `f416cd6` is byte-identical without bosses; with `boss=6` it adds bars 3-6's indicators, and a boss that moves up from bar 3 keeps its 0.1 s poll phase, by design (modernization plan, "Increment 8 status"). 8e and 8g move boss bar indicators, by design: 8e the top bars' into the row above the name (without bosses byte-identical), 8g bars 3-6's into two rows (`boss=2` byte-identical; with `boss=6` the same draw calls once positions are stripped; 1,500 frames, `debuffs` and `full`) (7.13). 8h (the commit after `a8697e3`): 19 of 19 byte-identical to `8957019`'s, as the bench gives no grudge marks (7.13) |
 | 9 Renderer, step 1 (R1) | Pending | Pending | Pending | Pending | Pending | Pending | Byte-identical with the flag at its default (world markers) for every R1 commit, on the heavy fight (600 frames: `bars`, `debuffs`, `full`, `full_alt`) |
-| 10 Renderer, step 2 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 10 Renderer, step 2 (R2) | Pending | Pending | Pending | Pending | Pending | Pending | Byte-identical with the flag at its default (world markers) for every R2 commit, on the heavy fight (600 frames: `bars`, `debuffs`, `full`, `full_alt`); Path R's `bars` too, and its `full` changes by design from `23a6be6` on (its texts; modernization plan, "R2 status") |
 | 11 Renderer, step 3 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 12 Renderer, step 4 | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 | 13 Sanctification | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
@@ -549,6 +620,7 @@ PR #360's bench at `3ef23e3`, the heavy fight (30 elites and specials, 120 horde
 - **`peer=client`.** A killing blow's report names no unit, and so does one report in ten. R1 then finds the change by reading, up to 0.1 s later for a record and up to 0.2 s plus a frame for a candidate, where the markers read every frame.
 - **`debuffs`, `full` and `full_alt` differ by design.** In R1 a debuff does not keep a bar visible (R3), and R1 draws no text (R2). In `full` and `full_alt` the two renderers also meet different walls, because they cast different rays.
 - These numbers are the same as at the bench commit (`202a082`), except the row with both at their default line of sight: R1 drew 54,959 lines there before `4e59299`, which hides a returning bar until a fresh ray, and 54,896 from it on.
+- The `full` and `full_alt` rows are R1's, with no texts on Path R's side; R2's are in the next part.
 
 **What it costs.** `heavy bars 3600 time`, three runs each, µs per frame:
 
@@ -573,6 +645,45 @@ PR #360's bench at `3ef23e3`, the heavy fight (30 elites and specials, 120 horde
 - About 131 engine calls per bar on screen for the world markers against about 22 for R1. These are averages over the fight: they include bars that are damaged or animating, records projected but not drawn, and, for the markers, the `Vector3` field reads the stand-ins count. They are not the per-bar counts of section 6, which come from `HealthbarsDraw.lua`.
 - R1's largest counts per frame: `Vector3()` 52.0, `Vector3.to_elements` 28.3, `Unit.world_position` 18.7, `Color()` 17.1, `Gui2.rect` 15.2, `Camera.inside_frustum` 11.2, `Gui2.bitmap` 7.6, `Camera.world_to_screen` 7.6, `GameSession.game_object_field` 4.3 (the markers: 30.0).
 - Rays over the run: 8,159 for the world markers, 7,465 for R1.
+
+#### R2 against the world markers (heavy fight)
+
+PR #360's bench at `6d26b2d` (R2's last code commit), the heavy fight, game source 1.14.3 (the mirror at `f465567`), on one PC [measured, offline]. Since R2 `compare.lua` pairs text calls as well: by text, font, box, options without the colour and the pass's place in the bar's layers, with position, font size and colour within the tolerance (`scripts/bench/healthbars/README.md`, "The world markers against Path R"). The `text` and `text_alt` configs are `full`'s and `full_alt`'s settings with every enemy's DoTs and debuffs off and without `full`'s walls, so that every bar and text can pair; that a text hides behind a wall with its bar is checked by `parity.lua --texts` and the twin (modernization plan, "R2 status").
+
+**What they draw**, both in clear view (`los=assume_clear`), every call compared:
+
+| Config, frames recorded | Lines, markers / Path R | Equal | Of them | LOS transitions | Position | Only markers / only Path R |
+|---|---|---:|---|---:|---:|---|
+| `text`, 1,200 (600 after 600 warm-up) | 57,971 / 57,971 | 57,971 | 13,251 damage numbers, 482 DPS reports, 11,025 armour labels (3,958 super armour) | 0 | 0 | 0 / 0 |
+| `text_alt`, 1,200 | 60,429 / 60,429 | 60,429 | 14,505 damage numbers, 240 DPS reports, 11,507 enemy names | 0 | 0 | 0 / 0 |
+| `text` with `peer=client reports=full`, 1,200 | 57,971 / 57,971 | 57,971 | as `text`, the labels all body armour, as a client's hit zone is never named | 0 | 0 | 0 / 0 |
+| `full`, 2,100 (1,500 after 600 warm-up) | 137,537 / 70,142 | 40,614 | — | 9,482 | 23 | 87,418 / 20,023 |
+| `full_alt`, 2,100 | 128,801 / 75,790 | 44,641 | — | 10,190 | 12 | 73,958 / 20,947 |
+
+- **`text` and `text_alt` draw the same, call for call.** Before `280c620` the text configs had `full`'s walls, which block a different third of the bars for each renderer, as the two cast different rays: bars only, `text` gave 15,341 equal lines, 2,872 LOS transitions and 6,735 / 6,094 lines on one side only, and without the walls 33,213 equal and nothing else (`text_alt` 34,177).
+- **`full` and `full_alt` differ by design:** Path R draws no DoT and debuff grid yet (R3), a debuff does not keep its bar or label visible, and the two renderers meet the config's walls with different rays, so texts on bars that one side hides do not pair either. Their bars alone (`--bars-only`) are within a few dozen lines of R1's rows above: `full` 22,956 equal, 5,500 LOS transitions, 12 position, 17,075 / 11,524 on one side only; `full_alt` 24,649, 5,786, 12, 17,739 / 11,976.
+
+**What it costs.** `heavy text` and `heavy bars`, 3,600 frames, `time`, three interleaved runs each, µs per frame. Path R before R2 drew texts is `280c620`, run by its own bench:
+
+| Run | `text`, mean of each run | `text`, median of each run | `bars`, mean of each run | `bars`, median of each run |
+|---|---|---|---|---|
+| World markers | 399.5 / 396.5 / 404.3 | 356.0 / 353.5 / 359.3 | 323.9 / 321.2 / 326.4 | 283.4 / 281.6 / 281.0 |
+| Path R, `280c620` (no texts) | 59.6 / 59.3 / 62.6 | 48.3 / 46.5 / 50.8 | 57.6 / 56.0 / 56.7 | 45.3 / 44.9 / 44.8 |
+| Path R, `6d26b2d` (R2) | 79.0 / 80.1 / 81.3 | 65.1 / 65.9 / 66.6 | 58.5 / 60.0 / 60.4 | 47.3 / 47.4 / 48.8 |
+
+- **The texts:** in `text` Path R draws 18.2 texts per frame (`r_texts`, 1.0 of them DPS reports), as many as the world markers' 18.2 `Gui2.slug_text` calls. With them Path R's time grows by 20.5 µs per frame (the runs' means, by their medians: 59.6 → 80.1), about 1.1 µs per text, and the world markers' `text` costs 75.7 µs per frame more than their `bars`, about 4.1 µs per text. A Path R text thus takes about a quarter of a world-marker text's Lua in the bench, within D2's half. At `23a6be6`, with numbers only, Path R's `text` had grown by 10.7-11.5 µs for 10.4 texts per frame.
+- **Everything off:** Path R's `bars` grows from 56.7 to 60.0 µs (the runs' means, by their medians). Five more interleaved pairs, both trees run by `280c620`'s bench, give 60.2 and 61.0 µs, with paired differences of +3.0, +0.5, +5.8, −1.9 and +3.7 µs: about 1-3 µs, at the edge of the runs' spread, with the same engine calls. The unit tests find no text field read per frame with every text off (modernization plan, "R2 status"), so what remains is the cost of R2's gates in the records pass and the draw, or noise [hypothesis]; R-17's run with R2 off measures it in the game.
+
+`heavy text 3600 count` and `heavy bars 3600 count`, engine calls (stand-ins) per frame:
+
+| Run | `text` | `bars` | Bars on screen in `text` |
+|---|---:|---:|---:|
+| World markers | 1,154.3 | 1,006.6 | 7.58 |
+| Path R, `280c620` | 174.6 | 174.9 | 7.57 |
+| Path R, `6d26b2d` | 249.2 | 174.9 | 7.57 |
+
+- Per text the world markers make about 8.1 engine calls (147.7 per frame more than in `bars`, among them 7.6 `Localize` calls a frame for their labels) and Path R about 4.1 (74.6 per frame: 18.2 `Gui2.slug_text`, 21.5 `Vector3()`, 14.5 `Color()`, and about 20 for the projections of records drawn for their texts alone, of dying records, whose head node is looked up in every frame, and of numbered candidates). Path R's `bars` makes exactly the calls it made before R2.
+- Path R's counters in `text`, per frame: 52.1 damage numbers kept (drawn or frozen out of view), 2.36 numbered candidates, 0.24 of them advanced in view; rays over the run 7,792, against 7,465 without texts, as records drawn for their texts alone get rays too.
 
 ### 7.10 Checkpoint B: R1 in the game
 

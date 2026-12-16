@@ -157,10 +157,10 @@ luajit scripts/bench/healthbars/compare.lua m.txt r.txt --bars-only
 
 What to expect [measured offline, heavy, 1,500 frames after 600 warm-up]:
 
-- `bars` and every render config, both with `los=assume_clear`: every line equal except one enemy killed by one hit while its bar was not showing. The world markers show its dead bar for two frames, Path R shows nothing (design difference P20).
-- Both at their default line of sight: also the bars that come into view on one side earlier: the world markers fade in a marker that never cast a ray, Path R's new records wait for their first ray ("settle").
-- `peer=client`: also the bars that Path R updates up to 0.1 s later (records) or about 0.2 s later (candidates) when a report names no unit (P8).
-- `debuffs`, `full` and `full_alt` differ by design: in R1 debuffs do not keep a bar visible, Path R draws no DoT or debuff indicator (and so no label while only a debuff shows the bar), and the two renderers' walls and line-of-sight schedules differ.
+- `bars` and every render config, both with `los=assume_clear`: every line equal except one enemy killed by one hit while its bar was not showing. The world markers show its dead bar for two frames, Path R shows nothing (difference I2 of the modernization plan's "R2 status", `doc/Healthbars/healthbars-modernization-plan.md`, which lists I1 to I12).
+- Both at their default line of sight: also the bars that come into view on one side earlier: the world markers fade in a marker that never cast a ray, Path R's new records wait for their first ray ("settle", difference I8).
+- `peer=client`: also the bars that Path R updates up to 0.1 s later (records) or about 0.2 s later (candidates) when a report names no unit (differences I4 and I3).
+- `debuffs`, `full` and `full_alt` differ by design: in Path R debuffs do not keep a bar visible yet (R3), Path R draws no DoT or debuff indicator (and so no label while only a debuff shows the bar), and the two renderers' walls and line-of-sight schedules differ.
 - `text` and `text_alt`, with `los=assume_clear`: they have no walls, so every line pairs, bars and texts alike, with nothing else (heavy, 600 frames: `text` 57,971 lines equal, 13,251 of them damage numbers, 482 DPS reports and 11,025 armour labels, 3,958 of them super armour; `text_alt` 60,429 with 14,505 numbers, 240 reports and 11,507 enemy names; `text peer=client reports=full` 57,971, its labels all body armour, as a client's hit zone is never named). `tests/Healthbars/test_compare.lua` compares the three over 60 frames.
 
 ## Path R's draw against the world-marker element
