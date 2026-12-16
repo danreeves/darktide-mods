@@ -49,8 +49,12 @@ Every config starts from the defaults in `Healthbars_data.lua`.
 | `debuffs` | The bars with the DoT and debuff indicators. |
 | `full` | The defaults: bars, indicators, damage numbers, DPS reports and info labels. |
 | `full_alt` | The same with the settings that take the other branches: a 2 s post-kill display, a 1 s DPS report, "numbers only" DoTs, brittleness as time left, bleed as icon only, enemy names as labels. |
+| `text` | The texts without the DoT and debuff indicators: the defaults with every enemy's DoTs and debuffs off, so bars, damage numbers, DPS reports and armour-type labels. |
+| `text_alt` | `full_alt`'s settings with every enemy's DoTs and debuffs off: enemy names as labels, a 2 s post-kill display, a 1 s DPS report. |
 
-In `full` and `full_alt` every third hit is a weakspot hit and every fifth a critical one, and a wall blocks the line of sight of a changing third of the bars: for the world markers every third marker by its id, moving on every 40 rounds of rays; for Path R, which casts fewer rays, every third enemy, moving on every 40 frames. In `bars` and `debuffs` nothing blocks the view.
+In `full`, `full_alt`, `text` and `text_alt` every third hit is a weakspot hit and every fifth a critical one, and a wall blocks the line of sight of a changing third of the bars: for the world markers every third marker by its id, moving on every 40 rounds of rays; for Path R, which casts fewer rays, every third enemy, moving on every 40 frames. In `bars` and `debuffs` nothing blocks the view.
+
+The bench's breeds have no weak spots and no armour by hit zone (`hit_zone_weakspot_types`, `hitzone_armor_override`), and a hit's critical flag on the health extension is cleared at the end of the fight's step, before the HUD reads it. So where the damage numbers take their colours from the health extension (the host's way, which the bench's default peer takes) they stay white, and the labels show the body armour. `peer=client reports=full` colours them from the attack reports (see "Options").
 
 The render configs are `bars`, drawn with one of the HUD's render settings changed, for both renderers:
 
@@ -75,6 +79,7 @@ Options are `key=value` arguments anywhere after the Healthbars folder; the othe
 | `boss` | `0` (default) to `12` | `N` Plague Ogryns with boss health bars, drawn by the game's own boss health element (see "Boss bars"). `0` runs exactly as before the option existed. |
 | `occupant` | `compass` | With `boss=N`: a stand-in for the Expedition compass in the HUD's element maps, shown and hidden every 3 s, so that a boss HUD that moves out of the compass's way moves in the measured frames (see "Boss bars"). Without it the HUD has no element maps, as before the option existed. |
 | `marks` | `0` (default) to `3` | With `boss=N`: every boss carries as many grudge marks as `marks` gives (`marks=3`: three), which the boss element shows under its bar and rewrites in every update (see "Boss bars"). `0` runs exactly as before the option existed. |
+| `reports` | `default`, `full` | `full`: every attack report carries the hit's weakspot (a head hit) and critical hit, and with `peer=client` only a killing blow's report leaves out its unit, as the game's does; every other report names its unit. A client's damage numbers then take their weakspot and critical colours from the reports (the world markers through the mod's attack-report hook, Path R from the manager's ring). `default` runs exactly as before the option existed. |
 | `schedule` | `staggered` (default), `legacy` | The DoT and debuff indicators' poll schedule, through the mod's session flag (`persistent_table("dev").status_schedule`) set before the mod loads. `staggered` gives each marker its own poll phase and polls every 0.1 s exactly; `legacy` is the cadence from before the status engine: every marker's timer starts at 0 and goes back to 0 at each poll, so a marker polls in the first frame that ends 0.1 s or more after its last poll, which is every 7th frame at 60 fps, and markers made in the same frame poll together. With `legacy` the status engine records the same `debuffs`, `full` and `full_alt` draw calls as the code before it, so the default schedule changes only the frames in which the indicators update. A tree without the flag ignores it. |
 
 ## Boss bars
@@ -136,7 +141,7 @@ cmp before.txt after.txt
 
 `record.lua` takes the output file and then the arguments of `bench.lua` up to the frame count, and the options. Each line of the file is one `Gui2.rect`, `Gui2.bitmap`, `Gui2.bitmap_uv` or `Gui2.slug_text` call with all its arguments: position with layer, size, colour, text, font size and options. Calls that cannot show anything are left out (a colour with alpha 0, an empty text) and counted as `left_out`, so a change that only stops drawing invisible things leaves the file as it was.
 
-Run `full` and `full_alt` as well as `debuffs`: between them they cover the damage numbers, the DPS report, the labels, the post-kill display, blocked sight lines and both DoT layouts. A recording of 1,500 frames is about 35 MB.
+Run `full` and `full_alt` as well as `debuffs`: between them they cover the damage numbers, the DPS report, the labels, the post-kill display, blocked sight lines and both DoT layouts. A recording of 1,500 frames is about 35 MB. `text` and `text_alt` draw the same texts without the DoT and debuff indicators.
 
 ## The world markers against Path R
 
@@ -148,7 +153,7 @@ luajit -joff scripts/bench/healthbars/record.lua --compare r.txt ../Darktide-Sou
 luajit scripts/bench/healthbars/compare.lua m.txt r.txt --bars-only
 ```
 
-`compare.lua <a> <b> [--bars-only] [--tol 1e-3] [--show 10]` compares the files frame by frame. Within a frame the order of the calls does not count, and each rect's and bitmap's layer becomes its pass's place in the bar (`(z - start - 3) % 10` below `start + 303`, `z - start - 303` from there on, with the start layer from the header). Numbers compare within the tolerance. A call with no equal one on the other side is paired with the closest kind of difference: a LOS transition (the same call at the same place, only the alpha differs), size or colour (at the same place), position (the same size and colour within 20 px), or presence (`only_a`, `only_b`). Text compares as whole lines; `--bars-only` keeps only the rects and the bars' end cap. The last line has the counts; the exit code is 1 when there is any difference but LOS transitions, or the frames differ, and the first `--show` differences are printed.
+`compare.lua <a> <b> [--bars-only] [--tol 1e-3] [--show 10]` compares the files frame by frame. Within a frame the order of the calls does not count, and each rect's and bitmap's layer becomes its pass's place in the bar (`(z - start - 3) % 10` below `start + 303`, `z - start - 303` from there on, with the start layer from the header). Numbers compare within the tolerance. A text (`slug_text`: a damage number, DPS report or label) pairs by its text, font, box, options without the colour, and its pass's place, the same way (2 for the newest damage number, the DPS report and the label, 3 and up for older numbers); its position, font size and colour compare within the tolerance, its font size as a rect's size does. The text is read from the end of the line, so it may hold spaces, and a number (written with five decimals) does not pair with the same digits as a string. A call with no equal one on the other side is paired with the closest kind of difference: a LOS transition (the same call at the same place, only the alpha differs), size or colour (at the same place), position (the same size and colour within 20 px), or presence (`only_a`, `only_b`). Other calls (`bitmap_uv`) compare as whole lines; `--bars-only` keeps only the rects and the bars' end cap. The last line has the counts; the exit code is 1 when there is any difference but LOS transitions, or the frames differ, and the first `--show` differences are printed.
 
 What to expect [measured offline, heavy, 1,500 frames after 600 warm-up]:
 
@@ -156,6 +161,7 @@ What to expect [measured offline, heavy, 1,500 frames after 600 warm-up]:
 - Both at their default line of sight: also the bars that come into view on one side earlier: the world markers fade in a marker that never cast a ray, Path R's new records wait for their first ray ("settle").
 - `peer=client`: also the bars that Path R updates up to 0.1 s later (records) or about 0.2 s later (candidates) when a report names no unit (P8).
 - `debuffs`, `full` and `full_alt` differ by design: in R1 debuffs do not keep a bar visible and Path R draws no text, and the two renderers' walls and line-of-sight schedules differ.
+- `text` and `text_alt`: until Path R draws texts, every world-marker text is `only_a`; the walls differ as in `full`.
 
 ## Path R's draw against the world-marker element
 

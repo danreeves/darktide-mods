@@ -2,21 +2,27 @@
 -- markers against Path R on the same scenario and config.
 --
 -- Within a frame the order of the calls does not count, and neither does a bar's layer: each
--- rect's and bitmap's z becomes the pass's place in the bar's layers, (z - start - 3) % 10 below
--- start + 303 and z - start - 303 from there on, where start is the element's draw layer from the
--- file's header. The world markers count every marker in view for the layers, Path R counts only
+-- rect's, bitmap's and text's z becomes the pass's place in the bar's layers, (z - start - 3) % 10
+-- below start + 303 and z - start - 303 from there on, where start is the element's draw layer from
+-- the file's header. The world markers count every marker in view for the layers, Path R counts only
 -- the bars it draws (hud_element_world_markers.lua:603-606; HealthbarsDraw.lua). Numbers compare
 -- within the tolerance.
 --
+-- A text (Gui2.slug_text) pairs by its text, font, box, options without the colour, and pass; its
+-- position, font size and colour compare within the tolerance, its font size where a rect's size
+-- does. A number text and the same digits as a string do not pair: record.lua writes the number
+-- with five decimals.
+--
 -- A call without an equal one on the other side is paired with the closest kind of difference:
--- - LOS transition: the same rect or bitmap at the same place with only the colour's alpha
+-- - LOS transition: the same rect, bitmap or text at the same place with only the colour's alpha
 --   different. In the configs without walls or status displays that is the line of sight still
 --   fading on one side; anything else that changes only a bar's alpha (its window's fade) counts
 --   here too;
--- - size, colour: at the same place, with another size, or another colour;
+-- - size, colour: at the same place, with another size (a text's font size), or another colour;
 -- - position: the same size and colour within POSITION_RADIUS pixels;
 -- - presence: no partner at all ("only_a", "only_b").
--- Calls other than rects and bitmaps (text) count as equal only when their lines are the same.
+-- Other calls (bitmap_uv, and lines that do not parse) count as equal only when their lines are the
+-- same.
 --
 -- Usage: luajit compare.lua <a> <b> [--bars-only] [--tol 1e-3] [--show 10]
 --   --bars-only  keeps only the rects and the bars' end-cap bitmap
@@ -123,27 +129,43 @@ local function vector(token)
 	return tonumber(x), tonumber(y), tonumber(z)
 end
 
--- A rect or bitmap as fields; anything else as its line.
+-- A rect, bitmap or text as fields; anything else as its line. A text's line is record.lua's
+-- "slug_text <text> <font> <font size> <position> <box> <options>", whose text may hold spaces ("123
+-- DPS", a label), so it is read from the end. Its font size stands where a rect's width does.
 local function parse(line, start_layer)
-	local tokens = {}
+	local name = line:match("^(%S+)")
+	local position, options, extra, w, h
+	local cap = false
 
-	for token in line:gmatch("%S+") do
-		tokens[#tokens + 1] = token
+	if name == "slug_text" then
+		local text, font, font_size, box
+
+		text, font, font_size, position, box, options = line:match("^slug_text (.*) (%S+) (%S+) (%S+) (%S+) (%S+)$")
+		w, h = tonumber(font_size), 0
+		extra = text and text .. " " .. font .. " " .. box
+	else
+		local tokens = {}
+		local size
+
+		for token in line:gmatch("%S+") do
+			tokens[#tokens + 1] = token
+		end
+
+		if name == "rect" and #tokens == 4 then
+			position, size, options, extra = tokens[2], tokens[3], tokens[4], ""
+		elseif name == "bitmap" and #tokens == 6 then
+			position, size, options, extra = tokens[4], tokens[5], tokens[6], tokens[2] .. " " .. tokens[3]
+			cap = tokens[2] == CAP_MATERIAL
+		end
+
+		w, h = vector(size)
 	end
 
-	local name = tokens[1]
-	local position, size, options, extra
-
-	if name == "rect" and #tokens == 4 then
-		position, size, options, extra = tokens[2], tokens[3], tokens[4], ""
-	elseif name == "bitmap" and #tokens == 6 then
-		position, size, options, extra = tokens[4], tokens[5], tokens[6], tokens[2] .. " " .. tokens[3]
-	else
+	if not extra then
 		return { name = name, line = line, generic = true, cap = false }
 	end
 
 	local x, y, z = vector(position)
-	local w, h = vector(size)
 	local a, r, g, b = options:match("color={1=([^,]+),2=([^,]+),3=([^,]+),4=([^}]+)}")
 	local rest = options:gsub("color={[^}]*},?", "")
 
@@ -159,7 +181,7 @@ local function parse(line, start_layer)
 		name = name,
 		line = line,
 		generic = false,
-		cap = name == "bitmap" and tokens[2] == CAP_MATERIAL,
+		cap = cap,
 		key = name .. " " .. extra .. " " .. rest .. " pass=" .. pass,
 		x = x,
 		y = y,

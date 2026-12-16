@@ -324,6 +324,10 @@ Gui = gui_table("Gui", {
 	Pixels = 64,
 	ForceSuperSampling = 128,
 	ClipLines = 256,
+	-- A text's render flag with a render pass flag: UIRenderer.script_draw_text adds it to the font's
+	-- flags with + (scripts/managers/ui/ui_renderer.lua:423-425), so it must be a number. The value is
+	-- a stand-in that no other flag here has.
+	RenderPass = 0x10000,
 })
 
 Gui2 = gui_table("Gui2", {

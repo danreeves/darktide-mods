@@ -6,9 +6,9 @@
 --   game source: the folder that holds the game's `scripts` folder
 --   Healthbars folder: the mod folder to measure, or `none` for the cost of the empty HUD
 --   scenario: light | heavy (default) | extreme
---   config: bars (default) | debuffs | full | full_alt, or a render config: hudscale | alpha |
---     intensity | snap | renderpass | layer7 (the bars config with one HUD render setting changed);
---     see README.md
+--   config: bars (default) | debuffs | full | full_alt | text | text_alt, or a render config:
+--     hudscale | alpha | intensity | snap | renderpass | layer7 (the bars config with one HUD render
+--     setting changed); see README.md
 --   mode: time (default) | count
 --   options, as key=value, anywhere after the Healthbars folder:
 --     renderer=markers (default) | r: the world-marker template, or Path R's HUD element
@@ -21,6 +21,8 @@
 --     occupant=compass (with boss=N): a stand-in for the Expedition compass in the HUD's element
 --       maps, shown and hidden every 3 s (see README.md)
 --     marks=M (with boss=N; 0 to 3, default 0): every boss carries M grudge marks (see README.md)
+--     reports=default | full: full gives every attack report the hit's weakspot and critical hit, and
+--       on a client leaves only a killing blow's report without its unit (see README.md)
 -- The fight is the same in every config: enemies carry debuffs whether or not the mod shows them.
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
 local POSITIONAL, OPTIONS = {}, {}
@@ -45,23 +47,25 @@ local SCHEDULE = OPTIONS.schedule or "staggered"
 local BOSS = tonumber(OPTIONS.boss or "0")
 local OCCUPANT = OPTIONS.occupant
 local MARKS = tonumber(OPTIONS.marks or "0")
+local REPORTS = OPTIONS.reports or "default"
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 
 if not SOURCE_ROOT or not MOD_ROOT then
-	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy] [boss=N] [occupant=compass] [marks=N]\n")
+	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy] [boss=N] [occupant=compass] [marks=N] [reports=default|full]\n")
 	os.exit(1)
 end
 
 local KNOWN_SCENARIOS = { light = true, heavy = true, extreme = true }
 -- The render configs: the bars config, drawn with one HUD render setting changed.
 local RENDER_CONFIGS = { hudscale = true, alpha = true, intensity = true, snap = true, renderpass = true, layer7 = true }
-local KNOWN_CONFIGS = { bars = true, debuffs = true, full = true, full_alt = true }
+local KNOWN_CONFIGS = { bars = true, debuffs = true, full = true, full_alt = true, text = true, text_alt = true }
 
 for name in pairs(RENDER_CONFIGS) do
 	KNOWN_CONFIGS[name] = true
 end
 
-local KNOWN_OPTIONS = { renderer = true, los = true, peer = true, schedule = true, boss = true, occupant = true, marks = true }
+local KNOWN_OPTIONS = { renderer = true, los = true, peer = true, schedule = true, boss = true, occupant = true, marks = true,
+	reports = true }
 local bad_option
 
 for key in pairs(OPTIONS) do
@@ -75,21 +79,28 @@ if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (
 	or (PEER ~= "default" and PEER ~= "client") or (SCHEDULE ~= "staggered" and SCHEDULE ~= "legacy")
 	or not BOSS or BOSS < 0 or BOSS > 12 or BOSS % 1 ~= 0
 	or (OCCUPANT ~= nil and OCCUPANT ~= "compass") or not MARKS or MARKS < 0 or MARKS > 3 or MARKS % 1 ~= 0
-	or ((OCCUPANT ~= nil or MARKS > 0) and BOSS == 0) then
-	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12, occupant=compass and marks=0..3 (both with boss=1 or more)\n")
+	or ((OCCUPANT ~= nil or MARKS > 0) and BOSS == 0) or (REPORTS ~= "default" and REPORTS ~= "full") then
+	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | text | text_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12, occupant=compass and marks=0..3 (both with boss=1 or more), reports=default|full\n")
 	os.exit(1)
 end
 
 local SOURCE = SOURCE_ROOT:gsub("[/\\]+$", "") .. "/"
 local WITH_MOD = MOD_ROOT ~= "none"
--- The configs with every display on also get critical and weakspot hits, and walls that block the
--- line of sight of a changing third of the bars, so that those paths run too.
-local FULL = CONFIG == "full" or CONFIG == "full_alt"
+-- The configs with every display on, and the text configs, also get critical and weakspot hits,
+-- and walls that block the line of sight of a changing third of the bars, so that those paths run
+-- too.
+local FULL = CONFIG == "full" or CONFIG == "full_alt" or CONFIG == "text" or CONFIG == "text_alt"
 -- A client: hits leave no last damaging unit on the husk, which only the host sets
 -- (husk_health_extension.lua:105-118), and some attack reports name no unit (see hit()). Without
 -- it, the bench's session still says client (is_server false), but a hit records what a host knows,
 -- as the recordings of the world markers have always had it.
 local CLIENT = PEER == "client"
+-- reports=full: every attack report carries the hit's weakspot (a head hit) and critical hit, and a
+-- report leaves out its unit only where the game's does, for a client's killing blow (see hit()).
+-- The world markers' attack-report hook and Path R's ring then have the colours a client's damage
+-- numbers take from the reports (Healthbars.lua:2320-2331). Without it the reports carry neither,
+-- as they always have.
+local REPORTS_FULL = REPORTS == "full"
 local DT = 1 / 60
 
 -- The render configs' settings.
@@ -919,6 +930,22 @@ end
 local PER_ENEMY_DISPLAYS = { "show_damage_numbers", "show_dps", "show_info_label" }
 local PER_ENEMY_INDICATORS = { "show_dots", "show_debuffs" }
 
+-- The settings that take the other branches: full_alt's, and text_alt's with the DoTs and debuffs off.
+local function apply_alt_settings(s)
+	s.post_kill_display_duration = 2
+	s.dps_report_duration = 1
+	s.dot_numbers_only = true
+	s.brittleness_indicator_display = "time"
+	s.bleed_display = "icon_only"
+	s.show_armour_type_display = "enemy_name"
+
+	for name in pairs(breeds) do
+		if s[name .. "_info_label_content"] ~= nil then
+			s[name .. "_info_label_content"] = "enemy_name"
+		end
+	end
+end
+
 local function apply_config(s)
 	if CONFIG == "bars" or CONFIG == "debuffs" or RENDER_CONFIGS[CONFIG] then
 		-- Only the bars, or the bars with the DoT and debuff indicators.
@@ -945,17 +972,19 @@ local function apply_config(s)
 		-- The defaults: bars, indicators, damage numbers, DPS reports and info labels.
 		return
 	elseif CONFIG == "full_alt" then
-		-- Everything on, with the settings that take the other branches.
-		s.post_kill_display_duration = 2
-		s.dps_report_duration = 1
-		s.dot_numbers_only = true
-		s.brittleness_indicator_display = "time"
-		s.bleed_display = "icon_only"
-		s.show_armour_type_display = "enemy_name"
+		apply_alt_settings(s)
+	elseif CONFIG == "text" or CONFIG == "text_alt" then
+		-- The texts without the DoT and debuff indicators, which Path R draws only from R3 on: the
+		-- defaults (text) or full_alt's settings (text_alt), with every breed's dots and debuffs off.
+		if CONFIG == "text_alt" then
+			apply_alt_settings(s)
+		end
 
 		for name in pairs(breeds) do
-			if s[name .. "_info_label_content"] ~= nil then
-				s[name .. "_info_label_content"] = "enemy_name"
+			for _, feature in ipairs(PER_ENEMY_INDICATORS) do
+				if s[name .. "_" .. feature] ~= nil then
+					s[name .. "_" .. feature] = false
+				end
 			end
 		end
 	else
@@ -1256,17 +1285,23 @@ local function hit(u)
 
 	local result = u.go.damage >= u.go.health and "died" or "damaged"
 	local report_unit = u
+	local report_weakspot, report_critical = false, false
 
 	-- A client gets the reports from the host, which leaves out the unit of a killing blow: by then
 	-- the death manager owns it (attack_report_manager.lua:211-226). One in ten other reports names
 	-- no unit either, a stand-in for reports that come late or not at all, so that Path R's sweep
-	-- has something to find.
-	if CLIENT and (result == "died" or report_rand() < 0.1) then
+	-- has something to find; not with reports=full.
+	if CLIENT and (result == "died" or not REPORTS_FULL and report_rand() < 0.1) then
 		report_unit = nil
 	end
 
-	write_attack_report(report_unit, player_unit, false, damage, result, "ranged", "full", false)
-	attack_report_manager:add_attack_result(nil, report_unit, player_unit, N.vec(0, 1, 0), N.vec(u.x, u.y, 1), false, damage, result, "ranged", "full", false)
+	if REPORTS_FULL then
+		report_weakspot, report_critical = hit_zone == "head", critical
+	end
+
+	write_attack_report(report_unit, player_unit, report_weakspot, damage, result, "ranged", "full", report_critical)
+	attack_report_manager:add_attack_result(nil, report_unit, player_unit, N.vec(0, 1, 0), N.vec(u.x, u.y, 1),
+		report_weakspot, damage, result, "ranged", "full", report_critical)
 
 	if result == "died" then
 		kill(u)
@@ -1754,6 +1789,7 @@ local result = {
 	renderer = RENDERER,
 	los = LOS ~= "default" and LOS or nil,
 	peer = CLIENT and PEER or nil,
+	reports = REPORTS_FULL and REPORTS or nil,
 	schedule = OPTIONS.schedule,
 	boss = OPTIONS.boss,
 	occupant = OCCUPANT,
@@ -1815,7 +1851,7 @@ if MODE == "count" then
 	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "schedule", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "reports", "schedule", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do

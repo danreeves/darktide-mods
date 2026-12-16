@@ -79,6 +79,15 @@ local function cap(x, y, z, a)
 		x, y, z, a or 255)
 end
 
+-- A Gui2.slug_text line as record.lua writes it: the text (a number with five decimals), the font,
+-- the font size, the position, the box and the options, as the world markers' logic pass draws a
+-- damage number, DPS report or label in the bench (flags and material flags 0).
+local function text(value, x, y, z, font_size, a)
+	return string.format(
+		"slug_text %s content/ui/fonts/proxima_nova_bold %.5f {1=%.5f,2=%.5f,3=%.5f} {1=600.00000,2=6.00000,3=0.00000} {color={1=%.5f,2=255.00000,3=255.00000,4=255.00000},flags=0.00000,material_flags=0.00000,snap_pixel_positions=false}",
+		type(value) == "number" and string.format("%.5f", value) or value, font_size, x, y, z, a or 255)
+end
+
 -- Compares two recordings; returns the counts of the "compare:" line, the output and the exit.
 local function compare(t, a, b, ...)
 	local path_a, path_b = temp_path("a.txt"), temp_path("b.txt")
@@ -185,10 +194,10 @@ return {
 		t.eq(compare(t, a, b, "--tol", "0.01").equal, 1)
 	end },
 
-	{ "--bars-only leaves out text and other bitmaps; without it a text must match", function(t)
-		local text = "slug_text hello content/ui/fonts/x 20.00000 {1=1.00000,2=2.00000,3=3.00000}"
+	{ "--bars-only leaves out text and other bitmaps; without it a text must pair", function(t)
+		local label = text("Flak Armour", 41, 22, 3 + 2, 14.4)
 		local icon = "bitmap content/ui/materials/icons/x 0.00000 {1=1.00000,2=2.00000,3=3.00000} {1=12.00000,2=18.00000,3=0.00000} {color={1=255.00000,2=255.00000,3=255.00000,4=255.00000},snap_pixel_positions=false}"
-		local a = recording(0, { { rect(40, 56, 3, 120, 6, 255), text, icon } })
+		local a = recording(0, { { rect(40, 56, 3, 120, 6, 255), label, icon } })
 		local b = recording(0, { { rect(40, 56, 3, 120, 6, 255) } })
 		local counts, output, ok = compare(t, a, b, "--bars-only")
 
@@ -202,6 +211,109 @@ return {
 		counts, output, ok = compare(t, a, a)
 		t.ok(ok, output)
 		t.eq(counts.equal, 3)
+	end },
+
+	{ "texts pair by text, font, box, options and pass, in another order and on other layers", function(t)
+		-- A dead marker's damage numbers (order 0 and 1: passes 2 and 3), DPS report and label (pass
+		-- 2), drawn by a marker past the layer cap on side a (start + 303 + pass) and by the third
+		-- drawn record on side b (start + 3 + 20 + pass), both on start layer 7, in another order.
+		local function marker(base)
+			return {
+				text(70, 696.5, 640.5, base + 2, 56.4),
+				text(9, 734.5, 640.5, base + 3, 17),
+				text("98 DPS", 696.5, 664.5, base + 2, 14.4),
+				text("Flak Armour", 696.5, 606.5, base + 2, 14.4),
+			}
+		end
+
+		local a_calls, b_calls = marker(7 + 303), marker(7 + 23)
+
+		b_calls[1], b_calls[4] = b_calls[4], b_calls[1]
+
+		local counts, output, ok = compare(t, recording(7, { a_calls }), recording(7, { b_calls }))
+
+		t.ok(ok, output)
+		t.eq(counts.equal, 4)
+		t.eq(counts.lines_a, 4)
+
+		-- An older number one slot further (pass 3 against 2) is another pass, so it does not pair
+		-- with the newest one even at its place.
+		counts, output, ok = compare(t, recording(0, { { text(70, 696.5, 640.5, 3 + 2, 17) } }),
+			recording(0, { { text(70, 696.5, 640.5, 3 + 3, 17) } }))
+		t.ok(not ok, "another pass")
+		t.eq(counts.only_a, 1)
+		t.eq(counts.only_b, 1)
+	end },
+
+	{ "a text with spaces is read from the end, and pairs only with the same text", function(t)
+		local a = recording(0, { { text("123 DPS", 40, 80, 5, 14.4), text("Flak Armour", 40, 46, 5, 14.4) } })
+		local same = recording(0, { { text("Flak Armour", 40.0004, 46, 5, 14.4), text("123 DPS", 40, 80, 5, 14.4) } })
+		local counts, output, ok = compare(t, a, same)
+
+		-- The position compares within the tolerance, so the text was parsed, not compared as a line.
+		t.ok(ok, output)
+		t.eq(counts.equal, 2)
+
+		counts, output, ok = compare(t, a, recording(0, { { text("123 DPS", 40, 80, 5, 14.4),
+			text("Flak  Armour", 40, 46, 5, 14.4) } }))
+		t.ok(not ok, "another text")
+		t.eq(counts.equal, 1)
+		t.eq(counts.only_a, 1)
+		t.eq(counts.only_b, 1)
+	end },
+
+	{ "a number text and the same digits as a string do not pair", function(t)
+		local counts, output, ok = compare(t, recording(0, { { text(70, 40, 80, 5, 17) } }),
+			recording(0, { { text("70", 40, 80, 5, 17) } }))
+
+		t.ok(not ok, output)
+		t.eq(counts.equal, 0)
+		t.eq(counts.only_a, 1)
+		t.eq(counts.only_b, 1)
+	end },
+
+	{ "a text's font size compares within the tolerance, and beyond it is a size difference", function(t)
+		local a = recording(0, { { text(70, 40, 80, 5, 56.4) } })
+		local counts, output, ok = compare(t, a, recording(0, { { text(70, 40, 80, 5, 56.4004) } }))
+
+		t.ok(ok, output)
+		t.eq(counts.equal, 1)
+
+		-- One frame of the expand apart: the same number at the same place, paired as a size difference.
+		counts, output, ok = compare(t, a, recording(0, { { text(70, 40, 80, 5, 53.4) } }))
+		t.ok(not ok, "the font size differs")
+		t.eq(counts.size, 1)
+		t.eq(counts.only_a, 0)
+		t.eq(counts.only_b, 0)
+		t.ok(output:find("frame 1 size", 1, true), output)
+	end },
+
+	{ "a text's alpha-only difference is a LOS transition; another colour is a colour difference", function(t)
+		local a = recording(0, { { text(70, 40, 80, 5, 17, 255), text("Flak Armour", 40, 46, 5, 14.4, 255) } })
+		local b = recording(0, { { text(70, 40, 80, 5, 17, 127.5), text("Flak Armour", 40, 46, 5, 14.4, 51) } })
+		local counts, output, ok = compare(t, a, b)
+
+		t.ok(ok, output)
+		t.eq(counts.los_transition, 2)
+		t.eq(counts.frames_with_los_transitions, 1)
+
+		local yellow = text(70, 40, 80, 5, 17):gsub("4=255%.00000}", "4=0.00000}")
+
+		counts, output, ok = compare(t, recording(0, { { text(70, 40, 80, 5, 17) } }), recording(0, { { yellow } }))
+		t.ok(not ok, "white against yellow")
+		t.eq(counts.colour, 1)
+	end },
+
+	{ "a line that does not parse counts as equal only when it is the same", function(t)
+		local odd = "slug_text hello content/ui/fonts/x 20.00000 {1=1.00000,2=2.00000,3=3.00000}"
+		local counts, output, ok = compare(t, recording(0, { { odd } }), recording(0, { { odd } }))
+
+		t.ok(ok, output)
+		t.eq(counts.equal, 1)
+
+		counts = compare(t, recording(0, { { odd } }), recording(0, { { (odd:gsub("1=1%.00000", "1=1.00010")) } }))
+		t.eq(counts.only_a, 1)
+		t.eq(counts.only_b, 1)
 	end },
 
 	{ "files with other frames fail", function(t)
@@ -240,5 +352,53 @@ return {
 		t.eq(tonumber(line:match("frames=(%d+)")), 660)
 		t.ok(tonumber(line:match("equal=(%d+)")) > 10000, line)
 		t.eq(tonumber(line:match("los_transition=(%d+)")), 0, line)
+	end },
+
+	{ "the bench's text config drawn by the world markers pairs with itself, every text parsed", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source():gsub("[/\\]+$", "")
+		local markers, moved = temp_path("text.txt"), temp_path("text_moved.txt")
+		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
+			t.root .. "Healthbars", "heavy", "text", "60", "los=assume_clear")
+
+		t.ok(ok, "record.lua, markers:\n" .. output)
+
+		-- A copy with every text moved 0.0004 px right, within the tolerance: only a text that
+		-- compare.lua parses still pairs; one it compared as a line would not.
+		local file = assert(io.open(markers, "rb"))
+		local lines, texts, dps, labels = {}, 0, 0, 0
+
+		for line in file:lines() do
+			if line:sub(1, 10) == "slug_text " then
+				local head, x, tail = line:match("^(slug_text .+ %S+ %S+ ){1=([^,]+),([^ ]+ %S+ %S+)$")
+
+				t.ok(head, line)
+				line = head .. string.format("{1=%.5f,", tonumber(x) + 0.0004) .. tail
+				texts = texts + 1
+				dps = dps + (head:find(" DPS ", 1, true) and 1 or 0)
+				labels = labels + (head:find("^slug_text loc_") and 1 or 0)
+			end
+
+			lines[#lines + 1] = line
+		end
+
+		file:close()
+		write(moved, table.concat(lines, "\n") .. "\n")
+
+		local compared
+
+		compared, ok = run(t, "scripts/bench/healthbars/compare.lua", markers, moved)
+		os.remove(markers)
+		os.remove(moved)
+
+		local line = compared:match("compare: [^\n]*")
+
+		t.ok(line, "compare.lua printed no result:\n" .. compared)
+		t.ok(ok, compared)
+		t.eq(tonumber(line:match(" equal=(%d+)")), tonumber(line:match("lines_a=(%d+)")), line)
+		-- Damage numbers, DPS reports and labels, and no DoT or debuff indicator (those are off).
+		t.ok(texts > 1000 and dps > 0 and labels > 0 and texts > dps + labels, texts .. " " .. dps .. " " .. labels)
+		t.eq(lines[1]:match("config=(%S+)"), "text")
 	end },
 }
