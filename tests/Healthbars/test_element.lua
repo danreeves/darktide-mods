@@ -703,6 +703,48 @@ test("a record that shows only its numbers (its bar off) is wanted and drawn whi
 	t.eq(w.counts["Camera.local_position"], nil, "nothing to show, no camera call")
 end)
 
+test("the runtime's records keep a candidate killed for its DPS report alone, and its draw draws the report", function(t)
+	local w = settling(world(t, { settings = { show_dps = true, dps_report_duration = 3, post_kill_display_duration = 0 } }))
+	local unit = w:spawn()
+
+	w:create_hud()
+	w:frames(2)
+	t.eq(w.runtime.records.draws_dps, true)
+
+	-- A one-shot kill: the candidate is kept for its report, with its bar hidden.
+	w:kill(unit)
+	w:frame()
+
+	local e = w:entry(unit)
+
+	t.eq(e.state, w.Records.REC)
+	t.eq(e.bar_on, false)
+	t.eq(e.dps_text, "1000 DPS")
+	t.eq(w.st.n_want, 1)
+	w:clear_counts()
+	w:frame()
+
+	local texts = texts_of(w)
+
+	t.eq(#texts, 1)
+	t.eq(texts[1].text, "1000 DPS")
+	t.eq(w.counts["Gui2.rect"], nil)
+	t.eq(w.runtime.n_dps, 1)
+	t.eq(w.runtime.drawing.n_drawn, 1, "a record drawn for its report")
+
+	local out = w.runtime.dev_snapshot({})
+
+	t.eq(out.dps_reports, 1)
+
+	-- 3 s later the report is gone, and so is the record.
+	w:run(3.1)
+	t.eq(w:entry(unit), nil)
+	w:clear_counts()
+	w:frame()
+	t.eq(w.runtime.n_dps, 0)
+	t.eq(w.counts["Camera.local_position"], nil, "nothing to show, no camera call")
+end)
+
 -- The camera looks away from every enemy (they are all behind it), or back.
 local function look_away(w, away)
 	w.camera.pos[2] = away and 100 or 0
@@ -1024,8 +1066,9 @@ test("dev_snapshot copies the counters into the caller's table", function(t)
 	t.eq(out.wanted, 1)
 	t.eq(out.bars_drawn, 1)
 	t.eq(out.promotions, 1)
-	-- Damage numbers are off by default.
+	-- Damage numbers are off by default, and nothing died.
 	t.eq(out.texts_drawn, 0)
+	t.eq(out.dps_reports, 0)
 	t.eq(out.numbers_live, 0)
 	t.eq(out.numbers_created, 64, "the pool's own")
 	t.eq(out.numbers_free, 64)

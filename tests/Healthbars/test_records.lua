@@ -719,8 +719,9 @@ test("a candidate death that would draw nothing is released at once", function(t
 	w:set("show_dps", true)
 	t.eq(killed_candidate(), nil, "post-kill 0, DPS report on")
 
-	-- Once the renderer draws the report (R2), the candidate is kept for the report's time, without
-	-- the bar.
+	-- Once the renderer draws the report (the runtime's draws_dps), the candidate is kept for the
+	-- report's time, without the bar. The killing blow is its first damage, one frame before the
+	-- death, so the report is the whole health.
 	w.st.draws_dps = true
 
 	local e = killed_candidate()
@@ -729,6 +730,7 @@ test("a candidate death that would draw nothing is released at once", function(t
 	t.eq(e.pk_visible, false)
 	t.eq(e.bar_on, false)
 	t.ok(e.dps_t > 0)
+	t.eq(e.dps_text, "1000 DPS", "the whole health, in the death frame")
 	w.st.draws_dps = false
 
 	-- A post-kill bar draws nothing while the bar is off, by the setting or for the breed.
@@ -1398,6 +1400,7 @@ local function numbers_world(t, options)
 		features = features,
 		is_server = options.is_server,
 		draws_numbers = options.draws_numbers ~= false,
+		draws_dps = options.draws_dps,
 	})
 end
 
@@ -1712,6 +1715,166 @@ test("the kill number is the health that was left; the post-kill hide clears eve
 	end
 end)
 
+-- ---------------------------------------------------------------------------
+-- The DPS report
+-- ---------------------------------------------------------------------------
+
+-- Counts the calls of the records' format_dps.
+local function counting_format(st)
+	local counter = { calls = 0 }
+	local format_dps = st.format_dps
+
+	st.format_dps = function(dps)
+		counter.calls = counter.calls + 1
+
+		return format_dps(dps)
+	end
+
+	return counter
+end
+
+test("the DPS report: made once at the death, per second after 1 s, the total within it, %d truncates", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = world(t, { settings = settings(), is_server = is_server, draws_dps = true })
+		local calls = counting_format(w.st)
+		local dt = 1 / 60
+
+		-- 100 taken before the first read is left out (HM's damage_taken_at_enter). The clock runs
+		-- from the frame before the one that saw the first damage (HM's t - dt) to the death frame.
+		local function fight(seconds)
+			local unit = w:spawn({ damage = 100 })
+
+			w:frame()
+			w:hit(unit, 300)
+			w:frame()
+
+			local e = w:entry(unit)
+			local started = w.t - dt
+
+			t.eq(e.damage_started_t, started, where)
+			w:run(seconds)
+			w:kill(unit)
+			w:frame()
+			t.eq(e.dying, true, where)
+
+			return e, w.t - started
+		end
+
+		local before = calls.calls
+		local e, elapsed = fight(2.5)
+		local dps = (1000 - 100) / elapsed
+
+		t.ok(dps ~= math.floor(dps), where .. ": a rate with a fraction")
+		t.eq(e.dps_text, string.format("%d DPS", math.floor(dps)), where .. ": per second, truncated")
+		t.eq(calls.calls, before + 1, where .. ": made at the death")
+
+		-- Kept while its timer runs, made no more; gone in the frame the timer reaches 0, which HM no
+		-- longer draws (HealthbarMarker.lua:503-504).
+		local text = e.dps_text
+		local frames = 0
+
+		while e.dps_t > 0 do
+			t.eq(e.dps_text, text, where)
+			w:frame()
+			frames = frames + 1
+			t.ok(frames < 400)
+		end
+
+		t.eq(e.dps_text, false, where .. ": not in the frame its timer reached 0")
+		t.eq(calls.calls, before + 1, where .. ": made once")
+
+		-- 1 s or less from the first damage to the death: the total.
+		e, elapsed = fight(0.5)
+		t.ok(elapsed <= 1, where)
+		t.eq(e.dps_text, "900 DPS", where .. ": the total")
+
+		-- The report off for the breed or by the setting: no timer, no text.
+		w:set("show_dps", false)
+		before = calls.calls
+		e = fight(2)
+		t.eq(e.dps_t, 0, where)
+		t.eq(e.dps_text, false, where)
+		t.eq(calls.calls, before, where)
+
+		-- Turned off during the report: gone at the next update.
+		w:set("show_dps", true)
+		e = fight(2)
+		t.ok(e.dps_text, where)
+		w:set("show_dps", false)
+		w:frame()
+		t.eq(e.dps_t, 0, where)
+		t.eq(e.dps_text, false, where)
+		w:set("show_dps", true)
+
+		-- Released with its text.
+		w:run(4)
+		t.eq(e.state, w.Records.FREE, where)
+		t.eq(e.dps_text, false, where)
+		w:check_invariants(t, { after_update = true })
+	end
+end)
+
+test("no DPS report's text until the renderer draws it (draws_dps)", function(t)
+	local w = world(t, { settings = settings() })
+	local calls = counting_format(w.st)
+	local unit = w:spawn()
+
+	w:frame()
+	w:hit(unit, 300)
+	w:run(2)
+	w:kill(unit)
+	w:frame()
+
+	local e = w:entry(unit)
+
+	t.ok(e.dps_t > 0, "the timer runs, as R1's")
+	t.eq(e.dps_text, false)
+	t.eq(calls.calls, 0)
+end)
+
+test("a numbered candidate killed at post-kill 0 with the DPS report on is kept for the report", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = numbers_world(t, {
+			is_server = is_server,
+			draws_dps = true,
+			settings = { show_damage_numbers = true, post_kill_display_duration = 0 },
+		})
+		local unit = w:spawn()
+		local pool = w.st.num_pool
+
+		w:frame()
+		w:hit(unit, 100)
+		w:frame()
+
+		local e = w:entry(unit)
+		local started = w.t - 1 / 60
+
+		run_until_demoted(t, w, e)
+		t.ok(e.ni > 0, where)
+
+		local added = pool.n_added
+
+		-- No unit_died: the numbered step reads the death in its update. death_draws keeps it for the
+		-- report; its kill number is made, then cleared by the post-kill hide in the same update, as
+		-- HM's (HealthbarMarker.lua:1606-1608, 372-380).
+		w:kill(unit, { no_event = true })
+		w:frame()
+		t.eq(e.state, w.Records.REC, where .. ": promoted for its report")
+		t.eq(e.dying, true, where)
+		t.eq(pool.n_added, added + 1, where .. ": the kill number was made")
+		t.eq(e.n_num, 0, where .. ": and cleared by the hide")
+		t.eq(e.pk_visible, false, where)
+		t.eq(e.ni, 0, where)
+		t.eq(e.dps_text, string.format("%d DPS", 1000 / (w.t - started)), where .. ": from the first hit")
+		t.eq(pool.n_live, 0, where)
+		t.eq(e.bar_on, false, where)
+		t.eq(w.st.n_want, 1, where .. ": the report alone keeps the record wanted")
+		w:check_invariants(t, { after_update = true })
+	end
+end)
+
 test("numbers turned off are cleared at the next update and nothing comes back", function(t)
 	local w = numbers_world(t)
 	local unit = w:spawn()
@@ -1977,45 +2140,105 @@ test("a candidate takes the settings changed while it was one at its promotion",
 	end
 end)
 
-test("a breed turned off and on before the sweep comes leaves its numbered candidate without numbers", function(t)
-	local w = numbers_world(t)
-	local Records = w.Records
-	local unit = w:spawn()
+-- The resync's ensure (HealthbarsRuntime.lua): a unit without an entry gets one, read at once.
+local function ensure(w, unit)
+	if not w.Records.has(w.st, unit) then
+		w.Records.spawn(w.st, unit, w.units[unit].extension, w.features, true, w:breed(unit))
+	end
+end
 
-	w:frame()
-	w:hit(unit, 100)
-	w:frame()
+test("a breed turned off lets go of its candidates at the next update; turned on again, they start afresh", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = numbers_world(t, { is_server = is_server, draws_dps = true })
+		local Records = w.Records
+		local st = w.st
+		-- A numbered candidate, a candidate whose numbers ran out, and one never hit; each took 50
+		-- before its first read.
+		local numbered, spent, quiet = w:spawn({ damage = 50 }), w:spawn({ damage = 50 }), w:spawn({ damage = 50 })
 
-	local e = w:entry(unit)
-
-	run_until_demoted(t, w, e)
-
-	-- Right after the sweep read it, so the next read is 0.2 s away.
-	local frames = 0
-
-	repeat
 		w:frame()
-		frames = frames + 1
-		t.ok(frames < 100)
-	until e.probe_t == w.t
+		w:hit(numbered, 100)
+		w:hit(spent, 100)
+		w:frame()
 
-	local gen = e.gen
+		local e, s, q = w:entry(numbered), w:entry(spent), w:entry(quiet)
 
-	-- Healthbars.lua reads the settings again after each change (on_setting_changed).
-	w.features.enabled = false
-	Records.read_settings(w.cfg, w.env.mod)
-	w:frame()
-	t.eq(e.n_num, 0, "cleared at the first update, as HM removes the marker")
-	t.eq(e.ni, 0)
-	w.features.enabled = true
-	Records.read_settings(w.cfg, w.env.mod)
-	w:frame()
-	t.eq(e.gen, gen, "the same entry: the sweep had not reached it")
-	t.eq(w:entry(unit), e)
-	w:hit(unit, 40)
-	w:frame()
-	t.same(values_of(e), { 40 }, "only the new number, as on HM's new marker")
-	w:check_invariants(t, { after_update = true })
+		run_until_demoted(t, w, e)
+		run_until_demoted(t, w, s)
+
+		while s.num_head do
+			w.Numbers.drop(st.num_pool, s, false, s.num_head)
+		end
+
+		-- Right after the sweep read the numbered candidate, so its next read is 0.2 s away.
+		local frames = 0
+
+		repeat
+			w:frame()
+			frames = frames + 1
+			t.ok(frames < 100)
+		until e.probe_t == w.t
+
+		t.ok(e.ni > 0 and s.damage_started, where)
+
+		-- Off and on again with no update in between: HM's markers ran no update either, so they
+		-- stay, and so do the entries.
+		local gens = { e.gen, s.gen, q.gen }
+
+		w.features.enabled = false
+		Records.read_settings(w.cfg, w.env.mod)
+		w.features.enabled = true
+		Records.read_settings(w.cfg, w.env.mod)
+		w:frame()
+		t.same({ e.gen, s.gen, q.gen }, gens, where .. ": kept without an update between")
+		t.eq(w:entry(numbered), e)
+
+		-- Off, with an update: every one goes at once, as HM removes the markers in that update
+		-- (HealthbarMarker.lua:1308-1318), not when the sweep comes; the numbers back in the pool.
+		w.features.enabled = false
+		Records.read_settings(w.cfg, w.env.mod)
+		w:frame()
+		t.eq(e.gen, gens[1] + 1, where .. ": the numbered candidate")
+		t.eq(s.gen, gens[2] + 1, where .. ": the candidate whose numbers ran out")
+		t.eq(q.gen, gens[3] + 1, where .. ": the quiet candidate")
+		t.eq(st.n_cands, 0, where)
+		t.eq(st.n_numc, 0, where)
+		t.eq(st.num_pool.n_live, 0, where)
+		w:check_invariants(t, { after_update = true })
+
+		-- On again: the resync gives each unit a new entry, read at once, as it gives a new marker
+		-- (Healthbars.lua:822-823; HealthbarMarker.lua:866-888): the damage so far is the baseline,
+		-- no number, no DPS clock.
+		w.features.enabled = true
+		Records.read_settings(w.cfg, w.env.mod)
+		ensure(w, numbered)
+		ensure(w, spent)
+		ensure(w, quiet)
+
+		local fresh = w:entry(numbered)
+
+		t.eq(fresh.damage0, 150, where .. ": the new baseline")
+		t.eq(fresh.damage_started, false, where)
+		t.eq(fresh.n_num, 0, where)
+		w:frame()
+
+		-- The next hit shows only its own number, and the DPS report counts from it.
+		w:hit(numbered, 40)
+		w:frame()
+
+		local first_t = w.t
+		local dt = 1 / 60
+
+		t.same(values_of(fresh), { 40 }, where .. ": only the new number, as on HM's new marker")
+		t.eq(fresh.damage_started_t, first_t - dt, where .. ": the clock starts at the new hit")
+		w:run(2)
+		w:kill(numbered)
+		w:frame()
+		t.eq(fresh.dying, true, where)
+		t.eq(fresh.dps_text, string.format("%d DPS", (1000 - 150) / (w.t - (first_t - dt))), where)
+		w:check_invariants(t, { after_update = true })
+	end
 end)
 
 test("a numbered candidate whose numbers ran out leaves the list at the next update, keeping num_next", function(t)

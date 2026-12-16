@@ -10,7 +10,7 @@
 -- - intake: the health extension's init hook (Healthbars.lua), the resync's ensure and drop, and the
 --   unit_died event the element registers;
 -- - per frame: the attack report ring and the records in the element's update, the bars, the
---   damage numbers and the rays in its draw;
+--   damage numbers, the DPS reports and the rays in its draw;
 -- - the settings snapshot, the development knobs and the counters.
 --
 -- The element forwards to the functions of the runtime table, read at every call, so a harness can
@@ -122,12 +122,13 @@ function Runtime.new(deps)
 		listening = false,
 		warned_attach = false,
 		hud_warned = false,
-		-- Counters, for the harness and the tests: bars and texts drawn and numbered candidates in
-		-- view in the last draw.
+		-- Counters, for the harness and the tests: bars, texts and DPS reports drawn and numbered
+		-- candidates in view in the last draw.
 		n_attaches = 0,
 		n_detaches = 0,
 		n_drawn = 0,
 		n_texts = 0,
+		n_dps = 0,
 		n_nc_view = 0,
 	}
 
@@ -183,6 +184,7 @@ function Runtime.new(deps)
 			los_policy = deps.los_policy,
 			Numbers = deps.Numbers,
 			draws_numbers = true,
+			draws_dps = true,
 		})
 		sight = Sight.new({
 			Actor_unit = natives.Actor_unit,
@@ -400,6 +402,7 @@ function Runtime.new(deps)
 		if not cfg.active or dev.sleep or records.n_want == 0 and records.n_numc == 0 then
 			R.n_drawn = 0
 			R.n_texts = 0
+			R.n_dps = 0
 			R.n_nc_view = 0
 
 			return
@@ -411,6 +414,7 @@ function Runtime.new(deps)
 		if not camera then
 			R.n_drawn = 0
 			R.n_texts = 0
+			R.n_dps = 0
 			R.n_nc_view = 0
 
 			return
@@ -423,6 +427,7 @@ function Runtime.new(deps)
 			drawing.cz)
 		R.n_drawn = drawn
 		R.n_texts = drawing.n_texts
+		R.n_dps = drawing.n_dps
 		R.n_nc_view = drawing.n_nc_view
 	end
 
@@ -485,6 +490,7 @@ function Runtime.new(deps)
 		out.detaches = R.n_detaches
 		out.bars_drawn = R.n_drawn
 		out.texts_drawn = R.n_texts
+		out.dps_reports = R.n_dps
 		out.numbered_in_view = R.n_nc_view
 		out.frustum_checks = drawing and drawing.n_frustum_checks or 0
 		out.frustum_mismatches = drawing and drawing.n_frustum_mismatches or 0

@@ -481,7 +481,7 @@ return {
 		t.eq(lines[1]:match("config=(%S+)"), "text")
 	end },
 
-	{ "the bench's text config has no walls: every bar and damage number of the world markers pairs with Path R's", function(t)
+	{ "the bench's text config has no walls: every bar, damage number and DPS report of the world markers pairs with Path R's", function(t)
 		t.need_game_source()
 
 		local source = t.Env.game_source():gsub("[/\\]+$", "")
@@ -518,8 +518,8 @@ return {
 		end
 
 		-- Walls would block a different third of the bars for each renderer (bench.lua, world_step):
-		-- without them every bar pairs, with no LOS transition, and so does every damage number. Path R
-		-- draws no DPS report or label yet, so those of the world markers are only_a.
+		-- without them every bar pairs, with no LOS transition, and so does every damage number and
+		-- DPS report. Path R draws no label yet, so those of the world markers are only_a.
 		t.eq(count("frames"), 660)
 		t.ok(count("equal") > 1000, line)
 		t.eq(count("equal"), count("lines_b"), line)
@@ -527,7 +527,7 @@ return {
 		t.eq(count("position") + count("size") + count("colour") + count("only_b"), 0, line)
 		t.ok(kinds.numbers > 1000 and kinds.dps > 0 and kinds.labels > 0, kinds.numbers .. " " .. kinds.dps .. " " ..
 			kinds.labels)
-		t.eq(count("only_a"), kinds.dps + kinds.labels, line)
+		t.eq(count("only_a"), kinds.labels, line)
 	end },
 
 	{ "the bench's text config as a client with reports=full colours the numbers from the reports", function(t)

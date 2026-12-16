@@ -944,6 +944,124 @@ test("alpha: the colour's alpha times the HUD, renderer, record alpha and distan
 	t.same(calls_of(e, "text")[1].color, { 255 * A, 255 * I, 255 * I, 0 * I })
 end)
 
+-- A Draw state whose text style has a colour of its own, so the DPS report's colour shows where it
+-- comes from (the numbers' are named colours).
+local function new_text_draw(t)
+	local Draw, st, e, env, template = new_draw(t)
+
+	template.get_text_style().text_color = { 200, 10, 20, 30 }
+	st = Draw.new(e.deps)
+	Draw.attach_text(st, FONT_DATA)
+
+	return Draw, st, e, env, template
+end
+
+test("the DPS report: after the numbers, dps_y_offset above them, the DPS font size, the text style's colour", function(t)
+	local Draw, st, e, env = new_text_draw(t)
+	local rec = give(e, record(env, 0, 10, 2, { dps_text = "123 DPS" }), { { value = 12, time = 1 } })
+	local P = 0.75
+
+	t.eq(draw_texts(Draw, st, e, { rec }, 0.01), 1)
+
+	local d = e.draws
+
+	t.same({ d[1].kind, d[2].kind, d[3].kind, d[4].kind }, { "text", "text", "rect", "bitmap" })
+	t.eq(d[2].text, "123 DPS")
+	-- At the newest number's x and layer, 24 above it: y0 - (-24).
+	t.same(d[2].pos, { 901, 546 + 24, 5 })
+	t.eq(d[2].font_size, 14.4)
+	t.same(d[2].color, { 200, 10, 20, 30 })
+	t.same(d[2].size, { 600, 6, 0 })
+	t.eq(d[2].font, FONT_DATA.path)
+	t.same(d[2].options, { material_flags = 0, flags = 3, color = { 200, 10, 20, 30 }, snap_pixel_positions = false })
+	t.eq(st.n_texts, 2)
+	t.eq(st.n_dps, 1)
+
+	-- The font size at RESOLUTION_LOOKUP.scale, the place at the HUD scale, in UIWidget's order; the
+	-- alpha and intensity as the numbers'.
+	st.resolution.scale = 1.5
+	draw_texts(Draw, st, e, { rec }, 0.01, nil, renderer({ alpha_multiplier = 0.5 }),
+		settings({ scale = P, inverse_scale = 1 / P, color_intensity_multiplier = 0.8 }))
+	st.resolution.scale = 1
+
+	local dps = calls_of(e, "text")[2]
+
+	t.near(dps.font_size, 14.4 * 1.5, 1e-12)
+	t.eq(dps.pos[1], ((960 * (1 / P) + -60) + 1) * P)
+	t.eq(dps.pos[2], ((((540 * (1 / P) + -3) + -6) + 15) - -24) * P)
+	t.same(dps.color, { 200 * 0.5, 10 * 0.8, 20 * 0.8, 30 * 0.8 })
+end)
+
+test("a record showing only its DPS report takes a layer and its rays; none without the text or the setting", function(t)
+	local Draw, st, e, env = new_text_draw(t)
+	local report = record(env, -1, 10, 2, { bar_on = false, dps_text = "40 DPS" })
+	local bar = record(env, 1, 10, 2)
+	local hidden = record(env, 0, 10, 2, { bar_on = false, vis = 0, alpha = 0, dps_text = "7 DPS" })
+
+	t.eq(draw_texts(Draw, st, e, { report, hidden, bar }, 0.01), 1)
+
+	local texts = calls_of(e, "text")
+
+	t.eq(#texts, 1)
+	t.eq(texts[1].text, "40 DPS")
+	t.eq(texts[1].pos[3], 5, "the first record's layer")
+	t.eq(calls_of(e, "rect")[1].pos[3], 3 + 10 + 3, "the bar's, one record later")
+	t.eq(st.n_drawn, 2)
+	t.eq(st.n_seen, 2)
+	t.eq(st.seen[1], report)
+	t.eq(hidden.in_view, false, "a closed window is not projected")
+
+	-- No report text, nothing; without texts nothing either, and the bar is the first again.
+	report.dps_text = false
+	draw_texts(Draw, st, e, { report, bar }, 0.01)
+	t.eq(#calls_of(e, "text"), 0)
+	t.eq(st.n_drawn, 1)
+	report.dps_text = "40 DPS"
+	e.draws = {}
+	Draw.draw(st, { report, bar }, 2, e.camera, renderer(), settings())
+	t.eq(#calls_of(e, "text"), 0)
+	t.eq(e.draws[1].pos[3], 6)
+	t.eq(st.n_dps, 0)
+end)
+
+test("engine calls: 2 per DPS report with the frame's shared colour and box, 3 at another alpha", function(t)
+	local Draw, st, e, env = new_text_draw(t)
+	local counts = e.counts
+	local recs = {}
+
+	for i = 1, 3 do
+		recs[i] = record(env, i - 2, 10, 2, { bar_on = false, dps_text = i .. " DPS" })
+	end
+
+	local function frame()
+		for name in pairs(counts) do
+			counts[name] = nil
+		end
+
+		draw_texts(Draw, st, e, recs, 0)
+
+		local total = 0
+
+		for _, n in pairs(counts) do
+			total = total + n
+		end
+
+		return total
+	end
+
+	frame()
+	-- 6 for the camera, 5 per record to place it; per report a position and the call; once per frame
+	-- the box and the colour.
+	t.eq(frame(), 6 + 3 * 5 + 3 * 2 + 1 + 1)
+	t.eq(counts["Color.create"], 1)
+
+	for i = 1, 3 do
+		recs[i].alpha = 0.5
+	end
+
+	t.eq(frame(), 6 + 3 * 5 + 3 * 3 + 1)
+end)
+
 test("a record with numbers and its bar off takes a layer; the records' layers count both kinds", function(t)
 	local Draw, st, e, env = new_draw(t)
 	local text_only = give(e, record(env, -1, 10, 2, { bar_on = false }), { { value = 5 } })
@@ -1414,8 +1532,9 @@ test("drawing allocates nothing per frame", function(t)
 	t.eq((after - before) * 1024, 0, "bytes allocated in 1,000 frames")
 
 	-- With texts: every record has damage numbers in every state (expanding, shrinking, critical,
-	-- weak spot, running out), a third of them with the bar off, and 40 numbered candidates, half in
-	-- view and half behind the camera. A list that ran out gets new numbers from the pool.
+	-- weak spot, running out), a third of them with the bar off, a quarter a DPS report, and 40
+	-- numbered candidates, half in view and half behind the camera. A list that ran out gets new
+	-- numbers from the pool.
 	deps.Gui2_slug_text = function()
 		draws = draws + 1
 	end
@@ -1431,6 +1550,7 @@ test("drawing allocates nothing per frame", function(t)
 
 	for i = 1, 80 do
 		recs[i].bar_on = i % 3 ~= 0
+		recs[i].dps_text = i % 4 == 0 and i .. " DPS" or false
 		give(e, recs[i], specs)
 	end
 
@@ -1469,6 +1589,7 @@ test("drawing allocates nothing per frame", function(t)
 	after = collectgarbage("count")
 	collectgarbage("restart")
 	t.ok(st.n_texts > 100, "texts were drawn: " .. st.n_texts)
+	t.ok(st.n_dps > 10, "DPS reports were drawn: " .. st.n_dps)
 	t.eq(st.n_nc_view, 20, "the candidates in front of the camera")
 	t.eq(e.pool.n_created, created, "no number made in the measured frames")
 	t.eq((after - before) * 1024, 0, "bytes allocated in 1,000 frames with texts")
@@ -1516,7 +1637,7 @@ test("parity.lua: the bars are the world-marker element's, call for call, over t
 	t.ok(capped > 0, "frames past the last layer: " .. line)
 end)
 
-test("parity.lua --texts: the damage numbers are the world-marker element's, call for call, list for list", function(t)
+test("parity.lua --texts: the damage numbers and DPS reports are the world-marker element's, call for call, list for list", function(t)
 	t.need_game_source()
 
 	local source = t.Env.game_source():gsub("[/\\]+$", "")
@@ -1548,7 +1669,8 @@ test("parity.lua --texts: the damage numbers are the world-marker element's, cal
 
 	-- Every counted state was reached.
 	for _, name in ipairs({ "numbers", "crit", "weakspot", "expand", "shrink", "below_zero", "removal", "order8",
-		"text_only", "transparent_in_view", "numbered", "numbered_in_view", "capped_frames" }) do
+		"text_only", "transparent_in_view", "numbered", "numbered_in_view", "capped_frames", "dps", "dps_total",
+		"dps_alone", "dps_ended", "post_kill_bars" }) do
 		t.ok(count(name) > 0, name .. ": " .. line)
 	end
 

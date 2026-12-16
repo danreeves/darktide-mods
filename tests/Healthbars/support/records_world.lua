@@ -40,6 +40,7 @@ World.BREED = BREED
 --   logic      = "game" (default) | "stand_in": support/game_modules.lua's HudHealthBarLogic, whose
 --                fractions follow the health at once and need no copy of the game's source
 --   draws_numbers = true: the records make damage numbers (the runtime's draws_numbers)
+--   draws_dps  = true: the records make the DPS report's text (the runtime's draws_dps)
 function World.new(t, options)
 	options = options or {}
 
@@ -150,6 +151,7 @@ function World.new(t, options)
 		los_policy = options.los_policy,
 		Numbers = Numbers,
 		draws_numbers = options.draws_numbers == true,
+		draws_dps = options.draws_dps == true,
 	}
 
 	Records.read_settings(world.cfg, env.mod)

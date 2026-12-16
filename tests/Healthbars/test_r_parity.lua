@@ -12,23 +12,21 @@
 -- markers' behaviour for a marker whose first ray just went out; ray results reach both sides only
 -- while the record could show (window open, bar on), as HealthbarsSight only casts for those.
 --
--- Numbers are compared bit for bit. The differences by design are tested apart: a candidate killed
--- with nothing to show is released, where the marker still shows the dead bar for two frames; and
--- one killed with only a DPS report to show (which R1 does not draw) is released too, while the
--- marker draws none of the bar's passes either.
+-- Numbers are compared bit for bit. The difference by design is tested apart: a candidate killed
+-- with nothing to show is released, where the marker still shows the dead bar for two frames.
 --
--- The damage numbers too: after the update, the marker's logic pass runs as the world-marker
--- element's draw runs it (support/marker_driver.lua's draw_logic), and Path R's own draw
--- (HealthbarsDraw.lua, with support/draw_stubs.lua's engine stand-ins) runs over the records and the
--- numbered candidates, so whether a number is drawn, only advanced or frozen is each side's own
--- decision. The enemy stands 5 m ahead of the camera, on the screen's centre at a distance fade of 1,
--- or 5 m behind it while off screen (the marker's marker.draw false). Every frame the number lists
--- are compared field by field, num_next against add_on_next_number, and every number text drawn
--- (text, font size, position, colour). The host's numbers take their colours from the health
--- extension's last hit; a client's (client = true) from the attack reports, which feed the marker's
--- caches through a copy of the mod's hook (support/client_hook.lua) and Path R's through the ring;
--- there every health change comes with its report in the same frame. The DPS report and the info
--- label are not compared yet: Path R draws neither.
+-- The texts too: after the update, the marker's logic pass runs as the world-marker element's draw
+-- runs it (support/marker_driver.lua's draw_logic), and Path R's own draw (HealthbarsDraw.lua, with
+-- support/draw_stubs.lua's engine stand-ins) runs over the records and the numbered candidates, so
+-- whether a number is drawn, only advanced or frozen is each side's own decision. The enemy stands
+-- 5 m ahead of the camera, on the screen's centre at a distance fade of 1, or 5 m behind it while
+-- off screen (the marker's marker.draw false). Every frame the number lists are compared field by
+-- field, num_next against add_on_next_number, and every text drawn, damage numbers and DPS reports,
+-- in order (text, font size, position, colour). The host's numbers take their colours from the
+-- health extension's last hit; a client's (client = true) from the attack reports, which feed the
+-- marker's caches through a copy of the mod's hook (support/client_hook.lua) and Path R's through
+-- the ring; there every health change comes with its report in the same frame. The info label is
+-- not compared yet: Path R does not draw it.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local HEALTH_BAR_LOGIC = "scripts/ui/hud/elements/hud_health_bar_logic"
@@ -118,6 +116,7 @@ local function new_twin(t, options)
 		los_policy = "fade",
 		Numbers = Numbers,
 		draws_numbers = true,
+		draws_dps = true,
 	})
 
 	-- Path R's draw, over the same template.
@@ -174,7 +173,7 @@ local function new_twin(t, options)
 		-- frames with a numbered candidate.
 		numbers = {
 			drawn = 0, crit = 0, weakspot = 0, merged = 0, shrinking = 0, advanced = 0, frozen = 0, numbered = 0,
-			removed = 0,
+			removed = 0, dps = 0,
 		},
 	}, Twin)
 
@@ -458,7 +457,24 @@ function Twin:set_full_debug(on)
 	self.Records.read_settings(self.st.cfg, self.d.env.mod)
 end
 
--- The number lists, num_next, and the number texts of this frame.
+-- The resync after a breed's switch (Healthbars.lua:822-823): a unit whose marker went gets a new
+-- one, read at once (Driver:renew), and a unit without an entry gets one from the runtime's ensure,
+-- read at once (Records.spawn with seed_now).
+function Twin:resync()
+	local d = self.d
+
+	if d.marker.remove then
+		d:renew()
+		d.env.mod._custom_marker_units[d.unit] = true
+		self.removed_frame = nil
+	end
+
+	if not self.Records.has(self.st, d.unit) then
+		self.Records.spawn(self.st, d.unit, d.health_extension, d.features, true, d.breed)
+	end
+end
+
+-- The number lists, num_next, and the texts of this frame.
 function Twin:compare_numbers()
 	local t = self.t_
 	local d = self.d
@@ -494,21 +510,16 @@ function Twin:compare_numbers()
 		if e.ni > 0 then
 			counts.numbered = counts.numbered + 1
 		end
-	else
+	elseif not d.marker.remove then
+		-- A removed marker leaves the element after this update with what it held.
 		t.eq(#list, 0, where .. ": the marker's numbers without an entry")
 	end
 
-	-- The number texts drawn: the marker's (its DPS report and label are left out) against Path R's.
-	local texts = {}
-
-	for i = 1, #d.texts do
-		if type(d.texts[i].text) == "number" then
-			texts[#texts + 1] = d.texts[i]
-		end
-	end
-
+	-- Every text drawn, in order: the marker's (its numbers, then its DPS report) against Path R's.
+	local texts = d.texts
 	local draws = self.stubs.draws
 	local drawn = {}
+	local numbers_drawn = 0
 
 	for i = 1, #draws do
 		if draws[i].kind == "text" then
@@ -516,7 +527,7 @@ function Twin:compare_numbers()
 		end
 	end
 
-	t.eq(#drawn, #texts, where .. ": number texts")
+	t.eq(#drawn, #texts, where .. ": texts")
 
 	for i = 1, #texts do
 		local hm, r = texts[i], drawn[i]
@@ -529,13 +540,18 @@ function Twin:compare_numbers()
 			t.same(r.color, hm.color, at .. ": colour")
 		end
 
-		counts.drawn = counts.drawn + 1
-		counts.crit = counts.crit + (hm.color[4] == 0 and hm.color[3] == 165 and 1 or 0)
-		counts.weakspot = counts.weakspot + (hm.color[4] == 0 and hm.color[3] == 255 and 1 or 0)
-		counts.shrinking = counts.shrinking + (hm.font_size < 17 and 1 or 0)
+		if type(hm.text) == "number" then
+			numbers_drawn = numbers_drawn + 1
+			counts.drawn = counts.drawn + 1
+			counts.crit = counts.crit + (hm.color[4] == 0 and hm.color[3] == 165 and 1 or 0)
+			counts.weakspot = counts.weakspot + (hm.color[4] == 0 and hm.color[3] == 255 and 1 or 0)
+			counts.shrinking = counts.shrinking + (hm.font_size < 17 and 1 or 0)
+		elseif hm.text:find(" DPS$") then
+			counts.dps = counts.dps + 1
+		end
 	end
 
-	if #list > 0 and #texts == 0 then
+	if #list > 0 and numbers_drawn == 0 then
 		if d.marker.draw then
 			counts.advanced = counts.advanced + 1
 		else
@@ -791,7 +807,7 @@ tests[#tests + 1] = { "a candidate killed with nothing to show is released, wher
 	t.ok(d.widget.alpha_multiplier > 0 and d.marker.remove == true)
 end }
 
-tests[#tests + 1] = { "a candidate killed with only a DPS report to show is released; the marker draws no bar either", function(t)
+tests[#tests + 1] = { "a candidate killed with only a DPS report to show is kept for it, as the marker keeps it", function(t)
 	local twin = new_twin(t, {
 		seed = 15,
 		settings = { show_bar = true, show_dps = true, dps_report_duration = 3, post_kill_display_duration = 0 },
@@ -808,35 +824,15 @@ tests[#tests + 1] = { "a candidate killed with only a DPS report to show is rele
 	twin:run(1.3)
 	t.eq(twin:entry().state, twin.Records.CAND)
 
-	-- The one-shot kill: R1 draws no DPS report, so the record side releases at once.
-	twin.Records.on_unit_died(twin.st, d.unit, d.t)
-	d:kill()
-
-	local dt = twin:next_dt()
-
-	twin.Records.update(twin.st, dt, d.t + dt)
-	t.eq(twin:entry(), nil, "released at once")
-
-	-- The marker keeps the dead enemy for its report's 3 s, and draws none of the bar's passes.
-	local frames = 0
-	local style = d.widget.style
-
-	while not d.marker.remove do
-		d:update(dt)
-		frames = frames + 1
-
-		for _, id in ipairs({ "bar", "ghost_bar", "background", "shield_bar", "health_max", "bar_end" }) do
-			local s = style[id]
-			local drawn = d.widget.visible and d.widget.alpha_multiplier > 0 and s.visible and s.size[1] > 0
-
-			t.ok(not drawn, "frame " .. frames .. ": the marker draws its " .. id)
-		end
-
-		dt = twin:next_dt()
-		t.ok(frames < 1000, "the marker is removed")
-	end
-
-	t.ok(frames > 3 * 30, "the marker kept its report for " .. frames .. " frames")
+	-- The one-shot kill: the record side promotes it for its report (death_draws), hides its bar at
+	-- once (post-kill 0) and draws the report for 3 s, frame by frame as the marker.
+	twin:kill()
+	twin:frame()
+	t.eq(twin:entry().state, twin.Records.REC, "kept for the report")
+	t.eq(twin:entry().pk_visible, false)
+	twin:run_to_removal(5)
+	t.eq(twin.promotions, 2)
+	t.ok(twin.numbers.dps > 3 * 30, "the report was compared in " .. twin.numbers.dps .. " frames")
 end }
 
 tests[#tests + 1] = { "a record's first life: a small hit during the ghost's animation, a heal, a kill", function(t)
@@ -1272,6 +1268,106 @@ CASES.member_events = function(t, client)
 	return twin
 end
 
+-- The DPS report: damage before the first frame left out of it, the total for a kill within 1 s of
+-- the first damage, per second after, the report's last frame, and the report turned off while it
+-- shows.
+CASES.dps = function(t, client)
+	for _, seconds in ipairs({ 0.6, 2.4 }) do
+		local twin = numbers_twin(t, {
+			client = client,
+			seed = 46,
+			settings = { show_dps = true, dps_report_duration = 2, post_kill_display_duration = 1 },
+		})
+
+		twin.d:damage(200)
+		twin:run(0.2)
+		twin:hit(150)
+		twin:run(seconds)
+		twin:hit(70, { zone = "head" })
+		twin:frame()
+		twin:kill()
+		twin:run_to_removal(5)
+		t.ok(twin.numbers.dps > 60, "the report compared: " .. twin.numbers.dps)
+	end
+
+	local twin = numbers_twin(t, {
+		client = client,
+		seed = 47,
+		settings = { show_dps = true, dps_report_duration = 3, post_kill_display_duration = 0 },
+	})
+
+	twin:run(0.2)
+	twin:hit(450)
+	twin:run(1.7)
+	twin:kill()
+	twin:run(0.5)
+	twin:set("show_dps", false)
+	twin:frame()
+	t.eq(twin:entry().dps_text, false, "gone at the next update")
+	twin:run_to_removal(5)
+
+	return twin
+end
+
+-- A numbered candidate killed at post-kill 0 with the DPS report on: kept for the report, its kill
+-- number made and cleared by the post-kill hide in the same update, the report drawn.
+CASES.member_dps_kill = function(t, client)
+	local twin = numbers_twin(t, {
+		client = client,
+		seed = 48,
+		settings = { show_dps = true, dps_report_duration = 3, post_kill_display_duration = 0 },
+	})
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.3)
+	demote_off_screen(twin)
+	twin:run(0.3)
+	twin:kill()
+	twin:frame()
+
+	local e = twin:entry()
+
+	t.eq(e.state, twin.Records.REC, "kept for the report")
+	t.eq(e.n_num, 0, "the kill number cleared by the hide")
+	t.ok(e.dps_text, "the report")
+	twin:run_to_removal(5)
+	t.ok(twin.numbers.dps > 0)
+
+	return twin
+end
+
+-- The breed turned off for an update and on again: the marker goes in that update and the resync
+-- gives the unit a new one, whose DPS report counts from its own baseline and first damage; Path R
+-- lets the candidate go in that update and the resync's ensure gives it a new entry.
+CASES.breed_toggle = function(t, client)
+	local twin = numbers_twin(t, {
+		client = client,
+		seed = 49,
+		settings = { show_dps = true, dps_report_duration = 3, post_kill_display_duration = 2 },
+	})
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.3)
+	demote_off_screen(twin)
+	twin:run(0.1)
+	twin:set_feature("enabled", false)
+	twin:frame()
+	t.eq(twin:entry(), nil, "let go in the update")
+	t.eq(twin.d.marker.remove, true, "the marker removed in the same update")
+	twin:set_feature("enabled", true)
+	twin:resync()
+	twin:run(0.3)
+	twin:hit(200)
+	twin:run(1.5)
+	twin:kill()
+	twin:run_to_removal(6)
+	t.ok(twin.numbers.dps > 0)
+
+	return twin
+end
+
 for _, client in ipairs({ false, true }) do
 	local where = client and "client" or "host"
 
@@ -1439,8 +1535,9 @@ tests[#tests + 1] = { "random fights with numbers frozen, numbered candidates an
 	t.ok(drawn > 1000, "numbers drawn: " .. drawn)
 end }
 
--- Planted defects: each must make one of the cases fail.
-tests[#tests + 1] = { "the number comparison fails for each planted defect of the numbered candidates", function(t)
+-- Planted defects: each { name, file, text, planted text, case } must make its case fail on the
+-- host.
+local function check_defects(t, DEFECTS)
 	t.need_game_source()
 
 	local function source(path)
@@ -1451,25 +1548,6 @@ tests[#tests + 1] = { "the number comparison fails for each planted defect of th
 
 		return text
 	end
-
-	local DEFECTS = {
-		{ "demote without the push", "HealthbarsRecords.lua",
-			"\tif e.n_num > 0 then\n\t\tpush_numc(st, e)\n", "\tif false then\n\t\tpush_numc(st, e)\n", "demotion" },
-		{ "members advanced out of view", "HealthbarsDraw.lua",
-			"\t\t\t\t\tif in_view then\n\t\t\t\t\t\tnumbers(e, 0, 0, 0, 0, dt, false)\n",
-			"\t\t\t\t\tnumbers(e, 0, 0, 0, 0, dt, false)\n\n\t\t\t\t\tif in_view then\n", "demotion" },
-		{ "promote without the removal", "HealthbarsRecords.lua",
-			"\tif e.ni > 0 then\n\t\tremove_numc(st, e)\n\tend\n\n\tif e.trev ~= st.cfg.rev then",
-			"\tif e.trev ~= st.cfg.rev then", "demotion" },
-		{ "no numc part in the revision pass", "HealthbarsRecords.lua",
-			"\tfor i = 1, st.n_numc do\n\t\tlocal e = numc[i]\n\n\t\tif e.features.enabled",
-			"\tfor i = 1, 0 do\n\t\tlocal e = numc[i]\n\n\t\tif e.features.enabled", "off_on_member" },
-		{ "NUM.clear resetting num_next", "HealthbarsNumbers.lua",
-			"\te.num_head = false\n\te.n_num = 0\nend\n", "\te.num_head = false\n\te.n_num = 0\n\te.num_next = false\nend\n",
-			"off_on_member" },
-		{ "NUM.drop resetting num_next", "HealthbarsNumbers.lua",
-			"\te.n_num = e.n_num - 1\n", "\te.n_num = e.n_num - 1\n\te.num_next = false\n", "expiry_under_crit" },
-	}
 
 	for i = 1, #DEFECTS do
 		local name, file, old, new, case = DEFECTS[i][1], DEFECTS[i][2], DEFECTS[i][3], DEFECTS[i][4], DEFECTS[i][5]
@@ -1496,6 +1574,48 @@ tests[#tests + 1] = { "the number comparison fails for each planted defect of th
 			t.ok(not ok, name .. ": the " .. case .. " case fails")
 		end
 	end
+end
+
+tests[#tests + 1] = { "the number comparison fails for each planted defect of the numbered candidates", function(t)
+	check_defects(t, {
+		{ "demote without the push", "HealthbarsRecords.lua",
+			"\tif e.n_num > 0 then\n\t\tpush_numc(st, e)\n", "\tif false then\n\t\tpush_numc(st, e)\n", "demotion" },
+		{ "members advanced out of view", "HealthbarsDraw.lua",
+			"\t\t\t\t\tif in_view then\n\t\t\t\t\t\tnumbers(e, 0, 0, 0, 0, dt, false)\n",
+			"\t\t\t\t\tnumbers(e, 0, 0, 0, 0, dt, false)\n\n\t\t\t\t\tif in_view then\n", "demotion" },
+		{ "promote without the removal", "HealthbarsRecords.lua",
+			"\tif e.ni > 0 then\n\t\tremove_numc(st, e)\n\tend\n\n\tif e.trev ~= st.cfg.rev then",
+			"\tif e.trev ~= st.cfg.rev then", "demotion" },
+		{ "no numc part in the revision pass", "HealthbarsRecords.lua",
+			"\tfor i = 1, st.n_numc do\n\t\tlocal e = numc[i]\n\n\t\tif not numbers_on(st, e)",
+			"\tfor i = 1, 0 do\n\t\tlocal e = numc[i]\n\n\t\tif not numbers_on(st, e)", "off_on_member" },
+		{ "NUM.clear resetting num_next", "HealthbarsNumbers.lua",
+			"\te.num_head = false\n\te.n_num = 0\nend\n", "\te.num_head = false\n\te.n_num = 0\n\te.num_next = false\nend\n",
+			"off_on_member" },
+		{ "NUM.drop resetting num_next", "HealthbarsNumbers.lua",
+			"\te.n_num = e.n_num - 1\n", "\te.n_num = e.n_num - 1\n\te.num_next = false\n", "expiry_under_crit" },
+	})
+end }
+
+tests[#tests + 1] = { "the text comparison fails for each planted defect of the DPS report", function(t)
+	check_defects(t, {
+		{ "no 1 s rule", "HealthbarsRecords.lua",
+			"format_dps(elapsed > 1 and dealt / elapsed or dealt)", "format_dps(dealt / elapsed)", "dps" },
+		{ "no baseline", "HealthbarsRecords.lua",
+			"math_max(e.damage - e.damage0, 0)", "math_max(e.damage, 0)", "dps" },
+		{ "the clock from the death frame's previous frame", "HealthbarsRecords.lua",
+			"dps_text_of(st.format_dps, t - e.damage_started_t,", "dps_text_of(st.format_dps, t - dt - e.damage_started_t,",
+			"dps" },
+		{ "drawn in the frame its timer reaches 0", "HealthbarsRecords.lua",
+			"\t\tif dps <= 0 then\n\t\t\te.dps_text = false\n\t\tend\n", "", "dps" },
+		{ "drawn at the numbers' height", "HealthbarsDraw.lua",
+			"x0, y0 - N_DPS_Y, z0", "x0, y0, z0", "dps" },
+		{ "a candidate killed for its report alone released", "HealthbarsRecords.lua",
+			"return st.draws_dps and cfg.dps_dur > 0", "return false and cfg.dps_dur > 0", "member_dps_kill" },
+		{ "candidates of a breed turned off kept until the sweep", "HealthbarsRecords.lua",
+			"\t\tif e.features.enabled ~= true then\n\t\t\trelease(st, e)\n\t\tend\n\tend\n\n\tlocal recs",
+			"\tend\n\n\tlocal recs", "breed_toggle" },
+	})
 end }
 
 return tests

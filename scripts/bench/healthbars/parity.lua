@@ -270,6 +270,8 @@ end
 local template = dofile(MOD_DIR .. "HealthbarMarker.lua")
 local Draw = dofile(MOD_DIR .. "HealthbarsDraw.lua")
 local Numbers = dofile(MOD_DIR .. "HealthbarsNumbers.lua")
+-- The records' own DPS report text (dps_text_of with HM's format).
+local Records = dofile(MOD_DIR .. "HealthbarsRecords.lua")
 
 Numbers.configure(template.damage_number_settings)
 
@@ -352,7 +354,8 @@ for i = 1, MARKERS do
 
 	unit.extensions.unit_data_system = { breed = function() return breed end }
 	unit.extensions.health_system = {
-		is_alive = function() return true end,
+		-- A dead unit (the texts' dead markers) has left HEALTH_ALIVE and is no longer alive.
+		is_alive = function() return not unit.dead end,
 		damage_taken = function() return health.damage end,
 		total_damage_taken = function() return health.damage end,
 		max_health = function() return health.max end,
@@ -374,7 +377,7 @@ for i, marker in ipairs(world_markers._markers_by_type[template.name]) do
 	entries[i] = {
 		unit = marker.unit, node = 0, vis = 0, alpha = 0, bar_on = false, w_h = 0, w_g = 0, off_g = 0, w_b = 0,
 		off_b = 0, off_cap = 0, w_s = 0, in_view = false, ax = 0, ay = 0, az = 0, d2 = 0, state = 2,
-		num_head = false, n_num = 0, num_next = false,
+		num_head = false, n_num = 0, num_next = false, dps_text = false,
 	}
 end
 
@@ -436,9 +439,9 @@ local function place(f, j, scale)
 end
 
 -- The texts --------------------------------------------------------------------------------------
--- With --texts: damage numbers, which the world markers draw in the logic pass, before the bar
--- (HealthbarMarker.lua:498-590, 712-730), and Path R in HealthbarsDraw.lua. The same 40 markers, in
--- roles fixed by their place in the list:
+-- With --texts: damage numbers and DPS reports, which the world markers draw in the logic pass,
+-- before the bar (HealthbarMarker.lua:498-606, 712-730), and Path R in HealthbarsDraw.lua. The same
+-- 40 markers, in roles fixed by their place in the list:
 -- - 1 to 32 draw: a bar with 0 to 4 numbers, or (every fifth from the second) only numbers, 1 to 4,
 --   with the bar off; the first carries 9, so a number's order reaches 8. When all of them are in
 --   view the layers reach their cap;
@@ -454,6 +457,15 @@ end
 -- through HealthbarsNumbers.lua. A number's time is one of 0, 0.05, 0.19, 1, 1.99, 2.5, 2.999, 3 and
 -- 3.01 s, its expand time 0, 0.1, 0.2 or 0.25 s, with or without an expand running and a shrink
 -- start, with a value of 7, 99, 100 or 2500, with or without a weak spot and a critical hit.
+--
+-- Markers 2 to 32 are dead in some frames, set before the update as its death branch left them
+-- (HealthbarMarker.lua:1590-1640): their unit out of HEALTH_ALIVE, the damage at the max health, a
+-- time from the first damage to the death of 0.5, 1, 1.0001 or 7.3 s and a baseline of 0, 250 or
+-- 1000 (the DPS report's total, rate, and 0), and one of: the post-kill bar with a DPS report; the
+-- report alone after the post-kill hide (applied before, or by the update in this frame), with no
+-- numbers; the report's timer reaching 0 in this frame; the post-kill bar without a report. Path R's
+-- record gets the report's text from HealthbarsRecords.lua (dps_text_of, HM's format) while the
+-- report's timer runs.
 --
 -- Each frame has its own cell: RESOLUTION_LOOKUP.scale {1, 0.75, 1.5} x HUD scale {1, 1.3333, 0.75}
 -- x renderer alpha {1, 0.5} x pixel snap {none, on} x render pass {none, "rp", "rp" with hdr} x
@@ -471,9 +483,12 @@ local function run_texts()
 	local breed_features = mod._healthbar_breed_features
 
 	settings.show_damage_numbers = true
+	settings.show_dps = true
 	breed_features[BREED_SHOWN.name].show_damage_numbers = true
+	breed_features[BREED_SHOWN.name].show_dps = true
 	breed_features[BREED_TEXT.name] = features(false)
 	breed_features[BREED_TEXT.name].show_damage_numbers = true
+	breed_features[BREED_TEXT.name].show_dps = true
 
 	local DRAWS, TEXT_ONLY, TRANSPARENT, EMPTY, NUMBERED = 1, 2, 3, 4, 5
 	local roles, recs, numc = {}, {}, {}
@@ -524,10 +539,37 @@ local function run_texts()
 		return value, time, etime, expanding, shrink, draw() < 0.3, draw() < 0.2
 	end
 
+	-- Whether marker j is dead in frame f, and how (see above).
+	local ALIVE_NOW, REPORT, HIDDEN, ENDING, NO_REPORT = 0, 1, 2, 3, 4
+	local ELAPSED = { 0.5, 1, 1.0001, 7.3 }
+	local BASELINES = { 0, 250, 1000 }
+
+	local function death_of(f, j)
+		local role = roles[j]
+
+		if j == 1 or role ~= DRAWS and role ~= TEXT_ONLY then
+			return ALIVE_NOW
+		end
+
+		local k = (f * 3 + j) % 7
+
+		if k <= 3 then
+			return ALIVE_NOW
+		elseif k == 4 then
+			return REPORT
+		elseif k == 5 then
+			return HIDDEN
+		end
+
+		return f % 2 == 0 and ENDING or NO_REPORT
+	end
+
 	local function count_of(f, j)
 		local role = roles[j]
 
-		if j == 1 then
+		if death_of(f, j) == HIDDEN then
+			return 0
+		elseif j == 1 then
 			return 9
 		elseif role == DRAWS then
 			return (f + j) % 5
@@ -572,6 +614,7 @@ local function run_texts()
 	local counts = {
 		frames = 0, numbers = 0, crit = 0, weakspot = 0, expand = 0, shrink = 0, below_zero = 0, removal = 0, order8 = 0,
 		text_only = 0, transparent_in_view = 0, numbered = 0, numbered_in_view = 0, capped = 0, calls = 0,
+		dps = 0, dps_total = 0, dps_alone = 0, dps_ended = 0, post_kill_bars = 0,
 		differences = 0, view_differences = 0, list_differences = 0,
 	}
 	local reported = 0
@@ -647,6 +690,35 @@ local function run_texts()
 			content.fade_delay = nil
 			unit.x, unit.y, unit.z = place(f, j, cell.scale)
 
+			-- Alive, or dead as the update's death branch left it, its timers one dt above what they
+			-- will be after this update.
+			local death = death_of(f, j)
+
+			if death == ALIVE_NOW then
+				HEALTH_ALIVE[unit] = true
+				unit.dead = false
+				content.dead = nil
+				content.remove_timer = nil
+				content.post_kill_display_timer = nil
+				content.dps_report_timer = nil
+				content.post_kill_ui_visible = true
+				content.damage_taken = 0
+			else
+				HEALTH_ALIVE[unit] = nil
+				unit.dead = true
+				content.dead = true
+				content.remove_timer = 5
+				content.damage_has_started = true
+				content.damage_has_started_timer = ELAPSED[(f + j) % #ELAPSED + 1]
+				content.damage_taken_at_enter = BASELINES[(f * 5 + j) % #BASELINES + 1]
+				content.damage_taken = 1000
+				-- The hide: applied in an earlier frame, or in every second frame by this update.
+				content.post_kill_ui_visible = death ~= HIDDEN or f % 2 == 0
+				content.post_kill_display_timer = death == HIDDEN and 0 or 2 + dt
+				content.dps_report_timer = (death == REPORT or death == HIDDEN) and 1.5 + dt or death == ENDING and dt * 0.5 or
+					0
+			end
+
 			local list = content.damage_numbers
 
 			for k = #list, 1, -1 do
@@ -699,6 +771,17 @@ local function run_texts()
 			e.off_b = style.background.offset[1]
 			e.off_cap = style.bar_end.offset[1]
 			e.w_s = style.shield_bar.visible and style.shield_bar.size[1] or 0
+
+			-- The DPS report while its timer runs, as the records make it.
+			local content = widget.content
+			local dps_timer = content.dps_report_timer
+
+			if content.dead and dps_timer and dps_timer > 0 then
+				e.dps_text = Records.dps_text_of(Records.format_dps, content.damage_has_started_timer,
+					math.max(content.damage_taken - content.damage_taken_at_enter, 0))
+			else
+				e.dps_text = false
+			end
 		end
 
 		local marker_calls = {}
@@ -734,8 +817,14 @@ local function run_texts()
 		end
 
 		for i = 1, #marker_calls do
-			if marker_calls[i]:sub(1, 10) == "slug_text " then
-				counts.numbers = counts.numbers + 1
+			local call = marker_calls[i]
+
+			if call:sub(1, 10) == "slug_text " then
+				if call:find(" DPS {", 1, true) then
+					counts.dps = counts.dps + 1
+				else
+					counts.numbers = counts.numbers + 1
+				end
 			end
 		end
 
@@ -752,7 +841,21 @@ local function run_texts()
 			if role == NUMBERED then
 				projected = n > 0
 			else
-				projected = e.vis > 0 and (e.bar_on or n > 0) or n > 0
+				projected = e.vis > 0 and (e.bar_on or n > 0 or e.dps_text) or n > 0
+			end
+
+			-- The death states drawn.
+			if marker.draw and widget.visible then
+				local death = death_of(f, j)
+
+				if e.dps_text then
+					counts.dps_total = counts.dps_total + (widget.content.damage_has_started_timer <= 1 and 1 or 0)
+					counts.dps_alone = counts.dps_alone + (death == HIDDEN and 1 or 0)
+				elseif death == ENDING then
+					counts.dps_ended = counts.dps_ended + 1
+				elseif death == NO_REPORT and e.bar_on then
+					counts.post_kill_bars = counts.post_kill_bars + 1
+				end
 			end
 
 			if projected and marker.draw ~= e.in_view then
@@ -839,16 +942,17 @@ local function run_texts()
 
 	local text = format(
 		"parity-texts: frames=%d numbers=%d crit=%d weakspot=%d expand=%d shrink=%d below_zero=%d removal=%d " ..
-		"order8=%d text_only=%d transparent_in_view=%d numbered=%d numbered_in_view=%d capped_frames=%d calls=%d " ..
+		"order8=%d text_only=%d transparent_in_view=%d numbered=%d numbered_in_view=%d capped_frames=%d " ..
+		"dps=%d dps_total=%d dps_alone=%d dps_ended=%d post_kill_bars=%d calls=%d " ..
 		"differences=%d view_differences=%d list_differences=%d",
 		counts.frames, counts.numbers, counts.crit, counts.weakspot, counts.expand, counts.shrink, counts.below_zero,
 		counts.removal, counts.order8, counts.text_only, counts.transparent_in_view, counts.numbered,
-		counts.numbered_in_view, counts.capped, counts.calls, counts.differences, counts.view_differences,
-		counts.list_differences)
+		counts.numbered_in_view, counts.capped, counts.dps, counts.dps_total, counts.dps_alone, counts.dps_ended,
+		counts.post_kill_bars, counts.calls, counts.differences, counts.view_differences, counts.list_differences)
 
 	print(text)
 	os.exit((counts.differences == 0 and counts.view_differences == 0 and counts.list_differences == 0 and
-		counts.numbers > 0) and 0 or 1)
+		counts.numbers > 0 and counts.dps > 0) and 0 or 1)
 end
 
 if TEXTS then

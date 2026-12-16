@@ -30,13 +30,14 @@
 -- material flags are the render settings' plus GUI_RENDER_PASS_LAYER with a render pass flag.
 --
 -- Texts, when Draw.draw is given `text` (the settings allow one): a record's damage numbers, newest
--- first, before its bar, as the marker widget's logic pass, its first, draws them [src
--- HealthbarMarker.lua:498-590, 712-730]. The pass sits as UIWidget places it: left-aligned on the
--- pivot, vertically centred on it ((0 - 6) / 2), then moved by its style's offset; a number then
--- x_offset right and y_offset down, each older one x_offset_between_numbers further right and one
--- layer up. UIRenderer.draw_text scales the position and the 600 x 6 box with UIResolution's 1-px
--- floor and leaves z alone, and script_draw_text adds the start layer, multiplies the colour's
--- alpha by the render settings' alpha and its RGB by the intensity, and fills five option keys:
+-- first, then its DPS report, before its bar, as the marker widget's logic pass, its first, draws
+-- them [src HealthbarMarker.lua:498-606, 712-730]. The pass sits as UIWidget places it:
+-- left-aligned on the pivot, vertically centred on it ((0 - 6) / 2), then moved by its style's
+-- offset; a number then x_offset right and y_offset down, each older one x_offset_between_numbers
+-- further right and one layer up, the DPS report dps_y_offset above the newest's place.
+-- UIRenderer.draw_text scales the position and the 600 x 6 box with UIResolution's 1-px floor and
+-- leaves z alone, and script_draw_text adds the start layer, multiplies the colour's alpha by the
+-- render settings' alpha and its RGB by the intensity, and fills five option keys:
 -- material_flags (the render settings' or-ed into 0, plus GUI_RENDER_PASS_LAYER with a render pass
 -- flag), flags (the font's render flags, plus Gui.RenderPass added with +), color, render_pass (the
 -- base render pass, never "_hdr") and snap_pixel_positions [src ui_renderer.lua:387-443,
@@ -52,8 +53,8 @@
 -- Left out, as they cannot put a pixel on screen: rects 0 wide (the marker draws its background,
 -- ghost and max-health passes 0 wide most of the time), and bars and texts whose alpha is 0. The
 -- marker counts every marker in view for its layers, also transparent ones and other marker types;
--- here only the records drawn count (a bar, or a record's damage numbers alone), so the layers are
--- the marker's in a scene of visible healthbars only [inferred hud_element_world_markers.lua:536-616].
+-- here only the records drawn count (a bar, or a record's texts alone), so the layers are the
+-- marker's in a scene of visible healthbars only [inferred hud_element_world_markers.lua:536-616].
 --
 -- Per frame, Vector3 sizes and Color values that many bars share (the end cap's size, a full
 -- fill or shield line, the colours at the frame's own alpha) are made once [inferred: the engine
@@ -102,16 +103,19 @@ local SHIELD = 4
 local CAP = 5
 
 -- Slots of the damage numbers' colours, as their own and as shared per frame: the default, weak
--- spot and critical colours [src HealthbarMarker.lua:155-164, 543-550].
+-- spot and critical colours [src HealthbarMarker.lua:155-164, 543-550]. The texts' own colour, the
+-- logic pass's text_color (the DPS report's), is shared in the slot after them.
 local NUM_WHITE = 1
 local NUM_YELLOW = 2
 local NUM_ORANGE = 3
+local TEXT_COLOR = 4
 
 -- The texts' constants, the same for every state: the logic pass's style and the damage number
 -- settings, taken from the template by Draw.new [src HealthbarMarker.lua:150-173, 204-218,
 -- 712-730]. T_*: the pass's offset, its vertical centring on the pivot and its box. N_*: a number's
 -- place, font sizes, timers, scales, and the alpha of the default colour, which a shrinking number
--- lowers for itself and every older one [src HealthbarMarker.lua:528-573].
+-- lowers for itself and every older one [src HealthbarMarker.lua:528-573]; the DPS report's font
+-- size and offset [src HealthbarMarker.lua:513, 595].
 local T_OX = 0
 local T_OY = 0
 local T_OZ = 0
@@ -131,6 +135,8 @@ local N_BONUS = 0
 local N_FIRST_SCALE = 1
 local N_CRIT_SCALE = 1
 local N_ALPHA = 255
+local N_DPS_FS = 0
+local N_DPS_Y = 0
 
 -- This frame's constants, set by Draw.begin_frame and read by the bar functions below as upvalues
 -- rather than as fields of the state: the game runs Lua without its JIT compiler, where a field
@@ -167,19 +173,23 @@ local f_cap_h = 0
 local f_cap_y = 0
 local f_cap_material = false
 -- The texts' (Draw.begin_frame with `text`): the call, the font, the options, the font sizes at
--- RESOLUTION_LOOKUP.scale, the box (made on first use), the numbers' colours and those shared per
--- frame, the number pool and its drop, and the texts drawn this frame.
+-- RESOLUTION_LOOKUP.scale, the box (made on first use), the numbers' colours, the texts' own colour,
+-- the colours shared per frame, the number pool and its drop, and the texts and DPS reports drawn
+-- this frame.
 local f_slug_text = false
 local f_font = false
 local f_t_opts = false
 local f_fs_default = 0
 local f_fs_hundreds = 0
+local f_fs_dps = 0
 local f_box = false
 local f_ncolors = false
+local f_tcolor = false
 local f_tshared = false
 local f_pool = false
 local f_num_drop = false
 local f_n_texts = 0
+local f_n_dps = 0
 
 -- deps:
 --   template            HealthbarMarker.lua's template: get_bar_style, fade_settings, max_distance,
@@ -250,6 +260,8 @@ function Draw.new(deps)
 	N_BONUS = Numbers.BONUS
 	N_FIRST_SCALE = Numbers.FIRST_SCALE
 	N_CRIT_SCALE = Numbers.CRIT_SCALE
+	N_DPS_FS = dns.dps_font_size
+	N_DPS_Y = dns.dps_y_offset
 
 	local default_color = named_color(dns.default_color)
 
@@ -316,12 +328,13 @@ function Draw.new(deps)
 		cap_material = style.cap_material,
 		colors = { colors.background, colors.ghost, colors.bar, colors.shield, colors.cap },
 		-- The texts: the font's path array and render flags (Draw.attach_text), the options, the
-		-- numbers' colours and those shared per frame.
+		-- numbers' colours, the logic pass's text colour and the colours shared per frame.
 		font_path = false,
 		font_flags = 0,
 		t_opts = t_opts,
 		num_colors = { default_color, named_color(dns.weakspot_color), named_color(dns.crit_color) },
-		tshared = { false, false, false },
+		text_color = text_style.text_color,
+		tshared = { false, false, false, false },
 		-- This frame's constants (Draw.begin_frame).
 		gui = false,
 		P = 1,
@@ -348,11 +361,12 @@ function Draw.new(deps)
 		cz = 0,
 		seen = deps.new_array(128),
 		n_seen = 0,
-		-- In the last frame: records drawn (each takes a layer), bars and texts drawn, and the
-		-- numbered candidates in view.
+		-- In the last frame: records drawn (each takes a layer), bars, texts and DPS reports drawn,
+		-- and the numbered candidates in view.
 		n_drawn = 0,
 		n_bars = 0,
 		n_texts = 0,
+		n_dps = 0,
 		n_nc_view = 0,
 	}
 end
@@ -480,19 +494,23 @@ function Draw.begin_frame(st, ui_renderer, render_settings, text)
 		tshared[NUM_WHITE] = false
 		tshared[NUM_YELLOW] = false
 		tshared[NUM_ORANGE] = false
+		tshared[TEXT_COLOR] = false
 		f_slug_text = st.Gui2_slug_text
 		f_font = st.font_path
 		f_t_opts = t_opts
 		f_fs_default = N_DEFAULT_FS * RS
 		f_fs_hundreds = N_HUNDREDS_FS * RS
+		f_fs_dps = N_DPS_FS * RS
 		f_box = false
 		f_ncolors = st.num_colors
+		f_tcolor = st.text_color
 		f_tshared = tshared
 		f_pool = st.num_pool
 		f_num_drop = st.Numbers.drop
 	end
 
 	f_n_texts = 0
+	f_n_dps = 0
 end
 
 -- The HUD is destroyed: its renderer's gui and the last frame's camera position are let go, here
@@ -509,6 +527,7 @@ function Draw.detach(st)
 	f_font = false
 	f_t_opts = false
 	f_box = false
+	f_tcolor = false
 	f_tshared = false
 	f_pool = false
 end
@@ -800,6 +819,26 @@ local function number_color(i, ta, A)
 	return f_Color_create(ta * A, c[2] * I, c[3] * I, c[4] * I)
 end
 
+-- The logic pass's text colour at alpha A, as script_draw_text makes it: a new Color, or at the
+-- frame's own alpha one made once per frame.
+local function text_color(A)
+	local c = f_tcolor
+	local I = f_I
+
+	if A == f_A0 then
+		local color = f_tshared[TEXT_COLOR]
+
+		if not color then
+			color = f_Color_create(c[1] * A, c[2] * I, c[3] * I, c[4] * I)
+			f_tshared[TEXT_COLOR] = color
+		end
+
+		return color
+	end
+
+	return f_Color_create(c[1] * A, c[2] * I, c[3] * I, c[4] * I)
+end
+
 -- The damage numbers of entry `e`, newest first, as the marker's logic pass walks them [src
 -- HealthbarMarker.lua:498-590]: a number whose time has run out is taken out (NUM.drop) but drawn
 -- once more, the others' time grows by dt first; a critical number re-arms its expand in every
@@ -887,7 +926,10 @@ end
 
 -- The texts of record `e` at pixel (X, Y), at alpha A, as the k-th record drawn (from 0): the logic
 -- pass's place in UIWidget's order (the pivot, the centring, the offset) and HM's offsets after it.
--- The steps of y stay apart: (y - 3) - 6 is not always y - 9 in floating point.
+-- The steps of y stay apart: (y - 3) - 6 is not always y - 9 in floating point. In the logic pass's
+-- order: the damage numbers, then the DPS report while it shows, at the numbers' x and z and
+-- dps_y_offset above them, at the DPS font size, in the pass's text colour [src
+-- HealthbarMarker.lua:498-606].
 local function texts(e, X, Y, A, k, dt)
 	local layer = k * LAYER_STEP
 
@@ -899,7 +941,16 @@ local function texts(e, X, Y, A, k, dt)
 	local y0 = ((Y * f_inv + T_CY) + T_OY) + N_Y_OFFSET
 	local z0 = (PIVOT_LAYER + layer) + T_OZ
 
-	numbers(e, x0, y0, z0, A, dt, true)
+	if e.n_num > 0 then
+		numbers(e, x0, y0, z0, A, dt, true)
+	end
+
+	local dps_text = e.dps_text
+
+	if dps_text then
+		text_at(dps_text, f_fs_dps, x0, y0 - N_DPS_Y, z0, text_color(A))
+		f_n_dps = f_n_dps + 1
+	end
 end
 
 Draw.texts = texts
@@ -934,12 +985,12 @@ end
 -- (st.seen[1..st.n_seen]) and keeps the camera position (st.camera_position, st.cx, st.cy, st.cz)
 -- for HealthbarsSight.dispatch.
 --
--- With `text` (the settings allow a text; dt is the frame's) a record's damage numbers are drawn
--- before its bar, and a record with numbers is projected whatever it shows: in view, its numbers
--- advance, drawn or not. Every record drawn takes a layer, a text-only one too. The numbered
--- candidates numc[1..n_numc] are projected after the records, only to advance their numbers in
--- view (st.n_nc_view counts them). Without `text` (R1's callers pass none of the four) only bars
--- are drawn, and no text field of a record is read.
+-- With `text` (the settings allow a text; dt is the frame's) a record's damage numbers and DPS
+-- report are drawn before its bar, and a record with numbers is projected whatever it shows: in
+-- view, its numbers advance, drawn or not. Every record drawn takes a layer, a text-only one too.
+-- The numbered candidates numc[1..n_numc] are projected after the records, only to advance their
+-- numbers in view (st.n_nc_view counts them). Without `text` (R1's callers pass none of the four)
+-- only bars are drawn, and no text field of a record is read.
 --
 -- In view, as the world-marker element decides it for a marker of this template: in reach, not
 -- behind the camera, and inside the frustum [src hud_element_world_markers.lua:339-431]. The
@@ -989,7 +1040,7 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 		local in_view = false
 		local n_num = text and e.n_num or 0
 		-- Something to draw at an alpha above 0; numbers are projected for their timers anyway.
-		local shows = e.vis > 0 and (e.bar_on or n_num > 0)
+		local shows = e.vis > 0 and (e.bar_on or n_num > 0 or text and e.dps_text)
 
 		if shows or n_num > 0 then
 			local unit = e.unit
@@ -1064,7 +1115,7 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 						-- bar() draws exactly when A > 0 and the bar is on, so without texts k counts
 						-- the bars drawn, as before.
 						if A > 0 then
-							if n_num > 0 then
+							if n_num > 0 or text and e.dps_text then
 								texts(e, X, Y, A, k, dt)
 							end
 
@@ -1148,6 +1199,7 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 	st.n_drawn = k
 	st.n_bars = bars
 	st.n_texts = f_n_texts
+	st.n_dps = f_n_dps
 	st.n_nc_view = n_nc_view
 
 	return bars

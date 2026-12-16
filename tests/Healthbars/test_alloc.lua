@@ -25,6 +25,10 @@
 -- element's pool must make none after the warm-up, as numbers there run out. The records alone
 -- never draw, so their numbers never run out and the pool grows with every hit: those bytes are
 -- counted apart.
+--
+-- The element's records make a DPS report's text at each death (the runtime's draws_dps), and so do
+-- the records alone in the churn with numbers: a string per death, at event rate, also counted
+-- apart; the deaths in the measured frames must have made some.
 
 local FRAMES = 1000
 
@@ -374,6 +378,7 @@ local function churn_world(t, is_server, element, numbers)
 		},
 		features = numbers and { show_damage_numbers = true } or nil,
 		draws_numbers = numbers == true,
+		draws_dps = numbers == true,
 	}
 	local w
 
@@ -438,11 +443,34 @@ local function count_number_bytes(Numbers)
 	end
 end
 
+-- The DPS report's text is made once per death (HealthbarsRecords.lua's death_step, through
+-- st.format_dps). This wrapper counts the bytes and the calls. Returns the counter and a function
+-- that puts the original back.
+local function count_dps_bytes(st)
+	local counter = { bytes = 0, calls = 0 }
+	local format_dps = st.format_dps
+
+	st.format_dps = function(dps)
+		local before = collectgarbage("count")
+		local text = format_dps(dps)
+
+		counter.bytes = counter.bytes + (collectgarbage("count") - before) * 1024
+		counter.calls = counter.calls + 1
+
+		return text
+	end
+
+	return counter, function()
+		st.format_dps = format_dps
+	end
+end
+
 local function measure_churn(t, is_server, element, numbers)
 	local w, churn = churn_world(t, is_server, element, numbers)
 	local st = w.st
 	local bar_logic, restore = count_bar_logic_bytes(st.HudHealthBarLogic)
 	local number_bytes, restore_numbers = count_number_bytes(st.Numbers)
+	local dps, restore_dps = count_dps_bytes(st)
 	local pool = st.num_pool
 
 	-- Warm-up: every path runs, the pool and the containers reach their sizes.
@@ -455,6 +483,7 @@ local function measure_churn(t, is_server, element, numbers)
 
 	local before = heap_bytes()
 	local logic_before, numbers_before = bar_logic.bytes, number_bytes.bytes
+	local dps_before, dps_calls = dps.bytes, dps.calls
 	local promotions, demotions, releases = st.n_promotions, st.n_demotions, st.n_releases
 	local fading, dying, animating = churn.fading, churn.dying, churn.animating
 	local added, merged, created = pool.n_added, pool.n_merged, pool.n_created
@@ -465,10 +494,12 @@ local function measure_churn(t, is_server, element, numbers)
 	local after = heap_bytes()
 	local logic_bytes = bar_logic.bytes - logic_before
 	local made_bytes = number_bytes.bytes - numbers_before
+	local dps_bytes = dps.bytes - dps_before
 
 	collectgarbage("restart")
 	restore()
 	restore_numbers()
+	restore_dps()
 
 	local where = (element and "element, " or "records, ") .. (is_server and "host" or "client") ..
 		(numbers and ", numbers" or "")
@@ -501,9 +532,16 @@ local function measure_churn(t, is_server, element, numbers)
 		t.ok(churn.bars - bars > 0, where .. ": bars drawn")
 	end
 
-	t.eq(after - before - logic_bytes - made_bytes, 0, where .. ": bytes allocated in " .. FRAMES ..
-		" frames outside HudHealthBarLogic (" .. logic_bytes .. " inside it) and the numbers the pool made (" ..
-		made_bytes .. ")")
+	-- The runtime's records make the DPS reports; the records alone with the numbers' churn only.
+	if element or numbers then
+		t.ok(dps.calls - dps_calls >= 5, where .. ": DPS reports made")
+	else
+		t.eq(dps.calls, 0, where .. ": no DPS report made without the renderer's draws_dps")
+	end
+
+	t.eq(after - before - logic_bytes - made_bytes - dps_bytes, 0, where .. ": bytes allocated in " .. FRAMES ..
+		" frames outside HudHealthBarLogic (" .. logic_bytes .. " inside it), the numbers the pool made (" ..
+		made_bytes .. ") and the DPS reports' texts (" .. dps_bytes .. ")")
 end
 
 return {

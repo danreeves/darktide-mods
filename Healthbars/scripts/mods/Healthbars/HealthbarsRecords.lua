@@ -23,7 +23,7 @@
 -- health extension's last hit where it has one (the host) and otherwise from the attack reports
 -- (a client). A record that goes back to the candidates keeps its numbers as a numbered candidate
 -- (the numc list), as a transparent marker keeps its list [src HM:1696-1706]; they carry on when
--- it becomes a record again.
+-- it becomes a record again. A dying record makes its DPS report's text once (death_step).
 --
 -- Nothing here requires a file or reads an engine global at load. Records.new gets the game's
 -- functions through `deps`, and ALIVE and HEALTH_ALIVE are read on every call, because the game
@@ -40,6 +40,7 @@ local math_floor = math.floor
 local math_max = math.max
 local math_min = math.min
 local rawget = rawget
+local string_format = string.format
 local type = type
 
 -- Entry states.
@@ -216,7 +217,7 @@ local function reset_entry(e)
 	-- through the numbers, newest first), how many, and whether the next damage starts a new one
 	-- (HM's content.add_on_next_number). The info label: its text (false = none), whether it follows
 	-- the hit zone, and the zone of the last hit (false = HM's default). trev is the settings
-	-- revision the flags were taken at; dps_text the DPS report's text, once made.
+	-- revision the flags were taken at; dps_text the DPS report's text while it shows (death_step).
 	e.nums_on = false
 	e.num_head = false
 	e.n_num = 0
@@ -537,6 +538,25 @@ local function health_fraction(e)
 end
 
 -- ---------------------------------------------------------------------------
+-- Texts: the DPS report
+-- ---------------------------------------------------------------------------
+
+-- The DPS report's text as HM's logic pass makes it [src HM:592-604]: the damage dealt while the
+-- marker existed (`dealt`) per second from the first damage to the death (`elapsed`), or all of it
+-- when that took 1 s or less, through `format_dps`.
+local function dps_text_of(format_dps, elapsed, dealt)
+	return format_dps(elapsed > 1 and dealt / elapsed or dealt)
+end
+
+-- HM's format, whose %d truncates [src HM:601].
+local function format_dps(dps)
+	return string_format("%d DPS", dps)
+end
+
+Records.dps_text_of = dps_text_of
+Records.format_dps = format_dps
+
+-- ---------------------------------------------------------------------------
 -- Texts: the damage numbers' flags and colours
 -- ---------------------------------------------------------------------------
 
@@ -790,10 +810,10 @@ end
 
 -- Whether a dying candidate would draw anything as a record: for the post-kill time its bar while
 -- the bar is on [src HM:2271-2272, 2700-2708], and its kill number while the numbers are on (they
--- show as long as the post-kill hide has not cleared them, numbers_on [src HM:1326-1327, 372-378]).
--- The DPS report counts once R2 draws it and sets st.draws_dps; until then a record kept for the
--- report alone would run its bar logic, timers and fades for the report's time (3 s by default)
--- with nothing on screen, for every one-shot kill.
+-- show as long as the post-kill hide has not cleared them, numbers_on [src HM:1326-1327, 372-378]);
+-- its DPS report for the report's time, once the renderer draws it (st.draws_dps). Without that, a
+-- record kept for the report alone would run its bar logic, timers and fades for the report's time
+-- (3 s by default) with nothing on screen, for every one-shot kill.
 local function death_draws(st, e)
 	local cfg = st.cfg
 
@@ -1115,7 +1135,9 @@ end
 --   draws_numbers      true once the renderer draws the damage numbers (R2); until then no entry
 --                      makes any
 --   draws_dps          true once the renderer draws the DPS report (R2); a dying candidate is
---                      then kept for it
+--                      then kept for it, and the report's text is made
+--   format_dps         optional, function(dps): the DPS report's text; HM's string.format by
+--                      default (Records.format_dps)
 function Records.new(deps)
 	local template = deps.template
 	local style = template.get_bar_style()
@@ -1139,6 +1161,7 @@ function Records.new(deps)
 		los_policy = deps.los_policy or "settle",
 		draws_numbers = deps.draws_numbers == true,
 		draws_dps = deps.draws_dps == true,
+		format_dps = deps.format_dps or format_dps,
 		-- The hit zone HM takes when the extension names none [src HM:194, 1438].
 		default_zone = template.default_hit_zone_name,
 		-- HM's constants: the bar width, the gap next to the fill, half the end cap, the window, its
@@ -1438,13 +1461,30 @@ end
 -- Per frame
 -- ---------------------------------------------------------------------------
 
--- The text flags of every record, when the settings revision moved: a setting, full debug or the
--- game state changed (Healthbars.lua calls read_settings then). Numbered candidates get only HM's
--- clear of numbers turned off [src HM:1333-1335]; the rest waits for their promotion, as any
--- candidate's. One of a breed turned off is cleared too: HM removes such a marker at its next
--- update [src HM:1308-1318], and the one the resync makes when the breed is turned on again starts
--- with no numbers [src HM:880], while the entry waits for the sweep to release it.
+-- When the settings revision moved: a setting, full debug or the game state changed (Healthbars.lua
+-- calls read_settings then, and after a breed's switch also the resync, Healthbars.lua:2448-2475).
+--
+-- A candidate of a breed turned off goes now, as HM removes every marker of the breed at its next
+-- update [src HM:1308-1318] (a record goes in this update's records pass). The resync gives the unit
+-- a new entry when the breed is turned on again, as it gives it a new marker, so its damage
+-- numbers, DPS report baseline and clock, bar logic and line of sight start afresh, as on the new
+-- marker [src HM:866-888; Healthbars.lua:822-823]. Left to the sweep, a candidate the breed came
+-- back for within its 0.2 s would keep them. Backwards: a release moves the last candidate, already
+-- visited, into this slot.
+--
+-- Then the text flags of every record. Numbered candidates get only HM's clear of numbers turned
+-- off [src HM:1333-1335]; the rest waits for their promotion, as any candidate's.
 local function revision_step(st)
+	local cands = st.cands
+
+	for i = st.n_cands, 1, -1 do
+		local e = cands[i]
+
+		if e.features.enabled ~= true then
+			release(st, e)
+		end
+	end
+
 	local recs = st.recs
 
 	for i = 1, st.n_recs do
@@ -1458,7 +1498,7 @@ local function revision_step(st)
 	for i = 1, st.n_numc do
 		local e = numc[i]
 
-		if e.features.enabled ~= true or not numbers_on(st, e) then
+		if not numbers_on(st, e) then
 			Numbers.clear(pool, e)
 		end
 	end
@@ -1654,7 +1694,13 @@ end
 -- timers (or the 0.5 s removal delay of a bar that never took damage); later frames count down.
 -- The bar is removed once the timers ran out and the bar is empty; it is drawn in that frame once
 -- more, as a removed marker is [src hud_element_world_markers.lua:277; HM:2738].
-local function death_step(st, e, dt, show_dps)
+--
+-- The DPS report's text is made in the first frame, once the renderer draws it (st.draws_dps), and
+-- kept while its timer runs. HM makes it again in every frame it draws it, from values that no
+-- longer change after the death: the damage is the max health, the baseline is the first read's,
+-- and the time span is set here [src HM:592-604, 1590-1604]. It goes in the frame its timer reaches
+-- 0, which HM's logic pass no longer draws [src HM:503-504].
+local function death_step(st, e, dt, t, show_dps)
 	if not e.death_init then
 		e.death_init = true
 
@@ -1671,6 +1717,10 @@ local function death_step(st, e, dt, show_dps)
 			local window = e.window
 
 			e.window = math_max(window >= 0 and window or 0, remove_t)
+
+			if dps > 0 and st.draws_dps then
+				e.dps_text = dps_text_of(st.format_dps, t - e.damage_started_t, math_max(e.damage - e.damage0, 0))
+			end
 
 			if post_kill <= 0 and dps > 0 then
 				hide_post_kill(st, e)
@@ -1698,6 +1748,10 @@ local function death_step(st, e, dt, show_dps)
 
 		e.dps_t = dps
 		e.remove_t = math_max(post_kill, dps)
+
+		if dps <= 0 then
+			e.dps_text = false
+		end
 
 		if post_kill <= 0 and dps > 0 and e.pk_visible then
 			hide_post_kill(st, e)
@@ -1837,7 +1891,7 @@ local function records_pass(st, dt, t)
 			end
 
 			if e.dying then
-				death_step(st, e, dt, full_debug or features.show_dps == true and cfg.show_dps)
+				death_step(st, e, dt, t, full_debug or features.show_dps == true and cfg.show_dps)
 			end
 
 			-- What the bar shows, after the death step, so a post-kill hide applies this frame
@@ -1889,9 +1943,9 @@ local function records_pass(st, dt, t)
 			e.vis = vis
 			e.alpha = e.los * vis
 
-			-- What the draw has to see: a visible bar, or damage numbers, whose timers advance while
-			-- the record is in view whatever it shows (HealthbarsDraw.lua).
-			if vis > 0 and bar_on or text and e.n_num > 0 then
+			-- What the draw has to see: a visible bar or DPS report, or damage numbers, whose timers
+			-- advance while the record is in view whatever it shows (HealthbarsDraw.lua).
+			if vis > 0 and (bar_on or text and e.dps_text) or text and e.n_num > 0 then
 				want = want + 1
 			end
 

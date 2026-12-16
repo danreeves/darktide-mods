@@ -361,6 +361,34 @@ function Driver:add_marker(unit)
 	return marker
 end
 
+-- The unit gets a new marker of the same template, as the resync gives it one after its last was
+-- removed (Healthbars.lua's add_custom_healthbar_marker): a copy of the template, a widget from its
+-- definition, and on_enter with the unit's health extension in place, so the damage so far is its
+-- baseline (HealthbarMarker.lua:866-888). Driver:update, draw_logic and the twin read the new one
+-- from then on. Returns it.
+function Driver:renew()
+	local env, module, old = self.env, self.module, self.marker
+	local definition = module.create_widget_defintion(module, "pivot")
+	local widget = {
+		visible = true,
+		alpha_multiplier = 0,
+		content = env.deep_clone(definition.content),
+		style = env.deep_clone(definition.style),
+		passes = definition.passes,
+	}
+	local marker_template = env.deep_clone(module)
+	local marker = { id = old.id + 1, type = module.name, unit = self.unit, widget = widget, template = marker_template,
+		draw = old.draw, update = true }
+
+	marker_template.on_enter(widget, marker, marker_template)
+	self.widget = widget
+	self.content = widget.content
+	self.marker = marker
+	self.template = marker_template
+
+	return marker
+end
+
 -- One update of a marker from add_marker, at the time of the last Driver:update.
 function Driver:update_marker(marker, dt)
 	local ui_renderer = self.ui_renderer
