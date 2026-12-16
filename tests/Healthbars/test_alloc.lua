@@ -17,6 +17,14 @@
 -- and DPS timers, removal, release and the same unit spawning again. HudHealthBarLogic is the game's
 -- code and allocates at event rate (a new object, an animation table); the bytes inside it are
 -- counted apart, and everything else must stay at zero.
+--
+-- The churn again with damage numbers on: hits that make and merge numbers in the measured frames;
+-- with the element, a camera that looks away for 10 s in every 20, so records go back to the
+-- candidates with their numbers frozen, those numbered candidates are hit (and come back) or die,
+-- and in view their numbers advance and run out. A number the pool makes is event-rate; the
+-- element's pool must make none after the warm-up, as numbers there run out. The records alone
+-- never draw, so their numbers never run out and the pool grows with every hit: those bytes are
+-- counted apart.
 
 local FRAMES = 1000
 
@@ -217,18 +225,25 @@ local KILL = {}
 -- - every 90th frame an enemy dies, with the post-kill and DPS timers, and its record is removed
 --   and released; 300 frames later the same unit handle spawns again into an entry from the pool.
 -- `revive(unit)` runs the health extension's init hook for a unit that spawns again.
-local function new_churn(w, units, shielded, revive)
+--
+-- With `look_away`, the camera looks away from every enemy for 300 frames in every 600, and a second
+-- hit two frames after each hit merges into its number.
+local function new_churn(w, units, shielded, revive, look_away)
 	local churn = {
 		w = w,
 		units = units,
 		shielded = shielded,
 		revive = revive,
+		look_away = look_away,
 		frame = 0,
 		dead_at = {},
 		-- Frames in which some record was fading, dying or animating its bar.
 		fading = 0,
 		dying = 0,
 		animating = 0,
+		-- Bars drawn and numbered candidates advanced in view, over the frames.
+		bars = 0,
+		nc_view = 0,
 	}
 
 	for i = 1, #units do
@@ -260,6 +275,21 @@ local function churn_frame(churn)
 
 			w:report(unit, HIT_REPORT)
 		end
+	elseif f % 4 == 2 and churn.look_away ~= nil then
+		local unit = units[((f - 2) / 4 * 7) % n + 1]
+
+		if health_alive[unit] then
+			local health = w:health(unit)
+
+			if health.damage + 20 < health.max then
+				health.damage = health.damage + 20
+				w:report(unit, HIT_REPORT)
+			end
+		end
+	end
+
+	if churn.look_away and f % 300 == 0 then
+		w.camera.pos[2] = (f / 300) % 2 == 1 and 100 or 0
 	end
 
 	if f % 45 == 0 then
@@ -315,6 +345,13 @@ local function churn_frame(churn)
 	churn.fading = churn.fading + (fading and 1 or 0)
 	churn.dying = churn.dying + (dying and 1 or 0)
 	churn.animating = churn.animating + (animating and 1 or 0)
+
+	local runtime = w.runtime
+
+	if runtime then
+		churn.bars = churn.bars + runtime.n_drawn
+		churn.nc_view = churn.nc_view + runtime.n_nc_view
+	end
 end
 
 local function churn_frames(churn, frames)
@@ -324,11 +361,17 @@ local function churn_frames(churn, frames)
 end
 
 -- Spawns 60 enemies (every 10th with a shield) and builds the churn. `element` runs the whole
--- element through a HUD (support/runtime_world.lua) instead of the records alone.
-local function churn_world(t, is_server, element)
+-- element through a HUD (support/runtime_world.lua) instead of the records alone; `numbers` turns
+-- the damage numbers on.
+local function churn_world(t, is_server, element, numbers)
 	local options = {
 		is_server = is_server,
-		settings = { show_bar = true, show_dps = true, post_kill_display_duration = 2, dps_report_duration = 3 },
+		settings = {
+			show_bar = true, show_dps = true, post_kill_display_duration = 2, dps_report_duration = 3,
+			show_damage_numbers = numbers == true,
+		},
+		features = numbers and { show_damage_numbers = true } or nil,
+		draws_numbers = numbers == true,
 	}
 	local w
 
@@ -362,13 +405,43 @@ local function churn_world(t, is_server, element)
 		end
 	end
 
-	return w, new_churn(w, units, shielded, revive)
+	-- With numbers, the second hit that merges; with the element also the camera that looks away.
+	local look_away = nil
+
+	if numbers then
+		look_away = element == true
+	end
+
+	return w, new_churn(w, units, shielded, revive, look_away)
 end
 
-local function measure_churn(t, is_server, element)
-	local w, churn = churn_world(t, is_server, element)
+-- Numbers.add makes a number when the pool has none free, at event rate. This wrapper counts the
+-- bytes of the adds that made one. Returns the counter and a function that puts the original back.
+local function count_number_bytes(Numbers)
+	local counter = { bytes = 0 }
+	local add = Numbers.add
+
+	Numbers.add = function(pool, e, diff, t, ws, crit, max_health)
+		local before, created = collectgarbage("count"), pool.n_created
+
+		add(pool, e, diff, t, ws, crit, max_health)
+
+		if pool.n_created > created then
+			counter.bytes = counter.bytes + (collectgarbage("count") - before) * 1024
+		end
+	end
+
+	return counter, function()
+		Numbers.add = add
+	end
+end
+
+local function measure_churn(t, is_server, element, numbers)
+	local w, churn = churn_world(t, is_server, element, numbers)
 	local st = w.st
 	local bar_logic, restore = count_bar_logic_bytes(st.HudHealthBarLogic)
+	local number_bytes, restore_numbers = count_number_bytes(st.Numbers)
+	local pool = st.num_pool
 
 	-- Warm-up: every path runs, the pool and the containers reach their sizes.
 	churn_frames(churn, 1500)
@@ -379,19 +452,40 @@ local function measure_churn(t, is_server, element)
 	churn_frames(churn, 300)
 
 	local before = heap_bytes()
-	local logic_before = bar_logic.bytes
+	local logic_before, numbers_before = bar_logic.bytes, number_bytes.bytes
 	local promotions, demotions, releases = st.n_promotions, st.n_demotions, st.n_releases
 	local fading, dying, animating = churn.fading, churn.dying, churn.animating
+	local added, merged, created = pool.n_added, pool.n_merged, pool.n_created
+	local numbered, nc_view, bars = st.n_numbered, churn.nc_view, churn.bars
 
 	churn_frames(churn, FRAMES)
 
 	local after = heap_bytes()
 	local logic_bytes = bar_logic.bytes - logic_before
+	local made_bytes = number_bytes.bytes - numbers_before
 
 	collectgarbage("restart")
 	restore()
+	restore_numbers()
 
-	local where = (element and "element, " or "records, ") .. (is_server and "host" or "client")
+	local where = (element and "element, " or "records, ") .. (is_server and "host" or "client") ..
+		(numbers and ", numbers" or "")
+
+	if numbers then
+		t.ok(pool.n_added - added >= 50, where .. ": numbers made")
+		t.ok(pool.n_merged - merged >= 50, where .. ": numbers merged")
+		t.eq(pool.n_free + pool.n_live, pool.n_created, where .. ": the pool's count")
+
+		if element then
+			t.ok(st.n_numbered - numbered >= 5, where .. ": numbered candidates")
+			t.ok(churn.nc_view - nc_view > 0, where .. ": numbered candidates advanced in view")
+			t.ok(w.runtime.drawing.n_texts > 0 or churn.nc_view > 0, where .. ": texts drawn")
+			t.eq(pool.n_created, created, where .. ": no number made after the warm-up")
+			t.eq(made_bytes, 0)
+		end
+	else
+		t.eq(pool.n_added, 0, where .. ": no numbers")
+	end
 
 	-- The frames ran the paths this test is about.
 	t.ok(st.n_promotions - promotions >= 5, where .. ": promotions")
@@ -402,11 +496,12 @@ local function measure_churn(t, is_server, element)
 	t.ok(churn.animating - animating >= 100, where .. ": frames with an animating bar")
 
 	if element then
-		t.ok(w.runtime.n_drawn > 0, where .. ": bars drawn")
+		t.ok(churn.bars - bars > 0, where .. ": bars drawn")
 	end
 
-	t.eq(after - before - logic_bytes, 0, where .. ": bytes allocated in " .. FRAMES ..
-		" frames outside HudHealthBarLogic (" .. logic_bytes .. " inside it)")
+	t.eq(after - before - logic_bytes - made_bytes, 0, where .. ": bytes allocated in " .. FRAMES ..
+		" frames outside HudHealthBarLogic (" .. logic_bytes .. " inside it) and the numbers the pool made (" ..
+		made_bytes .. ")")
 end
 
 return {
@@ -440,5 +535,21 @@ return {
 
 	{ "element: the same churn, updated and drawn, allocates nothing of its own (client)", function(t)
 		measure_churn(t, false, true)
+	end },
+
+	{ "records: the churn with damage numbers allocates nothing of its own (host)", function(t)
+		measure_churn(t, true, false, true)
+	end },
+
+	{ "records: the churn with damage numbers allocates nothing of its own (client)", function(t)
+		measure_churn(t, false, false, true)
+	end },
+
+	{ "element: the churn with damage numbers and numbered candidates allocates nothing (host)", function(t)
+		measure_churn(t, true, true, true)
+	end },
+
+	{ "element: the churn with damage numbers and numbered candidates allocates nothing (client)", function(t)
+		measure_churn(t, false, true, true)
 	end },
 }

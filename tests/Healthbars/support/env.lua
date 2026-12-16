@@ -298,6 +298,10 @@ local function add_engine_globals(env, G)
 	G.ALIVE = {}
 	G.HEALTH_ALIVE = {}
 
+	-- The font manager's data for a font: one table per font type, as the game keeps them
+	-- (scripts/managers/ui/ui_font_manager.lua:73-95).
+	local font_data = {}
+
 	G.Managers = {
 		time = {
 			time = function(_, timer_name)
@@ -306,6 +310,18 @@ local function add_engine_globals(env, G)
 		},
 		state = {},
 		package = env.package_manager,
+		font = {
+			data_by_type = function(_, font_type)
+				local data = font_data[font_type]
+
+				if not data then
+					data = { path = { "content/ui/fonts/" .. tostring(font_type) }, render_flags = 3 }
+					font_data[font_type] = data
+				end
+
+				return data
+			end,
+		},
 	}
 
 	G.Application = {
@@ -403,7 +419,13 @@ local function add_engine_globals(env, G)
 		bitmap = function()
 			count("Gui2.bitmap")
 		end,
+		slug_text = function()
+			count("Gui2.slug_text")
+		end,
 	}
+	-- The flag UIRenderer adds to a text's font flags with a render pass flag
+	-- (scripts/managers/ui/ui_renderer.lua:423-425); its value is the engine's, any number here.
+	G.Gui = { RenderPass = 0x10000 }
 	G.Actor = {
 		unit = function(actor)
 			return actor.unit

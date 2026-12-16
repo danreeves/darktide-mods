@@ -9,6 +9,11 @@
 --
 -- Driver:update, Driver:update_marker and Driver:update_boss allocate nothing themselves (one
 -- ui_renderer table per driver), so a test can measure what the marker file allocates.
+--
+-- The twin of test_r_parity.lua also runs the widget's logic pass (Driver:draw_logic), which draws
+-- the damage numbers, the DPS report and the info label through UIRenderer.draw_text; the driver's
+-- stand-in of it records a copy of every call as the HUD renderer would make it (driver.texts), and
+-- the host's hit information comes from the health extension (Driver:set_last_hit).
 
 local Driver = {}
 Driver.__index = Driver
@@ -62,8 +67,33 @@ function Driver.new(t, options)
 	options = options or {}
 
 	local Env = t.Env
+	-- UIRenderer.draw_text as the HUD renderer runs it at a scale of 1 with no start layer
+	-- (scripts/managers/ui/ui_renderer.lua:387-443, 1064-1073): UIResolution.scale_vector floors x
+	-- and y above 0 at 1 and leaves z alone (ui_resolution.lua:23-39), and the colour's alpha is
+	-- multiplied by the render settings' alpha, its RGB by the intensity. The marker reuses its
+	-- position and colour tables between calls, so the values are copied.
+	local texts = {}
+	local modules = {
+		["scripts/managers/ui/ui_renderer"] = {
+			draw_text = function(ui_renderer, text, font_size, font_type, position, size, color)
+				local render_settings = ui_renderer.render_settings
+				local A = render_settings.alpha_multiplier
+				local I = render_settings.color_intensity_multiplier
+				local x, y = position[1], position[2]
+
+				texts[#texts + 1] = {
+					text = text,
+					font_size = font_size,
+					x = x > 0 and math.max(x, 1) or x,
+					y = y > 0 and math.max(y, 1) or y,
+					z = position[3],
+					color = { color[1] * A, color[2] * I, color[3] * I, color[4] * I },
+				}
+			end,
+		},
+	}
 	local env = Env.new({ settings = options.settings or {}, game_modules = options.game_modules,
-		sources = options.sources })
+		sources = options.sources, modules = modules })
 	local G = env.G
 	local breed = options.breed or BREED
 	local template_path = options.template_path or TEMPLATE_PATH
@@ -131,14 +161,15 @@ function Driver.new(t, options)
 
 			return health.max
 		end,
+		-- The host's hit information (Driver:set_last_hit), as health_extension.lua:173-186 keeps it.
 		last_damaging_unit = function()
-			return nil
+			return health.last_unit
 		end,
 		last_hit_zone_name = function()
-			return nil
+			return health.last_zone
 		end,
 		was_hit_by_critical_hit_this_render_frame = function()
-			return false
+			return health.critical
 		end,
 	}
 
@@ -211,7 +242,14 @@ function Driver.new(t, options)
 		t = 0,
 		-- The update function's renderer, with the fields a stand-in needs; dt is set on every update.
 		ui_renderer = { dt = 0, scale = 1, inverse_scale = 1 },
+		-- Draw_logic's renderer and the calls of its draw_text stand-in.
+		draw_renderer = { dt = 0, scale = 1, render_settings = { alpha_multiplier = 1, color_intensity_multiplier = 1 } },
+		texts = texts,
 	}, Driver)
+
+	health.last_unit = nil
+	health.last_zone = nil
+	health.critical = false
 
 	-- During its own init the health extension isn't registered yet, so a fresh enemy's marker
 	-- sees none; one created later (a resync) sees it.
@@ -240,6 +278,56 @@ function Driver:frames(count, dt)
 	for _ = 1, count do
 		self:update(dt)
 	end
+end
+
+-- The widget's logic pass, as the world-marker element's draw runs it after the update: for a
+-- visible widget of a marker in view (UIWidget.draw skips an invisible one, the element a marker
+-- not drawn; scripts/managers/ui/ui_widget.lua:482-484; hud_element_world_markers.lua:596-614).
+-- The marker sits on pixel (X, Y) as the k-th marker drawn (from 0), at a HUD scale of 1 and a
+-- distance fade of 1, so the pass is placed in UIWidget's order: left-aligned on the pivot,
+-- vertically centred on it, then moved by the style's offset (ui_widget.lua:240-256, 600-620); its
+-- layer is the pivot's (3) plus 10 per marker before it (hud_element_world_markers.lua:603-606).
+-- The calls go to driver.texts, which is emptied first. Returns whether the pass ran.
+function Driver:draw_logic(dt, X, Y, k)
+	local texts = self.texts
+
+	for i = #texts, 1, -1 do
+		texts[i] = nil
+	end
+
+	local widget = self.widget
+
+	if not (widget.visible and self.marker.draw) then
+		return false
+	end
+
+	-- The logic pass, its style and its function as the widget holds them (UIWidget.create_definition
+	-- gives a pass with a style and a value their ids; ui_widget.lua:203-224).
+	local pass = widget.passes[1]
+	local style = widget.style[pass.style_id]
+	local offset = style.offset
+	local ui_renderer = self.draw_renderer
+
+	ui_renderer.dt = dt
+	ui_renderer.render_settings.alpha_multiplier = 1 * widget.alpha_multiplier
+
+	local layer = math.min(k * 10, 300)
+	local position = { X + offset[1], (Y + (0 - style.size[2]) / 2) + offset[2], (3 + layer) + offset[3] }
+
+	widget.content[pass.value_id](pass, ui_renderer, style, widget.content, position, style.size)
+
+	return true
+end
+
+-- The host's hit information on the health extension: the last damaging unit (false clears it),
+-- its hit zone and whether the hit was critical, as damage.lua:238-240 and
+-- health_extension.lua:173-186 set them. The critical flag holds for the render frame.
+function Driver:set_last_hit(unit, zone, critical)
+	local health = self.health
+
+	health.last_unit = unit or nil
+	health.last_zone = zone
+	health.critical = critical == true
 end
 
 -- Another marker of the same template in this environment, for a unit `unit` of the same breed

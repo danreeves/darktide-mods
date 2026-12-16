@@ -13,137 +13,42 @@ local function test(name, fn)
 	tests[#tests + 1] = { name, fn }
 end
 
--- Engine stand-ins. A pinhole camera at `camera.pos` looking along +y, 1920 x 1080 with a 90 degree
--- horizontal view and its near plane at `camera.near`, screen y growing upwards as world markers
--- read it; units are tables with a position and a head node (index 7) 1.6 m up, or only their root
--- (index 1) when `head` is false; an index the unit has no node for is an error. Every call is
--- counted by name, and the draw calls are kept with copies of their arguments.
-local function engine(env)
-	local G = env.G
-	local e = { counts = {}, draws = {} }
-	local counts = e.counts
+-- Engine stand-ins (support/draw_stubs.lua), with each unit's place on the unit table itself: units
+-- are tables with x, y, z and head.
+local UNITS = setmetatable({}, {
+	__index = function(_, unit)
+		return unit
+	end,
+})
 
-	local function count(name)
-		counts[name] = (counts[name] or 0) + 1
-	end
-
-	local function copy(v)
-		return { v[1], v[2], v[3], v[4] }
-	end
-
-	e.camera = { pos = { 0, 0, 2 }, near = 0.1 }
-
-	local function project(camera, p)
-		local dx, dy, dz = p[1] - camera.pos[1], p[2] - camera.pos[2], p[3] - camera.pos[3]
-
-		return 960 + 960 * dx / dy, 540 + 960 * dz / dy, dy
-	end
-
-	e.deps = {
-		Gui2_rect = function(gui, position, size, options)
-			count("Gui2.rect")
-			e.draws[#e.draws + 1] = { kind = "rect", gui = gui, pos = copy(position), size = copy(size),
-				color = copy(options.color), snap = options.snap_pixel_positions, render_pass = options.render_pass,
-				options = options }
-		end,
-		Gui2_bitmap = function(gui, material, flags, position, size, options)
-			count("Gui2.bitmap")
-			e.draws[#e.draws + 1] = { kind = "bitmap", gui = gui, material = material, flags = flags,
-				pos = copy(position), size = copy(size), color = copy(options.color),
-				snap = options.snap_pixel_positions, render_pass = options.render_pass, options = options }
-		end,
-		Color_create = function(a, r, g, b)
-			count("Color.create")
-
-			return { a, r, g, b }
-		end,
-		Vector3 = function(x, y, z)
-			count("Vector3")
-
-			return { x, y, z }
-		end,
-		Vector3_to_elements = function(v)
-			count("Vector3.to_elements")
-
-			return v[1], v[2], v[3]
-		end,
-		Unit_world_position = function(unit, node)
-			count("Unit.world_position")
-			assert(G.ALIVE[unit], "Unit.world_position on a unit that is not ALIVE")
-			assert(node == 1 or node == 7 and unit.head, "Unit.world_position with a node the unit has not")
-
-			return { unit.x, unit.y, unit.z + (node == 7 and 1.6 or 0) }
-		end,
-		Unit_has_node = function(unit, name)
-			count("Unit.has_node")
-			assert(G.ALIVE[unit], "Unit.has_node on a unit that is not ALIVE")
-
-			return unit.head and name == "j_head"
-		end,
-		Unit_node = function(unit, name)
-			count("Unit.node")
-			assert(name == "j_head")
-
-			return 7
-		end,
-		Camera_local_position = function(camera)
-			count("Camera.local_position")
-
-			return { camera.pos[1], camera.pos[2], camera.pos[3] }
-		end,
-		Camera_local_rotation = function(camera)
-			count("Camera.local_rotation")
-
-			return "rotation"
-		end,
-		Quaternion_forward = function(rotation)
-			count("Quaternion.forward")
-
-			return { 0, 1, 0 }
-		end,
-		Camera_inside_frustum = function(camera, p)
-			count("Camera.inside_frustum")
-
-			local x, y, depth = project(camera, p)
-
-			return (depth > camera.near and x >= 0 and x <= 1920 and y >= 0 and y <= 1080) and 1 or -1
-		end,
-		Camera_near_range = function(camera)
-			count("Camera.near_range")
-
-			return camera.near
-		end,
-		Camera_world_to_screen = function(camera, p)
-			count("Camera.world_to_screen")
-
-			local x, y = project(camera, p)
-
-			return { x, y, 0 }
-		end,
-		RENDER_PASS_LAYER = RENDER_PASS_LAYER,
-		bor = G.bit.bor,
-		resolution = { scale = 1, inverse_scale = 1, width = 1920, height = 1080 },
-		new_array = function(n)
-			return G.table.new(n, 0)
-		end,
-	}
-
-	return e
-end
+-- The font manager's data for the texts' font: a path array and render flags that are not 0, so a
+-- flags value from the wrong source shows.
+local FONT_DATA = { path = { "content/ui/fonts/proxima_nova_bold" }, render_flags = 3 }
 
 local function new_draw(t)
 	-- The game's background colour (ui_hud_settings.lua:70-75).
 	local env = t.Env.new({ modules = { ["scripts/settings/ui/ui_hud_settings"] = { color_tint_0 = { 150, 0, 0, 0 } } } })
 
 	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+	-- The damage numbers' named colours, as the game's Color has them (color.lua).
+	env.colors.yellow = { 255, 255, 0 }
+	env.colors.orange = { 255, 165, 0 }
 
 	local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
 	local Draw = env:load(MOD_DIR .. "HealthbarsDraw.lua")
-	local e = engine(env)
+	local Numbers = env:load(MOD_DIR .. "HealthbarsNumbers.lua")
+	local e = dofile(t.root .. "tests/Healthbars/support/draw_stubs.lua").new(env.G, UNITS)
 
+	Numbers.configure(template.damage_number_settings)
+	e.Numbers = Numbers
+	e.pool = Numbers.new_pool(8)
 	e.deps.template = template
+	e.deps.Numbers = Numbers
+	e.deps.num_pool = e.pool
 
 	local st = Draw.new(e.deps)
+
+	Draw.attach_text(st, FONT_DATA)
 
 	return Draw, st, e, env, template
 end
@@ -173,7 +78,7 @@ local function record(env, x, y, z, fields)
 
 	local rec = geometry({
 		unit = unit, node = 0, vis = 1, alpha = 1, bar_on = true, w_s = 0, in_view = false, ax = 0, ay = 0, az = 0,
-		d2 = 0,
+		d2 = 0, num_head = false, n_num = 0, num_next = false,
 	}, 1, 1)
 
 	for k, v in pairs(fields or {}) do
@@ -710,6 +615,627 @@ test("nothing for a bar that is off, transparent or under a HUD alpha of 0", fun
 end)
 
 -- ---------------------------------------------------------------------------
+-- Texts: the damage numbers
+-- ---------------------------------------------------------------------------
+
+-- Gives `rec` the damage numbers `specs`, oldest first, through the records' pool: each spec's
+-- value, time, etime, expanding, shrink (whether its shrink start is set), ws and crit, by name. A
+-- critical hit always makes a new number; its state is then set as given.
+local function give(e, rec, specs)
+	local Numbers = e.Numbers
+
+	Numbers.clear(e.pool, rec)
+
+	for i = 1, #specs do
+		local s = specs[i]
+
+		Numbers.add(e.pool, rec, s.value or 10, 0, false, true, 1e9)
+
+		local node = rec.num_head
+
+		node.time = s.time or 0.5
+		node.etime = s.etime or 0.3
+		node.expanding = s.expanding == true
+		node.shrink = s.shrink and Numbers.SHRINK_START or -1
+		node.ws = s.ws == true
+		node.crit = s.crit == true
+	end
+
+	rec.num_next = false
+
+	return rec
+end
+
+-- One frame with texts allowed, the numbered candidates `numc` (none by default).
+local function draw_texts(Draw, st, e, recs, dt, numc, ui_renderer, render_settings)
+	e.draws = {}
+	numc = numc or {}
+
+	return Draw.draw(st, recs, #recs, e.camera, ui_renderer or renderer(), render_settings or settings(), dt or 0.01,
+		true, numc, #numc)
+end
+
+-- The last frame's calls of one kind.
+local function calls_of(e, kind)
+	local list = {}
+
+	for i = 1, #e.draws do
+		if e.draws[i].kind == kind then
+			list[#list + 1] = e.draws[i]
+		end
+	end
+
+	return list
+end
+
+-- The numbers of `rec`, newest first.
+local function numbers_of(rec)
+	local list = {}
+	local node = rec.num_head
+
+	while node do
+		list[#list + 1] = node
+		node = node.next
+	end
+
+	return list
+end
+
+local WHITE, YELLOW, ORANGE = { 255, 255, 255 }, { 255, 255, 0 }, { 255, 165, 0 }
+
+local function color(alpha, rgb)
+	return { alpha, rgb[1], rgb[2], rgb[3] }
+end
+
+test("damage numbers: newest first, before the bar, where the logic pass puts them, with UIRenderer's options", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local rec = give(e, record(env, 0, 10, 2), {
+		{ value = 12, time = 1 }, { value = 150, time = 0.5 }, { value = 7, time = 0.25 },
+	})
+
+	t.eq(draw_texts(Draw, st, e, { rec }, 0.01), 1, "one bar")
+
+	local d = e.draws
+
+	t.eq(#d, 5)
+	t.same({ d[1].kind, d[2].kind, d[3].kind, d[4].kind, d[5].kind }, { "text", "text", "text", "rect", "bitmap" })
+	-- Pixel (960, 540): the pass at 960 - 60, centred on the pivot ((0 - 6) / 2) and moved by -6,
+	-- layer 3 + 2; a number 1 right and 15 down, each older one 38 right and a layer up.
+	t.same({ d[1].text, d[2].text, d[3].text }, { 7, 150, 12 })
+	t.eq(type(d[1].text), "number", "a number is handed over as a number")
+	t.same(d[1].pos, { 901, 546, 5 })
+	t.same(d[2].pos, { 939, 546, 6 })
+	t.same(d[3].pos, { 977, 546, 7 })
+	-- 17 px, 14.4 from 100 on; the newest 1.2 times.
+	t.near(d[1].font_size, 17 * 1.2, 1e-12)
+	t.eq(d[2].font_size, 14.4)
+	t.eq(d[3].font_size, 17)
+
+	for i = 1, 3 do
+		t.same(d[i].color, color(255, WHITE), "text " .. i)
+		t.same(d[i].size, { 600, 6, 0 }, "the pass's box")
+		t.eq(d[i].font, FONT_DATA.path, "the font manager's path array")
+		t.eq(d[i].gui, "hud gui")
+		-- Exactly script_draw_text's keys (ui_renderer.lua:427-431), without render_pass on the HUD.
+		t.same(d[i].options, { material_flags = 0, flags = 3, color = color(255, WHITE), snap_pixel_positions = false })
+	end
+
+	-- The bar after the texts, at its own layers.
+	t.same(d[4].pos, { 900, 537, 6 })
+	t.eq(st.n_texts, 3)
+	t.eq(st.n_drawn, 1)
+
+	-- Each time advanced by dt before the draw.
+	local list = numbers_of(rec)
+
+	t.same({ list[1].time, list[2].time, list[3].time }, { 0.25 + 0.01, 0.5 + 0.01, 1 + 0.01 })
+end)
+
+test("a number is drawn once more in the frame its time runs out, then taken back into the pool", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local rec = give(e, record(env, 0, 10, 2), { { value = 30, time = 3 }, { value = 20, time = 2.995 } })
+	local free = e.pool.n_free
+
+	draw_texts(Draw, st, e, { rec }, 0.01)
+
+	local texts = calls_of(e, "text")
+
+	t.eq(#texts, 2, "both drawn")
+	t.eq(rec.n_num, 1, "the one at 3 s left the list")
+	t.eq(e.pool.n_free, free + 1, "back in the pool")
+	t.eq(numbers_of(rec)[1].value, 20)
+	t.near(numbers_of(rec)[1].time, 3.005, 1e-12, "the other one's time grew")
+	-- Its time stayed: it was not advanced in its last frame.
+	t.eq(texts[2].text, 30)
+
+	draw_texts(Draw, st, e, { rec }, 0.01)
+	t.eq(#calls_of(e, "text"), 1, "the second one's last frame")
+	t.eq(rec.n_num, 0)
+	t.eq(rec.num_head, false)
+	t.eq(e.pool.n_live, 0)
+
+	-- A record whose last number went still draws its bar.
+	draw_texts(Draw, st, e, { rec }, 0.01)
+	t.eq(#calls_of(e, "text"), 0)
+	t.eq(#calls_of(e, "bitmap"), 1)
+end)
+
+test("the expand and the shrink: the bonus of 30 over 0.2 s, then 1 - (t - 2) on the size and the alpha, carried on", function(t)
+	local Draw, st, e, env = new_draw(t)
+	-- Oldest first: an older number that does not shrink, then a shrinking one, then an expanding one
+	-- halfway through its expand.
+	local rec = give(e, record(env, 0, 10, 2), {
+		{ value = 5, time = 1.5, shrink = true },
+		{ value = 6, time = 2.5, shrink = true },
+		{ value = 8, time = 0.1, etime = 0.1, expanding = true },
+	})
+
+	draw_texts(Draw, st, e, { rec }, 0.1)
+
+	local texts = calls_of(e, "text")
+	local list = numbers_of(rec)
+
+	-- Expanding: 17 + 30 * (1 - 0.5), newest 1.2 times; then its expand time grows.
+	t.near(texts[1].font_size, (17 + 30 * (1 - 0.1 / 0.2)) * 1.2, 1e-12)
+	t.near(list[1].etime, 0.2, 1e-12)
+	t.eq(list[1].expanding, true)
+	-- Shrinking at 2.6 s: s = 1 - 0.6, on its size and its alpha.
+	local s = 1 - (2.6 - 2) / 1
+
+	t.near(texts[2].font_size, 17 * s, 1e-12)
+	t.near(texts[2].color[1], 255 * s, 1e-9)
+	-- The older one does not shrink (1.6 s), but its alpha is the one before it left it.
+	t.eq(texts[3].font_size, 17)
+	t.near(texts[3].color[1], 255 * s, 1e-9, "the alpha carries on to older numbers")
+
+	-- The expand ends: 0.2 / 0.2 gives the plain size, and the shrink start is set.
+	draw_texts(Draw, st, e, { rec }, 0.1)
+	texts = calls_of(e, "text")
+	list = numbers_of(rec)
+	t.near(texts[1].font_size, 17 * 1.2, 1e-12)
+	t.eq(list[1].expanding, false)
+	t.eq(list[1].shrink, 2)
+	t.near(list[1].etime, 0.2, 1e-12, "not advanced past the end")
+end)
+
+test("a critical number: orange, 1.5 times as the newest, its expand re-armed in every frame so it never shrinks", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local rec = give(e, record(env, 0, 10, 2), {
+		{ value = 9, time = 2.5, ws = true, shrink = true },
+		{ value = 40, time = 2.5, etime = 0.25, crit = true, shrink = true },
+	})
+
+	draw_texts(Draw, st, e, { rec }, 0.01)
+
+	local texts = calls_of(e, "text")
+	local list = numbers_of(rec)
+
+	t.eq(texts[1].font_size, 17 * 1.5, "no bonus left, no shrink")
+	t.same(texts[1].color, color(255, ORANGE))
+	t.eq(list[1].expanding, false, "the re-armed expand ended at once")
+	t.eq(list[1].shrink, 2)
+	-- The older weak spot number shrinks (2.51 s); yellow.
+	t.near(texts[2].font_size, 17 * (1 - 0.51), 1e-12)
+	t.near(texts[2].color[1], 255 * (1 - 0.51), 1e-9)
+	t.same({ texts[2].color[2], texts[2].color[3], texts[2].color[4] }, { 255, 255, 0 })
+
+	-- A critical number in its expand grows by the bonus, as any.
+	give(e, rec, { { value = 40, time = 0.05, etime = 0.05, crit = true, expanding = true } })
+	draw_texts(Draw, st, e, { rec }, 0.01)
+	t.near(calls_of(e, "text")[1].font_size, (17 + 30 * (1 - 0.05 / 0.2)) * 1.5, 1e-12)
+end)
+
+test("a number's last frames: a size and alpha at or below 0 are drawn, as the world markers draw them", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local rec = give(e, record(env, 0, 10, 2), { { value = 9, time = 2.995, shrink = true } })
+
+	draw_texts(Draw, st, e, { rec }, 1 / 60)
+
+	local text = calls_of(e, "text")[1]
+	local s = 1 - (2.995 + 1 / 60 - 2)
+
+	t.ok(s < 0)
+	t.near(text.font_size, 17 * s * 1.2, 1e-12)
+	t.near(text.color[1], 255 * s, 1e-9)
+
+	-- Removed: drawn with the time it had, its shrink below 0 too.
+	draw_texts(Draw, st, e, { rec }, 1 / 60)
+	t.eq(#calls_of(e, "text"), 1)
+	t.eq(rec.n_num, 0)
+end)
+
+test("the font size follows RESOLUTION_LOOKUP.scale and the position the HUD scale; the bonus is not scaled", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local rec = give(e, record(env, 0, 10, 2), {
+		{ value = 100, time = 1 }, { value = 99, time = 0.05, etime = 0, expanding = true },
+	})
+	local P = 0.75
+
+	st.resolution.scale = 1.5
+	draw_texts(Draw, st, e, { rec }, 0.01, nil, renderer(), settings({ scale = P, inverse_scale = 1 / P }))
+	st.resolution.scale = 1
+
+	local texts = calls_of(e, "text")
+
+	-- 17 at 1.5 plus the whole bonus, newest 1.2 times; 14.4 at 1.5.
+	t.near(texts[1].font_size, (17 * 1.5 + 30) * 1.2, 1e-12)
+	t.near(texts[2].font_size, 14.4 * 1.5, 1e-12)
+	-- UIWidget's order at P: (960 / P - 60) + 1, then times P; y in its three steps.
+	t.eq(texts[1].pos[1], ((960 * (1 / P) + -60) + 1) * P)
+	t.eq(texts[1].pos[2], (((540 * (1 / P) + -3) + -6) + 15) * P)
+	t.eq(texts[2].pos[1], (((960 * (1 / P) + -60) + 1) + 38) * P)
+	t.same(texts[1].size, { 600 * P, 6 * P, 0 })
+end)
+
+test("a text's position and box floor at 1 px above 0, as UIResolution.scale_vector does", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local rec = give(e, record(env, 0, 10, 2), { { value = 5 } })
+	local P = 0.1
+
+	Draw.begin_frame(st, renderer(), settings({ scale = P, inverse_scale = 1 / P }), true)
+	e.draws = {}
+	-- Pixel (6, 0): in UI units x = 60 - 60 + 1 and y = 0 - 3 - 6 + 15, both above 0 and below 10.
+	Draw.texts(rec, 6, 0, 1, 0, 0.01)
+
+	local text = e.draws[1]
+
+	t.near(text.pos[1], 1, 1e-12, "(60 - 60 + 1) * 0.1 is below 1 px")
+	t.near(text.pos[2], 1, 1e-12, "(0 - 3 - 6 + 15) * 0.1 is below 1 px")
+	t.same(text.size, { 60, 1, 0 }, "6 * 0.1 is below 1 px")
+
+	-- Below 0 there is no floor.
+	e.draws = {}
+	Draw.texts(rec, 2, -10, 1, 0, 0.01)
+	t.near(e.draws[1].pos[1], (20 - 60 + 1) * P, 1e-12)
+	t.near(e.draws[1].pos[2], (-100 - 3 - 6 + 15) * P, 1e-12)
+end)
+
+test("text options: the render pass flag adds GUI_RENDER_PASS_LAYER and Gui.RenderPass with +, no _hdr, snap at 1 or more", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local rec = give(e, record(env, 0, 10, 2), { { value = 5 } })
+	local GUI_RENDER_PASS = 0x10000
+
+	draw_texts(Draw, st, e, { rec }, 0.01, nil, renderer({ base_render_pass = "rp", render_pass_flag = "render_pass" }),
+		settings({ hdr = true, material_flags = 4, snap_pixel_positions = true, start_layer = 7 }))
+
+	local text = calls_of(e, "text")[1]
+
+	t.same(text.options, {
+		material_flags = 4 + RENDER_PASS_LAYER,
+		flags = 3 + GUI_RENDER_PASS,
+		color = text.color,
+		render_pass = "rp",
+		snap_pixel_positions = true,
+	})
+	t.eq(text.pos[3], 7 + 5, "the start layer")
+	t.eq(calls_of(e, "rect")[1].render_pass, "rp_hdr", "the bar keeps its _hdr")
+
+	-- No render pass: the key goes; at a HUD scale below 1 no snap.
+	draw_texts(Draw, st, e, { rec }, 0.01, nil, renderer(),
+		settings({ scale = 0.75, inverse_scale = 1 / 0.75, snap_pixel_positions = true, material_flags = 4 }))
+	text = calls_of(e, "text")[1]
+	t.same(text.options, { material_flags = 4, flags = 3, color = text.color, snap_pixel_positions = false })
+
+	-- A font without render flags counts as 0.
+	Draw.attach_text(st, { path = FONT_DATA.path })
+	draw_texts(Draw, st, e, { rec }, 0.01)
+	t.eq(calls_of(e, "text")[1].options.flags, 0)
+
+	-- Without the font's data no text is drawn, and the numbers stay as they are.
+	local time = rec.num_head.time
+
+	Draw.attach_text(st, nil)
+	draw_texts(Draw, st, e, { rec }, 0.01)
+	t.eq(#calls_of(e, "text"), 0)
+	t.eq(rec.num_head.time, time)
+end)
+
+test("alpha: the colour's alpha times the HUD, renderer, record alpha and distance fade; intensity on RGB", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local rec = give(e, record(env, 0, 18.75, 2, { alpha = 0.4 }), { { value = 5, ws = true } })
+
+	draw_texts(Draw, st, e, { rec }, 0.01, nil, renderer({ alpha_multiplier = 0.8, color_intensity_multiplier = 0.5 }),
+		settings({ alpha_multiplier = 0.5, color_intensity_multiplier = 0.8 }))
+
+	local fade = 0.1 + env.G.math.ease_out_quad(1 - (18.75 - 12.5) / (25 - 12.5)) * (1 - 0.1)
+	local A = 0.5 * 0.8 * (0.4 * fade)
+	local I = 0.8 * 0.5
+
+	t.same(calls_of(e, "text")[1].color, { 255 * A, 255 * I, 255 * I, 0 * I })
+end)
+
+test("a record with numbers and its bar off takes a layer; the records' layers count both kinds", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local text_only = give(e, record(env, -1, 10, 2, { bar_on = false }), { { value = 5 } })
+	local bar = record(env, 1, 10, 2)
+	local quiet = record(env, 0, 10, 2, { bar_on = false })
+
+	t.eq(draw_texts(Draw, st, e, { text_only, quiet, bar }, 0.01), 1, "one bar")
+	t.eq(st.n_drawn, 2, "two records drawn")
+	t.eq(calls_of(e, "text")[1].pos[3], 5, "the text-only record's layer")
+	t.eq(calls_of(e, "rect")[1].pos[3], 3 + 10 + 3, "the bar's, one record later")
+	t.eq(st.n_seen, 2, "both are listed for their rays; the one with nothing is not")
+	t.eq(st.seen[1], text_only)
+	t.eq(st.seen[2], bar)
+
+	-- Without texts the bar-off record is skipped: the bar is the first again.
+	e.draws = {}
+	Draw.draw(st, { text_only, quiet, bar }, 3, e.camera, renderer(), settings())
+	t.eq(e.draws[1].pos[3], 6)
+	t.eq(st.n_seen, 1)
+end)
+
+test("numbers advance in every frame their record is in view, drawn or not, and stay out of view", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local cases = {
+		-- Transparent (window closed, line of sight 0) and a closed window: advanced, not drawn, not
+		-- listed for rays.
+		{ record(env, 0, 10, 2, { alpha = 0 }), true, true },
+		{ record(env, 0, 10, 2, { vis = 0, alpha = 0 }), true, false },
+		{ record(env, 0, 10, 2, { vis = 0, alpha = 0, bar_on = false }), true, false },
+		-- Out of view: behind, beyond reach, off the screen; and a unit no longer ALIVE.
+		{ record(env, 0, -5, 2), false, true },
+		{ record(env, 0, 30, 2), false, true },
+		{ record(env, 15, 10, 2), false, true },
+		{ record(env, 0, 10, 2), false, false },
+	}
+
+	env.G.ALIVE[cases[7][1].unit] = nil
+
+	local recs = {}
+
+	for i = 1, #cases do
+		recs[i] = give(e, cases[i][1], { { value = 5, time = 1 } })
+	end
+
+	draw_texts(Draw, st, e, recs, 0.01)
+	t.eq(#calls_of(e, "text"), 0, "nothing drawn")
+	t.eq(st.n_drawn, 0)
+
+	for i = 1, #cases do
+		local rec, advanced = cases[i][1], cases[i][2]
+
+		t.eq(rec.num_head.time, advanced and 1.01 or 1, "case " .. i)
+		t.eq(rec.in_view, advanced, "case " .. i)
+	end
+
+	-- Listed for rays only with something to show: the transparent one with its window open.
+	t.eq(st.n_seen, 1)
+	t.eq(st.seen[1], cases[1][1])
+
+	-- Under a HUD alpha of 0 too.
+	local rec = give(e, record(env, 0, 10, 2), { { value = 5, time = 1 } })
+
+	draw_texts(Draw, st, e, { rec }, 0.01, nil, renderer(), settings({ alpha_multiplier = 0 }))
+	t.eq(#e.draws, 0)
+	t.eq(rec.num_head.time, 1.01)
+end)
+
+test("engine calls: 2 per text with the frame's shared colours and box, 3 at another alpha", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local counts = e.counts
+	local recs = {}
+
+	for i = 1, 3 do
+		recs[i] = give(e, record(env, i - 2, 10, 2, { bar_on = false }), {
+			{ value = 5, time = 1 }, { value = 6, time = 1, ws = true },
+		})
+	end
+
+	local function frame(fields)
+		for name in pairs(counts) do
+			counts[name] = nil
+		end
+
+		draw_texts(Draw, st, e, recs, 0, nil, renderer(), settings(fields))
+
+		local total = 0
+
+		for _, n in pairs(counts) do
+			total = total + n
+		end
+
+		return total
+	end
+
+	frame()
+
+	-- 6 for the camera, 5 per record to place it; per text a position and the call; once per frame
+	-- the box and the white and yellow colours.
+	t.eq(frame(), 6 + 3 * 5 + 6 * 2 + 1 + 2)
+	t.eq(counts["Gui2.slug_text"], 6)
+	t.eq(counts["Color.create"], 2)
+
+	-- At another alpha each text makes its colour.
+	for i = 1, 3 do
+		recs[i].alpha = 0.5
+	end
+
+	t.eq(frame(), 6 + 3 * 5 + 6 * 3 + 1)
+end)
+
+test("with texts off nothing reads a record's numbers, and the calls are R1's", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local TEXT_FIELDS = { n_num = true, num_head = true, num_next = true, nums_on = true, label = true,
+		label_zoned = true, dps_text = true, dps_t = true }
+	local reads = 0
+
+	-- A record behind a proxy that counts reads of R2's fields.
+	local function proxy(rec)
+		return setmetatable({}, {
+			__index = function(_, key)
+				if TEXT_FIELDS[key] then
+					reads = reads + 1
+				end
+
+				return rec[key]
+			end,
+			__newindex = function(_, key, value)
+				rec[key] = value
+			end,
+		})
+	end
+
+	local plain = { record(env, -1, 10, 2), record(env, 0, 10, 2, { vis = 0 }), record(env, 1, 10, 2, { bar_on = false }) }
+	local numbered = {}
+
+	for i = 1, 3 do
+		local rec = record(env, i - 2, 10, 2)
+
+		for k, v in pairs(plain[i]) do
+			rec[k] = v
+		end
+
+		numbered[i] = proxy(give(e, rec, { { value = 5, time = 1 } }))
+	end
+
+	draw(Draw, st, e, plain)
+
+	local expected = e.draws
+
+	for _, text in ipairs({ false, nil }) do
+		e.draws = {}
+		Draw.draw(st, numbered, 3, e.camera, renderer(), settings(), 0.01, text, numbered, 3)
+		t.same(e.draws, expected, "the same calls as records without numbers")
+	end
+
+	t.eq(reads, 0, "no text field read")
+	t.eq(st.n_nc_view, 0)
+end)
+
+-- ---------------------------------------------------------------------------
+-- Numbered candidates
+-- ---------------------------------------------------------------------------
+
+-- A numbered candidate: a candidate's fields (no window, transparent) with numbers.
+local function member(e, env, x, y, z, specs)
+	return give(e, record(env, x, y, z, { vis = 0, alpha = 0, bar_on = false, state = 1 }), specs or { { value = 5, time = 1 } })
+end
+
+test("a numbered candidate in view advances its numbers, draws nothing, takes no layer and gets no ray", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local candidate = member(e, env, 0, 10, 2, { { value = 5, time = 1 }, { value = 6, time = 0.5 } })
+	local bar = record(env, 1, 10, 2)
+
+	t.eq(draw_texts(Draw, st, e, { bar }, 0.01, { candidate }), 1)
+	t.eq(#calls_of(e, "text"), 0)
+	t.eq(#e.draws, 2, "the bar's fill and end cap only")
+	t.eq(e.draws[1].pos[3], 6, "the bar's layer is the first")
+	t.eq(st.n_seen, 1)
+	t.eq(st.seen[1], bar)
+	t.eq(candidate.in_view, true)
+	t.eq(st.n_nc_view, 1)
+	t.same({ numbers_of(candidate)[1].time, numbers_of(candidate)[2].time }, { 0.51, 1.01 })
+end)
+
+test("a numbered candidate out of view, beyond reach, off the screen or not ALIVE keeps its numbers as they are", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local candidates = {
+		member(e, env, 0, -5, 2),
+		member(e, env, 0, 30, 2),
+		member(e, env, 15, 10, 2),
+		member(e, env, 0, 10, 2),
+		member(e, env, 0, 0.05, 2),
+	}
+
+	env.G.ALIVE[candidates[4].unit] = nil
+	draw_texts(Draw, st, e, {}, 0.01, candidates)
+
+	for i = 1, #candidates do
+		t.eq(candidates[i].num_head.time, 1, "candidate " .. i)
+		t.eq(candidates[i].in_view, false, "candidate " .. i)
+	end
+
+	t.eq(st.n_nc_view, 0)
+	t.eq(e.counts["Unit.world_position"], 4, "the one not ALIVE is not placed")
+	t.eq(e.counts["Camera.world_to_screen"], 1, "the pixel only in reach and in front")
+end)
+
+test("numbered candidates are in view exactly where records are, over the culling grid", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local recs, candidates = {}, {}
+
+	for _, dy in ipairs({ -3, 0.05, 0.15, 1, 4, 12, 20, 24.9, 25.1 }) do
+		local depth = math.abs(dy)
+
+		for _, kx in ipairs({ -1.5, -1.01, -0.99, -0.5, 0, 0.5, 0.99, 1.01, 1.5 }) do
+			for _, kz in ipairs({ -0.7, -0.57, -0.55, 0, 0.55, 0.57, 0.7 }) do
+				recs[#recs + 1] = record(env, kx * depth, dy, 2 + kz * depth)
+				candidates[#candidates + 1] = member(e, env, kx * depth, dy, 2 + kz * depth)
+			end
+		end
+	end
+
+	st.dev = { frustum_check = true }
+	draw_texts(Draw, st, e, recs, 0.01, candidates)
+
+	local in_view = 0
+
+	for i = 1, #recs do
+		t.eq(candidates[i].in_view, recs[i].in_view, "anchor " .. i)
+		in_view = in_view + (recs[i].in_view and 1 or 0)
+	end
+
+	t.ok(in_view >= 60, "anchors in view: " .. in_view)
+	t.eq(st.n_nc_view, in_view)
+	-- The frustum knob counts the candidates in reach as it counts the records.
+	t.eq(st.n_frustum_checks % 2, 0)
+	t.eq(st.n_frustum_mismatches, 0)
+end)
+
+test("a numbered candidate looks its head node up once and costs 2 or 5 engine calls", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local near = member(e, env, 0, 10, 2)
+	local behind = member(e, env, 0, -5, 2)
+	local counts = e.counts
+
+	draw_texts(Draw, st, e, {}, 0, { near, behind })
+	t.eq(counts["Unit.has_node"], 2)
+
+	for name in pairs(counts) do
+		counts[name] = nil
+	end
+
+	draw_texts(Draw, st, e, {}, 0, { near, behind })
+
+	local total = 0
+
+	for _, n in pairs(counts) do
+		total = total + n
+	end
+
+	-- 6 for the camera; in view 5 (position and its elements, the anchor, the pixel and its
+	-- elements), behind the camera 2.
+	t.eq(total, 6 + 5 + 2)
+	t.eq(counts["Unit.has_node"], nil)
+	t.eq(near.node, 7)
+end)
+
+test("a numbered candidate's last number goes back to the pool in the frame it runs out; nothing without texts", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local candidate = member(e, env, 0, 10, 2, { { value = 5, time = 3 } })
+
+	-- Without texts, or with an empty list, the candidates are not looked at.
+	e.draws = {}
+	Draw.draw(st, {}, 0, e.camera, renderer(), settings(), 0.01, nil, { candidate }, 1)
+	Draw.draw(st, {}, 0, e.camera, renderer(), settings(), 0.01, true, { candidate }, 0)
+	t.eq(candidate.n_num, 1)
+	t.eq(e.counts["Unit.world_position"], nil)
+
+	draw_texts(Draw, st, e, {}, 0.01, { candidate })
+	t.eq(candidate.n_num, 0)
+	t.eq(candidate.num_head, false)
+	t.eq(e.pool.n_live, 0)
+	t.eq(e.pool.n_free + e.pool.n_live, e.pool.n_created)
+
+	-- A list member with no numbers left is not placed.
+	e.counts["Unit.world_position"] = nil
+	draw_texts(Draw, st, e, {}, 0.01, { candidate })
+	t.eq(e.counts["Unit.world_position"], nil)
+	t.eq(candidate.in_view, false)
+end)
+
+-- ---------------------------------------------------------------------------
 -- Engine calls and allocation
 -- ---------------------------------------------------------------------------
 
@@ -880,6 +1406,66 @@ test("drawing allocates nothing per frame", function(t)
 	t.ok(st.n_bars > 60, "bars were drawn: " .. st.n_bars)
 	t.ok(draws > 1000 * 120, "draw calls were made")
 	t.eq((after - before) * 1024, 0, "bytes allocated in 1,000 frames")
+
+	-- With texts: every record has damage numbers in every state (expanding, shrinking, critical,
+	-- weak spot, running out), a third of them with the bar off, and 40 numbered candidates, half in
+	-- view and half behind the camera. A list that ran out gets new numbers from the pool.
+	deps.Gui2_slug_text = function()
+		draws = draws + 1
+	end
+	st = Draw.new(deps)
+	Draw.attach_text(st, FONT_DATA)
+
+	local specs = {
+		{ value = 5, time = 0, etime = 0, expanding = true },
+		{ value = 150, time = 1.5, shrink = true, ws = true },
+		{ value = 40, time = 0.7, crit = true },
+	}
+	local numc = {}
+
+	for i = 1, 80 do
+		recs[i].bar_on = i % 3 ~= 0
+		give(e, recs[i], specs)
+	end
+
+	for i = 1, 40 do
+		numc[i] = member(e, env, (i - 20) * 0.1, i % 2 == 0 and 9 or -9, 2, specs)
+	end
+
+	local function text_frames(count)
+		for _ = 1, count do
+			for i = 1, 80 do
+				if recs[i].n_num == 0 then
+					give(e, recs[i], specs)
+				end
+			end
+
+			for i = 1, 40 do
+				if numc[i].n_num == 0 then
+					give(e, numc[i], specs)
+				end
+			end
+
+			Draw.draw(st, recs, 80, e.camera, ui_renderer, render_settings, 1 / 60, true, numc, 40)
+		end
+	end
+
+	text_frames(400)
+	collectgarbage("collect")
+	collectgarbage("stop")
+	grow_stack(200)
+	text_frames(10)
+
+	local created = e.pool.n_created
+
+	before = collectgarbage("count")
+	text_frames(1000)
+	after = collectgarbage("count")
+	collectgarbage("restart")
+	t.ok(st.n_texts > 100, "texts were drawn: " .. st.n_texts)
+	t.eq(st.n_nc_view, 20, "the candidates in front of the camera")
+	t.eq(e.pool.n_created, created, "no number made in the measured frames")
+	t.eq((after - before) * 1024, 0, "bytes allocated in 1,000 frames with texts")
 end)
 
 -- ---------------------------------------------------------------------------
@@ -922,6 +1508,45 @@ test("parity.lua: the bars are the world-marker element's, call for call, over t
 	t.eq(frames, 1152, "every render settings cell")
 	t.ok(bars > frames * 10, "bars were drawn: " .. line)
 	t.ok(capped > 0, "frames past the last layer: " .. line)
+end)
+
+test("parity.lua --texts: the damage numbers are the world-marker element's, call for call, list for list", function(t)
+	t.need_game_source()
+
+	local source = t.Env.game_source():gsub("[/\\]+$", "")
+	local command = string.format("%s -joff %s %s %s --texts 2>&1", quote(t.interpreter), quote(t.root ..
+		"scripts/bench/healthbars/parity.lua"), quote(source), quote(t.root .. "Healthbars"))
+
+	-- cmd.exe drops the outer quotes of a command line that starts with one.
+	if package.config:sub(1, 1) == "\\" then
+		command = '"' .. command .. '"'
+	end
+
+	local pipe = assert(io.popen(command, "r"))
+	local output = pipe:read("*a")
+
+	pipe:close()
+
+	local line = output:match("parity%-texts: [^\n]*")
+
+	t.ok(line, "parity.lua printed no result:\n" .. output)
+
+	local function count(name)
+		return tonumber(line:match(" " .. name .. "=(%d+)")) or tonumber(line:match("^parity%-texts: " .. name .. "=(%d+)"))
+	end
+
+	t.eq(count("differences"), 0, output)
+	t.eq(count("view_differences"), 0, output)
+	t.eq(count("list_differences"), 0, output)
+	t.eq(count("frames"), 432, "every cell")
+
+	-- Every counted state was reached.
+	for _, name in ipairs({ "numbers", "crit", "weakspot", "expand", "shrink", "below_zero", "removal", "order8",
+		"text_only", "transparent_in_view", "numbered", "numbered_in_view", "capped_frames" }) do
+		t.ok(count(name) > 0, name .. ": " .. line)
+	end
+
+	t.ok(count("numbered") > count("numbered_in_view"), "numbered candidates out of view too: " .. line)
 end)
 
 return tests

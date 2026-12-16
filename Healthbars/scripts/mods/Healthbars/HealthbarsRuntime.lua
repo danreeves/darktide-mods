@@ -9,8 +9,8 @@
 --   already there;
 -- - intake: the health extension's init hook (Healthbars.lua), the resync's ensure and drop, and the
 --   unit_died event the element registers;
--- - per frame: the attack report ring and the records in the element's update, the bars and the
---   rays in its draw;
+-- - per frame: the attack report ring and the records in the element's update, the bars, the
+--   damage numbers and the rays in its draw;
 -- - the settings snapshot, the development knobs and the counters.
 --
 -- The element forwards to the functions of the runtime table, read at every call, so a harness can
@@ -58,11 +58,13 @@ local EXCLUDED_GAME_MODES = Runtime.EXCLUDED_GAME_MODES
 --   refresh_behavior   function(): brings the mod's Psykhanium flags up to date, before the
 --                      settings snapshot reads them (Healthbars.lua's current_psykhanium_behavior)
 --   natives            function(): the engine's functions, called once at the first attach:
---                      Gui2_rect, Gui2_bitmap, Color_create, Vector3, Vector3_to_elements,
---                      Unit_world_position, Unit_has_node, Unit_node, Camera_local_position,
---                      Camera_local_rotation, Quaternion_forward, Camera_near_range,
---                      Camera_inside_frustum, Camera_world_to_screen, Actor_unit, has_extension, game_object_field,
---                      RENDER_PASS_LAYER, bor, resolution, new_array, new_map
+--                      Gui2_rect, Gui2_bitmap, Gui2_slug_text, Gui_RenderPass, Color_create,
+--                      Vector3, Vector3_to_elements, Unit_world_position, Unit_has_node, Unit_node,
+--                      Camera_local_position, Camera_local_rotation, Quaternion_forward,
+--                      Camera_near_range, Camera_inside_frustum, Camera_world_to_screen, Actor_unit,
+--                      has_extension, game_object_field, RENDER_PASS_LAYER, bor, resolution,
+--                      new_array, new_map, and font_data (function(font_type): the font manager's
+--                      data for a font, Managers.font:data_by_type)
 --   warning            function(text), optional; mod:warning by default
 --   los_policy         optional, HealthbarsRecords.lua's line-of-sight policy
 function Runtime.new(deps)
@@ -105,6 +107,7 @@ function Runtime.new(deps)
 	-- Built at the first attach.
 	local records, sight, drawing = false, false, false
 	local has_extension = false
+	local font_data = false
 
 	local R = {
 		cfg = cfg,
@@ -118,10 +121,13 @@ function Runtime.new(deps)
 		listening = false,
 		warned_attach = false,
 		hud_warned = false,
-		-- Counters, for the harness and the tests.
+		-- Counters, for the harness and the tests: bars and texts drawn and numbered candidates in
+		-- view in the last draw.
 		n_attaches = 0,
 		n_detaches = 0,
 		n_drawn = 0,
+		n_texts = 0,
+		n_nc_view = 0,
 	}
 
 	-- Whether a HUD gets the element. UIHud calls it before it requires the element's file, so a
@@ -162,6 +168,7 @@ function Runtime.new(deps)
 		local natives = deps.natives()
 
 		has_extension = natives.has_extension
+		font_data = natives.font_data
 		records = Records.new({
 			HudHealthBarLogic = deps.HudHealthBarLogic,
 			template = deps.template,
@@ -173,8 +180,8 @@ function Runtime.new(deps)
 			new_map = natives.new_map,
 			warning = warning,
 			los_policy = deps.los_policy,
-			-- No draws_numbers yet: until the draw draws them, no entry makes any.
 			Numbers = deps.Numbers,
+			draws_numbers = true,
 		})
 		sight = Sight.new({
 			Actor_unit = natives.Actor_unit,
@@ -187,6 +194,8 @@ function Runtime.new(deps)
 			template = deps.template,
 			Gui2_rect = natives.Gui2_rect,
 			Gui2_bitmap = natives.Gui2_bitmap,
+			Gui2_slug_text = natives.Gui2_slug_text,
+			Gui_RenderPass = natives.Gui_RenderPass,
 			Color_create = natives.Color_create,
 			Vector3 = natives.Vector3,
 			Vector3_to_elements = natives.Vector3_to_elements,
@@ -204,6 +213,8 @@ function Runtime.new(deps)
 			bor = natives.bor,
 			resolution = natives.resolution,
 			new_array = natives.new_array,
+			Numbers = deps.Numbers,
+			num_pool = records.num_pool,
 		})
 		R.records = records
 		R.sight = sight
@@ -291,6 +302,8 @@ function Runtime.new(deps)
 		R.attached = element
 		R.parent = parent
 		R.n_attaches = R.n_attaches + 1
+		-- The texts' font, as the logic pass's style names it.
+		Draw.attach_text(drawing, font_data and font_data(deps.template.get_text_style().font_type))
 		R.refresh_cfg()
 		bind()
 
@@ -375,15 +388,18 @@ function Runtime.new(deps)
 		Records_update(records, dt, t)
 	end
 
-	-- The element's draw: the bars, then the rays for the bars in view. The element has set the
-	-- render settings' start layer. Nothing to show costs one comparison.
+	-- The element's draw: the bars and texts, then the rays for the records in view. The element has
+	-- set the render settings' start layer. Nothing to show costs two comparisons; numbered
+	-- candidates alone still need the draw, whose projection advances their numbers in view.
 	function R.draw(element, dt, t, ui_renderer, render_settings)
 		if element ~= R.attached then
 			return
 		end
 
-		if not cfg.active or dev.sleep or records.n_want == 0 then
+		if not cfg.active or dev.sleep or records.n_want == 0 and records.n_numc == 0 then
 			R.n_drawn = 0
+			R.n_texts = 0
+			R.n_nc_view = 0
 
 			return
 		end
@@ -393,15 +409,20 @@ function Runtime.new(deps)
 
 		if not camera then
 			R.n_drawn = 0
+			R.n_texts = 0
+			R.n_nc_view = 0
 
 			return
 		end
 
-		local drawn = Draw_draw(drawing, records.recs, records.n_recs, camera, ui_renderer, render_settings)
+		local drawn = Draw_draw(drawing, records.recs, records.n_recs, camera, ui_renderer, render_settings, dt,
+			cfg.text, records.numc, records.n_numc)
 
 		Sight_dispatch(sight, drawing.seen, drawing.n_seen, drawing.camera_position, drawing.cx, drawing.cy,
 			drawing.cz)
 		R.n_drawn = drawn
+		R.n_texts = drawing.n_texts
+		R.n_nc_view = drawing.n_nc_view
 	end
 
 	-- The HUD-created check. If a player HUD that should have the element has none attached (its
@@ -462,6 +483,8 @@ function Runtime.new(deps)
 		out.attaches = R.n_attaches
 		out.detaches = R.n_detaches
 		out.bars_drawn = R.n_drawn
+		out.texts_drawn = R.n_texts
+		out.numbered_in_view = R.n_nc_view
 		out.frustum_checks = drawing and drawing.n_frustum_checks or 0
 		out.frustum_mismatches = drawing and drawing.n_frustum_mismatches or 0
 		out.frustum_draw_only = drawing and drawing.n_frustum_draw_only or 0
@@ -486,6 +509,13 @@ function Runtime.new(deps)
 		out.promotions = st and st.n_promotions or 0
 		out.demotions = st and st.n_demotions or 0
 		out.releases = st and st.n_releases or 0
+		-- The damage numbers: live (drawn or frozen), the pool's own (free and live) and its free ones;
+		-- the numbered candidates now and the demotions that made one.
+		out.numbers_live = st and st.num_pool.n_live or 0
+		out.numbers_created = st and st.num_pool.n_created or 0
+		out.numbers_free = st and st.num_pool.n_free or 0
+		out.numbered_candidates = st and st.n_numc or 0
+		out.numbered_demotions = st and st.n_numbered or 0
 
 		local si = sight
 

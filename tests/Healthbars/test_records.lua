@@ -745,6 +745,28 @@ test("a candidate death that would draw nothing is released at once", function(t
 	t.eq(e.bar_on, true)
 	t.eq(e.pk_t, 2)
 
+	-- With the bar off but the damage numbers on (and drawn), the kill number shows for the post-kill
+	-- time; not without the post-kill time, nor without the numbers.
+	local numbers_on = { enabled = true, show_healthbar = false, show_damage_numbers = true }
+
+	w.st.draws_numbers = true
+	w:set("show_damage_numbers", true)
+	e = killed_candidate({ features = numbers_on })
+	t.eq(e.state, w.Records.REC, "kept for its kill number")
+	t.eq(e.bar_on, false)
+	t.eq(e.n_num, 1)
+	t.eq(e.num_head.value, 1000, "the health that was left")
+	w:set("post_kill_display_duration", 0)
+	w:set("show_dps", false)
+	t.eq(killed_candidate({ features = numbers_on }), nil, "post-kill 0")
+	w:set("post_kill_display_duration", 2)
+	w:set("show_damage_numbers", false)
+	t.eq(killed_candidate({ features = numbers_on }), nil, "numbers off")
+	w:set("show_damage_numbers", true)
+	w.st.draws_numbers = false
+	t.eq(killed_candidate({ features = numbers_on }), nil, "numbers not drawn")
+	w:set("show_dps", true)
+
 	-- A record keeps its death as before: its timers run whatever R1 draws.
 	w:set("post_kill_display_duration", 0)
 
@@ -2468,6 +2490,118 @@ local function property_run(t, seed, dt, is_server)
 	for name, count in pairs(seen) do
 		t.ok(count > 0, "the run had " .. name)
 	end
+end
+
+-- R2's fields of an entry: what the texts add, with the client's hit colours.
+local TEXT_FIELDS = {
+	breed = true, damage0 = true, ni = true, hit_ws = true, hit_crit = true, hit_t = true, nums_on = true,
+	num_head = true, n_num = true, num_next = true, label = true, label_zoned = true, zone = true, trev = true,
+	dps_text = true,
+}
+
+-- The reads an event on the entry may make with every text off: trigger_damage's numbers flag,
+-- on_report's colours on a client, promote's list index and settings revision (and the numbers
+-- count of refresh_text when that is stale), and the numbers count and list index of demote,
+-- release and the post-kill hide.
+local EVENT_READS = { nums_on = true, hit_t = true, hit_crit = true, ni = true, trev = true, n_num = true }
+
+for _, is_server in ipairs({ true, false }) do
+	local where = is_server and "host" or "client"
+
+	test("with every text off, no frame without an event on an entry reads its text fields (" .. where .. ")", function(t)
+		local w = world(t, {
+			is_server = is_server,
+			draws_numbers = true,
+			settings = settings({ show_dps = false, show_damage_numbers = false, show_armour_type = false }),
+		})
+		local others = {}
+
+		for i = 1, 6 do
+			others[i] = w:spawn()
+		end
+
+		local unit = w:spawn()
+
+		w:frame()
+
+		-- The entry's fields move into a shadow table behind a metatable that counts the reads of R2's.
+		local e = w:entry(unit)
+		local shadow, reads = {}, {}
+
+		for k, v in pairs(e) do
+			shadow[k] = v
+		end
+
+		for k in pairs(shadow) do
+			e[k] = nil
+		end
+
+		setmetatable(e, {
+			__index = function(_, key)
+				if TEXT_FIELDS[key] then
+					reads[#reads + 1] = key
+				end
+
+				return shadow[key]
+			end,
+			__newindex = function(_, key, value)
+				shadow[key] = value
+			end,
+		})
+
+		-- 1,000 frames: quiet frames as a candidate (the sweep reads it), hits on it every 10 s and on
+		-- the others, 0-damage reports, a heal, its window, fade and demotion, and finally its death.
+		local events, quiet, demoted = 0, 0, false
+
+		for frame = 1, 1000 do
+			local touched = false
+
+			if frame % 600 == 50 then
+				w:hit(unit, 50)
+				touched = true
+			elseif frame % 600 == 60 then
+				w:report(unit, { damage = 0 })
+				touched = true
+			elseif frame % 600 == 70 then
+				w:heal(unit, 20, { no_report = true })
+			elseif frame == 990 then
+				w:kill(unit)
+				touched = true
+			end
+
+			if frame % 7 == 0 then
+				w:hit(others[frame % 6 + 1], 10)
+			end
+
+			local before = { state = shadow.state, damage = shadow.damage, dying = shadow.dying, gen = shadow.gen }
+
+			for i = #reads, 1, -1 do
+				reads[i] = nil
+			end
+
+			w:frame()
+
+			local event = touched or shadow.state ~= before.state or shadow.damage ~= before.damage or
+				shadow.dying ~= before.dying or shadow.gen ~= before.gen
+
+			demoted = demoted or before.state == w.Records.REC and shadow.state == w.Records.CAND
+
+			if event then
+				events = events + 1
+
+				for i = 1, #reads do
+					t.ok(EVENT_READS[reads[i]], where .. ", frame " .. frame .. ": an event read " .. reads[i])
+				end
+			else
+				quiet = quiet + 1
+				t.eq(#reads, 0, where .. ", frame " .. frame .. ": a frame without an event read " .. tostring(reads[1]))
+			end
+		end
+
+		t.ok(events >= 8 and quiet > 900, events .. " frames with an event, " .. quiet .. " without")
+		t.ok(demoted, "the entry went back to the candidates")
+		t.eq(shadow.n_num, 0)
+	end)
 end
 
 test("property: the containers stay consistent through a random fight (host, 30 and 144 fps)", function(t)

@@ -25,20 +25,33 @@
 -- on both sides: a rect or bitmap 0 wide or high, and a colour with alpha 0 (record.lua's rule).
 -- Numbers are compared exactly. Which markers are in view must agree too.
 --
--- Usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames]
+-- With --texts it runs the texts instead (see "The texts" below): 432 frames of damage numbers,
+-- with the render settings, RESOLUTION_LOOKUP's scale and the frame time varied, and the number
+-- lists compared after the draw as well. The last line is then "parity-texts: ...".
+--
+-- Usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts]
 --   frames: the number of render-setting cells to run, from the first (default: all)
 -- The last line is "parity: ..." with the counts; the exit code is 1 on any difference.
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
+local TEXTS = false
+local MAX_FRAMES
+
+for i = 3, #arg do
+	if arg[i] == "--texts" then
+		TEXTS = true
+	else
+		MAX_FRAMES = tonumber(arg[i])
+	end
+end
 
 if not SOURCE_ROOT or not MOD_ROOT then
-	io.stderr:write("usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames]\n")
+	io.stderr:write("usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts]\n")
 	os.exit(1)
 end
 
 local SOURCE = SOURCE_ROOT:gsub("[/\\]+$", "") .. "/"
 local MOD_DIR = MOD_ROOT:gsub("[/\\]+$", "") .. "/scripts/mods/Healthbars/"
-local MAX_FRAMES = tonumber(arg[3] or "")
 
 package.path = SOURCE .. "?.lua;" .. BENCH_DIR .. "/?.lua;" .. package.path
 
@@ -192,7 +205,22 @@ Managers.state = {
 -- No level world, so the world-marker element casts no ray and its line of sight stays as set.
 Managers.world = { has_world = function() return false end }
 Managers.localization = { localize = function(_, key) return key end, language = function() return "en" end }
-Managers.font = { data_by_type = function(_, font_type) return { path = "content/ui/fonts/" .. tostring(font_type), render_flags = 0 } end }
+-- One table per font, as the font manager keeps them: a path array, and render flags that are not 0
+-- (UIFontSettings' MultiLine and FormatDirectives), so a flags value from the wrong source shows.
+local font_data = {}
+
+Managers.font = {
+	data_by_type = function(_, font_type)
+		local data = font_data[font_type]
+
+		if not data then
+			data = { path = { "content/ui/fonts/" .. tostring(font_type) }, render_flags = Gui.MultiLine + Gui.FormatDirectives }
+			font_data[font_type] = data
+		end
+
+		return data
+	end,
+}
 Managers.time = { time = function() return 0 end }
 
 -- The game's HUD code -----------------------------------------------------------------------------
@@ -241,7 +269,11 @@ end
 
 local template = dofile(MOD_DIR .. "HealthbarMarker.lua")
 local Draw = dofile(MOD_DIR .. "HealthbarsDraw.lua")
+local Numbers = dofile(MOD_DIR .. "HealthbarsNumbers.lua")
 
+Numbers.configure(template.damage_number_settings)
+
+local number_pool = Numbers.new_pool(64)
 local draw_state = Draw.new({
 	template = template,
 	Gui2_rect = Gui2.rect,
@@ -262,7 +294,13 @@ local draw_state = Draw.new({
 	bor = bit.bor,
 	resolution = RESOLUTION_LOOKUP,
 	new_array = function() return {} end,
+	Gui2_slug_text = Gui2.slug_text,
+	Gui_RenderPass = Gui.RenderPass,
+	Numbers = Numbers,
+	num_pool = number_pool,
 })
+
+Draw.attach_text(draw_state, Managers.font:data_by_type(template.get_text_style().font_type))
 
 -- The scene ---------------------------------------------------------------------------------------
 local MARKERS = 40
@@ -335,7 +373,8 @@ for i, marker in ipairs(world_markers._markers_by_type[template.name]) do
 	-- A record as HealthbarsRecords.lua keeps it, with the fields HealthbarsDraw reads and writes.
 	entries[i] = {
 		unit = marker.unit, node = 0, vis = 0, alpha = 0, bar_on = false, w_h = 0, w_g = 0, off_g = 0, w_b = 0,
-		off_b = 0, off_cap = 0, w_s = 0, in_view = false, ax = 0, ay = 0, az = 0, d2 = 0,
+		off_b = 0, off_cap = 0, w_s = 0, in_view = false, ax = 0, ay = 0, az = 0, d2 = 0, state = 2,
+		num_head = false, n_num = 0, num_next = false,
 	}
 end
 
@@ -394,6 +433,426 @@ local function place(f, j, scale)
 	local az = camera.pos[3] + distance * math.sin(cam_pitch)
 
 	return ax, ay, az - template.position_offset[3] - HEAD_HEIGHT
+end
+
+-- The texts --------------------------------------------------------------------------------------
+-- With --texts: damage numbers, which the world markers draw in the logic pass, before the bar
+-- (HealthbarMarker.lua:498-590, 712-730), and Path R in HealthbarsDraw.lua. The same 40 markers, in
+-- roles fixed by their place in the list:
+-- - 1 to 32 draw: a bar with 0 to 4 numbers, or (every fifth from the second) only numbers, 1 to 4,
+--   with the bar off; the first carries 9, so a number's order reaches 8. When all of them are in
+--   view the layers reach their cap;
+-- - 33 and 34 are transparent records (window and fade over) with numbers, 35 a visible record with
+--   its bar off and no number: neither draws anything;
+-- - 36 to 40 are numbered candidates: transparent, alive, with numbers; Path R has them on its numc
+--   list, not among its records.
+-- The world markers count every marker in view for the layers, Path R only the records it draws, so
+-- the markers that draw nothing come last.
+--
+-- Every frame each marker gets a new list of numbers, set before the update, which advances a
+-- transparent marker's numbers (HealthbarMarker.lua:1696-1706); Path R's entries get the same lists
+-- through HealthbarsNumbers.lua. A number's time is one of 0, 0.05, 0.19, 1, 1.99, 2.5, 2.999, 3 and
+-- 3.01 s, its expand time 0, 0.1, 0.2 or 0.25 s, with or without an expand running and a shrink
+-- start, with a value of 7, 99, 100 or 2500, with or without a weak spot and a critical hit.
+--
+-- Each frame has its own cell: RESOLUTION_LOOKUP.scale {1, 0.75, 1.5} x HUD scale {1, 1.3333, 0.75}
+-- x renderer alpha {1, 0.5} x pixel snap {none, on} x render pass {none, "rp", "rp" with hdr} x
+-- render pass flag {none, on} x start layer {0, 7} (432 frames); the render settings' alpha, colour
+-- intensity and material flags alternate from frame to frame; RESOLUTION_LOOKUP.scale is set back to
+-- 1 after each frame. The frame time, 1/144 to 1/30 s from a seeded generator, goes to the update,
+-- to the element's draw (ui_renderer.dt, through UIRenderer.begin_pass) and to Path R's draw.
+--
+-- Compared: the call lists, in order; whether each marker Path R projects is in view (marker.draw
+-- against in_view); and after the draw every marker's number list against Path R's, field by field.
+local function run_texts()
+	local dns = template.damage_number_settings
+	local BREED_TEXT = { name = "chaos_ogryn_executor", display_name = "loc_breed_display_name_chaos_ogryn_executor",
+		tags = { minion = true, elite = true }, hit_zone_weakspot_types = {} }
+	local breed_features = mod._healthbar_breed_features
+
+	settings.show_damage_numbers = true
+	breed_features[BREED_SHOWN.name].show_damage_numbers = true
+	breed_features[BREED_TEXT.name] = features(false)
+	breed_features[BREED_TEXT.name].show_damage_numbers = true
+
+	local DRAWS, TEXT_ONLY, TRANSPARENT, EMPTY, NUMBERED = 1, 2, 3, 4, 5
+	local roles, recs, numc = {}, {}, {}
+
+	for j = 1, MARKERS do
+		local role = j <= 32 and (j % 5 == 2 and TEXT_ONLY or DRAWS) or j <= 34 and TRANSPARENT or j == 35 and EMPTY or
+			NUMBERED
+
+		roles[j] = role
+		markers[j].widget.content.breed = (role == TEXT_ONLY or role == EMPTY) and BREED_TEXT or BREED_SHOWN
+
+		if role == NUMBERED then
+			entries[j].state = 1
+			numc[#numc + 1] = entries[j]
+		else
+			recs[#recs + 1] = entries[j]
+		end
+	end
+
+	local n_recs, n_numc = #recs, #numc
+	local TIMES = { 0, 0.05, 0.19, 1, 1.99, 2.5, 2.999, 3.0, 3.01 }
+	local ETIMES = { 0, 0.1, 0.2, 0.25 }
+	local VALUES = { 7, 99, 100, 2500 }
+
+	-- The k-th number (from the oldest) of marker j in frame f: each of its seven draws a step of a
+	-- generator seeded by the three, so the choices are independent of each other.
+	local seed = 0
+
+	local function draw()
+		seed = (seed * 1103515245 + 12345) % 2147483648
+
+		return seed / 2147483648
+	end
+
+	local function pick(list)
+		return list[math.floor(draw() * #list) + 1]
+	end
+
+	local function spec(f, j, k)
+		seed = f * 7919 + j * 104729 + k * 1299709
+
+		draw()
+
+		local value, time, etime = pick(VALUES), pick(TIMES), pick(ETIMES)
+		local expanding = draw() < 0.4
+		local shrink = draw() < (expanding and 0.2 or 0.7)
+
+		return value, time, etime, expanding, shrink, draw() < 0.3, draw() < 0.2
+	end
+
+	local function count_of(f, j)
+		local role = roles[j]
+
+		if j == 1 then
+			return 9
+		elseif role == DRAWS then
+			return (f + j) % 5
+		elseif role == TEXT_ONLY then
+			return (f + j) % 4 + 1
+		elseif role == EMPTY then
+			return 0
+		end
+
+		return (f + j) % 3 + 1
+	end
+
+	local cells = {}
+
+	for _, res_scale in ipairs({ 1, 0.75, 1.5 }) do
+		for _, scale in ipairs({ 1, 1.3333, 0.75 }) do
+			for _, renderer_alpha in ipairs({ 1, 0.5 }) do
+				for _, snap in ipairs({ false, true }) do
+					for _, pass in ipairs({ false, "rp", "rp_hdr" }) do
+						for _, pass_flag in ipairs({ false, true }) do
+							for _, start_layer in ipairs({ 0, 7 }) do
+								cells[#cells + 1] = {
+									res_scale = res_scale, scale = scale, renderer_alpha = renderer_alpha, snap = snap,
+									pass = pass, pass_flag = pass_flag, start_layer = start_layer,
+								}
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local function describe(cell, f)
+		return format("res_scale=%s scale=%s renderer_alpha=%s snap=%s pass=%s pass_flag=%s start_layer=%s frame=%d",
+			tostring(cell.res_scale), tostring(cell.scale), tostring(cell.renderer_alpha), tostring(cell.snap),
+			tostring(cell.pass), tostring(cell.pass_flag), tostring(cell.start_layer), f)
+	end
+
+	local input_service = setmetatable({}, { __index = function() return function() return false end end })
+	local frames = MAX_FRAMES and math.min(MAX_FRAMES, #cells) or #cells
+	local counts = {
+		frames = 0, numbers = 0, crit = 0, weakspot = 0, expand = 0, shrink = 0, below_zero = 0, removal = 0, order8 = 0,
+		text_only = 0, transparent_in_view = 0, numbered = 0, numbered_in_view = 0, capped = 0, calls = 0,
+		differences = 0, view_differences = 0, list_differences = 0,
+	}
+	local reported = 0
+
+	local function report(text)
+		if reported < 20 then
+			reported = reported + 1
+			print(text)
+		end
+	end
+
+	local rng = 20261216
+	local t = 0
+	local before = {}
+
+	for f = 1, frames do
+		local cell = cells[f]
+
+		rng = rng * 16807 % 2147483647
+
+		local dt = 1 / 144 + (1 / 30 - 1 / 144) * (rng / 2147483647)
+		local ui_renderer = {
+			name = "ui_hud_renderer",
+			gui = { hud_gui = true },
+			gui_retained = { hud_gui = true },
+			ui_scenegraph_queue = {},
+			alpha_multiplier = cell.renderer_alpha,
+			color_intensity_multiplier = 1,
+			base_render_pass = cell.pass and "rp" or nil,
+			render_pass_flag = cell.pass_flag and "render_pass" or nil,
+			scale = 1,
+			inverse_scale = 1,
+			dt = 0,
+		}
+		local render_settings = {
+			scale = cell.scale,
+			inverse_scale = 1 / cell.scale,
+			alpha_multiplier = f % 2 == 0 and 0.5 or 1,
+			color_intensity_multiplier = f % 3 == 0 and 0.8 or nil,
+			snap_pixel_positions = cell.snap or nil,
+			material_flags = f % 4 >= 2 and 4 or nil,
+			hdr = cell.pass == "rp_hdr" or nil,
+		}
+
+		t = t + dt
+		RESOLUTION_LOOKUP.scale = cell.res_scale
+		world_markers._draw_layer = cell.start_layer
+
+		-- The frame's bars, places and numbers.
+		for j = 1, MARKERS do
+			local marker = markers[j]
+			local content = marker.widget.content
+			local state = STATES[(f * MARKERS + j) % #STATES + 1]
+			local unit = units[j]
+			local role = roles[j]
+			local e = entries[j]
+
+			marker.bar_logic.health = state[1]
+			marker.bar_logic.ghost = state[2]
+			content.line_of_sight_progress = state[4]
+
+			-- An open window, or (transparent) none and no fade, and no shield, whose change would open
+			-- the window (HealthbarMarker.lua:1364-1372).
+			if role == TRANSPARENT or role == NUMBERED then
+				content.visibility_delay = nil
+				unit.extensions.shield_system = nil
+			else
+				content.visibility_delay = 5
+				unit.extensions.shield_system = state[3] and {} or nil
+				objects_by_id[j].shield_health = state[3] and state[3] * 100 or 0
+			end
+
+			content.fade_delay = nil
+			unit.x, unit.y, unit.z = place(f, j, cell.scale)
+
+			local list = content.damage_numbers
+
+			for k = #list, 1, -1 do
+				list[k] = nil
+			end
+
+			Numbers.clear(number_pool, e)
+
+			local n = count_of(f, j)
+
+			for k = 1, n do
+				local value, time, etime, expanding, shrink, ws, crit = spec(f, j, k)
+
+				list[k] = {
+					value = value, time = time, start_time = 0, duration = dns.duration, expand_time = etime,
+					expand_duration = expanding and dns.expand_duration or nil,
+					shrink_start_t = shrink and dns.duration - dns.shrink_duration or nil, hit_weakspot = ws,
+					was_critical = crit,
+				}
+				-- A new number at the head of the list (a critical hit always makes one), then its state.
+				Numbers.add(number_pool, e, value, 0, ws, true, 1e9)
+
+				local node = e.num_head
+
+				node.time, node.etime, node.expanding = time, etime, expanding
+				node.shrink = shrink and Numbers.SHRINK_START or -1
+				node.ws, node.crit = ws, crit
+			end
+
+			before[j] = n
+		end
+
+		world_markers:begin_update(dt, t, ui_renderer, render_settings, input_service)
+		world_markers:update(dt, t, ui_renderer, render_settings, input_service)
+		world_markers:end_update(dt, t, ui_renderer, render_settings, input_service)
+
+		-- The records: the bar each widget got.
+		for j = 1, MARKERS do
+			local widget = markers[j].widget
+			local style = widget.style
+			local e = entries[j]
+
+			e.alpha = widget.alpha_multiplier
+			e.vis = widget.visible and 1 or 0
+			e.bar_on = style.bar.visible == true
+			e.w_h = style.bar.size[1]
+			e.w_g = style.ghost_bar.size[1]
+			e.off_g = style.ghost_bar.offset[1]
+			e.w_b = style.background.size[1]
+			e.off_b = style.background.offset[1]
+			e.off_cap = style.bar_end.offset[1]
+			e.w_s = style.shield_bar.visible and style.shield_bar.size[1] or 0
+		end
+
+		local marker_calls = {}
+
+		capture = marker_calls
+		world_markers:draw(dt, t, ui_renderer, render_settings, input_service)
+
+		local draw_calls = {}
+
+		render_settings.start_layer = cell.start_layer
+		capture = draw_calls
+		Draw.draw(draw_state, recs, n_recs, camera, ui_renderer, render_settings, dt, true, numc, n_numc)
+		capture = false
+		RESOLUTION_LOOKUP.scale = 1
+		counts.frames = counts.frames + 1
+
+		-- Records drawn: past the 31st the layers stop growing.
+		if draw_state.n_drawn > 31 then
+			counts.capped = counts.capped + 1
+		end
+		counts.calls = counts.calls + #marker_calls
+
+		local count = math.max(#marker_calls, #draw_calls)
+
+		for i = 1, count do
+			if marker_calls[i] ~= draw_calls[i] then
+				counts.differences = counts.differences + 1
+				report(format("frame %d (%s) call %d:\n  marker: %s\n  draw:   %s", f, describe(cell, f), i,
+					tostring(marker_calls[i]), tostring(draw_calls[i])))
+
+				break
+			end
+		end
+
+		for i = 1, #marker_calls do
+			if marker_calls[i]:sub(1, 10) == "slug_text " then
+				counts.numbers = counts.numbers + 1
+			end
+		end
+
+		for j = 1, MARKERS do
+			local marker = markers[j]
+			local widget = marker.widget
+			local e = entries[j]
+			local role = roles[j]
+			local n = before[j]
+			-- Whether Path R projected it: a record with something to show or numbers, a candidate
+			-- with numbers.
+			local projected
+
+			if role == NUMBERED then
+				projected = n > 0
+			else
+				projected = e.vis > 0 and (e.bar_on or n > 0) or n > 0
+			end
+
+			if projected and marker.draw ~= e.in_view then
+				counts.view_differences = counts.view_differences + 1
+				report(format("frame %d marker %d: in view %s, world marker drawn %s", f, j, tostring(e.in_view),
+					tostring(marker.draw)))
+			end
+
+			-- The number states this frame reached, on numbers that advanced.
+			if marker.draw and n > 0 then
+				local drawn = widget.visible
+
+				if drawn and role == TEXT_ONLY then
+					counts.text_only = counts.text_only + 1
+				elseif role == TRANSPARENT then
+					counts.transparent_in_view = counts.transparent_in_view + 1
+				elseif role == NUMBERED then
+					counts.numbered_in_view = counts.numbered_in_view + 1
+				end
+
+				if drawn and n >= 9 then
+					counts.order8 = counts.order8 + 1
+				end
+
+				for k = 1, n do
+					local _, time, _, expanding, shrink, ws, crit = spec(f, j, k)
+					local removed = time >= dns.duration
+
+					if drawn then
+						counts.crit = counts.crit + (crit and 1 or 0)
+						counts.weakspot = counts.weakspot + (ws and not crit and 1 or 0)
+						counts.expand = counts.expand + ((expanding or crit) and 1 or 0)
+					end
+
+					if removed then
+						counts.removal = counts.removal + 1
+					end
+
+					local now = removed and time or time + dt
+
+					if not expanding and not crit and shrink and now > dns.duration - dns.shrink_duration then
+						counts.shrink = counts.shrink + 1
+
+						if now >= dns.duration then
+							counts.below_zero = counts.below_zero + 1
+						end
+					end
+				end
+			end
+
+			if role == NUMBERED and n > 0 then
+				counts.numbered = counts.numbered + 1
+			end
+
+			-- The number lists after the draw: the marker's, oldest first, against Path R's, newest
+			-- first.
+			local list = widget.content.damage_numbers
+			local node = e.num_head
+			local same = #list == e.n_num
+
+			for k = #list, 1, -1 do
+				local dn = list[k]
+
+				if not same or not node then
+					same = false
+
+					break
+				end
+
+				same = dn.value == node.value and dn.time == node.time and dn.expand_time == node.etime and
+					(dn.expand_duration ~= nil) == node.expanding and (dn.shrink_start_t or -1) == node.shrink and
+					dn.hit_weakspot == node.ws and dn.was_critical == node.crit
+
+				node = node.next
+			end
+
+			if not same or node then
+				counts.list_differences = counts.list_differences + 1
+				report(format("frame %d (%s) marker %d: the number lists differ after the draw (%d against %d)", f,
+					describe(cell, f), j, #list, e.n_num))
+			end
+		end
+	end
+
+	local text = format(
+		"parity-texts: frames=%d numbers=%d crit=%d weakspot=%d expand=%d shrink=%d below_zero=%d removal=%d " ..
+		"order8=%d text_only=%d transparent_in_view=%d numbered=%d numbered_in_view=%d capped_frames=%d calls=%d " ..
+		"differences=%d view_differences=%d list_differences=%d",
+		counts.frames, counts.numbers, counts.crit, counts.weakspot, counts.expand, counts.shrink, counts.below_zero,
+		counts.removal, counts.order8, counts.text_only, counts.transparent_in_view, counts.numbered,
+		counts.numbered_in_view, counts.capped, counts.calls, counts.differences, counts.view_differences,
+		counts.list_differences)
+
+	print(text)
+	os.exit((counts.differences == 0 and counts.view_differences == 0 and counts.list_differences == 0 and
+		counts.numbers > 0) and 0 or 1)
+end
+
+if TEXTS then
+	run_texts()
 end
 
 -- The render settings cells.

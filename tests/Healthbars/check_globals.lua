@@ -24,9 +24,9 @@ local LUA = {
 -- Globals the game and DMF define. Add a name here only after checking that the game or DMF
 -- really provides it.
 local GAME = {
-	"ALIVE", "Actor", "Application", "Camera", "Color", "GameSession", "Gui2", "GuiMaterialFlag", "HEALTH_ALIVE",
-	"Localize", "Managers", "Quaternion", "RESOLUTION_LOOKUP", "Script", "ScriptUnit", "Unit", "Vector3", "class",
-	"fassert", "get_mod", "new_mod",
+	"ALIVE", "Actor", "Application", "Camera", "Color", "GameSession", "Gui", "Gui2", "GuiMaterialFlag",
+	"HEALTH_ALIVE", "Localize", "Managers", "Quaternion", "RESOLUTION_LOOKUP", "Script", "ScriptUnit", "Unit",
+	"Vector3", "class", "fassert", "get_mod", "new_mod",
 }
 
 local allowed = {}

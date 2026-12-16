@@ -582,31 +582,288 @@ test("the settings snapshot follows the settings", function(t)
 	t.eq(w.runtime.cfg.post_kill, 10, "clamped as the marker clamps it")
 end)
 
-test("until the draw draws damage numbers, the runtime's records make none", function(t)
+-- ---------------------------------------------------------------------------
+-- Damage numbers
+-- ---------------------------------------------------------------------------
+
+-- The stand-in bar logic gives fractions after every update, so its records never settle and never
+-- go back to the candidates. Here it gives them at its first update and when the health changed, as
+-- the game's settles once its animations end (hud_health_bar_logic.lua:32, 41-88).
+local function settling(w)
+	local Logic = w.deps.HudHealthBarLogic
+
+	function Logic:new(bar_settings)
+		return setmetatable({ settings = bar_settings, fraction = 1, first = true, changed = true }, Logic)
+	end
+
+	function Logic:update(dt, t, fraction)
+		self.changed = self.first or fraction ~= self.fraction
+		self.first = false
+		self.fraction = fraction
+	end
+
+	function Logic:animated_health_fractions()
+		if self.changed then
+			return self.fraction, self.fraction, 1
+		end
+	end
+
+	return w
+end
+
+-- A world with the damage numbers on (the setting and every breed's switch).
+local function numbers_world(t, options)
+	options = options or {}
+
+	local settings = { show_damage_numbers = true }
+	local features = { enabled = true, show_healthbar = true, show_damage_numbers = true }
+
+	for k, v in pairs(options.settings or {}) do
+		settings[k] = v
+	end
+
+	for k, v in pairs(options.features or {}) do
+		features[k] = v
+	end
+
+	options.settings = settings
+	options.features = features
+
+	return settling(world(t, options))
+end
+
+local function texts_of(w)
+	local list = {}
+
+	for i = 1, #w.draws do
+		if w.draws[i].kind == "text" then
+			list[#list + 1] = w.draws[i]
+		end
+	end
+
+	return list
+end
+
+test("the runtime's records make damage numbers and its draw draws them, on the host and a client", function(t)
 	for _, is_server in ipairs({ true, false }) do
 		local where = is_server and "host" or "client"
-		local w = world(t, {
-			is_server = is_server,
-			settings = { show_damage_numbers = true },
-			features = { show_damage_numbers = true },
-		})
+		local w = numbers_world(t, { is_server = is_server })
 		local unit = w:spawn()
 
 		w:create_hud()
+		w:frames(2)
 		w:hit(unit, 100)
-		w:frame()
+		w:frames(3)
 
 		local records = w.runtime.records
 		local e = w:entry(unit)
 
-		t.eq(e.state, w.Records.REC, where)
-		t.eq(w.runtime.cfg.show_numbers, true, where .. ": the setting is on")
-		t.eq(e.features.show_damage_numbers, true, where .. ": and the breed's")
-		t.eq(records.draws_numbers, false, where)
-		t.eq(e.nums_on, false, where)
-		t.eq(e.n_num, 0, where)
-		t.eq(records.num_pool.n_added, 0, where)
+		t.eq(records.draws_numbers, true, where)
+		t.eq(e.nums_on, true, where)
+		t.eq(e.n_num, 1, where)
+
+		w:clear_counts()
+		w:frame()
+
+		local texts = texts_of(w)
+
+		t.eq(#texts, 1, where)
+		t.eq(texts[1].text, 100, where)
+		t.eq(w.runtime.n_texts, 1, where)
+		-- The text before the bar's calls.
+		t.eq(w.draws[1].kind, "text", where)
+		w:check_invariants(t)
 	end
+end)
+
+test("a record that shows only its numbers (its bar off) is wanted and drawn while it has them", function(t)
+	local w = numbers_world(t, { features = { show_healthbar = false } })
+	local unit = w:spawn()
+
+	w:create_hud()
+	w:frames(2)
+	w:hit(unit, 100)
+	w:frames(3)
+	t.eq(w.st.n_want, 1)
+	t.eq(w:entry(unit).bar_on, false)
+	w:clear_counts()
+	w:frame()
+	t.eq(#texts_of(w), 1)
+	t.eq(w.counts["Gui2.rect"], nil)
+	t.eq(w.counts["Gui2.bitmap"], nil)
+	t.eq(w.runtime.n_drawn, 0, "no bar")
+	t.eq(w.runtime.drawing.n_drawn, 1, "one record drawn")
+
+	-- The number runs out after 3 s in view: the record is not wanted any more.
+	w:run(3)
+	t.eq(w:entry(unit).n_num, 0)
+	t.eq(w.st.n_want, 0)
+	w:clear_counts()
+	w:frame()
+	t.eq(w.counts["Camera.local_position"], nil, "nothing to show, no camera call")
+end)
+
+-- The camera looks away from every enemy (they are all behind it), or back.
+local function look_away(w, away)
+	w.camera.pos[2] = away and 100 or 0
+end
+
+test("a record that goes back to the candidates keeps its numbers, frozen out of view, advancing in view", function(t)
+	local w = numbers_world(t)
+	local unit = w:spawn({ position = { 0, 8, 0 } })
+	local out = {}
+
+	w:create_hud()
+	w:frames(2)
+	w:hit(unit, 100)
+	w:frames(3)
+
+	local e = w:entry(unit)
+	local number = e.num_head
+	local time = number.time
+
+	t.ok(time > 0, "the number advanced while in view")
+
+	-- Turned away within its 3 s: after the window, the fade and the quiet second it is a candidate
+	-- with its number, frozen.
+	look_away(w, true)
+	w:run(7)
+	t.eq(e.state, w.Records.CAND)
+	t.ok(e.ni > 0, "numbered")
+	t.eq(e.num_head, number)
+	t.eq(number.time, time, "frozen out of view")
+	w.runtime.dev_snapshot(out)
+	t.eq(out.numbered_candidates, 1)
+	t.eq(out.numbered_demotions, 1)
+	t.eq(out.numbered_in_view, 0)
+	t.eq(out.wanted, 0)
+	w:check_invariants(t)
+
+	-- Nothing is wanted, but the draw runs for the candidate: the camera is read, nothing is drawn.
+	look_away(w, false)
+	w:clear_counts()
+
+	local queued = w.game_mode.queued
+
+	w:frame()
+	t.eq(w.counts["Camera.local_position"], 1)
+	t.eq(w.counts["Gui2.slug_text"], nil)
+	t.eq(w.counts["Gui2.rect"], nil)
+	t.eq(w.game_mode.queued, queued, "no ray for it")
+	t.near(number.time, time + 1 / 60, 1e-12, "advanced in view")
+	w.runtime.dev_snapshot(out)
+	t.eq(out.numbered_in_view, 1)
+
+	-- In view it runs out within 3 s; the next update takes the candidate off the list.
+	w:run(3)
+	t.eq(e.n_num, 0)
+	t.eq(e.ni, 0)
+	t.eq(e.state, w.Records.CAND)
+	t.eq(w.st.num_pool.n_live, 0)
+	w:check_invariants(t)
+
+	-- No record and no numbered candidate: no camera call.
+	w:clear_counts()
+	w:frames(3)
+	t.eq(w.counts["Camera.local_position"], nil)
+end)
+
+test("sleep freezes the numbered candidates' numbers as the records'", function(t)
+	local w = numbers_world(t)
+	local unit = w:spawn({ position = { 0, 8, 0 } })
+
+	w:create_hud()
+	w:frames(2)
+	w:hit(unit, 100)
+	w:frame()
+	look_away(w, true)
+	w:run(7)
+
+	local e = w:entry(unit)
+	local time = e.num_head.time
+
+	t.ok(e.ni > 0)
+	look_away(w, false)
+	w.runtime.dev.sleep = true
+	w:frames(5)
+	t.eq(e.num_head.time, time)
+	t.eq(w.runtime.n_nc_view, 0)
+	w.runtime.dev.sleep = false
+	w:frame()
+	t.eq(w.runtime.n_nc_view, 1)
+end)
+
+test("detach, a HUD rebuild and a second element each let go of the numbered candidates and their numbers", function(t)
+	local w = numbers_world(t)
+	local units = { w:spawn({ position = { -1, 8, 0 } }), w:spawn({ position = { 1, 8, 0 } }) }
+
+	local function make_members()
+		w:frames(2)
+
+		for i = 1, 2 do
+			w:hit(units[i], 100)
+		end
+
+		w:frame()
+		look_away(w, true)
+		w:run(7)
+		t.eq(w.st.n_numc, 2)
+		t.eq(w.st.num_pool.n_live, 2)
+		look_away(w, false)
+	end
+
+	-- Detach (the HUD is destroyed, as a renderer switch to the world markers does through
+	-- Healthbars.lua's dev_set_renderer).
+	w:create_hud()
+	make_members()
+
+	local st = w.st
+
+	w:destroy_hud()
+	t.eq(st.n_numc, 0)
+	t.eq(st.numc[1], nil)
+	t.eq(st.num_pool.n_live, 0)
+	t.eq(st.num_pool.n_free, st.num_pool.n_created)
+
+	-- A new HUD while the old one is still attached.
+	w:create_hud()
+	make_members()
+	w:create_hud()
+	t.eq(st.n_numc, 0)
+	t.eq(st.num_pool.n_live, 0)
+	w:check_invariants(t)
+end)
+
+test("a numbered candidate whose handle comes back as a unit without health or head is let go before the draw", function(t)
+	local w = numbers_world(t)
+	local unit = w:spawn({ position = { 0, 8, 0 } })
+
+	w:create_hud()
+	w:frames(2)
+	w:hit(unit, 100)
+	w:frame()
+	look_away(w, true)
+	w:run(7)
+
+	local e = w:entry(unit)
+
+	t.ok(e.ni > 0)
+	t.eq(e.node, 7, "the head node cached while it was a record")
+
+	-- The unit is deleted and its handle comes back as a unit without health and without a head node
+	-- (the stand-in's Unit.world_position errors on node 7 for it).
+	w:delete(unit)
+	w.G.ALIVE[unit] = 1
+	w.env.units[unit] = {}
+	w.headless[unit] = true
+	look_away(w, false)
+	w:clear_counts()
+	w:frame()
+	t.eq(w:entry(unit), nil, "released by the update")
+	t.eq(w.st.n_numc, 0)
+	t.eq(w.counts["Unit.world_position"], nil)
+	t.eq(w.st.num_pool.n_live, 0)
+	w:check_invariants(t)
 end)
 
 -- ---------------------------------------------------------------------------
@@ -658,7 +915,7 @@ test("the HUD-created check warns once when a player HUD has no element, and nev
 end)
 
 test("dev_snapshot copies the counters into the caller's table", function(t)
-	local w = world(t)
+	local w = settling(world(t))
 	local out = {}
 
 	t.eq(w.runtime.dev_snapshot(out), out)
@@ -678,6 +935,15 @@ test("dev_snapshot copies the counters into the caller's table", function(t)
 	t.eq(out.wanted, 1)
 	t.eq(out.bars_drawn, 1)
 	t.eq(out.promotions, 1)
+	-- Damage numbers are off by default.
+	t.eq(out.texts_drawn, 0)
+	t.eq(out.numbers_live, 0)
+	t.eq(out.numbers_created, 64, "the pool's own")
+	t.eq(out.numbers_free, 64)
+	t.eq(out.numbered_candidates, 0)
+	t.eq(out.numbered_demotions, 0)
+	t.eq(out.numbered_in_view, 0)
+
 	-- The first ray in the first frame, a refresh ray in each frame after its result.
 	t.eq(out.first_rays, 1)
 	t.eq(out.refresh_rays, 2)
@@ -685,6 +951,26 @@ test("dev_snapshot copies the counters into the caller's table", function(t)
 	t.eq(out.line_of_sight, true)
 	t.eq(out.ring_ok, true)
 	t.ok(out.reports >= 1)
+
+	-- With them on: a number drawn, then the record goes back with it.
+	w.env.settings.show_damage_numbers = true
+	w.unit_features[unit].show_damage_numbers = true
+	w.runtime.refresh_cfg()
+	w:hit(unit, 50)
+	w:frame()
+	w.runtime.dev_snapshot(out)
+	t.eq(out.texts_drawn, 1)
+	t.eq(out.numbers_live, 1)
+	t.eq(out.numbers_free, 63)
+	look_away(w, true)
+	w:run(7)
+	w.runtime.dev_snapshot(out)
+	t.eq(out.numbered_candidates, 1)
+	t.eq(out.numbered_demotions, 1)
+	look_away(w, false)
+	w:frame()
+	w.runtime.dev_snapshot(out)
+	t.eq(out.numbered_in_view, 1)
 end)
 
 return tests

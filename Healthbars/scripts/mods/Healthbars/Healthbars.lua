@@ -617,6 +617,10 @@ local function path_r_natives()
 	return {
 		Gui2_rect = Gui2.rect,
 		Gui2_bitmap = Gui2.bitmap,
+		Gui2_slug_text = Gui2.slug_text,
+		-- The flag UIRenderer adds to a text's font flags with a render pass flag
+		-- (scripts/managers/ui/ui_renderer.lua:423-425).
+		Gui_RenderPass = Gui.RenderPass,
 		-- The engine's constructor, which Color(...) calls through its metatable (color.lua:5-21).
 		Color_create = Color.create,
 		Vector3 = Vector3,
@@ -638,6 +642,11 @@ local function path_r_natives()
 		resolution = RESOLUTION_LOOKUP,
 		new_array = Script.new_array,
 		new_map = Script.new_map,
+		-- A font's path array and render flags, as UIRenderer reads them for a text
+		-- (scripts/managers/ui/ui_fonts.lua:11-13).
+		font_data = function(font_type)
+			return Managers.font:data_by_type(font_type)
+		end,
 	}
 end
 

@@ -1664,6 +1664,7 @@ local boss_draw_series = BOSS > 0 and require("table.new")(FRAMES, 0) or nil
 -- Path R's counters, from its runtime's dev_snapshot.
 local snapshot = {}
 local r_records, r_candidates, r_bars_drawn = 0, 0, 0
+local r_texts, r_numbers_live, r_numbered, r_numbered_in_view = 0, 0, 0, 0
 
 for frame = 1, WARMUP + FRAMES do
 	t = t + DT
@@ -1785,6 +1786,10 @@ for frame = 1, WARMUP + FRAMES do
 			r_records = r_records + snapshot.records
 			r_candidates = r_candidates + snapshot.candidates
 			r_bars_drawn = r_bars_drawn + snapshot.bars_drawn
+			r_texts = r_texts + snapshot.texts_drawn
+			r_numbers_live = r_numbers_live + snapshot.numbers_live
+			r_numbered = r_numbered + snapshot.numbered_candidates
+			r_numbered_in_view = r_numbered_in_view + snapshot.numbered_in_view
 		end
 	end
 end
@@ -1852,6 +1857,10 @@ local result = {
 	r_records = runtime and r_records / counted_frames or nil,
 	r_candidates = runtime and r_candidates / counted_frames or nil,
 	r_bars_drawn = runtime and r_bars_drawn / counted_frames or nil,
+	r_texts = runtime and r_texts / counted_frames or nil,
+	r_numbers_live = runtime and r_numbers_live / counted_frames or nil,
+	r_numbered = runtime and r_numbered / counted_frames or nil,
+	r_numbered_in_view = runtime and r_numbered_in_view / counted_frames or nil,
 }
 
 if MODE == "count" then
@@ -1879,7 +1888,7 @@ if MODE == "count" then
 	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "reports", "schedule", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "reports", "schedule", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "r_texts", "r_numbers_live", "r_numbered", "r_numbered_in_view", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do

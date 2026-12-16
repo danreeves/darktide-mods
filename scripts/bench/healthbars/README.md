@@ -119,7 +119,7 @@ One line comes back:
 - `renderer`, `los` and `peer` when they are not `default`, and `schedule` when it is given.
 - `mean_us`, `median_us`, `p95_us`, `p99_us`: Lua microseconds per frame for the mod's attack-report hooks and the update and draw of the HUD's elements (the world markers' and Path R's).
 - `markers`, `markers_drawn`: markers alive, and markers the game drew (in view and in reach, also when transparent), per frame.
-- With `renderer=r`: `r_records`, `r_candidates` and `r_bars_drawn`, per frame, from Path R's counters (`dev_snapshot`): enemies with a bar that may show, enemies tracked without one, and bars drawn.
+- With `renderer=r`: `r_records`, `r_candidates` and `r_bars_drawn`, per frame, from Path R's counters (`dev_snapshot`): enemies with a bar that may show, enemies tracked without one, and bars drawn. Also `r_texts`, the texts drawn (damage numbers), `r_numbers_live`, the damage numbers Path R keeps (drawn or frozen out of view), `r_numbered`, the numbered candidates (candidates that kept their damage numbers when their bar went), and `r_numbered_in_view`, those whose numbers advanced in view, each per frame.
 - `truth_*`: what the fight held per frame (elites and specials on screen within 25 m, how many of them damaged, how many with debuffs, how many debuffs), and `shown_debuff_bars` and `shown_debuffs`: what the mod showed. Compare them before trusting a number: they prove the display was on.
 - `status_polls`, `status_buffs`: the status engine's polls and the buffs they read, per measured frame, from its counters (`HealthbarsStatus.lua`, through the marker template's `get_status`); left out for a tree without the engine.
 - With `boss=N`: `boss`, `boss_us`, `boss_update_us`, `boss_draw_us`, their medians and 99th percentiles (`boss_update_median_us`, `boss_update_p99_us`, `boss_draw_median_us`, `boss_draw_p99_us`), `boss_writes` and `boss_shrinks`, and `occupant` and `marks` when given (see "Boss bars").
@@ -160,8 +160,8 @@ What to expect [measured offline, heavy, 1,500 frames after 600 warm-up]:
 - `bars` and every render config, both with `los=assume_clear`: every line equal except one enemy killed by one hit while its bar was not showing. The world markers show its dead bar for two frames, Path R shows nothing (design difference P20).
 - Both at their default line of sight: also the bars that come into view on one side earlier: the world markers fade in a marker that never cast a ray, Path R's new records wait for their first ray ("settle").
 - `peer=client`: also the bars that Path R updates up to 0.1 s later (records) or about 0.2 s later (candidates) when a report names no unit (P8).
-- `debuffs`, `full` and `full_alt` differ by design: in R1 debuffs do not keep a bar visible and Path R draws no text, and the two renderers' walls and line-of-sight schedules differ.
-- `text` and `text_alt`, with `los=assume_clear`: they have no walls, so the bars pair as in `bars`; until Path R draws texts, every world-marker text is `only_a`.
+- `debuffs`, `full` and `full_alt` differ by design: in R1 debuffs do not keep a bar visible, Path R draws no DoT or debuff indicator and, until R2 is complete, no DPS report or label, and the two renderers' walls and line-of-sight schedules differ.
+- `text` and `text_alt`, with `los=assume_clear`: they have no walls, so the bars and the damage numbers pair as in `bars` (heavy, 600 frames: `text` 46,464 lines equal, 13,251 of them numbers; `text_alt` 48,682 and 14,505; `text peer=client reports=full` as `text`); until Path R draws the DPS report and the info label, those of the world markers are `only_a` (11,507 and 11,747).
 
 ## Path R's draw against the world-marker element
 
@@ -173,7 +173,13 @@ luajit -joff scripts/bench/healthbars/parity.lua ../Darktide-Source-Code Healthb
 
 The unit tests run it too: `test_draw.lua` starts it when they find a copy of the game's source, named by the `HB_GAME_SOURCE` environment variable (the folder that holds the game's `scripts` folder) or else `../Darktide-Source-Code`, and skip it otherwise (see `tests/Healthbars/README.md`).
 
-That `HealthbarsRecords.lua` gives each record the same bar the template's update function gives its widget is `test_r_parity.lua`'s job; together the two cover the bar from the health read to the draw call.
+```sh
+luajit -joff scripts/bench/healthbars/parity.lua ../Darktide-Source-Code Healthbars --texts
+```
+
+With `--texts` it runs the texts instead: 432 frames of damage numbers, each with its own cell of `RESOLUTION_LOOKUP.scale` (1, 0.75, 1.5), HUD scale, renderer alpha, pixel snap, render pass and hdr, render pass flag and start layer, the render settings' alpha, colour intensity and material flags alternating, and a frame time from a seeded generator that goes to the element's update, its draw and Path R's draw. Every frame each of the 40 markers gets a new list of numbers (times around the expand, the shrink and the removal, expanding or not, values on both sides of 99, weak spots, critical hits; one marker with 9, so a number's order reaches 8). Markers 1 to 32 draw (a bar with 0 to 4 numbers, or only numbers with the bar off); 33 and 34 are transparent records with numbers, 35 a visible record with nothing to draw, and 36 to 40 numbered candidates (transparent, Path R's `numc` list); the markers that draw nothing come last, as the world markers count every marker in view for their layers and Path R only the records it draws. The font manager's data has a path array and render flags that are not 0. Compared: the call lists, whether each marker Path R projects is in view, and after the draw every number list field by field. The last line is `parity-texts: ...` with the counts of each number state reached, `differences`, `view_differences` and `list_differences`.
+
+That `HealthbarsRecords.lua` gives each record the same bar the template's update function gives its widget is `test_r_parity.lua`'s job; together the two cover the bar from the health read to the draw call. The twin also compares the damage numbers' lists and texts, with Path R's own draw.
 
 ## What it is not
 

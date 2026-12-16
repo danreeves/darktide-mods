@@ -788,16 +788,26 @@ local function entry_show_dps(st, e)
 	return cfg.full_debug or e.features.show_dps == true and cfg.show_dps
 end
 
--- Whether a dying candidate would draw anything as a record. R1 draws only the bar, and a dead bar
--- only for the post-kill time while the bar is on [src HM:2271-2272, 2700-2708]. The DPS report
--- counts once R2 draws it and sets st.draws_dps; until then a record kept for the report alone
--- would run its bar logic, timers and fades for the report's time (3 s by default) with nothing on
--- screen, for every one-shot kill.
+-- Whether a dying candidate would draw anything as a record: for the post-kill time its bar while
+-- the bar is on [src HM:2271-2272, 2700-2708], and its kill number while the numbers are on (they
+-- show as long as the post-kill hide has not cleared them, numbers_on [src HM:1326-1327, 372-378]).
+-- The DPS report counts once R2 draws it and sets st.draws_dps; until then a record kept for the
+-- report alone would run its bar logic, timers and fades for the report's time (3 s by default)
+-- with nothing on screen, for every one-shot kill.
 local function death_draws(st, e)
 	local cfg = st.cfg
 
-	if cfg.post_kill > 0 and cfg.show_bar and (cfg.full_debug or e.features.show_healthbar == true) then
-		return true
+	if cfg.post_kill > 0 then
+		local full_debug = cfg.full_debug
+		local features = e.features
+
+		if cfg.show_bar and (full_debug or features.show_healthbar == true) then
+			return true
+		end
+
+		if st.draws_numbers and cfg.show_numbers and (full_debug or features.show_damage_numbers == true) then
+			return true
+		end
 	end
 
 	return st.draws_dps and cfg.dps_dur > 0 and entry_show_dps(st, e) == true
@@ -1708,6 +1718,8 @@ local function records_pass(st, dt, t)
 	local cfg = st.cfg
 	local full_debug = cfg.full_debug
 	local show_bar = cfg.show_bar
+	-- Whether a text can show: without it no text field is read here.
+	local text = cfg.text
 	local is_server = st.is_server
 	local force_visible = st.dev.force_visible
 	local W = st.W
@@ -1877,7 +1889,9 @@ local function records_pass(st, dt, t)
 			e.vis = vis
 			e.alpha = e.los * vis
 
-			if vis > 0 and bar_on then
+			-- What the draw has to see: a visible bar, or damage numbers, whose timers advance while
+			-- the record is in view whatever it shows (HealthbarsDraw.lua).
+			if vis > 0 and bar_on or text and e.n_num > 0 then
 				want = want + 1
 			end
 

@@ -16,15 +16,46 @@
 -- with nothing to show is released, where the marker still shows the dead bar for two frames; and
 -- one killed with only a DPS report to show (which R1 does not draw) is released too, while the
 -- marker draws none of the bar's passes either.
+--
+-- The damage numbers too: after the update, the marker's logic pass runs as the world-marker
+-- element's draw runs it (support/marker_driver.lua's draw_logic), and Path R's own draw
+-- (HealthbarsDraw.lua, with support/draw_stubs.lua's engine stand-ins) runs over the records and the
+-- numbered candidates, so whether a number is drawn, only advanced or frozen is each side's own
+-- decision. The enemy stands 5 m ahead of the camera, on the screen's centre at a distance fade of 1,
+-- or 5 m behind it while off screen (the marker's marker.draw false). Every frame the number lists
+-- are compared field by field, num_next against add_on_next_number, and every number text drawn
+-- (text, font size, position, colour). The host's numbers take their colours from the health
+-- extension's last hit; a client's (client = true) from the attack reports, which feed the marker's
+-- caches through a copy of the mod's hook (support/client_hook.lua) and Path R's through the ring;
+-- there every health change comes with its report in the same frame. The DPS report and the info
+-- label are not compared yet: Path R draws neither.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local HEALTH_BAR_LOGIC = "scripts/ui/hud/elements/hud_health_bar_logic"
 local RING_SIZE = 2048
+-- The enemy's breed: a weak spot and super armour on the head.
+local BREED = {
+	name = "renegade_berzerker",
+	display_name = "loc_breed_display_name_renegade_berzerker",
+	tags = { minion = true, elite = true },
+	hit_zone_weakspot_types = { head = "headshot" },
+	hitzone_armor_override = { head = "super_armor" },
+}
+-- The font manager's data for the texts' font.
+local FONT_DATA = { path = { "content/ui/fonts/proxima_nova_bold" }, render_flags = 3 }
+-- The enemy's root 5 m ahead of the camera (at (0, 0, 2), looking along +y): its anchor, 1.6 + 0.4 m
+-- up, is at the camera's height, so its pixel is the screen's centre. Off the screen it stands 5 m
+-- behind the camera, or 15 m to its right and 10 m ahead: within reach and in front, so it is
+-- projected, but right of the screen.
+local AHEAD, BEHIND = 5, -5
+local SIDE_X, SIDE_Y = 15, 10
+local PIXEL_X, PIXEL_Y = 960, 540
 
 local Twin = {}
 Twin.__index = Twin
 
--- options: settings, features, full_debug, shield = { health, max }, seed
+-- options: settings, features, full_debug, shield = { health, max }, seed, client (a client's
+-- records and colours), sources (Env.new's: text that runs instead of a mod file)
 local function new_twin(t, options)
 	t.need_game_source()
 
@@ -35,8 +66,14 @@ local function new_twin(t, options)
 		shield = options.shield,
 		max_health = 1500,
 		game_modules = { HEALTH_BAR_LOGIC },
+		breed = BREED,
+		sources = options.sources,
 	})
 	local env, G = d.env, d.G
+
+	-- The damage numbers' named colours, as the game's Color has them.
+	env.colors.yellow = { 255, 255, 0 }
+	env.colors.orange = { 255, 165, 0 }
 
 	-- The Psykhanium's full debug display also polls the status icons, which need a buff
 	-- extension; this enemy carries no buff, so R1 (no status icons) and the marker agree.
@@ -60,6 +97,7 @@ local function new_twin(t, options)
 	end
 
 	local Records = env:load(MOD_DIR .. "HealthbarsRecords.lua")
+	local Numbers = env:load(MOD_DIR .. "HealthbarsNumbers.lua")
 	local cfg, dev = {}, {}
 
 	Records.read_settings(cfg, env.mod)
@@ -78,8 +116,22 @@ local function new_twin(t, options)
 			return G.table.new(0, n)
 		end,
 		los_policy = "fade",
-		Numbers = env:load(MOD_DIR .. "HealthbarsNumbers.lua"),
+		Numbers = Numbers,
+		draws_numbers = true,
 	})
+
+	-- Path R's draw, over the same template.
+	local Draw = env:load(MOD_DIR .. "HealthbarsDraw.lua")
+	local positions = { [d.unit] = { x = 0, y = AHEAD, z = 0, head = true } }
+	local stubs = dofile(t.root .. "tests/Healthbars/support/draw_stubs.lua").new(G, positions)
+
+	stubs.deps.template = d.module
+	stubs.deps.Numbers = Numbers
+	stubs.deps.num_pool = st.num_pool
+
+	local drawing = Draw.new(stubs.deps)
+
+	Draw.attach_text(drawing, FONT_DATA)
 
 	local ring = {}
 
@@ -92,7 +144,16 @@ local function new_twin(t, options)
 		d = d,
 		G = G,
 		Records = Records,
+		Numbers = Numbers,
+		Draw = Draw,
 		st = st,
+		drawing = drawing,
+		stubs = stubs,
+		positions = positions,
+		renderer = { gui = "hud gui", alpha_multiplier = 1, color_intensity_multiplier = 1 },
+		render_settings = { scale = 1, inverse_scale = 1, start_layer = 0 },
+		client = options.client == true,
+		hook = options.client and dofile(t.root .. "tests/Healthbars/support/client_hook.lua") or false,
 		ring = ring,
 		manager = { _ring_buffer = ring, _write_index = 1 },
 		parent = {
@@ -108,9 +169,18 @@ local function new_twin(t, options)
 		hm_visible_frames = 0,
 		-- Frames in which each pass was drawn, so a test can show the comparison covered it.
 		drawn = { bar = 0, ghost_bar = 0, background = 0, shield_bar = 0, bar_end = 0, hidden_after_kill = 0 },
+		-- What the number comparison covered: numbers drawn, by colour and state, frames in which
+		-- numbers only advanced (in view, not drawn) or stayed frozen (out of view or hidden), and
+		-- frames with a numbered candidate.
+		numbers = {
+			drawn = 0, crit = 0, weakspot = 0, merged = 0, shrinking = 0, advanced = 0, frozen = 0, numbered = 0,
+			removed = 0,
+		},
 	}, Twin)
 
-	Records.bind(st, true, G.Managers.state.game_session, G.Managers.state.unit_spawner, twin.manager)
+	Records.bind(st, not twin.client, G.Managers.state.game_session, G.Managers.state.unit_spawner, twin.manager)
+	-- Healthbars.lua keeps the units it gave a marker; the attack-report hook colours only those.
+	env.mod._custom_marker_units[d.unit] = true
 	-- The health extension's init hook: the marker's on_enter ran in Driver.new without the extension.
 	Records.spawn(st, d.unit, d.health_extension, d.features, false, d.breed)
 
@@ -128,7 +198,9 @@ function Twin:entry()
 	return self.Records.entry(self.st, self.d.unit)
 end
 
-function Twin:report()
+-- An attack report with `damage`, `weakspot` and `critical` (all optional), into the ring and, on a
+-- client, through the marker's hook (at the driver's time: the hook reads the gameplay time).
+function Twin:report(damage, weakspot, critical)
 	local manager = self.manager
 	local index = manager._write_index
 	local entry = self.ring[index]
@@ -136,14 +208,31 @@ function Twin:report()
 	entry.attacked_unit = self.d.unit
 	entry.attacking_unit = "teammate"
 	entry.attack_type = "melee"
-	entry.hit_weakspot = false
-	entry.is_critical_strike = false
+	entry.hit_weakspot = weakspot == true
+	entry.is_critical_strike = critical == true
+	entry.damage = damage or 0
 	manager._write_index = index % RING_SIZE + 1
+
+	if self.hook then
+		self.hook(self.d.env.mod, self.d.unit, weakspot, damage or 0, critical, self.d.t)
+	end
 end
 
-function Twin:hit(amount)
+-- A hit of `amount`. options: zone (the hit zone; "head" is the weak spot), crit, no_report. On the
+-- host the hit sets the health extension's last hit; its report carries the weak spot and the
+-- critical flag, which a client's colours come from.
+function Twin:hit(amount, options)
+	options = options or {}
+
 	self.d:damage(amount)
-	self:report()
+
+	if not self.client then
+		self.d:set_last_hit("teammate", options.zone, options.crit)
+	end
+
+	if not options.no_report then
+		self:report(amount, options.zone == "head", options.crit)
+	end
 end
 
 function Twin:heal(amount)
@@ -270,9 +359,12 @@ function Twin:compare()
 	end
 end
 
-function Twin:frame()
+-- One frame of `dt` (a seeded one by default).
+function Twin:frame(dt)
 	local d = self.d
-	local dt = self:next_dt()
+
+	dt = dt or self:next_dt()
+
 	local t = d.t + dt
 	local Records = self.Records
 
@@ -296,19 +388,167 @@ function Twin:frame()
 	end
 
 	d:update(dt)
+	-- The health extension's critical flag holds for one render frame.
+	d.health.critical = false
+
+	-- The draws: Path R's over its records and numbered candidates, the marker's logic pass.
+	local stubs = self.stubs
+
+	stubs.draws = {}
+	self.Draw.draw(self.drawing, self.st.recs, self.st.n_recs, stubs.camera, self.renderer, self.render_settings, dt,
+		self.st.cfg.text, self.st.numc, self.st.n_numc)
+	d:draw_logic(dt, PIXEL_X, PIXEL_Y, 0)
+
 	self.frame_count = self.frame_count + 1
 	self:compare()
+	self:compare_numbers()
 
 	if d.marker.remove and not self.removed_frame then
 		self.removed_frame = self.frame_count
 	end
 end
 
-function Twin:run(seconds)
+-- Off the screen for `seconds`: the enemy right of the screen (or with `behind` behind the camera),
+-- the marker not drawn (marker.draw is the world-marker element's in-view test,
+-- hud_element_world_markers.lua:339-432).
+function Twin:go_off_screen(behind)
+	local p = self.positions[self.d.unit]
+
+	if behind then
+		p.y = BEHIND
+	else
+		p.x, p.y = SIDE_X, SIDE_Y
+	end
+
+	self.d.marker.draw = false
+end
+
+function Twin:come_back()
+	local p = self.positions[self.d.unit]
+
+	p.x, p.y = 0, AHEAD
+	self.d.marker.draw = true
+end
+
+function Twin:offscreen(seconds, behind)
+	self:go_off_screen(behind)
+	self:run(seconds)
+	self:come_back()
+end
+
+-- The HUD hides the element for `seconds`: neither side updates or draws, the time goes on.
+function Twin:hidden(seconds)
+	self.d:skip(seconds)
+end
+
+-- A setting, a per-enemy feature or full debug changes: the marker reads it at its next update;
+-- Healthbars.lua reads the settings snapshot again (refresh_cfg), so the records take it at theirs.
+function Twin:set(setting_id, value)
+	self.d:set(setting_id, value)
+	self.Records.read_settings(self.st.cfg, self.d.env.mod)
+end
+
+function Twin:set_feature(name, value)
+	self.d:set_feature(name, value)
+	self.Records.read_settings(self.st.cfg, self.d.env.mod)
+end
+
+function Twin:set_full_debug(on)
+	self.d:set_full_debug(on)
+	self.Records.read_settings(self.st.cfg, self.d.env.mod)
+end
+
+-- The number lists, num_next, and the number texts of this frame.
+function Twin:compare_numbers()
+	local t = self.t_
+	local d = self.d
+	local e = self:entry()
+	local where = string.format("frame %d (t = %.4f)", self.frame_count, d.t)
+	local list = d.content.damage_numbers
+	local counts = self.numbers
+
+	if e then
+		local node = e.num_head
+
+		t.eq(e.n_num, #list, where .. ": numbers")
+
+		for i = #list, 1, -1 do
+			local dn = list[i]
+			local at = where .. ": number " .. (#list - i + 1)
+
+			t.ok(node, at .. " missing")
+			t.eq(node.value, dn.value, at .. ": value")
+			t.eq(node.time, dn.time, at .. ": time")
+			t.eq(node.start_t, dn.start_time, at .. ": start time")
+			t.eq(node.etime, dn.expand_time, at .. ": expand time")
+			t.eq(node.expanding, dn.expand_duration ~= nil, at .. ": expanding")
+			t.eq(node.shrink, dn.shrink_start_t or -1, at .. ": shrink start")
+			t.eq(node.ws, dn.hit_weakspot == true, at .. ": weak spot")
+			t.eq(node.crit, dn.was_critical == true, at .. ": critical")
+			node = node.next
+		end
+
+		t.eq(node, false, where .. ": no further number")
+		t.eq(e.num_next, d.content.add_on_next_number == true, where .. ": num_next")
+
+		if e.ni > 0 then
+			counts.numbered = counts.numbered + 1
+		end
+	else
+		t.eq(#list, 0, where .. ": the marker's numbers without an entry")
+	end
+
+	-- The number texts drawn: the marker's (its DPS report and label are left out) against Path R's.
+	local texts = {}
+
+	for i = 1, #d.texts do
+		if type(d.texts[i].text) == "number" then
+			texts[#texts + 1] = d.texts[i]
+		end
+	end
+
+	local draws = self.stubs.draws
+	local drawn = {}
+
+	for i = 1, #draws do
+		if draws[i].kind == "text" then
+			drawn[#drawn + 1] = draws[i]
+		end
+	end
+
+	t.eq(#drawn, #texts, where .. ": number texts")
+
+	for i = 1, #texts do
+		local hm, r = texts[i], drawn[i]
+		local at = where .. ": text " .. i
+
+		if r then
+			t.eq(r.text, hm.text, at .. ": text")
+			t.eq(r.font_size, hm.font_size, at .. ": font size")
+			t.same(r.pos, { hm.x, hm.y, hm.z }, at .. ": position")
+			t.same(r.color, hm.color, at .. ": colour")
+		end
+
+		counts.drawn = counts.drawn + 1
+		counts.crit = counts.crit + (hm.color[4] == 0 and hm.color[3] == 165 and 1 or 0)
+		counts.weakspot = counts.weakspot + (hm.color[4] == 0 and hm.color[3] == 255 and 1 or 0)
+		counts.shrinking = counts.shrinking + (hm.font_size < 17 and 1 or 0)
+	end
+
+	if #list > 0 and #texts == 0 then
+		if d.marker.draw then
+			counts.advanced = counts.advanced + 1
+		else
+			counts.frozen = counts.frozen + 1
+		end
+	end
+end
+
+function Twin:run(seconds, dt)
 	local stop = self.d.t + seconds
 
 	while self.d.t < stop do
-		self:frame()
+		self:frame(dt)
 	end
 end
 
@@ -348,7 +588,7 @@ local function main_fight(twin, shielded)
 	local d = twin.d
 
 	twin:run(0.3)
-	twin:hit(450) -- 30 %: the ghost trails over 0.06 s
+	twin:hit(450, { zone = "head" }) -- 30 %: the ghost trails over 0.06 s; a weak spot number
 	twin:run(0.05)
 	twin:ray(true)
 	twin:run(0.25)
@@ -382,10 +622,11 @@ local function main_fight(twin, shielded)
 	twin.t_.eq(twin.promotions, 1)
 
 	-- Back as a record: a small hit (no ghost animation), a big one, and a small one during the
-	-- ghost's animation (the ghost keeps its old target and leaves a sliver).
+	-- ghost's animation (the ghost keeps its old target and leaves a sliver). The second is critical,
+	-- so the third starts a number of its own.
 	twin:hit(120)
 	twin:run(0.1)
-	twin:hit(300)
+	twin:hit(300, { crit = true })
 	twin:run(0.02)
 	twin:hit(30)
 	twin:run(1)
@@ -394,6 +635,7 @@ local function main_fight(twin, shielded)
 	twin:run_to_removal(15)
 end
 
+-- The damage numbers are on in every case.
 local function matrix_case(t, index, post_kill, show_dps, dps_duration, show_bar, show_healthbar, full_debug)
 	local shielded = index % 2 == 1
 	local twin = new_twin(t, {
@@ -403,8 +645,9 @@ local function matrix_case(t, index, post_kill, show_dps, dps_duration, show_bar
 			show_dps = show_dps,
 			dps_report_duration = dps_duration,
 			show_bar = show_bar,
+			show_damage_numbers = true,
 		},
-		features = { show_healthbar = show_healthbar, show_dps = true },
+		features = { show_healthbar = show_healthbar, show_dps = true, show_damage_numbers = true },
 		full_debug = full_debug,
 		shield = shielded and { 100, 100 } or nil,
 	})
@@ -438,6 +681,10 @@ tests[#tests + 1] = { "records match the marker over the settings matrix", funct
 								for id, count in pairs(twin.drawn) do
 									drawn[id] = (drawn[id] or 0) + count
 								end
+
+								for id, count in pairs(twin.numbers) do
+									drawn["numbers_" .. id] = (drawn["numbers_" .. id] or 0) + count
+								end
 							else
 								t.fail(string.format("post_kill %s, show_dps %s, dps %s, show_bar %s, show_healthbar %s, " ..
 									"full_debug %s: %s", tostring(post_kill), tostring(show_dps), tostring(dps_duration),
@@ -455,6 +702,11 @@ tests[#tests + 1] = { "records match the marker over the settings matrix", funct
 	-- Every pass was drawn in some frames, and a post-kill hide kept a record visible without a bar.
 	for _, id in ipairs({ "bar", "ghost_bar", "background", "shield_bar", "bar_end", "hidden_after_kill" }) do
 		t.ok((drawn[id] or 0) > 0, id .. " was compared while drawn")
+	end
+
+	-- The numbers were compared drawn, as weak spot and critical ones too.
+	for _, id in ipairs({ "drawn", "crit", "weakspot", "shrinking" }) do
+		t.ok((drawn["numbers_" .. id] or 0) > 0, "numbers " .. id .. " were compared")
 	end
 end }
 
@@ -690,6 +942,560 @@ tests[#tests + 1] = { "spawn damage before the first frame is taken over, not sh
 	twin:hit(100)
 	twin:run(0.5)
 	t.eq(twin:entry().state, twin.Records.REC)
+end }
+
+-- ---------------------------------------------------------------------------
+-- Damage numbers and numbered candidates
+-- ---------------------------------------------------------------------------
+
+-- A twin with the damage numbers on (the setting and the breed's switch). options as new_twin's;
+-- settings and features are added to.
+local function numbers_twin(t, options)
+	options = options or {}
+
+	local settings = { show_bar = true, show_damage_numbers = true, show_dps = false, post_kill_display_duration = 2 }
+	local features = { show_healthbar = true, show_damage_numbers = true, show_dps = true }
+
+	for k, v in pairs(options.settings or {}) do
+		settings[k] = v
+	end
+
+	for k, v in pairs(options.features or {}) do
+		features[k] = v
+	end
+
+	options.settings = settings
+	options.features = features
+	options.seed = options.seed or 77
+
+	return new_twin(t, options)
+end
+
+-- Goes off the screen until the record is a numbered candidate (its window, fade and quiet second
+-- are over), and stays off `extra` seconds more.
+local function demote_off_screen(twin, extra)
+	local t = twin.t_
+
+	twin:go_off_screen()
+	twin:run_until(function()
+		local e = twin:entry()
+
+		return e and e.state == twin.Records.CAND
+	end, 9)
+	twin:run(extra or 0)
+	twin:come_back()
+	t.ok(twin:entry().ni > 0, "a numbered candidate")
+end
+
+-- The scripted cases, each run on the host and a client; a planted defect runs some of them again.
+local CASES = {}
+
+CASES.merges = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 31 })
+
+	twin:run(0.2)
+	-- A burst within the merge window, a head hit, a critical hit and the hit after it, a value of
+	-- 100 and more, a 0-damage report, a heal with its report.
+	twin:hit(40)
+	twin:frame()
+	twin:hit(35)
+	twin:frame()
+	twin:hit(20, { zone = "head" })
+	twin:run(0.3)
+	twin:hit(150, { crit = true })
+	twin:frame()
+	twin:hit(25)
+	twin:run(0.5)
+	twin:report(0)
+	twin:run(0.2)
+	twin:heal(100)
+	twin:report(0)
+	twin:run(3.5)
+	t.ok(twin.numbers.merged >= 0 and twin.st.num_pool.n_merged > 0, "numbers merged")
+	t.ok(twin.numbers.crit > 0 and twin.numbers.weakspot > 0, "critical and weak spot numbers drawn")
+	t.eq(twin:entry().n_num, 0, "all ran out")
+
+	return twin
+end
+
+-- The newest number's value is capped at the max health: 1399.5 makes 1400, the kill 101.
+CASES.clamp = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 32 })
+
+	twin:run(0.2)
+	twin:hit(1399.5)
+	twin:frame(1 / 60)
+	twin:kill()
+	twin:frame(1 / 60)
+	t.eq(twin:entry().num_head.value, 1500, "capped")
+	twin:run_to_removal(3)
+
+	return twin
+end
+
+-- The merge window's edges, with frame times the twin sets: a hit 0.1999 s after the newest's start
+-- merges, one 0.2 s after starts a new number (the same comparison on both sides).
+CASES.edges = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 33 })
+
+	twin:run(0.2)
+	twin:hit(10)
+	twin:frame(0.1)
+	twin:frame(0.0999)
+	twin:hit(10)
+	twin:frame(0.0001)
+	t.eq(twin:entry().n_num, 1, "0.1999 s: merged")
+	twin:frame(0.1)
+	twin:frame(0.1)
+	twin:hit(10)
+	twin:frame(1 / 60)
+	t.eq(twin:entry().n_num, 2, "0.2 s: a new number")
+	twin:run(1)
+
+	return twin
+end
+
+-- The kill number at post-kill 0 and 2, DPS on and off.
+CASES.kills = function(t, client)
+	for _, post_kill in ipairs({ 0, 2 }) do
+		for _, show_dps in ipairs({ false, true }) do
+			local twin = numbers_twin(t, {
+				client = client,
+				seed = 34,
+				settings = { post_kill_display_duration = post_kill, show_dps = show_dps, dps_report_duration = 3 },
+			})
+
+			twin:run(0.2)
+			twin:hit(300)
+			twin:run(0.5)
+			twin:kill()
+			twin:run_to_removal(6)
+		end
+	end
+end
+
+-- Numbers off in the middle of a number, on again, and the switches of the matrix below.
+CASES.switches = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 35 })
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.5)
+	twin:set("show_damage_numbers", false)
+	twin:run(0.3)
+	t.eq(twin:entry().n_num, 0, "cleared at the next update")
+	twin:set("show_damage_numbers", true)
+	twin:run(0.3)
+	twin:hit(50)
+	twin:run(0.3)
+	twin:set_feature("show_damage_numbers", false)
+	twin:frame()
+	twin:set_feature("show_damage_numbers", true)
+	twin:run(0.2)
+	twin:hit(50)
+	twin:run(0.2)
+	twin:set_full_debug(true)
+	twin:hit(60)
+	twin:run(0.5)
+	twin:set_full_debug(false)
+	twin:run(3)
+
+	return twin
+end
+
+-- Numbers frozen off the screen and while the HUD is hidden, back in view as they were.
+CASES.frozen = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 36 })
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.5)
+	twin:offscreen(1)
+	twin:offscreen(1, true)
+	t.ok(twin.numbers.frozen > 0, "frozen frames")
+	twin:run(0.5)
+	twin:hidden(2)
+	twin:run(0.5)
+	twin:hit(40)
+	twin:run(3)
+
+	return twin
+end
+
+-- A number frozen through a demotion, then 1.5 s in view (the marker advances it in its update, Path
+-- R in the numbered candidates' draw), then a hit brings the record back with it.
+CASES.demotion = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 37 })
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.3)
+	demote_off_screen(twin, 0.5)
+	twin:run(1.5)
+	t.ok(twin.numbers.advanced > 0, "advanced in view, not drawn")
+	t.ok(twin:entry().n_num > 0, "still there after 1.5 s in view")
+	twin:hit(60)
+	twin:run(0.2)
+	t.eq(twin:entry().state, twin.Records.REC)
+	t.eq(twin:entry().n_num, 2, "the frozen number and the new one")
+	twin:run(3)
+
+	return twin
+end
+
+-- A frozen critical number through a demotion: num_next stays as add_on_next_number does, while a
+-- candidate; the hit then starts a number of its own (the newest is 6.35 s old).
+CASES.frozen_crit = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 38 })
+
+	twin:run(0.2)
+	twin:hit(100, { crit = true })
+	twin:run(0.2)
+	demote_off_screen(twin, 1)
+	t.eq(twin:entry().num_next, true)
+	twin:hit(30)
+	twin:run(0.5)
+	twin:hit(30)
+	twin:run(3.5)
+
+	return twin
+end
+
+-- A numbered candidate whose numbers run out in view, then a hit.
+CASES.expiry = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 39 })
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.3)
+	demote_off_screen(twin)
+	twin:run_until(function()
+		return twin:entry().n_num == 0
+	end, 4)
+	twin:frame()
+	t.eq(twin:entry().ni, 0, "off the list at the next update")
+	twin:hit(50)
+	twin:run(3.5)
+
+	return twin
+end
+
+-- Numbers off and on while a numbered candidate whose newest number is critical: the clear keeps
+-- num_next, as the marker's keeps add_on_next_number.
+CASES.off_on_member = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 40 })
+
+	twin:run(0.2)
+	twin:hit(40)
+	twin:run(0.3)
+	twin:hit(80, { crit = true })
+	twin:run(0.2)
+	demote_off_screen(twin)
+	twin:set("show_damage_numbers", false)
+	twin:run(0.2)
+	t.eq(twin:entry() and twin:entry().n_num or 0, 0)
+	twin:set("show_damage_numbers", true)
+	twin:run(0.5)
+	twin:hit(30)
+	twin:run(0.1)
+	twin:hit(30)
+	twin:run(3.5)
+
+	return twin
+end
+
+-- An older number runs out in view while the newest, a critical one, is under 0.2 s old; a hit within
+-- 0.2 s of the critical one then starts a new number (add_on_next_number), which a drop that reset
+-- num_next would merge.
+CASES.expiry_under_crit = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 41 })
+	local dt = 1 / 60
+
+	twin:run(0.2, dt)
+	twin:hit(40)
+	twin:run(2.9, dt)
+	twin:hit(80, { crit = true })
+	twin:frame(dt)
+	t.eq(twin:entry().n_num, 2)
+	twin:run(0.12, dt)
+	t.eq(twin:entry().n_num, 1, "the older one ran out between the two hits")
+	twin:hit(30)
+	twin:frame(dt)
+	t.eq(twin:entry().n_num, 2, "a new number after the critical one")
+	twin:run(3.5)
+
+	return twin
+end
+
+-- A numbered candidate dies at post-kill 2 with DPS off: read at once, the kill number beside the
+-- frozen ones.
+CASES.member_death = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 42, settings = { post_kill_display_duration = 2 } })
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.3)
+	demote_off_screen(twin)
+	twin:run(0.3)
+	twin:kill()
+	twin:frame()
+	t.eq(twin:entry().state, twin.Records.REC)
+	t.eq(twin:entry().dying, true)
+	t.eq(twin:entry().n_num, 2)
+	twin:run_to_removal(4)
+
+	return twin
+end
+
+-- The HUD hidden while a numbered candidate, a heal and a shield change on it, each with a report.
+CASES.member_events = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 43, shield = { 100, 100 } })
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.3)
+	demote_off_screen(twin)
+	twin:hidden(1.5)
+	twin:run(0.3)
+	twin:heal(50)
+	twin:report(0)
+	twin:run(0.2)
+	t.eq(twin:entry().state, twin.Records.REC, "the heal brings it back")
+	twin:run(0.3)
+	demote_off_screen(twin)
+	twin:shield(60)
+	twin:report(0)
+	twin:run(0.2)
+	t.eq(twin:entry().state, twin.Records.REC, "the shield change brings it back")
+	twin:run(3)
+
+	return twin
+end
+
+for _, client in ipairs({ false, true }) do
+	local where = client and "client" or "host"
+
+	tests[#tests + 1] = { "damage numbers match the marker, bit for bit, in scripted cases (" .. where .. ")", function(t)
+		t.need_game_source()
+
+		local names, failures = {}, {}
+
+		for name in pairs(CASES) do
+			names[#names + 1] = name
+		end
+
+		table.sort(names)
+
+		for i = 1, #names do
+			local ok, err = pcall(CASES[names[i]], t, client)
+
+			if not ok then
+				failures[#failures + 1] = names[i] .. ": " .. tostring(err)
+			end
+		end
+
+		if #failures > 0 then
+			t.fail(table.concat(failures, "\n"))
+		end
+	end }
+end
+
+tests[#tests + 1] = { "damage numbers over the switches: global, per enemy, full debug, post-kill, DPS (32 cases)", function(t)
+	t.need_game_source()
+
+	local index = 0
+
+	for _, global in ipairs({ true, false }) do
+		for _, per_enemy in ipairs({ true, false }) do
+			for _, full_debug in ipairs({ false, true }) do
+				for _, post_kill in ipairs({ 0, 2 }) do
+					for _, show_dps in ipairs({ true, false }) do
+						index = index + 1
+
+						local ok, err = pcall(function()
+							local twin = numbers_twin(t, {
+								seed = 2000 + index,
+								settings = { show_damage_numbers = global, post_kill_display_duration = post_kill,
+									show_dps = show_dps, dps_report_duration = 3 },
+								features = { show_damage_numbers = per_enemy },
+								full_debug = full_debug,
+							})
+
+							twin:run(0.2)
+							twin:hit(200, { zone = "head" })
+							twin:frame()
+							twin:hit(50)
+							twin:run(0.4)
+							twin:hit(120, { crit = true })
+							twin:run(1)
+							twin:kill()
+							twin:run_to_removal(6)
+						end)
+
+						if not ok then
+							t.fail(string.format("global %s, per enemy %s, full debug %s, post-kill %s, DPS %s: %s",
+								tostring(global), tostring(per_enemy), tostring(full_debug), tostring(post_kill),
+								tostring(show_dps), tostring(err)))
+						end
+					end
+				end
+			end
+		end
+	end
+
+	t.eq(index, 32)
+end }
+
+-- I2 for a numbered candidate: killed with nothing to draw (post-kill 0, DPS off), it is released;
+-- the marker flashes its old numbers and the kill number for two frames.
+tests[#tests + 1] = { "a numbered candidate killed with nothing to draw is released with its numbers", function(t)
+	local twin = numbers_twin(t, { seed = 44, settings = { post_kill_display_duration = 0, show_dps = false } })
+	local d = twin.d
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.3)
+	demote_off_screen(twin)
+
+	local pool = twin.st.num_pool
+
+	-- Compared up to here; the kill is the difference by design.
+	twin.Records.on_unit_died(twin.st, d.unit, d.t)
+	d:kill()
+
+	local dt = twin:next_dt()
+
+	twin.Records.update(twin.st, dt, d.t + dt)
+	t.eq(twin:entry(), nil, "released at once")
+	t.eq(twin.st.n_numc, 0)
+	t.eq(pool.n_live, 0)
+	t.eq(pool.n_free + pool.n_live, pool.n_created)
+	d:update(dt)
+	t.ok(#d.content.damage_numbers == 2 and d.widget.alpha_multiplier > 0, "the marker's flash")
+end }
+
+-- Random fights with off-screen stretches: hits (some critical or on the head), heals and shield
+-- changes with reports, quiet gaps and stretches of 0 to 10 s behind the camera, so records go back
+-- to the candidates with their numbers. 100 on the host, 100 on a client.
+tests[#tests + 1] = { "random fights with numbers frozen, numbered candidates and records coming back match the marker", function(t)
+	t.need_game_source()
+
+	local rng = 777
+
+	local function random(n)
+		rng = rng * 16807 % 2147483647
+
+		return rng % n + 1
+	end
+
+	local numbered, merged, drawn = 0, 0, 0
+
+	for seed = 1, 200 do
+		local client = seed > 100
+		local ok, err = pcall(function()
+			local twin = numbers_twin(t, { seed = 900 + seed, client = client, shield = { 100, 100 } })
+
+			twin:run(0.2)
+
+			for _ = 1, 10 do
+				local op = random(6)
+
+				if op == 1 or op == 2 then
+					local roll = random(6)
+
+					twin:hit(random(300), { zone = roll == 1 and "head" or nil, crit = roll == 2 })
+				elseif op == 3 then
+					twin:heal(random(300))
+					twin:report(0)
+				elseif op == 4 then
+					twin:shield(random(100))
+					twin:report(0)
+				elseif op == 5 then
+					twin:offscreen(random(11) - 1)
+				else
+					twin:run(random(8))
+				end
+
+				twin:run(random(6) * 0.05)
+
+				if twin.d.health.damage >= 1500 then
+					break
+				end
+			end
+
+			twin:run(1)
+			numbered = numbered + twin.st.n_numbered
+			merged = merged + twin.st.num_pool.n_merged
+			drawn = drawn + twin.numbers.drawn
+		end)
+
+		if not ok then
+			t.fail("seed " .. seed .. (client and " (client)" or " (host)") .. ": " .. tostring(err))
+		end
+	end
+
+	t.ok(numbered > 0, "demotions that kept numbers: " .. numbered)
+	t.ok(merged > 0, "merged numbers: " .. merged)
+	t.ok(drawn > 1000, "numbers drawn: " .. drawn)
+end }
+
+-- Planted defects: each must make one of the cases fail.
+tests[#tests + 1] = { "the number comparison fails for each planted defect of the numbered candidates", function(t)
+	t.need_game_source()
+
+	local function source(path)
+		local file = assert(io.open(t.root .. MOD_DIR .. path, "rb"))
+		local text = file:read("*a")
+
+		file:close()
+
+		return text
+	end
+
+	local DEFECTS = {
+		{ "demote without the push", "HealthbarsRecords.lua",
+			"\tif e.n_num > 0 then\n\t\tpush_numc(st, e)\n", "\tif false then\n\t\tpush_numc(st, e)\n", "demotion" },
+		{ "members advanced out of view", "HealthbarsDraw.lua",
+			"\t\t\t\t\tif in_view then\n\t\t\t\t\t\tnumbers(e, 0, 0, 0, 0, dt, false)\n",
+			"\t\t\t\t\tnumbers(e, 0, 0, 0, 0, dt, false)\n\n\t\t\t\t\tif in_view then\n", "demotion" },
+		{ "promote without the removal", "HealthbarsRecords.lua",
+			"\tif e.ni > 0 then\n\t\tremove_numc(st, e)\n\tend\n\n\tif e.trev ~= st.cfg.rev then",
+			"\tif e.trev ~= st.cfg.rev then", "demotion" },
+		{ "no numc part in the revision pass", "HealthbarsRecords.lua",
+			"\tfor i = 1, st.n_numc do\n\t\tlocal e = numc[i]\n\n\t\tif e.features.enabled",
+			"\tfor i = 1, 0 do\n\t\tlocal e = numc[i]\n\n\t\tif e.features.enabled", "off_on_member" },
+		{ "NUM.clear resetting num_next", "HealthbarsNumbers.lua",
+			"\te.num_head = false\n\te.n_num = 0\nend\n", "\te.num_head = false\n\te.n_num = 0\n\te.num_next = false\nend\n",
+			"off_on_member" },
+		{ "NUM.drop resetting num_next", "HealthbarsNumbers.lua",
+			"\te.n_num = e.n_num - 1\n", "\te.n_num = e.n_num - 1\n\te.num_next = false\n", "expiry_under_crit" },
+	}
+
+	for i = 1, #DEFECTS do
+		local name, file, old, new, case = DEFECTS[i][1], DEFECTS[i][2], DEFECTS[i][3], DEFECTS[i][4], DEFECTS[i][5]
+		local text = source(file)
+		local first = text:find(old, 1, true)
+
+		t.ok(first, name .. ": the defect's text is in " .. file)
+
+		if first then
+			local planted = text:sub(1, first - 1) .. new .. text:sub(first + #old)
+			local original = numbers_twin
+
+			-- The case builds its twin from the planted source.
+			numbers_twin = function(t_, options)
+				options = options or {}
+				options.sources = { [MOD_DIR .. file] = planted }
+
+				return original(t_, options)
+			end
+
+			local ok = pcall(CASES[case], t, false)
+
+			numbers_twin = original
+			t.ok(not ok, name .. ": the " .. case .. " case fails")
+		end
+	end
 end }
 
 return tests

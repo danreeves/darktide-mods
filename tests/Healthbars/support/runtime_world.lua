@@ -13,7 +13,8 @@
 --   every HUD as DMF's io_dofile does, and updates, draws and destroys them as ui_hud.lua:339-498
 --   does.
 -- A pinhole camera at (0, 0, 2) looks along +y (1920 x 1080, 90 degrees across, as test_draw.lua's);
--- enemies stand in front of it, their head node (7) 1.6 m up.
+-- enemies stand in front of it, their head node (7) 1.6 m up, except a unit in `world.headless`, which
+-- has only its root (1); an index the unit has no node for is an error, as the engine's call is.
 
 local RWorld = {}
 
@@ -46,6 +47,11 @@ local function recording_natives(world)
 			world.draws[#world.draws + 1] = { kind = "bitmap", material = material, pos = copy(position),
 				size = copy(size), color = copy(options.color) }
 		end,
+		Gui2_slug_text = function(gui, text, font, font_size, position, size, options)
+			count("Gui2.slug_text")
+			world.draws[#world.draws + 1] = { kind = "text", text = text, font_size = font_size, pos = copy(position),
+				color = copy(options.color) }
+		end,
 		Color_create = function(a, r, g, b)
 			count("Color.create")
 
@@ -59,6 +65,8 @@ local function recording_natives(world)
 		Unit_world_position = function(unit, node)
 			count("Unit.world_position")
 			assert(G.ALIVE[unit], "Unit.world_position on a unit that is not ALIVE")
+			assert(node == 1 or node == HEAD_NODE and not world.headless[unit],
+				"Unit.world_position with a node the unit has not")
 
 			local p = world.positions[unit]
 
@@ -68,7 +76,7 @@ local function recording_natives(world)
 			count("Unit.has_node")
 			assert(G.ALIVE[unit], "Unit.has_node on a unit that is not ALIVE")
 
-			return name == "j_head"
+			return name == "j_head" and not world.headless[unit]
 		end,
 		Camera_local_position = function(camera)
 			count("Camera.local_position")
@@ -125,6 +133,9 @@ local function reusing_natives(world)
 		end,
 		Gui2_bitmap = function()
 			world.n_gui = world.n_gui + 1
+		end,
+		Gui2_slug_text = function()
+			world.n_texts = world.n_texts + 1
 		end,
 		Color_create = slot,
 		Vector3 = slot,
@@ -195,7 +206,9 @@ function RWorld.new(t, options)
 	w.counts = {}
 	w.draws = {}
 	w.n_gui = 0
+	w.n_texts = 0
 	w.positions = {}
+	w.headless = {}
 	w.unit_features = {}
 	w.health_map = {}
 	w.blocked = {}
@@ -359,6 +372,13 @@ function RWorld.new(t, options)
 	natives.has_extension = G.ScriptUnit.has_extension
 	natives.game_object_field = w.deps.game_object_field
 	natives.RENDER_PASS_LAYER = 64
+	-- Gui.RenderPass and the font manager's data for the texts' font: one table, a path array and
+	-- render flags that are not 0.
+	natives.Gui_RenderPass = 0x10000
+	w.font_data = { path = { "content/ui/fonts/proxima_nova_bold" }, render_flags = 3 }
+	natives.font_data = function()
+		return w.font_data
+	end
 	natives.bor = G.bit.bor
 	natives.resolution = { scale = 1, inverse_scale = 1, width = 1920, height = 1080 }
 	natives.new_array = w.deps.new_array

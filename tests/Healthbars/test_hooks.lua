@@ -51,7 +51,72 @@ local RAGER_WITH_DAMAGE_NUMBERS = {
 	renegade_berzerker_show_damage_numbers = true,
 }
 
+-- The hook the mod registered for target.method (the last hook_safe call's function).
+local function hook_of(env, target, method)
+	local found
+
+	for i = 1, #env.calls do
+		local call = env.calls[i]
+
+		if call.kind == "hook_safe" and call.args[1] == target and call.args[2] == method then
+			found = call.args[3]
+		end
+	end
+
+	return found
+end
+
 return {
+	{ "the twin's copy of the attack-report hook leaves the caches the real hook leaves", function(t)
+		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, false)
+
+		env.mod.on_enabled()
+
+		local hook = hook_of(env, "AttackReportManager", "add_attack_result")
+		local copy = dofile(t.root .. "tests/Healthbars/support/client_hook.lua")
+		local mod = env.mod
+		-- The copy's own caches, as the twin's marker driver has them.
+		local caches = {
+			_custom_marker_units = { marked = true },
+			_last_hit_time = {},
+			_last_hit_weakspot = {},
+			_last_hit_was_critical = {},
+		}
+
+		t.eq(type(hook), "function")
+		mod._custom_marker_units.marked = true
+
+		-- time, unit, weak spot, damage, critical: two reports in one gameplay time (the crits OR'd), a
+		-- 0-damage report, a later report, one on a unit without a marker, a crit after a plain hit.
+		local reports = {
+			{ 1, "marked", false, 10, true },
+			{ 1, "marked", true, 5, false },
+			{ 1, "marked", false, 0, true },
+			{ 2, "marked", false, 7, false },
+			{ 2, "other", true, 7, true },
+			{ 3, "marked", true, 4, false },
+			{ 3, "marked", false, 4, true },
+			{ 4, "marked", false, 9, false },
+		}
+
+		for i = 1, #reports do
+			local time, unit, weakspot, damage, critical = unpack(reports[i])
+
+			env.t = time
+			hook(nil, nil, unit, "attacker", nil, nil, weakspot, damage, "damaged", "melee", 1, critical)
+			copy(caches, unit, weakspot, damage, critical, time)
+
+			for _, name in ipairs({ "_last_hit_time", "_last_hit_weakspot", "_last_hit_was_critical" }) do
+				for _, u in ipairs({ "marked", "other" }) do
+					t.eq(caches[name][u], mod[name][u], "report " .. i .. ": " .. name .. " of " .. u)
+				end
+			end
+		end
+
+		t.eq(caches._last_hit_was_critical.marked, false)
+		t.eq(caches._last_hit_time.marked, 4)
+	end },
+
 	{ "nothing optional is hooked while no feature needs it", function(t)
 		local env = load(t, { renegade_berzerker_enabled = true, renegade_berzerker_show_healthbar = true })
 
