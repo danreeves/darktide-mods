@@ -481,6 +481,54 @@ return {
 		t.eq(lines[1]:match("config=(%S+)"), "text")
 	end },
 
+	{ "the bench's text config has no walls: every bar of the world markers pairs with one of Path R's", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source():gsub("[/\\]+$", "")
+		local markers, r = temp_path("text_markers.txt"), temp_path("text_r.txt")
+		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
+			t.root .. "Healthbars", "heavy", "text", "60", "los=assume_clear")
+
+		t.ok(ok, "record.lua, markers:\n" .. output)
+		output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", r, source, t.root .. "Healthbars",
+			"heavy", "text", "60", "renderer=r", "los=assume_clear")
+		t.ok(ok, "record.lua, Path R:\n" .. output)
+
+		local file = assert(io.open(markers, "rb"))
+		local lines = {}
+
+		for line in file:lines() do
+			lines[#lines + 1] = line
+		end
+
+		file:close()
+
+		local compared = run(t, "scripts/bench/healthbars/compare.lua", markers, r)
+
+		os.remove(markers)
+		os.remove(r)
+
+		local line = compared:match("compare: [^\n]*")
+		local kinds = count_kinds(lines)
+
+		t.ok(line, "compare.lua printed no result:\n" .. compared)
+
+		local function count(name)
+			return tonumber(line:match(" " .. name .. "=(%d+)"))
+		end
+
+		-- Walls would block a different third of the bars for each renderer (bench.lua, world_step):
+		-- without them every bar pairs, with no LOS transition. Path R draws no text yet, so each of
+		-- the world markers' texts is only_a.
+		t.eq(count("frames"), 660)
+		t.ok(count("equal") > 1000, line)
+		t.eq(count("equal"), count("lines_b"), line)
+		t.eq(count("los_transition"), 0, line)
+		t.eq(count("position") + count("size") + count("colour") + count("only_b"), 0, line)
+		t.ok(kinds.texts > 1000, kinds.texts)
+		t.eq(count("only_a"), kinds.texts, line)
+	end },
+
 	{ "the bench's text config as a client with reports=full colours the numbers from the reports", function(t)
 		t.need_game_source()
 

@@ -87,9 +87,12 @@ end
 local SOURCE = SOURCE_ROOT:gsub("[/\\]+$", "") .. "/"
 local WITH_MOD = MOD_ROOT ~= "none"
 -- The configs with every display on, and the text configs, also get critical and weakspot hits,
--- and walls that block the line of sight of a changing third of the bars, so that those paths run
--- too.
+-- so that those paths run too.
 local FULL = CONFIG == "full" or CONFIG == "full_alt" or CONFIG == "text" or CONFIG == "text_alt"
+-- The configs with every display on also get walls that block the line of sight of a changing
+-- third of the bars. The text configs get none: the two renderers' walls differ (see world_step), so
+-- without them every bar and text of the world markers can pair with one of Path R's.
+local WALLS = CONFIG == "full" or CONFIG == "full_alt"
 -- The text configs also let those hits reach the damage numbers and labels on the host's path: their
 -- breeds get a weak spot and an armour override on the head (see the breed table), and a unit's
 -- critical flag is cleared at the start of the fight's step, not at its end (see world_step).
@@ -1531,8 +1534,8 @@ local function world_step(dt, t)
 
 	populate()
 
-	-- Line-of-sight raycasts return a frame later. Nothing blocks the view, except in the full
-	-- configs, where a wall stands before every third marker and moves on every 40 rounds. Path R's
+	-- Line-of-sight raycasts return a frame later. Nothing blocks the view, except in full and
+	-- full_alt, where a wall stands before every third marker and moves on every 40 rounds. Path R's
 	-- rays carry its record (with the unit and a generation) instead of a marker: for them the wall
 	-- stands before every third unit and moves on every 40 frames, because Path R casts fewer rays
 	-- and in fewer rounds. Walls are a full-config thing, so the two renderers part there anyway.
@@ -1544,9 +1547,9 @@ local function world_step(dt, t)
 
 		for _, r in ipairs(pending) do
 			local marker = r[2][1]
-			local blocked = FULL and type(marker) == "table" and marker.id and (math.floor(raycast_rounds / 40) + marker.id) % 3 == 0
+			local blocked = WALLS and type(marker) == "table" and marker.id and (math.floor(raycast_rounds / 40) + marker.id) % 3 == 0
 
-			if FULL and not blocked and type(marker) == "table" and marker.gen and marker.unit then
+			if WALLS and not blocked and type(marker) == "table" and marker.gen and marker.unit then
 				blocked = (math.floor(t / (40 * dt)) + marker.unit.go_id) % 3 == 0
 			end
 

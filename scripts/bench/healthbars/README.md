@@ -52,7 +52,7 @@ Every config starts from the defaults in `Healthbars_data.lua`.
 | `text` | The texts without the DoT and debuff indicators: the defaults with every enemy's DoTs and debuffs off, so bars, damage numbers, DPS reports and armour-type labels. |
 | `text_alt` | `full_alt`'s settings with every enemy's DoTs and debuffs off: enemy names as labels, a 2 s post-kill display, a 1 s DPS report. |
 
-In `full`, `full_alt`, `text` and `text_alt` every third hit is a weakspot hit and every fifth a critical one, and a wall blocks the line of sight of a changing third of the bars: for the world markers every third marker by its id, moving on every 40 rounds of rays; for Path R, which casts fewer rays, every third enemy, moving on every 40 frames. In `bars` and `debuffs` nothing blocks the view.
+In `full`, `full_alt`, `text` and `text_alt` every third hit is a weakspot hit and every fifth a critical one. In `full` and `full_alt` a wall also blocks the line of sight of a changing third of the bars: for the world markers every third marker by its id, moving on every 40 rounds of rays; for Path R, which casts fewer rays, every third enemy, moving on every 40 frames. In `bars`, `debuffs`, `text` and `text_alt` nothing blocks the view, so the two renderers' bars and texts can pair in `text` and `text_alt` (see "The world markers against Path R"); that a text hides behind a wall with its bar is checked by `parity.lua` and `tests/Healthbars/test_r_parity.lua` instead.
 
 In `full` and `full_alt` the bench's breeds have no weak spots and no armour by hit zone (`hit_zone_weakspot_types`, `hitzone_armor_override`), and a hit's critical flag on the health extension is cleared at the end of the fight's step, before the HUD reads it. So where the damage numbers take their colours from the health extension (the host's way, which the bench's default peer takes) they stay white, and the labels show the body armour. In `text` and `text_alt` every breed has a weak spot and super armour on the head, and the critical flag is cleared at the start of the step, as the game clears it at the start of a frame: on the host's way a head hit's number is yellow, a critical hit's is orange and starts a number of its own, and after a head hit the armour label shows super armour. With `peer=client` the numbers take their colours from the attack reports instead, which carry them only with `reports=full` (see "Options").
 
@@ -141,7 +141,7 @@ cmp before.txt after.txt
 
 `record.lua` takes the output file and then the arguments of `bench.lua` up to the frame count, and the options. Each line of the file is one `Gui2.rect`, `Gui2.bitmap`, `Gui2.bitmap_uv` or `Gui2.slug_text` call with all its arguments: position with layer, size, colour, text, font size and options. Calls that cannot show anything are left out (a colour with alpha 0, an empty text) and counted as `left_out`, so a change that only stops drawing invisible things leaves the file as it was.
 
-Run `full` and `full_alt` as well as `debuffs`: between them they cover the damage numbers, the DPS report, the labels, the post-kill display, blocked sight lines and both DoT layouts. A recording of 1,500 frames is about 35 MB. `text` and `text_alt` draw the same texts without the DoT and debuff indicators.
+Run `full` and `full_alt` as well as `debuffs`: between them they cover the damage numbers, the DPS report, the labels, the post-kill display, blocked sight lines and both DoT layouts. A recording of 1,500 frames is about 35 MB. `text` and `text_alt` draw the same texts without the DoT and debuff indicators and without walls.
 
 ## The world markers against Path R
 
@@ -161,7 +161,7 @@ What to expect [measured offline, heavy, 1,500 frames after 600 warm-up]:
 - Both at their default line of sight: also the bars that come into view on one side earlier: the world markers fade in a marker that never cast a ray, Path R's new records wait for their first ray ("settle").
 - `peer=client`: also the bars that Path R updates up to 0.1 s later (records) or about 0.2 s later (candidates) when a report names no unit (P8).
 - `debuffs`, `full` and `full_alt` differ by design: in R1 debuffs do not keep a bar visible and Path R draws no text, and the two renderers' walls and line-of-sight schedules differ.
-- `text` and `text_alt`: until Path R draws texts, every world-marker text is `only_a`; the walls differ as in `full`.
+- `text` and `text_alt`, with `los=assume_clear`: they have no walls, so the bars pair as in `bars`; until Path R draws texts, every world-marker text is `only_a`.
 
 ## Path R's draw against the world-marker element
 
