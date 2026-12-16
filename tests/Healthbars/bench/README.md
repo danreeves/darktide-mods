@@ -121,9 +121,9 @@ left out for a Healthbars without the counters, and while the status engine is.
 healthbars with `Gui2` itself instead of through world markers (Path R of the modernization plan). The performance
 report keeps them (row R-00 of the regression tests); B0 below is the first in-game run of these calls, recorded there.
 
-`call_costs.us` holds µs per call, net of an empty loop. Each loop makes 2,000 calls inside the one frame of the exec;
-all loops run three times, interleaved, and the median of the three counts. `empty_us` is the empty loop's own cost per
-iteration.
+`call_costs.us` holds µs per call, net of an empty loop of the same length. Each loop makes 2,000 calls (`calls`)
+inside the one frame of the exec, a `text_*` loop 250 (`text_calls`); all loops run three times, interleaved, and the
+median of the three counts. `empty_us` is the 2,000-call empty loop's own cost per iteration.
 
 | Name | Call |
 |---|---|
@@ -156,10 +156,11 @@ iteration.
   material flags 0, the font's render flags, the colour, no render pass and no pixel snap, the values the HUD renderer
   gives them (B0 found no render pass flag and no base render pass, see `hud_render_pass`) [src
   `scripts/managers/ui/ui_renderer.lua:387-443`]. Each is white, 100 px below the top of the screen.
-- The `Gui2` loops draw 2,000 one-pixel rects, 2,000 end caps and 2,000 of each text near the top left corner for one
-  frame. With the B0 numbers the rects and end caps make the probe's frame about 13 ms longer, and the 48,000 texts of
-  the three rounds about 19 to 96 ms more at 0.4 to 2.0 µs a text [expected]. `call_costs` is left out while a run is
-  in progress, so no recorded frame stalls.
+- The `Gui2` loops draw 2,000 one-pixel rects, 2,000 end caps and 250 of each text near the top left corner for one
+  frame. The text loops are shorter so that one probe frame draws at most 6,000 texts (8 texts × 250 calls × 3 rounds,
+  about 20,000 glyphs); 250 calls still take 100 to 500 µs a loop at 0.4 to 2.0 µs a text, far above the clock's
+  resolution. With the B0 numbers the rects and end caps make the probe's frame about 13 ms longer, and the texts about
+  2.4 to 12 ms more [expected]. `call_costs` is left out while a run is in progress, so no recorded frame stalls.
 - `scale_floor` is `Gui.scale_vector3(Vector3(0.3, 0.3, 7), scale)`, the function UIRenderer scales positions and
   sizes with [src `scripts/managers/ui/ui_renderer.lua:837-838`], at `hud_scale` and at 1. `hud_scale` is
   `Hud.hud_scale()`, the scale UIHud sets for an element with `use_hud_scale` [src

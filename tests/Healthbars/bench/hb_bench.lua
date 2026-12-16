@@ -1755,10 +1755,14 @@ end
 -- HUD element that draws healthbars with Gui2 itself instead of through world markers.
 -- ---------------------------------------------------------------------------------------------
 
--- Each timed loop makes CALL_COST_CALLS calls inside the exec's one frame. All loops run
--- CALL_COST_ROUNDS times, interleaved, and the median round counts. The median of an empty
--- loop of the same length is subtracted, so a value is one call plus its Lua glue, in µs.
+-- Each timed loop makes CALL_COST_CALLS calls inside the exec's one frame, a text loop
+-- CALL_COST_TEXT_CALLS. All loops run CALL_COST_ROUNDS times, interleaved, and the median round
+-- counts. The median of an empty loop of the same length is subtracted, so a value is one call
+-- plus its Lua glue, in µs. The text loops are shorter so that one probe frame draws at most
+-- 6,000 texts (8 texts x 250 calls x 3 rounds, about 20,000 glyphs); 250 calls still take
+-- 100 to 500 µs at 0.4 to 2.0 µs a text, far above the clock's resolution.
 local CALL_COST_CALLS = 2000
+local CALL_COST_TEXT_CALLS = 250
 local CALL_COST_ROUNDS = 3
 local CAP_MATERIAL = "content/ui/materials/bars/simple/end"
 local HEALTH_BAR_LOGIC = "scripts/ui/hud/elements/hud_health_bar_logic"
@@ -1851,12 +1855,14 @@ local function call_costs()
 		return { error = "no HUD renderer" }
 	end
 
-	local n = CALL_COST_CALLS
-	local names, loops, skipped = {}, {}, {}
+	local n, n_text = CALL_COST_CALLS, CALL_COST_TEXT_CALLS
+	local names, loops, lengths, skipped = {}, {}, {}, {}
 
-	local function add(name, loop)
+	-- calls: the loop's length, n unless given.
+	local function add(name, loop, calls)
 		names[#names + 1] = name
 		loops[#loops + 1] = loop
+		lengths[#lengths + 1] = calls or n
 	end
 
 	local Vector3_new, to_elements = Vector3, Vector3.to_elements
@@ -1874,6 +1880,10 @@ local function call_costs()
 		for _ = 1, n do
 		end
 	end)
+	add("empty_text", function()
+		for _ = 1, n_text do
+		end
+	end, n_text)
 	add("vector3", function()
 		for _ = 1, n do
 			local _ = Vector3_new(1, 2, 3)
@@ -1933,10 +1943,10 @@ local function call_costs()
 			}
 
 			add(case[1], function()
-				for _ = 1, n do
+				for _ = 1, n_text do
 					Gui2_slug_text(gui, text, font, font_size, text_position, box, options)
 				end
-			end)
+			end, n_text)
 		end
 	else
 		for i = 1, #TEXT_CASES do
@@ -2073,11 +2083,14 @@ local function call_costs()
 		end
 	end
 
-	local empty_ms = median_of(samples[1], CALL_COST_ROUNDS)
+	-- The two empty loops come first, one per length.
+	local empty_ms = { [n] = median_of(samples[1], CALL_COST_ROUNDS), [n_text] = median_of(samples[2], CALL_COST_ROUNDS) }
 	local us = {}
 
-	for i = 2, #loops do
-		us[names[i]] = round_us((median_of(samples[i], CALL_COST_ROUNDS) - empty_ms) * 1000 / n)
+	for i = 3, #loops do
+		local calls = lengths[i]
+
+		us[names[i]] = round_us((median_of(samples[i], CALL_COST_ROUNDS) - empty_ms[calls]) * 1000 / calls)
 	end
 
 	local kb = collectgarbage("count")
@@ -2091,8 +2104,9 @@ local function call_costs()
 
 	return {
 		calls = n,
+		text_calls = n_text,
 		rounds = CALL_COST_ROUNDS,
-		empty_us = empty_ms * 1000 / n,
+		empty_us = empty_ms[n] * 1000 / n,
 		us = us,
 		hhbl_update_idle_bytes = kb * 1024 / n,
 		skipped = skipped,

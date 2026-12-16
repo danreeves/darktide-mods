@@ -1178,7 +1178,7 @@ return {
 		t.eq(game.element._markers_by_type[HB_TYPE][1].template.update_function, original)
 	end },
 
-	{ "the probe times each engine call net of an empty loop, as the median of three rounds", function(t)
+	{ "the probe times each engine call net of an empty loop of its length, as the median of three rounds", function(t)
 		local game = new_game(t)
 
 		add_engine(game, { units = { own = "minion", player = "player", other = "minion" }, own_units = { "own" } })
@@ -1189,11 +1189,12 @@ return {
 
 		t.eq(costs.error, nil)
 		t.eq(costs.calls, 2000)
+		t.eq(costs.text_calls, 250)
 		t.eq(costs.rounds, 3)
 		t.near(costs.empty_us, 0.001, 1e-12)
 
-		-- µs per call: the stand-ins' costs, the clock overhead gone, the slow first round of
-		-- on-screen rects ignored.
+		-- µs per call: the stand-ins' costs, the clock overhead gone (the text loops' through an
+		-- empty loop of their own length), the slow first round of on-screen rects ignored.
 		local expected = {
 			vector3 = 0.03,
 			color_create = 0.03,
@@ -1261,9 +1262,10 @@ return {
 		t.eq(calls.world_to_screen[1].camera, game.camera)
 		t.same(calls.world_to_screen[1].position, { 1, 2, 3 }, "the minion's head position")
 
-		-- The texts, as the logic pass draws them on the HUD renderer: eight loops of 2,000 calls,
-		-- three rounds, the nameplates' font data, the pass's box and UIRenderer.script_draw_text's
-		-- option keys with the HUD's values (no render pass key).
+		-- The texts, as the logic pass draws them on the HUD renderer: eight loops of 250 calls,
+		-- three rounds, so 6,000 texts in the probe's frame, the nameplates' font data, the pass's
+		-- box and UIRenderer.script_draw_text's option keys with the HUD's values (no render pass
+		-- key).
 		local texts = {
 			{ 42, 17, 255 },
 			{ 42, 56.4, 255 },
@@ -1275,15 +1277,15 @@ return {
 			{ 42, -17 / 60, -4.25 },
 		}
 
-		t.eq(#calls.slug_text, 3 * 8 * 2000)
+		t.eq(#calls.slug_text, 3 * 8 * 250)
 
 		for i = 1, #texts do
 			local text, font_size, alpha = texts[i][1], texts[i][2], texts[i][3]
 
 			for round = 1, 3 do
-				local first = (round - 1) * 8 * 2000 + (i - 1) * 2000
+				local first = (round - 1) * 8 * 250 + (i - 1) * 250
 
-				for _, call in ipairs({ calls.slug_text[first + 1], calls.slug_text[first + 2000] }) do
+				for _, call in ipairs({ calls.slug_text[first + 1], calls.slug_text[first + 250] }) do
 					t.eq(call.gui, game.gui)
 					t.eq(call.text, text, "text " .. i)
 					t.eq(type(call.text), type(text), "a number stays a number, a string a string")
