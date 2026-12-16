@@ -13,6 +13,7 @@ local MarkerTemplate = mod:io_dofile("Healthbars/scripts/mods/Healthbars/Healthb
 -- Path R: a HUD element that draws the bars without world markers (HealthbarsRuntime.lua). It is in
 -- development and used only after mod.dev_set_renderer("r"); the world markers stay the default.
 local HealthbarsRecords = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsRecords")
+local HealthbarsNumbers = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsNumbers")
 local HealthbarsSight = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsSight")
 local HealthbarsDraw = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsDraw")
 local HealthbarsRuntime = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsRuntime")
@@ -644,6 +645,7 @@ end
 local runtime = HealthbarsRuntime.new({
 	mod = mod,
 	Records = HealthbarsRecords,
+	Numbers = HealthbarsNumbers,
 	Sight = HealthbarsSight,
 	Draw = HealthbarsDraw,
 	HudHealthBarLogic = HudHealthBarLogic,
@@ -2339,7 +2341,8 @@ end
 -- and the armour-type info label gains nothing: a client's hit zone is never set
 -- (scripts/extension_systems/health/husk_health_extension.lua:105-118, set only by the server)
 -- and the label's default zone is the same "center_mass". Path R reads the attack reports from
--- the manager's own ring (HealthbarsRecords.lua) and needs no hook.
+-- the manager's own ring and keeps the same colours there (HealthbarsRecords.lua, on_report), so
+-- it needs no hook.
 local function attack_report_hook_needed()
 	if mod._renderer ~= "markers" then
 		return false

@@ -368,6 +368,7 @@ function RWorld.new(t, options)
 	w.runtime = w.Runtime.new({
 		mod = env.mod,
 		Records = w.Records,
+		Numbers = w.Numbers,
 		Sight = w.Sight,
 		Draw = w.Draw,
 		HudHealthBarLogic = w.deps.HudHealthBarLogic,

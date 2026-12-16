@@ -50,6 +50,7 @@ local EXCLUDED_GAME_MODES = Runtime.EXCLUDED_GAME_MODES
 -- deps:
 --   mod                the Healthbars mod object; mod._renderer is "markers" or "r"
 --   Records, Sight, Draw  HealthbarsRecords.lua, HealthbarsSight.lua, HealthbarsDraw.lua
+--   Numbers            HealthbarsNumbers.lua, the damage numbers (the records keep them)
 --   HudHealthBarLogic  the game's class (scripts/ui/hud/elements/hud_health_bar_logic)
 --   template           HealthbarMarker.lua's template
 --   features_of        function(unit): the unit's breed features (Healthbars.lua), or nil, and its
@@ -172,6 +173,8 @@ function Runtime.new(deps)
 			new_map = natives.new_map,
 			warning = warning,
 			los_policy = deps.los_policy,
+			-- No draws_numbers yet: until the draw draws them, no entry makes any.
+			Numbers = deps.Numbers,
 		})
 		sight = Sight.new({
 			Actor_unit = natives.Actor_unit,

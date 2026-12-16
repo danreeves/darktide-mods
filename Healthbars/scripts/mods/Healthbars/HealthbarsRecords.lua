@@ -19,6 +19,11 @@
 --   read is a game-session field, it is read every 0.1 s (lane A) and in a short window after each
 --   attack report.
 --
+-- A record makes damage numbers by the marker's rules (HealthbarsNumbers.lua), coloured from the
+-- health extension's last hit where it has one (the host) and otherwise from the attack reports
+-- (a client). A record that goes back to the candidates keeps its numbers, frozen, as a numbered
+-- candidate (the numc list, design-R2-D1.md); they carry on when it becomes a record again.
+--
 -- Nothing here requires a file or reads an engine global at load. Records.new gets the game's
 -- functions through `deps`, and ALIVE and HEALTH_ALIVE are read on every call, because the game
 -- creates a new ALIVE table for each game session [src position_lookup_manager.lua:40, 44].
@@ -28,6 +33,7 @@
 
 local Records = {}
 
+local math_ceil = math.ceil
 local math_clamp = math.clamp
 local math_floor = math.floor
 local math_max = math.max
@@ -44,8 +50,10 @@ Records.FREE = FREE
 Records.CAND = CAND
 Records.REC = REC
 
--- Pool size kept after a detach; it grows only while more enemies are tracked at once.
+-- Pool size kept after a detach; it grows only while more enemies are tracked at once. The same
+-- for the damage numbers' pool.
 local POOL_KEEP = 64
+local NUMBER_POOL_KEEP = 64
 -- Work cap per frame.
 local WATCH_PER_FRAME = 32
 -- AttackReportManager's ring [src attack_report_manager.lua:23]. More new entries than the cap in
@@ -365,6 +373,33 @@ local function remove_seed(st, e)
 	e.si = 0
 end
 
+-- Candidates that kept live damage numbers from their time as a record (design-R2-D1.md). Dense
+-- with swap-remove, like the watch list; e.ni is the index, 0 = not listed.
+local function push_numc(st, e)
+	local n = st.n_numc + 1
+
+	st.numc[n] = e
+	st.n_numc = n
+	e.ni = n
+end
+
+local function remove_numc(st, e)
+	local numc = st.numc
+	local i = e.ni
+	local n = st.n_numc
+
+	if i ~= n then
+		local moved = numc[n]
+
+		numc[i] = moved
+		moved.ni = i
+	end
+
+	numc[n] = nil
+	st.n_numc = n - 1
+	e.ni = 0
+end
+
 -- Inserts a record in seq order: bars overlap in spawn order, as markers overlap in their
 -- insertion order [src hud_element_world_markers.lua:543-548]. O(records), at event rate.
 local function insert_rec(st, e)
@@ -413,7 +448,8 @@ local function remove_rec(st, e)
 end
 
 -- Releases an entry: out of every container, generation + 1 (HealthbarsSight ignores a ray result
--- of an older generation), every reference cleared, back into the pool.
+-- of an older generation), its damage numbers back into their pool, every reference cleared, back
+-- into the pool.
 local function release(st, e)
 	if e.ri > 0 then
 		remove_rec(st, e)
@@ -429,6 +465,14 @@ local function release(st, e)
 
 	if e.si > 0 then
 		remove_seed(st, e)
+	end
+
+	if e.ni > 0 then
+		remove_numc(st, e)
+	end
+
+	if e.n_num > 0 then
+		st.Numbers.clear(st.num_pool, e)
 	end
 
 	st.by_unit[e.unit] = nil
@@ -490,6 +534,70 @@ local function health_fraction(e)
 end
 
 -- ---------------------------------------------------------------------------
+-- Texts: the damage numbers' flags and colours
+-- ---------------------------------------------------------------------------
+
+-- Whether entry `e` makes damage numbers: HM's show_damage_numbers [src HM:1326-1327], once the
+-- renderer draws them (st.draws_numbers). cfg.show_numbers already holds full debug.
+local function numbers_on(st, e)
+	local cfg = st.cfg
+
+	return st.draws_numbers and e.pk_visible and cfg.show_numbers and
+		(cfg.full_debug or e.features.show_damage_numbers == true) or false
+end
+
+-- A record's text flags, taken again when the settings revision moved (Records.update) or at a
+-- promotion, never per frame: nothing they read changes in between but at the post-kill hide,
+-- which writes its own result. Numbers turned off are cleared, as HM clears them at its next
+-- update [src HM:1333-1335]; nothing comes back when they are turned on again.
+local function refresh_text(st, e)
+	local nums = numbers_on(st, e)
+
+	e.nums_on = nums
+
+	if not nums and e.n_num > 0 then
+		st.Numbers.clear(st.num_pool, e)
+	end
+
+	e.trev = st.cfg.rev
+end
+
+-- The entry's health extension while it is still the unit's, or nil. A removed extension is deleted,
+-- after which every field read on it raises an error, methods included [src script_unit.lua:76-82;
+-- class.lua:5-11, 86-95]; a client's unit can lose it before its death is read (health_gone).
+-- ScriptUnit.has_extension is two table reads [src script_unit.lua:37-41, 61].
+local function live_ext(st, e)
+	local ext = e.ext
+
+	if st.has_extension(e.unit, "health_system") == ext then
+		return ext
+	end
+
+	return nil
+end
+
+-- A damage number's weak spot and critical flags, as HM takes them [src HM:1427-1452]: from the
+-- health extension once a hit with an owner set its last damaging unit (the host's; a client's is
+-- never set [src husk_health_extension.lua:105-126]), the weak spot by the zone of that hit; else
+-- from the attack reports since the last health change (on_report, the hook's cache in HM); else
+-- white. The extension's zone is kept for the info label. `ext` is a live extension or nil.
+local function hit_colour(st, e, ext)
+	if ext and ext:last_damaging_unit() then
+		local zone = ext:last_hit_zone_name() or false
+		local spots = e.breed.hit_zone_weakspot_types
+
+		e.zone = zone
+
+		return spots and spots[zone or st.default_zone] and true or false,
+			ext:was_hit_by_critical_hit_this_render_frame() == true
+	elseif e.hit_t >= 0 then
+		return e.hit_ws, e.hit_crit
+	end
+
+	return false, false
+end
+
+-- ---------------------------------------------------------------------------
 -- Triggers, promotion, demotion
 -- ---------------------------------------------------------------------------
 
@@ -503,11 +611,22 @@ end
 -- logic would be; this also keeps a ghost that stuck above the health (a small hit during the
 -- ghost's animation) [src hud_health_bar_logic.lua:58-71]. Initialising it again would not reset
 -- it: init() keeps _bar_progress [src hud_health_bar_logic.lua:14-33].
+--
+-- A numbered candidate's numbers carry on as the record's (design-R2-D1.md). The text flags are
+-- taken again when the settings changed since, before trigger_damage adds a number.
 local function promote(st, e, t)
 	remove_cand(st, e)
 
 	if e.wi > 0 then
 		remove_watch(st, e)
+	end
+
+	if e.ni > 0 then
+		remove_numc(st, e)
+	end
+
+	if e.trev ~= st.cfg.rev then
+		refresh_text(st, e)
 	end
 
 	insert_rec(st, e)
@@ -590,13 +709,34 @@ local function open_window(st, e, t)
 	e.quiet_t = 0
 end
 
+-- A health change. An increase makes a damage number of the increase, rounded up, as HM's update
+-- does [src HM:1460-1505]; a kill's is the health that was left (health_gone). A caller with a live
+-- unit has checked its extension; a dying entry's may be gone (live_ext). Every change uses up the
+-- attack reports' colours, as HM clears the hook's cache [src HM:1516-1518].
 local function trigger_damage(st, e, damage, t, dt)
 	if e.state == CAND then
 		promote(st, e, t)
 	end
 
 	open_window(st, e, t)
+
+	local old = e.damage
+
 	e.damage = damage
+
+	if e.nums_on and old < damage then
+		local ext = e.ext
+
+		if e.dying then
+			ext = live_ext(st, e)
+		end
+
+		local ws, crit = hit_colour(st, e, ext)
+
+		st.Numbers.add(st.num_pool, e, math_ceil(damage - old), t, ws, crit, e.max_health)
+	end
+
+	e.hit_t = -1
 
 	-- The DPS report spans first damage to death [src HM:2608-2613].
 	if not e.damage_started then
@@ -614,7 +754,9 @@ local function trigger_shield(st, e, t)
 end
 
 -- A record goes back to the candidates (inside the records pass, which drops it from recs). It
--- keeps its damage, shield, bar logic and geometry, head node, and line of sight with its age.
+-- keeps its damage, shield, bar logic and geometry, head node, and line of sight with its age. One
+-- with damage numbers keeps them and num_next, as a transparent marker keeps its list and
+-- add_on_next_number [src HM:1490-1495, 1689-1706], and becomes a numbered candidate.
 local function demote(st, e)
 	e.ri = 0
 	e.state = CAND
@@ -624,6 +766,11 @@ local function demote(st, e)
 	e.quiet_t = 0
 	push_cand(st, e)
 	st.n_demotions = st.n_demotions + 1
+
+	if e.n_num > 0 then
+		push_numc(st, e)
+		st.n_numbered = st.n_numbered + 1
+	end
 end
 
 -- ---------------------------------------------------------------------------
@@ -852,15 +999,24 @@ end
 -- Intake
 -- ---------------------------------------------------------------------------
 
--- One attack report on a tracked unit. Every result counts, a 0-damage shield block too.
-local function on_report(st, e, t, own_hit, weakspot, critical)
+-- One attack report on a tracked unit. Every result counts for the reads, a 0-damage shield block
+-- too.
+--
+-- On a client the reports also colour the damage numbers, as Healthbars.lua's attack-report hook
+-- does for the markers [src Healthbars.lua:2326-2337]: only reports with damage, the last one's
+-- weak spot, critical hits OR'd within one poll (the hook ORs within one gameplay time), until
+-- the next health change uses them up (trigger_damage). The host takes the colours from the
+-- health extension (hit_colour) and keeps no such cache, as the hook is off there.
+local function on_report(st, e, t, own_hit, weakspot, critical, damage)
 	if own_hit then
 		e.rep_local = true
 	end
 
-	e.hit_ws = weakspot
-	e.hit_crit = critical
-	e.hit_t = t
+	if not st.is_server and damage > 0 then
+		e.hit_crit = critical or e.hit_t == t and e.hit_crit
+		e.hit_ws = weakspot
+		e.hit_t = t
+	end
 
 	if e.state == REC then
 		local read_until = st.is_server and t or t + CLIENT_READ_WINDOW
@@ -940,6 +1096,9 @@ end
 --   new_array, new_map Script.new_array and Script.new_map
 --   warning            function(text), for one-time warnings
 --   los_policy         "settle" (default) or "fade" (the markers' pending ray counts as clear)
+--   Numbers            HealthbarsNumbers.lua, the damage numbers' rules and pool
+--   draws_numbers      true once the renderer draws the damage numbers (R2); until then no entry
+--                      makes any
 --   draws_dps          true once the renderer draws the DPS report (R2); a dying candidate is
 --                      then kept for it
 function Records.new(deps)
@@ -948,9 +1107,14 @@ function Records.new(deps)
 	local dns = template.damage_number_settings
 	local new_array = deps.new_array
 	local new_map = deps.new_map
+	local Numbers = deps.Numbers
 	local W = style.width
+
+	Numbers.configure(dns)
+
 	local st = {
 		HudHealthBarLogic = deps.HudHealthBarLogic,
+		Numbers = Numbers,
 		bar_settings = template.bar_settings,
 		cfg = deps.cfg,
 		dev = deps.dev,
@@ -958,7 +1122,10 @@ function Records.new(deps)
 		game_object_field = deps.game_object_field,
 		warning = deps.warning or false,
 		los_policy = deps.los_policy or "settle",
+		draws_numbers = deps.draws_numbers == true,
 		draws_dps = deps.draws_dps == true,
+		-- The hit zone HM takes when the extension names none [src HM:194, 1438].
+		default_zone = template.default_hit_zone_name,
 		-- HM's constants: the bar width, the gap next to the fill, half the end cap, the window, its
 		-- fade and the removal delay of a dead bar that never took damage [src HM:83-158, 2632-2655].
 		W = W,
@@ -984,6 +1151,10 @@ function Records.new(deps)
 		-- Candidates that kept live damage numbers from their time as a record (design-R2-D1.md).
 		numc = new_array(64),
 		n_numc = 0,
+		-- The damage numbers of every entry.
+		num_pool = Numbers.new_pool(NUMBER_POOL_KEEP),
+		-- The settings revision the records' text flags were last taken at (Records.update).
+		trev = -1,
 		watch_cursor = 1,
 		due = new_array(WATCH_PER_FRAME),
 		seed = new_array(256),
@@ -1083,6 +1254,9 @@ function Records.wipe(st)
 		st.n_pool = POOL_KEEP
 	end
 
+	-- Every entry gave its numbers back at its release.
+	st.Numbers.trim(st.num_pool)
+
 	st.bound = false
 	st.session_manager = false
 	st.unit_spawner = false
@@ -1177,11 +1351,11 @@ function Records.on_unit_died(st, unit, t)
 end
 
 -- One attack report, for a caller that has it outside the ring.
-function Records.report(st, unit, t, own_hit, weakspot, critical)
+function Records.report(st, unit, t, own_hit, weakspot, critical, damage)
 	local e = st.by_unit[unit]
 
 	if e then
-		on_report(st, e, t, own_hit == true, weakspot == true, critical == true)
+		on_report(st, e, t, own_hit == true, weakspot == true, critical == true, damage or 0)
 	end
 end
 
@@ -1235,7 +1409,8 @@ function Records.poll_ring(st, manager, t, parent)
 			local own_hit = player_unit ~= nil and entry.attacking_unit == player_unit and
 				OWN_HIT_TYPES[entry.attack_type] == true
 
-			on_report(st, e, t, own_hit, entry.hit_weakspot == true, entry.is_critical_strike == true)
+			on_report(st, e, t, own_hit, entry.hit_weakspot == true, entry.is_critical_strike == true,
+				entry.damage or 0)
 		end
 
 		idx = idx % RING_SIZE + 1
@@ -1247,6 +1422,62 @@ end
 -- ---------------------------------------------------------------------------
 -- Per frame
 -- ---------------------------------------------------------------------------
+
+-- The text flags of every record, when the settings revision moved: a setting, full debug or the
+-- game state changed (Healthbars.lua calls read_settings then). Numbered candidates get only HM's
+-- clear of numbers turned off [src HM:1333-1335]; the rest waits for their promotion, as any
+-- candidate's. One of a breed turned off is cleared too: HM removes such a marker at its next
+-- update [src HM:1308-1318], and the one the resync makes when the breed is turned on again starts
+-- with no numbers [src HM:880], while the entry waits for the sweep to release it.
+local function revision_step(st)
+	local recs = st.recs
+
+	for i = 1, st.n_recs do
+		refresh_text(st, recs[i])
+	end
+
+	local numc = st.numc
+	local Numbers = st.Numbers
+	local pool = st.num_pool
+
+	for i = 1, st.n_numc do
+		local e = numc[i]
+
+		if e.features.enabled ~= true or not numbers_on(st, e) then
+			Numbers.clear(pool, e)
+		end
+	end
+
+	st.trev = st.cfg.rev
+end
+
+-- Numbered candidates, once per update. One without numbers left (cleared, or its last one ran
+-- out in the draw) leaves the list. One whose health went is read now, as the records pass reads a
+-- record: its death shows in its frame, and a deleted unit (its extension goes with it
+-- [src health_system.lua:53-58]) is let go before the draw could project its handle with an old
+-- node index. health_gone calls no health getter, and changes only its own entry (release or
+-- promote), so the loop runs backwards: a removal moves the last member, already visited, into
+-- this slot.
+local function numbered_step(st, t, dt)
+	local n = st.n_numc
+
+	if n == 0 then
+		return
+	end
+
+	local numc = st.numc
+	local health_alive = health_alive_lookup
+
+	for i = n, 1, -1 do
+		local e = numc[i]
+
+		if e.n_num == 0 then
+			remove_numc(st, e)
+		elseif not health_alive[e.unit] then
+			health_gone(st, e, t, dt)
+		end
+	end
+end
 
 -- Seeds every candidate that waits for its first read, as every marker takes over its damage at its
 -- first update, with no cap [src HM:870, 2320-2326; hud_element_world_markers.lua:505-516]. A cap
@@ -1392,11 +1623,16 @@ local function sweep_step(st, t, dt)
 	end
 end
 
-local function hide_post_kill(e)
-	-- HM's _hide_post_kill_ui for the bar [src HM:325-346]: the bar passes and the window's fade go.
-	-- R2 clears its numbers and R3 its status slots here.
+local function hide_post_kill(st, e)
+	-- HM's _hide_post_kill_ui [src HM:372-396]: the bar passes and the window's fade go, and the
+	-- damage numbers, which stay off (numbers_on needs pk_visible). R3 clears its status slots here.
 	e.pk_visible = false
 	e.fade = -1
+	e.nums_on = false
+
+	if e.n_num > 0 then
+		st.Numbers.clear(st.num_pool, e)
+	end
 end
 
 -- The death timers, a port of HM:2690-2741. The first dying frame starts the post-kill and DPS
@@ -1422,7 +1658,7 @@ local function death_step(st, e, dt, show_dps)
 			e.window = math_max(window >= 0 and window or 0, remove_t)
 
 			if post_kill <= 0 and dps > 0 then
-				hide_post_kill(e)
+				hide_post_kill(st, e)
 			end
 		else
 			e.remove_t = st.remove_on_death
@@ -1449,7 +1685,7 @@ local function death_step(st, e, dt, show_dps)
 		e.remove_t = math_max(post_kill, dps)
 
 		if post_kill <= 0 and dps > 0 and e.pk_visible then
-			hide_post_kill(e)
+			hide_post_kill(st, e)
 		end
 	else
 		e.remove_t = e.remove_t - dt
@@ -1673,7 +1909,8 @@ local function records_pass(st, dt, t)
 	st.in_pass = false
 end
 
--- One frame: seeds, the watch list, the sweep, then every record. Call Records.poll_ring first.
+-- One frame: the text flags if the settings changed, the numbered candidates, seeds, the watch
+-- list, the sweep, then every record. Call Records.poll_ring first.
 function Records.update(st, dt, t)
 	if not st.bound or not st.cfg.active or not refresh_lookups() then
 		return
@@ -1696,6 +1933,11 @@ function Records.update(st, dt, t)
 
 	st.last_t = t
 
+	if st.trev ~= st.cfg.rev then
+		revision_step(st)
+	end
+
+	numbered_step(st, t, dt)
 	seed_step(st, t, dt)
 
 	if st.dev.force_visible then

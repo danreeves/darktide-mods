@@ -391,15 +391,17 @@ test("reports without a tracked unit are ignored, and the local player's own hit
 	w:report(unit, { attacker = "teammate", attack_type = "melee" })
 	w:frame()
 	t.eq(w:entry(unit).rep_local, false)
-	w:report(unit, { attacker = "player", attack_type = "ranged", weakspot = true, critical = true })
+	w:report(unit, { attacker = "player", attack_type = "ranged", weakspot = true, critical = true, damage = 50 })
 	w:frame()
 
 	local e = w:entry(unit)
 
 	t.eq(e.rep_local, true)
-	t.eq(e.hit_ws, true)
-	t.eq(e.hit_crit, true)
-	t.eq(e.hit_t, w.t)
+	-- The host keeps no colours from the reports: its damage numbers take them from the health
+	-- extension, as the markers' attack-report hook is off on the host.
+	t.eq(e.hit_t, -1)
+	t.eq(e.hit_ws, false)
+	t.eq(e.hit_crit, false)
 end)
 
 test("more than 256 new reports are skipped and the sweep is boosted", function(t)
@@ -1353,6 +1355,850 @@ test("an entry keeps its unit's breed and the damage of its first read, from the
 end)
 
 -- ---------------------------------------------------------------------------
+-- Damage numbers (design-R2.md 4.2, 6.2-6.5) and numbered candidates (design-R2-D1.md)
+-- ---------------------------------------------------------------------------
+
+-- A world whose records make damage numbers: the global and the breed's switches on, and the
+-- renderer's draws_numbers.
+local function numbers_world(t, options)
+	options = options or {}
+
+	local features = { show_damage_numbers = true }
+
+	for k, v in pairs(options.features or {}) do
+		features[k] = v
+	end
+
+	return world(t, {
+		settings = settings(options.settings or { show_damage_numbers = true }),
+		features = features,
+		is_server = options.is_server,
+		draws_numbers = options.draws_numbers ~= false,
+	})
+end
+
+-- An entry's numbers, newest first.
+local function numbers_of(e)
+	local list = {}
+	local number = e.num_head
+
+	while number do
+		list[#list + 1] = number
+		number = number.next
+	end
+
+	return list
+end
+
+local function values_of(e)
+	local values = {}
+	local list = numbers_of(e)
+
+	for i = 1, #list do
+		values[i] = list[i].value
+	end
+
+	return values
+end
+
+-- Frames until the record went back to the candidates: its 5 s window, the 0.35 s fade and the
+-- quiet second.
+local function run_until_demoted(t, w, e)
+	local frames = 0
+
+	while e.state ~= w.Records.CAND do
+		w:frame()
+		frames = frames + 1
+		t.ok(frames < 1000, "the record is demoted")
+	end
+end
+
+local WEAKSPOT_BREED = {
+	name = "renegade_berzerker",
+	display_name = "loc_breed_display_name_renegade_berzerker",
+	tags = { minion = true, elite = true },
+	hit_zone_weakspot_types = { head = "headshot" },
+}
+
+test("a damage increase makes a number of the increase, rounded up; a heal makes none", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = numbers_world(t, { is_server = is_server })
+		local unit = w:spawn()
+
+		w:frame()
+		w:hit(unit, 10.2)
+		w:frame()
+
+		local e = w:entry(unit)
+
+		t.eq(e.state, w.Records.REC, where)
+		t.eq(e.nums_on, true, where)
+		t.eq(e.n_num, 1, where)
+
+		local number = e.num_head
+
+		t.eq(number.value, 11, where .. ": math.ceil of the increase")
+		t.eq(number.time, 0)
+		t.eq(number.start_t, w.t)
+		t.eq(number.etime, 0)
+		t.eq(number.expanding, true)
+		t.eq(number.shrink, -1)
+		t.eq(number.next, false)
+
+		-- A heal opens the window and makes no number.
+		w:run(1)
+		w:heal(unit, 5)
+		w:run(0.1)
+		t.near(e.damage, 5.2, 1e-9, where)
+		t.eq(e.n_num, 1, where .. ": no number for a heal")
+		t.ok(e.window > 4.8, where .. ": the heal opened the window")
+
+		-- The next increase counts from the healed value.
+		w:hit(unit, 3.3)
+		w:run(0.1)
+		t.same(values_of(e), { 4, 11 }, where)
+		w:check_invariants(t, { after_update = true })
+	end
+end)
+
+test("hits less than 0.2 s apart merge into the newest, whose window rolls, capped at max health", function(t)
+	local w = numbers_world(t)
+	local unit = w:spawn()
+	local dt = 0.05
+
+	w:frame(dt)
+	w:hit(unit, 100)
+	w:frame(dt)
+
+	local e = w:entry(unit)
+	local first = e.num_head
+	local start = w.t
+
+	-- The newest has expanded a little and its time ran (as the draw will write them); a merge keeps
+	-- the expand state and starts the time again.
+	first.time = 0.15
+	first.etime = 0.15
+
+	-- 0.15 s after the newest's start, three times.
+	for _ = 1, 3 do
+		w:frames(2, dt)
+		w:hit(unit, 50, { critical = false })
+		w:frame(dt)
+	end
+
+	t.eq(e.n_num, 1, "every hit came within 0.2 s of the last one's start")
+	t.eq(e.num_head, first)
+	t.eq(first.value, 250)
+	t.eq(first.time, 0)
+	t.eq(first.etime, 0.15, "the expand state stays")
+	t.eq(first.expanding, true)
+	t.ok(first.start_t > start + 0.4, "the window rolled with every merge")
+	t.eq(w.st.num_pool.n_merged, 3)
+
+	-- 0.2 s after the newest's start: a new number, newest first.
+	w:frames(3, dt)
+	w:frame(dt)
+	w:hit(unit, 30)
+	w:frame(dt)
+	t.ok(w.t - first.start_t >= 0.2)
+	t.same(values_of(e), { 30, 250 })
+
+	-- A heal between two hits lowers the damage, not the number; the merge is capped at max
+	-- health.
+	w:hit(unit, 600)
+	w:frame(dt)
+	t.same(values_of(e), { 630, 250 }, "merged")
+	w:heal(unit, 700)
+	w:frame(dt)
+	w:hit(unit, 900)
+	w:frame(dt)
+	t.eq(e.damage, 1000)
+	t.same(values_of(e), { 1000, 250 }, "630 + 820, capped")
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("a critical hit starts a new number, and so does the hit after it; the host colours from the health extension", function(t)
+	local w = numbers_world(t)
+	local unit = w:spawn({ breed = WEAKSPOT_BREED })
+	local dt = 0.05
+
+	w:frame(dt)
+	w:hit(unit, 100, { zone = "head" })
+	w:frame(dt)
+
+	local e = w:entry(unit)
+	local head = e.num_head
+
+	t.eq(head.ws, true, "a hit on a weak spot's zone")
+	t.eq(head.crit, false)
+	t.eq(e.zone, "head", "the zone is kept")
+	t.eq(e.num_next, false)
+
+	-- Within 0.2 s: a critical hit is a new number, and the hit after it too.
+	w:hit(unit, 40, { critical = true })
+	w:frame(dt)
+	t.eq(e.n_num, 2, "a critical hit")
+	t.eq(e.num_head.crit, true)
+	t.eq(e.num_head.ws, false, "no zone: the default one, no weak spot")
+	t.eq(e.zone, false)
+	t.eq(e.num_next, true)
+	w:hit(unit, 20)
+	w:frame(dt)
+	t.eq(e.n_num, 3, "the hit after a critical one")
+	t.eq(e.num_head.crit, false, "the critical flag held for its frame only")
+	t.eq(e.num_next, false)
+	w:hit(unit, 5)
+	w:frame(dt)
+	t.eq(e.n_num, 3, "and the next one merges again")
+	t.same(values_of(e), { 25, 40, 100 })
+
+	-- On the host the attack reports give no colour, as the markers' hook is off there.
+	local fresh = w:spawn({ breed = WEAKSPOT_BREED })
+
+	w:frame(dt)
+	w:hit(fresh, 10, { owner = false, no_report = true })
+	w:report(fresh, { weakspot = true, critical = true, damage = 10 })
+	w:frame(dt)
+
+	local f = w:entry(fresh)
+
+	t.eq(f.n_num, 1)
+	t.eq(f.num_head.ws, false, "white")
+	t.eq(f.num_head.crit, false)
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("a client colours its numbers from the attack reports since the last health change", function(t)
+	local w = numbers_world(t, { is_server = false })
+	local unit = w:spawn({ breed = WEAKSPOT_BREED })
+
+	w:frame()
+
+	local e = w:entry(unit)
+
+	-- A report without damage leaves the colours.
+	w:report(unit, { critical = true, weakspot = true, damage = 0 })
+	w:frame()
+	t.eq(e.hit_t, -1, "only reports with damage")
+
+	-- The report's weak spot, whatever the zone: a client's zone is never set.
+	w:hit(unit, 100, { weakspot = true })
+	w:frame()
+	t.eq(e.n_num, 1)
+	t.eq(e.num_head.ws, true)
+	t.eq(e.num_head.crit, false)
+	t.eq(e.zone, false)
+	t.eq(e.hit_t, -1, "the change used them up")
+
+	-- Critical hits OR'd within one poll; the weak spot is the last report's.
+	w:run(0.5)
+	w:report(unit, { critical = true, weakspot = true, damage = 10 })
+	w:hit(unit, 10, { critical = false, weakspot = false })
+	w:frame()
+	t.eq(e.n_num, 2)
+	t.eq(e.num_head.crit, true, "a critical hit in the same poll")
+	t.eq(e.num_head.ws, false, "the last report's weak spot")
+
+	-- Not across polls: a report without a change, then one with it.
+	w:run(0.5)
+	w:report(unit, { critical = true, damage = 5 })
+	w:frame()
+	t.eq(e.hit_crit, true)
+	t.eq(e.hit_t, w.t)
+	w:hit(unit, 5, { critical = false })
+	w:frame()
+	t.eq(e.n_num, 3)
+	t.eq(e.num_head.crit, false, "an earlier poll's critical hit is not OR'd")
+
+	-- A heal uses the colours up too.
+	w:run(0.5)
+	w:report(unit, { weakspot = true, damage = 5 })
+	w:frame()
+	t.eq(e.hit_ws, true)
+	w:heal(unit, 50)
+	w:frame()
+	t.eq(e.hit_t, -1, "a heal")
+	w:hit(unit, 20, { no_report = true })
+	w:run(0.1)
+	t.eq(e.n_num, 4)
+	t.eq(e.num_head.ws, false, "white")
+
+	-- An extension that names a last damaging unit gives the colours whatever the peer, as HM's
+	-- update splits on it: the offline bench's husks are told their hits.
+	w:run(0.5)
+	w:hit(unit, 10, { husk = true, zone = "head", critical = true, weakspot = false, report_critical = false })
+	w:frame()
+	t.eq(e.n_num, 5)
+	t.eq(e.num_head.ws, true, "the zone's weak spot, not the report's")
+	t.eq(e.num_head.crit, true, "the extension's critical flag, not the report's")
+	t.eq(e.zone, "head")
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("the kill number is the health that was left; the post-kill hide clears every number", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = numbers_world(t, { is_server = is_server })
+		local unit = w:spawn({ breed = WEAKSPOT_BREED })
+
+		w:frame()
+		w:hit(unit, 300)
+		w:run(0.5)
+		-- The killing blow's colours: the host reads them from the extension after the kill, which
+		-- keeps it; a client's killing blow brings no report here, so it is white.
+		w:kill(unit, { hit = { zone = "head", critical = true } })
+		w:frame()
+
+		local e = w:entry(unit)
+
+		t.eq(e.dying, true, where)
+		t.same(values_of(e), { 700, 300 }, where .. ": never the overkill")
+		t.eq(e.nums_on, true, where)
+		t.eq(e.num_head.ws, is_server, where)
+		t.eq(e.num_head.crit, is_server, where)
+
+		-- Post-kill 0 with a DPS report: the kill number is made and cleared in the same update.
+		w:set("post_kill_display_duration", 0)
+
+		local other = w:spawn()
+
+		w:frame()
+		w:hit(other, 300)
+		w:run(0.5)
+
+		local o = w:entry(other)
+
+		t.eq(o.n_num, 1, where)
+		w:kill(other)
+		w:frame()
+		t.eq(o.dying, true, where)
+		t.eq(o.pk_visible, false, where .. ": hidden")
+		t.eq(o.n_num, 0, where .. ": every number cleared")
+		t.eq(o.nums_on, false, where)
+		t.eq(o.num_head, false)
+		t.ok(o.dps_t > 0)
+		t.ok(w.st.num_pool.n_added >= 4, where .. ": the kill numbers were made")
+		w:check_invariants(t, { after_update = true })
+
+		-- The refresh after a settings change keeps a hidden record's numbers off.
+		w:set("show_dps", true)
+		w:frame()
+		t.eq(o.nums_on, false, where)
+	end
+end)
+
+test("numbers turned off are cleared at the next update and nothing comes back", function(t)
+	local w = numbers_world(t)
+	local unit = w:spawn()
+	local Records = w.Records
+
+	w:frame()
+	w:hit(unit, 100)
+	w:frame()
+
+	local e = w:entry(unit)
+
+	local function hit_and_count(label, expected)
+		w:run(0.3)
+		w:hit(unit, 10)
+		w:frame()
+		t.eq(e.n_num, expected, label)
+	end
+
+	-- The global switch.
+	w:set("show_damage_numbers", false)
+	t.eq(e.n_num, 1, "not before the update")
+	w:frame()
+	t.eq(e.n_num, 0, "the global switch")
+	t.eq(e.nums_on, false)
+	hit_and_count("none while off", 0)
+	w:set("show_damage_numbers", true)
+	w:frame()
+	t.eq(e.n_num, 0, "nothing comes back")
+	hit_and_count("a new hit", 1)
+
+	-- The breed's switch, as Healthbars.lua's on_setting_changed applies it.
+	w.features.show_damage_numbers = false
+	Records.read_settings(w.cfg, w.env.mod)
+	w:frame()
+	t.eq(e.n_num, 0, "the breed's switch")
+	w.features.show_damage_numbers = true
+	Records.read_settings(w.cfg, w.env.mod)
+	hit_and_count("on again", 1)
+
+	-- Full debug turns them on whatever the switches; turned off it clears them.
+	w:set("show_damage_numbers", false)
+	w.features.show_damage_numbers = false
+	w.env.mod._psykhanium_full_debug_display = true
+	Records.read_settings(w.cfg, w.env.mod)
+	w:frame()
+	t.eq(e.nums_on, true, "full debug")
+	t.eq(e.n_num, 1, "kept")
+	hit_and_count("full debug", 2)
+	w.env.mod._psykhanium_full_debug_display = false
+	Records.read_settings(w.cfg, w.env.mod)
+	w:frame()
+	t.eq(e.n_num, 0, "full debug off")
+
+	-- Until the renderer draws them, no entry makes any.
+	w:set("show_damage_numbers", true)
+	w.features.show_damage_numbers = true
+	Records.read_settings(w.cfg, w.env.mod)
+	hit_and_count("on", 1)
+	w.st.draws_numbers = false
+	Records.read_settings(w.cfg, w.env.mod)
+	w:frame()
+	t.eq(e.n_num, 0, "draws_numbers off")
+	hit_and_count("none", 0)
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("a record demoted with live numbers keeps them as a numbered candidate, and a hit brings them back", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = numbers_world(t, { is_server = is_server })
+		local unit = w:spawn()
+		local st = w.st
+
+		w:frame()
+		w:hit(unit, 100)
+		w:frame()
+		w:run(0.5)
+		w:hit(unit, 50, { critical = true })
+		w:frame()
+
+		local e = w:entry(unit)
+		local crit = e.num_head
+
+		t.eq(crit.crit, true, where)
+		t.eq(e.num_next, true, where)
+		run_until_demoted(t, w, e)
+		t.eq(e.ni, 1, where .. ": a numbered candidate")
+		t.eq(st.n_numc, 1)
+		t.eq(st.numc[1], e)
+		t.eq(st.n_numbered, 1)
+		t.eq(e.num_head, crit, where .. ": the numbers stay")
+		t.same(values_of(e), { 50, 100 })
+		t.eq(crit.time, 0, "frozen: nothing draws them yet")
+		t.eq(e.num_next, true, where .. ": num_next stays")
+		w:check_invariants(t, { after_update = true })
+
+		-- It stays one while it waits; the sweep reads it as any candidate.
+		w:run(2)
+		t.eq(e.ni, 1)
+		w:check_invariants(t, { after_update = true })
+
+		-- A hit makes it a record again, with its numbers, the new one newest: more than 6.35 s
+		-- after the newest's start it is a new number whatever num_next says.
+		w:hit(unit, 30)
+		w:frame()
+		t.eq(e.state, w.Records.REC, where)
+		t.eq(e.ni, 0, where .. ": off the list")
+		t.eq(st.n_numc, 0)
+		t.same(values_of(e), { 30, 50, 100 }, where)
+		t.eq(e.num_head.next, crit)
+		t.eq(e.num_next, false, where .. ": the new number's flag")
+		w:check_invariants(t, { after_update = true })
+	end
+end)
+
+test("a heal or a shield change brings a numbered candidate back without a number", function(t)
+	local w = numbers_world(t)
+	local healed = w:spawn()
+	local shielded = w:spawn({ shield = { 100, 100 } })
+
+	w:frame()
+	w:hit(healed, 100)
+	w:hit(shielded, 100)
+	w:frame()
+
+	local h, s = w:entry(healed), w:entry(shielded)
+
+	run_until_demoted(t, w, h)
+	run_until_demoted(t, w, s)
+	t.eq(w.st.n_numc, 2)
+
+	-- Neither comes with a report: the sweep finds them within 0.25 s.
+	w:heal(healed, 50)
+	w:set_shield(shielded, 60)
+	w:run(0.25)
+	t.eq(h.state, w.Records.REC, "the heal")
+	t.eq(s.state, w.Records.REC, "the shield change")
+	t.same(values_of(h), { 100 }, "no number for a heal")
+	t.same(values_of(s), { 100 }, "none for a shield change")
+	t.eq(h.ni + s.ni, 0)
+	t.eq(w.st.n_numc, 0)
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("numbers turned off clear numbered candidates at the next update, and nothing comes back", function(t)
+	local w = numbers_world(t)
+	local Records = w.Records
+	local st = w.st
+	local features_a = { enabled = true, show_healthbar = true, show_damage_numbers = true, show_dps = true }
+	local features_b = { enabled = true, show_healthbar = true, show_damage_numbers = true, show_dps = true }
+	local a = w:spawn({ features = features_a })
+	local b = w:spawn({ features = features_b })
+
+	w:frame()
+
+	local ea, eb = w:entry(a), w:entry(b)
+
+	local function make_numbered()
+		for _, unit in ipairs({ a, b }) do
+			w:hit(unit, 10)
+		end
+
+		w:frame()
+		run_until_demoted(t, w, ea)
+		run_until_demoted(t, w, eb)
+	end
+
+	local function read_settings()
+		Records.read_settings(w.cfg, w.env.mod)
+	end
+
+	make_numbered()
+	t.eq(st.n_numc, 2)
+
+	-- One breed's switch: its candidate is cleared and leaves the list; the other keeps its numbers.
+	features_a.show_damage_numbers = false
+	read_settings()
+	w:frame()
+	t.eq(ea.n_num, 0, "the breed's switch")
+	t.eq(ea.ni, 0, "off the list in the same update")
+	t.eq(eb.n_num, 1, "the other breed keeps its numbers")
+	t.eq(eb.ni, 1)
+	t.eq(st.n_numc, 1)
+	features_a.show_damage_numbers = true
+	read_settings()
+	w:frame()
+	t.eq(ea.n_num, 0, "nothing comes back")
+	w:check_invariants(t, { after_update = true })
+
+	-- The global switch.
+	w:set("show_damage_numbers", false)
+	w:frame()
+	t.eq(eb.n_num, 0, "the global switch")
+	t.eq(st.n_numc, 0)
+	w:set("show_damage_numbers", true)
+	w:frame()
+	t.eq(eb.n_num, 0, "nothing comes back")
+
+	-- Full debug on keeps them (numbers stay on); off, with the switches off, clears them.
+	make_numbered()
+	t.eq(st.n_numc, 2)
+	w.env.settings.show_damage_numbers = false
+	w.env.mod._psykhanium_full_debug_display = true
+	read_settings()
+	w:frame()
+	t.eq(st.n_numc, 2, "full debug on")
+	w.env.mod._psykhanium_full_debug_display = false
+	read_settings()
+	w:frame()
+	t.eq(st.n_numc, 0, "full debug off")
+	t.eq(ea.n_num + eb.n_num, 0)
+
+	-- The renderer's draws_numbers.
+	w:set("show_damage_numbers", true)
+	make_numbered()
+	st.draws_numbers = false
+	read_settings()
+	w:frame()
+	t.eq(st.n_numc, 0, "draws_numbers off")
+	t.eq(ea.n_num + eb.n_num, 0)
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("a breed turned off and on before the sweep comes leaves its numbered candidate without numbers", function(t)
+	local w = numbers_world(t)
+	local Records = w.Records
+	local unit = w:spawn()
+
+	w:frame()
+	w:hit(unit, 100)
+	w:frame()
+
+	local e = w:entry(unit)
+
+	run_until_demoted(t, w, e)
+
+	-- Right after the sweep read it, so the next read is 0.2 s away.
+	local frames = 0
+
+	repeat
+		w:frame()
+		frames = frames + 1
+		t.ok(frames < 100)
+	until e.probe_t == w.t
+
+	local gen = e.gen
+
+	-- Healthbars.lua reads the settings again after each change (on_setting_changed).
+	w.features.enabled = false
+	Records.read_settings(w.cfg, w.env.mod)
+	w:frame()
+	t.eq(e.n_num, 0, "cleared at the first update, as HM removes the marker")
+	t.eq(e.ni, 0)
+	w.features.enabled = true
+	Records.read_settings(w.cfg, w.env.mod)
+	w:frame()
+	t.eq(e.gen, gen, "the same entry: the sweep had not reached it")
+	t.eq(w:entry(unit), e)
+	w:hit(unit, 40)
+	w:frame()
+	t.same(values_of(e), { 40 }, "only the new number, as on HM's new marker")
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("a numbered candidate whose numbers ran out leaves the list at the next update, keeping num_next", function(t)
+	local w = numbers_world(t)
+	local unit = w:spawn()
+	local st = w.st
+
+	w:frame()
+	w:hit(unit, 100, { critical = true })
+	w:frame()
+
+	local e = w:entry(unit)
+
+	run_until_demoted(t, w, e)
+	t.eq(e.num_next, true)
+
+	-- As the draw drops each expired number.
+	while e.num_head do
+		w.Numbers.drop(st.num_pool, e, false, e.num_head)
+	end
+
+	t.eq(e.n_num, 0)
+	t.eq(e.ni, 1, "still listed until the update")
+	w:check_invariants(t)
+	w:frame()
+	t.eq(e.ni, 0, "off the list")
+	t.eq(st.n_numc, 0)
+	t.eq(e.num_next, true, "num_next stays, as add_on_next_number")
+	t.eq(e.state, w.Records.CAND)
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("a numbered candidate's death is read in its update, also past the watch's 32 a frame", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = numbers_world(t, { is_server = is_server })
+		local st = w.st
+		local units = {}
+
+		w:frame()
+
+		for i = 1, 40 do
+			units[i] = w:spawn()
+		end
+
+		w:frame()
+
+		for i = 1, 40 do
+			w:hit(units[i], 100)
+		end
+
+		w:frames(4)
+
+		local entries = {}
+
+		for i = 1, 40 do
+			entries[i] = w:entry(units[i])
+			t.eq(entries[i].state, w.Records.REC, where)
+		end
+
+		for i = 1, 40 do
+			run_until_demoted(t, w, entries[i])
+		end
+
+		for i = 1, 40 do
+			t.eq(entries[i].state, w.Records.CAND, where)
+			t.ok(entries[i].ni > 0, where .. ": numbered " .. i)
+		end
+
+		-- 40 deaths in one frame, half of them without unit_died: every one is read in this update.
+		for i = 1, 40 do
+			w:kill(units[i], { no_event = i % 2 == 0 })
+		end
+
+		w:frame()
+
+		for i = 1, 40 do
+			local e = entries[i]
+
+			t.eq(e.dying, true, where .. ": dying " .. i)
+			t.eq(e.state, w.Records.REC)
+			t.same(values_of(e), { 900, 100 }, where .. ": the kill number newest, the old one kept")
+		end
+
+		t.eq(st.n_numc, 0)
+		w:check_invariants(t, { after_update = true })
+
+		-- 80 numbers live grew the pool past its own 64; a detach trims it back.
+		t.ok(st.num_pool.n_created >= 80, where .. ": the pool grew")
+		w:detach()
+		t.eq(st.num_pool.n_free, 64, where .. ": trimmed")
+		t.eq(st.num_pool.n_created, 64)
+		w:check_invariants(t)
+		w:attach()
+
+		-- Post-kill 0 without a DPS report: nothing to draw, so it is released, its numbers back in the
+		-- pool.
+		w:set("post_kill_display_duration", 0)
+		w:set("show_dps", false)
+
+		local unit = w:spawn()
+
+		w:frame()
+		w:hit(unit, 100)
+		w:frame()
+
+		local e = w:entry(unit)
+
+		run_until_demoted(t, w, e)
+		t.eq(st.n_numc, 1)
+		w:kill(unit, { no_event = true })
+		w:frame()
+		t.eq(w:entry(unit), nil, where .. ": released")
+		t.eq(e.n_num, 0)
+		t.eq(e.num_head, false)
+		t.eq(st.n_numc, 0)
+		w:check_invariants(t, { after_update = true })
+	end
+end)
+
+test("every release lets go of a numbered candidate and its numbers", function(t)
+	local w = numbers_world(t)
+	local st = w.st
+
+	local function numbered(options)
+		local unit = w:spawn(options)
+
+		w:frame()
+		w:hit(unit, 100)
+		w:frame()
+
+		local e = w:entry(unit)
+
+		run_until_demoted(t, w, e)
+		t.ok(e.ni > 0)
+
+		return unit, e
+	end
+
+	local function released(label, e)
+		t.eq(e.state, w.Records.FREE, label)
+		t.eq(e.ni, 0, label)
+		t.eq(e.n_num, 0, label)
+		t.eq(e.num_head, false, label .. ": no number on a pooled entry")
+		t.eq(st.n_numc, 0, label)
+		w:check_invariants(t)
+	end
+
+	-- The unit is deleted: the numbered step reads it at once.
+	local unit, e = numbered()
+
+	w:delete(unit)
+	w:frame()
+	released("unit gone", e)
+
+	-- The breed turned off without a settings read: the sweep releases it.
+	local features = { enabled = true, show_healthbar = true, show_damage_numbers = true }
+
+	unit, e = numbered({ features = features })
+	features.enabled = false
+	w:run(0.25)
+	released("breed off", e)
+
+	-- The resync drops it.
+	unit, e = numbered()
+	w.Records.drop(st, unit)
+	released("Records.drop", e)
+
+	-- The handle comes back as a new unit: the pool hands the released entry out again at once.
+	unit, e = numbered({ unit = "handle" })
+
+	local gen = e.gen
+
+	w:spawn({ unit = "handle" })
+	t.eq(e.gen, gen + 1, "a spawn on the same handle released it")
+	t.eq(w:entry("handle").seeded, false, "a fresh entry")
+	t.eq(w:entry("handle").n_num, 0)
+	t.eq(w:entry("handle").ni, 0)
+	t.eq(st.n_numc, 0)
+	w:check_invariants(t)
+	w:delete("handle")
+	w:frame()
+
+	-- The HUD goes, and a second bind.
+	local _, first = numbered()
+	local _, second = numbered()
+
+	w:detach()
+	released("wipe", first)
+	released("wipe", second)
+	t.eq(st.num_pool.n_live, 0)
+	t.eq(st.num_pool.n_free, 64, "the pool trimmed to its own")
+	w:attach()
+	_, e = numbered()
+	w:attach()
+	released("a second bind", e)
+end)
+
+test("no getter runs on a removed extension: deaths read after the extension went, with numbers on", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = numbers_world(t, { is_server = is_server })
+		local member_unit, record_unit = w:spawn(), w:spawn()
+
+		w:frame()
+		w:hit(member_unit, 100)
+		w:hit(record_unit, 100)
+		w:frame()
+
+		local member, record = w:entry(member_unit), w:entry(record_unit)
+
+		run_until_demoted(t, w, member)
+		run_until_demoted(t, w, record)
+		w:hit(record_unit, 50)
+		w:frame()
+		t.eq(member.ni, 1, where)
+		t.eq(record.state, w.Records.REC, where)
+		-- Past the merge window, so the kill number is a number of its own.
+		w:run(0.5)
+
+		-- The extensions go before the deaths are read; the world's extensions raise an error on any
+		-- getter now. A client's unit loses it before the is_dead field arrives, and the report of the
+		-- killing blow comes in that frame; on the host unit_died names the unit first.
+		for _, unit in ipairs({ member_unit, record_unit }) do
+			if is_server then
+				w:kill(unit)
+				w:remove_extension(unit)
+			else
+				w:kill(unit, { strip = true })
+				w:report(unit, { critical = true, damage = 900 })
+			end
+		end
+
+		w:frame()
+
+		for _, e in ipairs({ member, record }) do
+			t.eq(e.dying, true, where .. ": promoted as dying")
+			t.eq(e.ni, 0)
+			t.eq(e.num_head.crit, not is_server, where .. ": a client's reports colour it, the host's is white")
+		end
+
+		t.same(values_of(member), { 900, 100 }, where)
+		t.same(values_of(record), { 850, 50, 100 }, where)
+		w:run(0.5)
+		w:check_invariants(t, { after_update = true })
+	end
+end)
+
+-- ---------------------------------------------------------------------------
 -- Pool and containers
 -- ---------------------------------------------------------------------------
 
@@ -1401,11 +2247,13 @@ end)
 -- ---------------------------------------------------------------------------
 
 -- Random spawns, hits, heals, shield changes, deaths, deletions, HUD rebuilds, setting changes
--- and reloads; the container invariants after every frame, every candidate visited within 0.25 s
--- and every host record read every frame. The world's extensions fail the test on a health read
--- after HEALTH_ALIVE was cleared.
+-- and reloads, with damage numbers on; the container invariants after every frame (numbered
+-- candidates and the numbers' pool included), every candidate visited within 0.25 s and every host
+-- record read every frame. The world's extensions fail the test on a health read after
+-- HEALTH_ALIVE was cleared, and on any read of a removed extension.
 local function property_run(t, seed, dt, is_server)
-	local w = world(t, { settings = settings(), is_server = is_server })
+	local w = world(t, { settings = settings({ show_damage_numbers = true }), features = { show_damage_numbers = true },
+		is_server = is_server, draws_numbers = true })
 	local rng = seed
 	local units = {}
 
@@ -1443,14 +2291,15 @@ local function property_run(t, seed, dt, is_server)
 		end
 	end
 
-	local seen = { promotions = 0, demotions = 0, deaths = 0, rebuilds = 0, reloads = 0 }
+	local seen = { promotions = 0, demotions = 0, numbered = 0, deaths = 0, rebuilds = 0, reloads = 0 }
 	local next_op = 0
 	local rebuilt, reloaded = false, false
 	local enable_at
 
 	-- 30 s of fight, ten events per second whatever the frame rate; about half of them change
-	-- something. A HUD rebuild at 10 s and a reload at 20 s for sure; the last 8 s bring only
-	-- spawns, so records go back to the candidates.
+	-- something. A HUD rebuild at 10 s and a reload at 20 s for sure; from 14 to 20 s and in the
+	-- last 8 s only spawns come, so records go back to the candidates, those with damage numbers as
+	-- numbered candidates (6.35 s after their last hit), and the reload lets go of those left.
 	for step = 1, math.floor(30 / dt) do
 		local op = 0
 
@@ -1466,7 +2315,7 @@ local function property_run(t, seed, dt, is_server)
 			else
 				op = random(200)
 
-				if w.t >= 22 and op > 24 then
+				if (w.t >= 14 and w.t < 20 or w.t >= 22) and op > 24 then
 					op = 0
 				end
 			end
@@ -1525,10 +2374,12 @@ local function property_run(t, seed, dt, is_server)
 		elseif op == 108 then
 			w:set("post_kill_display_duration", random(3) - 1)
 			w:set("show_dps", random(2) == 1)
+			w:set("show_damage_numbers", random(4) ~= 1)
 		elseif op == 109 then
 			-- A reload: a new records state from a fresh load of the file.
 			seen.promotions = seen.promotions + w.st.n_promotions
 			seen.demotions = seen.demotions + w.st.n_demotions
+			seen.numbered = seen.numbered + w.st.n_numbered
 			w:detach()
 			w.Records = w.env:load("Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua")
 			w.st = w.Records.new(w.deps)
@@ -1570,6 +2421,7 @@ local function property_run(t, seed, dt, is_server)
 
 	seen.promotions = seen.promotions + w.st.n_promotions
 	seen.demotions = seen.demotions + w.st.n_demotions
+	seen.numbered = seen.numbered + w.st.n_numbered
 
 	for name, count in pairs(seen) do
 		t.ok(count > 0, "the run had " .. name)

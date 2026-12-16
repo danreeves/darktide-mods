@@ -78,6 +78,7 @@ local function new_twin(t, options)
 			return G.table.new(0, n)
 		end,
 		los_policy = "fade",
+		Numbers = env:load(MOD_DIR .. "HealthbarsNumbers.lua"),
 	})
 
 	local ring = {}

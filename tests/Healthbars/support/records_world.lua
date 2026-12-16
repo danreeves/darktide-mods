@@ -5,9 +5,14 @@
 --
 -- The extensions follow the game's: the host's getters return Lua fields
 -- (scripts/extension_systems/health/health_extension.lua:49-104), a client's read the unit's game
--- object (husk_health_extension.lua:6-11, 57-83). Every getter raises an error once HEALTH_ALIVE no
--- longer holds the unit or the extension was removed, so a read after death or removal fails the
--- test.
+-- object (husk_health_extension.lua:6-11, 57-83). Every health getter raises an error once
+-- HEALTH_ALIVE no longer holds the unit or the extension was removed, so a read after death or
+-- removal fails the test. The last hit's getters (last_damaging_unit, last_hit_zone_name,
+-- was_hit_by_critical_hit_this_render_frame) raise only once the extension was removed: a removed
+-- extension is deleted (script_unit.lua:76-82; class.lua:5-11, 86-95), while the host keeps it
+-- after a kill (health_extension.lua:232-246) and a client until the unit goes. Only the host's
+-- hits set them (health_extension.lua:173-186; damage.lua:238-240); a client's are never set
+-- (husk_health_extension.lua:105-126).
 
 local World = {}
 World.__index = World
@@ -34,6 +39,7 @@ World.BREED = BREED
 --   ring       = false for a manager without the ring fields
 --   logic      = "game" (default) | "stand_in": support/game_modules.lua's HudHealthBarLogic, whose
 --                fractions follow the health at once and need no copy of the game's source
+--   draws_numbers = true: the records make damage numbers (the runtime's draws_numbers)
 function World.new(t, options)
 	options = options or {}
 
@@ -50,6 +56,7 @@ function World.new(t, options)
 
 	local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
 	local Records = env:load(MOD_DIR .. "HealthbarsRecords.lua")
+	local Numbers = env:load(MOD_DIR .. "HealthbarsNumbers.lua")
 	local features = {
 		enabled = true,
 		show_healthbar = true,
@@ -67,10 +74,13 @@ function World.new(t, options)
 
 	local world = setmetatable({
 		t = 0,
+		-- Frames run so far; the host's critical flag holds for the frame after its hit.
+		n_frames = 0,
 		env = env,
 		G = G,
 		template = template,
 		Records = Records,
+		Numbers = Numbers,
 		features = features,
 		is_server = options.is_server ~= false,
 		cfg = {},
@@ -80,8 +90,8 @@ function World.new(t, options)
 		player = "player",
 		warnings = {},
 		game_object_ids = {},
-		-- Engine reads, by kind (game-object fields on a client).
-		reads = { damage_taken = 0, max_health = 0, field = 0 },
+		-- Engine reads, by kind (game-object fields on a client; the last hit's getters).
+		reads = { damage_taken = 0, max_health = 0, field = 0, hit_info = 0 },
 	}, World)
 
 	-- Each entry has room for every field a report writes, as the game's Script.new_map(11) gives it
@@ -138,6 +148,8 @@ function World.new(t, options)
 			world.warnings[#world.warnings + 1] = text
 		end,
 		los_policy = options.los_policy,
+		Numbers = Numbers,
+		draws_numbers = options.draws_numbers == true,
 	}
 
 	Records.read_settings(world.cfg, env.mod)
@@ -173,6 +185,14 @@ local function make_extension(world, unit, health)
 		end
 	end
 
+	local function check_present(name)
+		world.reads.hit_info = world.reads.hit_info + 1
+
+		if world.env.units[unit] == nil or world.env.units[unit].health_system ~= health.extension then
+			error("getter " .. name .. " called on a removed extension", 3)
+		end
+	end
+
 	local extension = {
 		damage_taken = function()
 			check("damage_taken")
@@ -195,6 +215,21 @@ local function make_extension(world, unit, health)
 		is_alive = function()
 			return not health.dead
 		end,
+		last_damaging_unit = function()
+			check_present("last_damaging_unit")
+
+			return health.last_unit
+		end,
+		last_hit_zone_name = function()
+			check_present("last_hit_zone_name")
+
+			return health.zone
+		end,
+		was_hit_by_critical_hit_this_render_frame = function()
+			check_present("was_hit_by_critical_hit_this_render_frame")
+
+			return health.crit_frame == world.n_frames
+		end,
 	}
 
 	health.extension = extension
@@ -212,7 +247,7 @@ function World:spawn(options)
 
 	local unit = options.unit or ("enemy_" .. self.next_id)
 	local G = self.G
-	local health = { max = options.max or 1000, damage = options.damage or 0, dead = false }
+	local health = { max = options.max or 1000, damage = options.damage or 0, dead = false, crit_frame = -1 }
 	local extension = make_extension(self, unit, health)
 	local breed = options.breed or BREED
 	local unit_data = {
@@ -278,7 +313,26 @@ function World:report(unit, options)
 	manager._write_index = index % RING_SIZE + 1
 end
 
--- Damage with its report (no_report = true leaves the report out).
+-- The host's Damage.deal_damage names the hit's owner, zone and critical flag on the extension
+-- (damage.lua:238-240; health_extension.lua:173-186): options.attacker ("teammate"), options.zone
+-- (none) and options.critical, unless options.owner is false. The critical flag holds for the
+-- next frame, as the extension clears it in its pre_update (health_extension.lua:45-47). A
+-- client's extension is never told (husk_health_extension.lua:105-126), unless options.husk: the
+-- offline bench tells its husks (scripts/bench/healthbars/bench.lua:1293-1295).
+local function set_last_hit(world, health, options)
+	if (world.is_server or options.husk) and options.owner ~= false then
+		health.last_unit = options.attacker or "teammate"
+		health.zone = options.zone
+
+		if options.critical then
+			health.crit_frame = world.n_frames + 1
+		end
+	end
+end
+
+-- Damage with its report (no_report = true leaves the report out), which carries the hit's
+-- damage, weak spot and critical flag (options.report_critical, when the report's differs). On the
+-- host the extension also keeps the hit (set_last_hit).
 function World:hit(unit, amount, options)
 	options = options or {}
 
@@ -286,10 +340,11 @@ function World:hit(unit, amount, options)
 
 	-- The host's own counter is not capped at max health (health_extension.lua:75-77, 98-100).
 	health.damage = health.damage + amount
+	set_last_hit(self, health, options)
 
 	if not options.no_report then
 		self:report(unit, { attacker = options.attacker, attack_type = options.attack_type, damage = amount,
-			weakspot = options.weakspot, critical = options.critical })
+			weakspot = options.weakspot, critical = options.report_critical or options.critical })
 	end
 end
 
@@ -307,7 +362,7 @@ end
 -- (health_extension.lua:232-246); a client's health system does the same when the is_dead field
 -- arrives (health_system.lua:71-84). options.strip: a client unit whose health extension goes
 -- before the field arrives, owned by the death manager (minion_death_manager.lua:192), with no
--- unit_died.
+-- unit_died. options.hit: the killing blow's attacker, zone and critical flag (set_last_hit).
 function World:kill(unit, options)
 	options = options or {}
 
@@ -316,6 +371,10 @@ function World:kill(unit, options)
 
 	info.health.damage = info.health.max
 	info.health.dead = true
+
+	if options.hit then
+		set_last_hit(self, info.health, options.hit)
+	end
 
 	if options.strip then
 		info.unit_data.owned = true
@@ -352,6 +411,7 @@ function World:frame(dt)
 	local t = self.t + dt
 
 	self.t = t
+	self.n_frames = self.n_frames + 1
 	self.Records.poll_ring(self.st, self.attack_report, t, self.parent)
 	self.Records.update(self.st, dt, t)
 end
@@ -376,9 +436,10 @@ end
 -- The invariants of the records, checked from the containers: every entry is in exactly one of the
 -- pool, the candidates or the records; by_unit maps exactly the live ones; records are in spawn
 -- order; the watch and seed lists and lane B's list hold only candidates; the numbered candidates
--- (design-R2-D1.md 1.5, N1-N4) are candidates with live numbers. options.after_update: the caller
--- checks right after Records.update, with no draw since, when every numbered candidate still has
--- a number (a draw can let its last one expire). Returns the number of live entries.
+-- (design-R2-D1.md 1.5, N1-N4) are candidates with live numbers; every damage number is in one
+-- list, an entry's or the pool's free one (N5, design-R2.md LC1). options.after_update: the
+-- caller checks right after Records.update, with no draw since, when every numbered candidate
+-- still has a number (a draw can let its last one expire). Returns the number of live entries.
 function World:check_invariants(t, options)
 	local st = self.st
 	local Records = self.Records
@@ -474,6 +535,48 @@ function World:check_invariants(t, options)
 
 	t.ok(st.cands[st.n_cands + 1] == nil and st.recs[st.n_recs + 1] == nil and st.numc[st.n_numc + 1] == nil,
 		"no entry past the counts")
+
+	-- The damage numbers: each live entry's list holds n_num of them, no number is in two lists or
+	-- both in a list and free, the pool's free list holds n_free, and n_free + n_live == n_created.
+	-- A pooled entry holds none.
+	local pool = st.num_pool
+	local in_list = {}
+	local listed = 0
+
+	for e, where in pairs(seen) do
+		if where == "pool" then
+			t.eq(e.num_head, false, "a pooled entry keeps no number")
+			t.eq(e.n_num, 0, "a pooled entry's count")
+		else
+			local count = 0
+			local number = e.num_head
+
+			while number and count <= e.n_num do
+				t.ok(not in_list[number], "a number is in one list only")
+				in_list[number] = true
+				count = count + 1
+				number = number.next
+			end
+
+			t.eq(count, e.n_num, "an entry's list holds n_num numbers")
+			listed = listed + count
+		end
+	end
+
+	t.eq(listed, pool.n_live, "the live numbers are those in the lists")
+
+	local free = 0
+	local number = pool.head
+
+	while number and free <= pool.n_created do
+		t.ok(not in_list[number], "a free number is in no list")
+		in_list[number] = true
+		free = free + 1
+		number = number.next
+	end
+
+	t.eq(free, pool.n_free, "the free list holds n_free numbers")
+	t.eq(pool.n_free + pool.n_live, pool.n_created, "free + live == created")
 
 	-- Lane B's list holds every candidate once, linked both ways.
 	local listed, prev = 0, false
