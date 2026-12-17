@@ -206,26 +206,62 @@ return {
 		t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 1)
 	end },
 
-	{ "Path R draws no stagger state: Stagger hooks nothing while it draws the bars, the switch switches them", function(t)
-		local env = load(t, { stagger = true }, nil, nil, "r")
+	{ "Stagger is hooked with its setting under either renderer; a switch keeps the hooks and clears the caches", function(t)
+		local cases = 0
 
-		env.mod.on_enabled()
-		t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 0)
-		t.eq(count(env, "hook_safe", "BtStaggerAction", "leave"), 0)
+		for _, first in ipairs({ "markers", "r" }) do
+			local second = first == "r" and "markers" or "r"
 
-		-- Back to the markers: hooked now; to Path R again: switched off.
-		t.eq(env.mod.dev_set_renderer("markers"), true)
-		t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 1)
-		t.eq(count(env, "hook_safe", "BtStaggerAction", "leave"), 1)
+			-- On at the start: hooked once whichever renderer draws.
+			local env = load(t, { stagger = true }, nil, nil, first)
 
-		t.eq(env.mod.dev_set_renderer("r"), true)
-		t.eq(count(env, "hook_disable", "BtStaggerAction", "enter"), 1)
-		t.eq(count(env, "hook_disable", "BtStaggerAction", "leave"), 1)
+			env.mod.on_enabled()
+			t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 1, first)
+			t.eq(count(env, "hook_safe", "BtStaggerAction", "leave"), 1, first)
 
-		-- The setting changes nothing while Path R draws.
-		env.mod:set("stagger", false, true)
-		env.mod:set("stagger", true, true)
-		t.eq(count(env, "hook_enable", "BtStaggerAction", "enter"), 0)
+			-- The hooks record the host's end time, which the status engine's Stagger source reads.
+			hook_of(env, "BtStaggerAction", "enter")(nil, "staggered", nil, nil, { stagger_time = 7 })
+			t.eq(env.mod._stagger_end_times.staggered, 7, first .. ": the end time")
+			hook_of(env, "BtStaggerAction", "leave")(nil, "staggered")
+			t.eq(env.mod._stagger_end_times.staggered, nil, first .. ": gone at the leave")
+
+			-- Both switches keep the hooks as they are, and drop what they recorded.
+			for _, name in ipairs({ second, first }) do
+				local mod = env.mod
+
+				mod._stagger_end_times.unit = 12
+				mod._estimated_stagger_start_times.unit = 11
+				mod._estimated_stagger_states.unit = {}
+				t.eq(mod.dev_set_renderer(name), true)
+				t.eq(mod._stagger_end_times.unit, nil, first .. " to " .. name .. ": the end times")
+				t.eq(mod._estimated_stagger_start_times.unit, nil, first .. " to " .. name .. ": the estimates' starts")
+				t.eq(mod._estimated_stagger_states.unit, nil, first .. " to " .. name .. ": the estimates")
+				t.eq(count(env, "hook_disable", "BtStaggerAction", "enter"), 0, first .. " to " .. name)
+				t.eq(count(env, "hook_disable", "BtStaggerAction", "leave"), 0, first .. " to " .. name)
+			end
+
+			-- The setting switches them under the renderer that draws now.
+			env.mod:set("stagger", false, true)
+			t.eq(count(env, "hook_disable", "BtStaggerAction", "enter"), 1, first)
+			t.eq(count(env, "hook_disable", "BtStaggerAction", "leave"), 1, first)
+			env.mod:set("stagger", true, true)
+			t.eq(count(env, "hook_enable", "BtStaggerAction", "enter"), 1, first)
+			t.eq(count(env, "hook_enable", "BtStaggerAction", "leave"), 1, first)
+			t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 1, first)
+
+			-- Off at the start: nothing hooked, nor at a switch; the setting hooks them under the other
+			-- renderer.
+			env = load(t, {}, nil, nil, first)
+			env.mod.on_enabled()
+			t.eq(env.mod.dev_set_renderer(second), true)
+			t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 0, first .. ", off")
+			env.mod:set("stagger", true, true)
+			t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 1, second .. ", on")
+			t.eq(count(env, "hook_safe", "BtStaggerAction", "leave"), 1, second .. ", on")
+			cases = cases + 1
+		end
+
+		t.eq(cases, 2)
 	end },
 
 	{ "re-enabling the mod switches off the hooks whose feature is off", function(t)

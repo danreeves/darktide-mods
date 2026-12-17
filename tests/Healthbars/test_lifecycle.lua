@@ -853,7 +853,7 @@ return {
 		end
 	end },
 
-	{ "the stagger estimates leave Animation Events while Path R draws, and come back with the markers", function(t)
+	{ "the stagger estimates stay with Animation Events under either renderer; a switch clears what they recorded", function(t)
 		local game = new_game()
 
 		game.settings.stagger = true
@@ -874,16 +874,45 @@ return {
 		env.mods.animation_events = animation_events
 		env.mod.on_enabled()
 		t.eq(#animation_events.packs, 1, "registered with the markers")
-		t.ok(#animation_events.callbacks > 0)
+
+		local callbacks = #animation_events.callbacks
+
+		t.ok(callbacks > 0)
+
+		-- The estimate's start, as Animation Events calls it for a minion's stagger animation.
+		local function start(unit)
+			for i = 1, #animation_events.callbacks do
+				local entry = animation_events.callbacks[i]
+
+				if entry.event_name == "healthbars_stagger" then
+					entry.callback("an_animation", 1, unit, false, "minion")
+				end
+			end
+		end
 
 		env.mod._stagger_end_times.some_unit = 12
+		env.mod._estimated_stagger_start_times.some_unit = 11
 		t.eq(env.mod.dev_set_renderer("r"), true)
-		t.eq(#animation_events.packs, 0, "gone while Path R draws")
-		t.eq(#animation_events.callbacks, 0)
+		t.eq(#animation_events.packs, 1, "kept while Path R draws")
+		t.eq(#animation_events.callbacks, callbacks)
 		t.eq(env.mod._stagger_end_times.some_unit, nil, "what the hooks recorded goes")
+		t.eq(env.mod._estimated_stagger_start_times.some_unit, nil, "and what the estimates recorded")
+
+		start("staggered_unit")
+		t.ok(env.mod._estimated_stagger_start_times.staggered_unit ~= nil, "Path R's states get the estimate")
 
 		t.eq(env.mod.dev_set_renderer("markers"), true)
-		t.eq(#animation_events.packs, 1, "back with the markers")
+		t.eq(#animation_events.packs, 1, "kept with the markers")
+		t.eq(env.mod._estimated_stagger_start_times.staggered_unit, nil, "cleared at the switch back")
+
+		-- The setting takes them away under Path R.
+		t.eq(env.mod.dev_set_renderer("r"), true)
+		game.settings.stagger = false
+		env.mod.on_setting_changed("stagger")
+		t.eq(#animation_events.packs, 0, "gone with the setting")
+		t.eq(#animation_events.callbacks, 0)
+		start("other_unit")
+		t.eq(env.mod._estimated_stagger_start_times.other_unit, nil)
 	end },
 
 	-- -------------------------------------------------------------------------------------------
