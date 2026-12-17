@@ -8,7 +8,8 @@
 -- template hands out a status engine (get_status) whose counters each marker update raises, and
 -- with options.layout_counters also the layout's counters (boss_writes). With options.boss the HUD
 -- has a boss health element after the world markers (new_boss_element). The HUD's objective
--- progress bar element is game.progress, which a test sets (new_progress_element).
+-- progress bar element is game.progress, which a test sets (new_progress_element). add_psykhanium
+-- gives the numbers condition its Psykhanium: units with health, Attack.execute and the host.
 
 local HB_TYPE = "custom_healthbar"
 
@@ -150,7 +151,7 @@ end
 local function new_game(t, options)
 	options = options or {}
 
-	local game = { now = 0, persistent = {}, toggles = 0, switches = 0 }
+	local game = { now = 0, persistent = {}, toggles = 0, switches = 0, t = 0, frames = 0 }
 
 	local function spend(ms)
 		game.now = game.now + ms
@@ -210,7 +211,8 @@ local function new_game(t, options)
 
 	-- Path R: the runtime that HudElementHealthbarsOverhead forwards to. Its update costs 4 µs; its
 	-- draw costs 0.2 µs with nothing to show and 1 + 0.5 per bar µs otherwise, and draws a bar per
-	-- unit while force_visible is on and sleep is off.
+	-- unit while force_visible is on and sleep is off. A test that sets game.on_r_draw(runtime) sets
+	-- the text counters in every draw of the attached element, as the real draw does at its end.
 	local runtime
 
 	if options.path_r then
@@ -232,6 +234,10 @@ local function new_game(t, options)
 		function runtime.draw(r_element, dt, t, ui_renderer, render_settings)
 			if r_element ~= runtime.attached then
 				return
+			end
+
+			if game.on_r_draw then
+				game.on_r_draw(runtime)
 			end
 
 			local dev = runtime.dev
@@ -406,8 +412,10 @@ local function new_game(t, options)
 
 	game.Boss = Boss
 
+	-- game.attack_ms: what each call costs on the fake clock.
 	function Attack.add_attack_result()
 		game.attack_calls = (game.attack_calls or 0) + 1
+		spend(game.attack_ms or 0)
 	end
 
 	game.Attack = Attack
@@ -507,9 +515,10 @@ local function new_game(t, options)
 		return chunk(command)
 	end
 
-	-- One game frame: attack reports arrive (game.reports_per_frame), UIManager.update runs, then
-	-- the HUD updates and draws its elements in order, Path R's after the world markers'. Path R's
-	-- element reads the runtime's functions at every call.
+	-- One game frame: attack reports arrive (game.reports_per_frame), UIManager.update runs with the
+	-- main time (game.t, 0.016 s further each frame), then the HUD updates and draws its elements in
+	-- order, Path R's after the world markers'. Path R's element reads the runtime's functions at
+	-- every call. game.walking is true during the HUD's walks.
 	--
 	-- UIHud.update and UIHud.draw walk the element array with a limit fixed when the loop starts and
 	-- index every element (scripts/managers/ui/ui_hud.lua:373-375, 427-429). The loops below do the
@@ -517,19 +526,25 @@ local function new_game(t, options)
 	local function hud_walk(method)
 		local array = elements_array
 
+		game.walking = true
+
 		for i = 1, #array do
 			local hud_element = array[i]
 			local _ = hud_element.__class_name
 
 			hud_element[method](hud_element, 0.016, 0, game.ui_renderer, {}, nil)
 		end
+
+		game.walking = false
 	end
 
 	function game.frame()
 		local reports = game.reports_per_frame or 0
 
+		game.frames = game.frames + 1
+		game.t = game.t + 0.016
 		game.attack_report._write_index = (game.attack_report._write_index - 1 + reports) % 2048 + 1
-		G.Managers.ui:update(0.016, 0)
+		G.Managers.ui:update(0.016, game.t)
 		hud_walk("update")
 		hud_walk("draw")
 		spend(1)
@@ -879,6 +894,151 @@ local function add_engine(game, options)
 	game.exec({ op = "status" })
 	game.persistent.healthbars_bench.state.units = options.own_units or {}
 	game.gui, game.camera = gui, camera
+end
+
+-- The Psykhanium for the numbers condition: the game mode (options.mode, "shooting_range" unless
+-- given), the host's game session (options.server, true unless false), the local player's unit
+-- "player", and minions with a health extension (options.health, 1000) and a perception extension
+-- that is off unless the unit is in options.aware. The harness spawned options.units ("u1" to "u4"
+-- unless given); options.strangers are live minions it did not spawn. Attack.execute records each
+-- call in game.hits (unit, damage profile, arguments, frame, and whether the HUD was walking),
+-- takes game.damage (14) off the unit's health and writes an attack report through the manager
+-- instance, as the game's does on the host (scripts/utilities/attack/attack.lua:396).
+-- game.health[unit] is { cur, max }; game.lowest is the lowest share of health after a hit.
+local function add_psykhanium(game, options)
+	options = options or {}
+
+	local G = game.globals
+	local units = options.units or { "u1", "u2", "u3", "u4" }
+	local minions = {}
+	local aware = {}
+
+	for i = 1, #units do
+		minions[#minions + 1] = units[i]
+	end
+
+	for _, unit in ipairs(options.strangers or {}) do
+		minions[#minions + 1] = unit
+	end
+
+	for _, unit in ipairs(options.aware or {}) do
+		aware[unit] = true
+	end
+
+	-- The player's unit is alive with health too, so only its breed keeps it out.
+	local player_health = { cur = 150, max = 150 }
+	local alive, health_alive = { player = 1 }, { player = true }
+	local extensions = {
+		player = {
+			health_system = {
+				current_health = function()
+					return player_health.cur
+				end,
+				max_health = function()
+					return player_health.max
+				end,
+			},
+			unit_data_system = {
+				breed = function()
+					return { breed_type = "player" }
+				end,
+			},
+		},
+	}
+
+	game.health, game.hits, game.damage, game.lowest = { player = player_health }, {}, 14, 1
+
+	for i = 1, #minions do
+		local unit = minions[i]
+		local health = { cur = options.health or 1000, max = options.health or 1000 }
+
+		alive[unit], health_alive[unit] = i + 1, true
+		game.health[unit] = health
+		extensions[unit] = {
+			health_system = {
+				current_health = function()
+					return health.cur
+				end,
+				max_health = function()
+					return health.max
+				end,
+			},
+			perception_system = {
+				is_perception_disabled = function()
+					return not aware[unit]
+				end,
+			},
+			unit_data_system = {
+				breed = function()
+					return { breed_type = "minion" }
+				end,
+			},
+		}
+	end
+
+	G.ALIVE, G.HEALTH_ALIVE = alive, health_alive
+	G.ScriptUnit = {
+		has_extension = function(unit, system)
+			return extensions[unit] and extensions[unit][system] or nil
+		end,
+	}
+
+	local mode = options.mode or "shooting_range"
+
+	G.Managers.state.game_mode = {
+		game_mode_name = function()
+			return mode
+		end,
+	}
+	G.Managers.state.game_session = {
+		is_server = function()
+			return options.server ~= false
+		end,
+	}
+	G.Managers.player = {
+		local_player = function()
+			return { player_unit = "player" }
+		end,
+	}
+
+	local profiles = { knocked_down_tick = { name = "knocked_down_tick" } }
+	local Attack = {
+		execute = function(unit, profile, ...)
+			local args = {}
+
+			for i = 1, select("#", ...), 2 do
+				local key, value = select(i, ...)
+
+				args[key] = value
+			end
+
+			game.hits[#game.hits + 1] = { unit = unit, profile = profile, args = args, frame = game.frames,
+				walking = game.walking == true }
+
+			local health = game.health[unit]
+
+			health.cur = health.cur - game.damage
+			game.lowest = math.min(game.lowest, health.cur / health.max)
+			game.attack_report:add_attack_result(profile, unit, args.attacking_unit, nil, nil, false, game.damage,
+				"damaged", args.attack_type, "full", false)
+			game.attack_report._write_index = game.attack_report._write_index % 2048 + 1
+		end,
+	}
+	local previous = G.require or require
+
+	G.require = function(path)
+		if path == "scripts/utilities/attack/attack" then
+			return Attack
+		elseif path == "scripts/settings/damage/damage_profile_templates" then
+			return profiles
+		end
+
+		return previous(path)
+	end
+
+	game.profiles = profiles
+	game.exec({ op = "status" })
+	game.persistent.healthbars_bench.state.units = units
 end
 
 return {
@@ -2270,5 +2430,511 @@ return {
 		t.eq(state.progress_bar.element, nil)
 		t.eq(game.exec({ op = "status" }).boss.progress_bar_open, false)
 		t.same(game.exec({ op = "progress_bar", open = false }), { progress_bar = "none open" })
+	end },
+	{ "Path R's text counters: read after its timed draw in each recorded frame and no other, summarized per block", function(t)
+		local game = new_game(t, { path_r = true })
+		local runtime = game.runtime
+		local reads = 0
+
+		-- texts_drawn is the square of the frame's number, so the series shows which frames were read
+		-- and its median and mean differ, and its reads are counted. The other counters are fixed, in
+		-- the runtime's own fields.
+		game.on_r_draw = function(r)
+			game.texts_value = game.frames * game.frames
+			rawset(r, "n_dps", 1)
+			rawset(r, "n_nc_view", 2)
+			rawset(r, "records", { n_numc = 3, num_pool = { n_live = 5 } })
+		end
+		setmetatable(runtime, {
+			__index = function(_, key)
+				if key == "n_texts" then
+					reads = reads + 1
+
+					return game.texts_value
+				end
+			end,
+		})
+		game.exec({ op = "install" })
+		game.exec({
+			op = "start",
+			pattern = { "vis", "off" },
+			conditions = { vis = { renderer = "r", visible = true }, off = { enabled = false } },
+			frames = 5,
+			drop = 2,
+		})
+
+		for _ = 1, 30 do
+			game.frame()
+		end
+
+		local results = game.exec({ op = "results" })
+		local vis, off = results.blocks[1], results.blocks[2]
+
+		t.eq(results.run.done, true)
+		-- Frame 1 queues the vis block's condition, frame 2 applies it, frames 2 and 3 are dropped and
+		-- frames 4 to 8 recorded; the off block has no Path R element.
+		t.eq(reads, 5, "read in the recorded frames only")
+		t.same(game.exec({ op = "raw", block = 1 }).series.r_texts, { 16, 25, 36, 49, 64 })
+		t.same(vis.r_text_counters, {
+			texts_drawn = { min = 16, median = 36, max = 64, mean = 38 },
+			numbers_live = { min = 5, median = 5, max = 5 },
+			numbered_candidates = { min = 3, median = 3, max = 3 },
+			numbered_in_view = { min = 2, median = 2, max = 2 },
+			dps_reports = { min = 1, median = 1, max = 1 },
+		})
+		-- Path R's 4 µs update and 3 µs draw (4 bars) over the median of 36 texts, beside the time per
+		-- bar.
+		t.near(vis.stats.r_us.median, 7, 1e-6)
+		t.near(vis.r_us_per_text, 7 / 36, 1e-6)
+		t.near(vis.r_us_per_drawn_bar, 7 / 4, 1e-6)
+		t.eq(results.conditions.vis.r_texts_mean, 38)
+		t.eq(off.r_text_counters.texts_drawn.max, 0)
+		t.eq(off.r_us_per_text, nil)
+		t.eq(results.conditions.off.r_texts_mean, 0)
+
+		-- The read allocates nothing.
+		local state = game.persistent.healthbars_bench.state
+		local run = state.run
+
+		state.run = { phase = "record", done = false }
+		collectgarbage("stop")
+
+		local before = collectgarbage("count")
+
+		for _ = 1, 1000 do
+			state.impl.sample_r_texts(runtime)
+		end
+
+		local after = collectgarbage("count")
+
+		collectgarbage("restart")
+		state.run = run
+		t.eq(after - before, 0, "no allocation")
+		t.eq(reads, 1005)
+		game.exec({ op = "remove" })
+
+		-- A Path R without the counters (R1) records zeros; a Healthbars without Path R has none.
+		local plain = new_game(t, { path_r = true })
+
+		plain.exec({ op = "install" })
+		plain.exec({ op = "start", pattern = { "vis" }, conditions = { vis = { renderer = "r", visible = true } },
+			frames = 5, drop = 2 })
+
+		for _ = 1, 20 do
+			plain.frame()
+		end
+
+		local block = plain.exec({ op = "results" }).blocks[1]
+
+		t.eq(block.r_text_counters.texts_drawn.max, 0)
+		t.eq(block.r_text_counters.numbers_live.max, 0)
+		t.eq(block.r_us_per_text, nil)
+		plain.exec({ op = "remove" })
+
+		local without = new_game(t)
+
+		without.exec({ op = "install" })
+		without.exec({ op = "start", pattern = { "on" }, conditions = { on = {} }, frames = 5, drop = 2 })
+
+		for _ = 1, 20 do
+			without.frame()
+		end
+
+		t.eq(without.exec({ op = "results" }).blocks[1].r_text_counters, nil)
+		without.exec({ op = "remove" })
+	end },
+
+	{ "numbers: refused outside the Psykhanium, as a client, without the harness's own minions, and with an older harness's swaps", function(t)
+		local conditions = { num = { renderer = "r", visible = true, numbers = true } }
+
+		local function start(options, units)
+			local game = new_game(t, { path_r = true })
+
+			add_psykhanium(game, options)
+
+			if units then
+				game.persistent.healthbars_bench.state.units = units
+			end
+
+			game.exec({ op = "install" })
+
+			return game, game.exec({ op = "start", pattern = { "num" }, conditions = conditions, frames = 5, drop = 1 })
+		end
+
+		local function refused(reply, text)
+			t.ok(reply.error and reply.error:find(text, 1, true), tostring(reply.error))
+		end
+
+		local game, reply = start({ mode = "coop_complete_objective" })
+
+		refused(reply, "condition num: numbers: only in the Psykhanium (game mode coop_complete_objective)")
+		game, reply = start({ server = false })
+		refused(reply, "numbers: only as host")
+		-- Live minions that the harness did not spawn; the player's unit in its list.
+		game, reply = start({ units = {}, strangers = { "s1", "s2" } })
+		refused(reply, "numbers: no live enemy the harness spawned")
+		game, reply = start({ units = {}, strangers = { "s1" } }, { "player" })
+		refused(reply, "numbers: no live enemy the harness spawned")
+
+		for _ = 1, 10 do
+			game.frame()
+		end
+
+		t.eq(#game.hits, 0)
+
+		-- Allowed at the start, out of the Psykhanium when the block's condition is applied: the run
+		-- ends with the refusal and nothing is hit.
+		game, reply = start({})
+		t.eq(reply.started, 1)
+		game.globals.Managers.state.game_mode = {
+			game_mode_name = function()
+				return "hub"
+			end,
+		}
+
+		for _ = 1, 10 do
+			game.frame()
+		end
+
+		local results = game.exec({ op = "results" })
+
+		t.eq(results.run.done, true)
+		t.eq(results.run.error, "applying block 1: numbers: only in the Psykhanium (game mode hub)")
+		t.eq(#game.hits, 0)
+		t.eq(game.exec({ op = "status" }).numbers.on, false)
+		game.exec({ op = "remove" })
+
+		-- A later block that fails to apply ends the run, and the hits with it.
+		game = new_game(t, { path_r = true })
+		add_psykhanium(game, {})
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "m", "r" },
+			conditions = { m = { numbers = true }, r = { renderer = "r", numbers = true } }, frames = 50, drop = 1 })
+
+		for _ = 1, 20 do
+			game.frame()
+		end
+
+		t.ok(#game.hits > 0, "hits in the first block")
+		game.healthbars.dev_set_renderer = nil
+
+		for _ = 1, 100 do
+			game.frame()
+		end
+
+		local count = #game.hits
+
+		results = game.exec({ op = "results" })
+		refused({ error = results.run.error }, "applying block 2:")
+		refused({ error = results.run.error }, "this Healthbars has no dev_set_renderer")
+
+		for _ = 1, 200 do
+			game.frame()
+		end
+
+		t.eq(#game.hits, count)
+		t.eq(game.exec({ op = "status" }).numbers.on, false)
+		game.exec({ op = "remove" })
+
+		-- Swaps an older harness installed: refused until remove and install.
+		game = new_game(t, { path_r = true })
+		add_psykhanium(game, {})
+		game.exec({ op = "install" })
+		game.persistent.healthbars_bench.state.swaps[1].version = 1
+		refused(game.exec({ op = "start", pattern = { "num" }, conditions = conditions }), "an older harness's")
+		game.exec({ op = "remove" })
+		game.exec({ op = "install" })
+		t.eq(game.exec({ op = "start", pattern = { "num" }, conditions = conditions, frames = 5, drop = 1 }).started, 1)
+		game.exec({ op = "remove" })
+	end },
+
+	{ "numbers: the harness's minions in turn, each every 2.5 s, one hit a frame at most, both renderers, outside the timed sections", function(t)
+		local game = new_game(t, { path_r = true })
+
+		add_psykhanium(game, { strangers = { "s1" } })
+		-- The player's unit in the harness's list is never a target, nor the stranger s1.
+		game.persistent.healthbars_bench.state.units = { "u1", "u2", "player", "u3", "u4" }
+		-- Each attack report costs 50 µs on the fake clock, inside the atk timing wrapper.
+		game.attack_ms = 0.05
+		game.exec({ op = "install" })
+
+		local started = game.exec({
+			op = "start",
+			pattern = { "r", "m" },
+			conditions = {
+				r = { renderer = "r", visible = true, numbers = true },
+				m = { renderer = "markers", visible = true, numbers = true },
+			},
+			frames = 400,
+			drop = 10,
+		})
+
+		t.eq(started.started, 2)
+
+		for _ = 1, 900 do
+			game.frame()
+		end
+
+		local results = game.exec({ op = "results" })
+		local hits = game.hits
+
+		t.eq(results.run.done, true)
+		t.eq(results.run.error, nil)
+		t.ok(#hits >= 20, "hits: " .. #hits)
+
+		-- u1 to u4 in turn across both blocks, 2.5 / 4 s apart (a frame is 0.016 s), so each every
+		-- 2.5 s; never during the HUD's walk; the knocked-down tick's call with the player as attacker.
+		local order = { "u1", "u2", "u3", "u4" }
+
+		for i = 1, #hits do
+			local hit = hits[i]
+
+			t.eq(hit.unit, order[(i - 1) % 4 + 1], "hit " .. i)
+			t.eq(hit.walking, false, "outside the HUD's walk")
+			t.eq(hit.profile, game.profiles.knocked_down_tick)
+			t.same(hit.args, {
+				target_index = 1,
+				target_number = 1,
+				power_level = 100,
+				hit_zone_name = "torso",
+				attacking_unit = "player",
+				attack_type = "melee",
+				is_critical_strike = false,
+				instakill = false,
+			})
+
+			if i > 1 then
+				local gap = (hit.frame - hits[i - 1].frame) * 0.016
+
+				t.ok(math.abs(gap - 0.625) <= 0.016 + 1e-9, "gap " .. gap)
+			end
+
+			if i > 4 then
+				local period = (hit.frame - hits[i - 4].frame) * 0.016
+
+				t.ok(math.abs(period - 2.5) <= 0.016 + 1e-9, "period " .. period)
+			end
+		end
+
+		-- Each block: 6.4 s recorded, 10 or 11 hits; their attack reports went through the atk timing
+		-- wrapper, which kept none of their time, and counted in ring in the same frames.
+		for b = 1, 2 do
+			local block = results.blocks[b]
+			local numbers = block.numbers
+
+			t.ok(numbers.hits == 10 or numbers.hits == 11, "hits " .. numbers.hits)
+			t.near(numbers.hits_per_s, numbers.hits / 6.4, 1e-6)
+			t.eq(numbers.late, 0)
+			t.eq(numbers.skipped_guard + numbers.skipped_gone + numbers.skipped_aware, 0)
+			t.ok(numbers.kb_per_hit ~= nil, "KB per hit")
+			t.eq(block.stats.atk.max, 0)
+			t.near(block.stats.ring.mean * 400, numbers.hits, 1e-9)
+		end
+
+		t.ok(game.attack_calls >= #hits, "the reports went through the wrapper")
+		t.eq(results.blocks[1].stats.r_drawn.min, 4, "Path R drew the bars in the first block")
+		t.eq(results.blocks[2].markers_at_end, 4, "the world markers in the second")
+		t.eq(game.health.s1.cur, 1000)
+		t.eq(game.health.player.cur, 150)
+
+		-- The run's final condition turned it off.
+		local count = #hits
+
+		for _ = 1, 100 do
+			game.frame()
+		end
+
+		t.eq(#game.hits, count)
+		t.eq(game.exec({ op = "status" }).numbers.on, false)
+
+		-- A frame without a hit due allocates nothing; remove turns the condition off.
+		game.exec({ op = "start", pattern = { "r" }, conditions = { r = { renderer = "r", visible = true, numbers = true } },
+			frames = 400, drop = 10 })
+
+		for _ = 1, 50 do
+			game.frame()
+		end
+
+		local state = game.persistent.healthbars_bench.state
+		local nb = state.numbers
+
+		t.eq(nb.on, true)
+		t.ok(#game.hits > count, "hit again")
+		count = #game.hits
+
+		local due = nb.next_t
+
+		collectgarbage("stop")
+
+		local before = collectgarbage("count")
+
+		for _ = 1, 1000 do
+			state.impl.frame_start(due - 0.001)
+		end
+
+		local after = collectgarbage("count")
+
+		collectgarbage("restart")
+		t.eq(after - before, 0, "no allocation")
+		t.eq(#game.hits, count)
+
+		-- A 5 s hitch: one hit, no burst of the turns it missed, counted as late; the next turn an
+		-- interval later.
+		local late, hitch = nb.late, due + 5
+
+		state.impl.frame_start(hitch)
+		t.eq(#game.hits, count + 1)
+		state.impl.frame_start(hitch + 0.001)
+		state.impl.frame_start(hitch + 0.002)
+		t.eq(#game.hits, count + 1, "no burst")
+		t.eq(nb.late, late + 1)
+		t.near(nb.next_t, hitch + 0.625, 1e-9)
+
+		local report = game.exec({ op = "remove" })
+		local off = false
+
+		for i = 1, #report do
+			off = off or report[i] == "numbers: off"
+		end
+
+		t.ok(off, "remove reports it")
+		t.eq(nb.on, false)
+		t.eq(nb.targets, false)
+	end },
+
+	{ "numbers: never below half an enemy's health; a turn that could go below is skipped, a pass of them stops the run", function(t)
+		local game = new_game(t, { path_r = true })
+
+		-- 100 health and hits of 10: the first may take 10 % (the bound before a hit was measured),
+		-- the next ones twice the largest so far, 20, so each enemy is hit down to 60.
+		add_psykhanium(game, { units = { "u1", "u2" }, health = 100 })
+		game.damage = 10
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "num", "num" },
+			conditions = { num = { renderer = "r", visible = true, numbers = true } }, frames = 1000, drop = 1 })
+
+		for _ = 1, 800 do
+			game.frame()
+		end
+
+		local results = game.exec({ op = "results" })
+		local numbers = game.exec({ op = "status" }).numbers
+
+		t.eq(#game.hits, 8)
+		t.eq(game.health.u1.cur, 60)
+		t.eq(game.health.u2.cur, 60)
+		t.ok(game.lowest >= 0.5, "lowest share " .. game.lowest)
+		t.eq(results.run.done, true)
+		t.eq(results.run.error, "numbers: every enemy was skipped in turn (skips so far: 2 at the 50 % floor, 0 gone, " ..
+			"0 not passive, 0 hurt by something else): despawn and spawn new ones; stopped")
+		t.eq(#results.blocks, 0, "the block that was recording is dropped")
+		t.eq(numbers.on, false)
+		t.eq(numbers.stopped, results.run.error)
+		t.eq(numbers.hits, 8)
+		t.eq(numbers.skipped_guard, 2)
+		t.eq(numbers.max_hit, 10)
+		t.eq(numbers.live_units, 2)
+		t.eq(numbers.max_health, 100)
+		t.near(numbers.lowest_health_share, 0.6, 1e-9)
+		-- The run's final condition at the next frame: Healthbars on, the knobs off.
+		t.eq(game.runtime.dev.force_visible, false)
+		t.eq(game.healthbars.enabled, true)
+		game.exec({ op = "remove" })
+	end },
+
+	{ "numbers: a hit beyond the guard's bound stops the run; an enemy hurt by something else or aware is skipped", function(t)
+		local conditions = { num = { renderer = "r", visible = true, numbers = true } }
+
+		local function run(options, damage)
+			local game = new_game(t, { path_r = true })
+
+			add_psykhanium(game, options)
+			game.damage = damage
+			game.exec({ op = "install" })
+			game.exec({ op = "start", pattern = { "num" }, conditions = conditions, frames = 1000, drop = 1 })
+
+			return game
+		end
+
+		-- 15 of 100 health where the first hit may take 10: stopped after that hit.
+		local game = run({ units = { "u1", "u2" }, health = 100 }, 15)
+
+		for _ = 1, 300 do
+			game.frame()
+		end
+
+		t.eq(#game.hits, 1)
+		t.eq(game.health.u1.cur, 85)
+		t.eq(game.exec({ op = "results" }).run.error, "numbers: a hit took 15.0 health, more than the 10.0 the guard " ..
+			"allowed (the character's damage buffs?); stopped")
+		t.eq(game.exec({ op = "status" }).numbers.on, false)
+
+		-- 3 health gone from u1 between two of its hits (a DoT, or the tester): u1 leaves the rotation
+		-- and its turns stay empty, the others are still hit; once they are hurt too, a pass of empty
+		-- turns stops the run.
+		game = run({ units = { "u1", "u2", "u3" } }, 14)
+
+		for _ = 1, 300 do
+			if #game.hits == 3 then
+				break
+			end
+
+			game.frame()
+		end
+
+		game.health.u1.cur = game.health.u1.cur - 3
+
+		for _ = 1, 500 do
+			game.frame()
+		end
+
+		local count = #game.hits
+
+		t.ok(count >= 7, "hits: " .. count)
+
+		for i = 4, count do
+			t.ok(game.hits[i].unit ~= "u1", "u1 is out of the rotation")
+		end
+
+		t.eq(game.exec({ op = "results" }).run.error, nil)
+		t.ok(game.exec({ op = "status" }).numbers.skipped_foreign >= 2, "u1's turns")
+		game.health.u2.cur = game.health.u2.cur - 1
+		game.health.u3.cur = game.health.u3.cur - 1
+
+		for _ = 1, 300 do
+			game.frame()
+		end
+
+		t.eq(#game.hits, count)
+		t.ok(game.health.u1.cur > 500 and game.health.u2.cur > 500 and game.health.u3.cur > 500)
+
+		local error_text = game.exec({ op = "results" }).run.error
+
+		t.ok(error_text and error_text:find("^numbers: every enemy was skipped in turn %(skips so far: 0 at the 50 %% " ..
+			"floor, 0 gone, 0 not passive, %d+ hurt by something else%)"), tostring(error_text))
+
+		-- u2's perception is on: its turns stay empty, and u1 is still hit every 2.5 s.
+		game = run({ units = { "u1", "u2" }, aware = { "u2" } }, 14)
+
+		for _ = 1, 700 do
+			game.frame()
+		end
+
+		local hits = game.hits
+		local skipped = game.exec({ op = "status" }).numbers.skipped_aware
+
+		t.ok(#hits >= 4, "hits: " .. #hits)
+
+		for i = 1, #hits do
+			t.eq(hits[i].unit, "u1")
+
+			if i > 1 then
+				t.ok(math.abs((hits[i].frame - hits[i - 1].frame) * 0.016 - 2.5) <= 0.016 + 1e-9, "every 2.5 s")
+			end
+		end
+
+		t.ok(skipped == #hits or skipped == #hits - 1, "skipped " .. skipped)
+		t.eq(game.exec({ op = "results" }).run.error, nil)
+		game.exec({ op = "remove" })
 	end },
 }

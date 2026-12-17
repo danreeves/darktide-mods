@@ -29,6 +29,8 @@ and can't be removed. A replaced function is restored only while it still holds 
 | `atk` | `AttackReportManager.add_attack_result`, timed on the attack-report manager instance: Healthbars registers and switches its own hook on the class at runtime, and DMF finds a hook by the class field's current value |
 | `r_upd`, `r_drw` | Path R's update and draw: the `update` and `draw` of its runtime table, `get_mod("Healthbars")._hb_runtime`. Its HUD element (`HudElementHealthbarsOverhead`) calls them through the table at every call, and the table stays the same across HUDs and renderer switches, so the swaps go there. 0 while the world markers draw the bars |
 | `r_drawn` | Bars Path R drew in the frame (the runtime's `n_drawn`) |
+| `r_texts`, `r_numbers`, `r_numbered`, `r_numbered_view`, `r_dps` | Path R's text counters in the frame (R2): texts drawn, damage numbers live, numbered candidates, numbered candidates in view, DPS reports drawn; `dev_snapshot`'s `texts_drawn`, `numbers_live`, `numbered_candidates`, `numbered_in_view` and `dps_reports`. Read from the runtime's own fields, which is what `dev_snapshot` copies (`HealthbarsRuntime.lua:430-433, 494-496, 523, 526`), in the Path R draw swap after its timed section, for the attached element and only while a block records; reads only, nothing allocated. 0 in a frame without Path R's draw and for a Healthbars before R2 |
+| `r_us` | `r_upd + r_drw` per frame (block statistics only) |
 | `ring` | Attack reports written in the frame: the step of the attack report manager's write index |
 | `kb` | Lua memory allocated inside `upd`, `drw`, `r_upd` and `r_drw` (a GC step inside makes it smaller or negative) |
 | `gc_ms` | The engine's GC time for the frame, from `Profiler.lua_stats()` |
@@ -60,8 +62,22 @@ Conditions:
 | `{ los_assume_clear = true }` | Path R's new records start in clear view instead of hiding until their first ray's result (`dev.los_assume_clear`). Only the start value: a blocked result still fades the bar out within 0.1 s. |
 | `{ los_clear = true }` | Every line-of-sight result of Path R counts as clear for the whole block (`dev.los_clear`), so every bar in view is drawn; the rays still go out and their cost stays in the numbers |
 | `{ frustum_check = true }` | Path R's draw also asks `Camera.inside_frustum` for every record in reach (`dev.frustum_check`), behind the camera and before its near plane too, and counts where the engine disagrees with its own test on the pixel and the depth: `frustum_checks` and `frustum_mismatches` in the Path R counters, the mismatches split into `frustum_draw_only` (drawn, the engine says outside), `frustum_engine_only_screen` (the engine says inside, the pixel is off the screen: pixel space or field of view) and `frustum_engine_only_near` (the engine says inside, the depth is not past `Camera.near_range`). It adds that call's cost, so leave it out of timed blocks |
+| `{ numbers = true }` | The harness hits its own enemies, one at a time, so that each bar keeps about one damage number, with either renderer (see below). Host in the Psykhanium only |
 
-Path R's knobs live in its runtime's `dev` table; every block sets all four from its condition, and the final state after a run is `{ enabled = true }` with the knobs off. A renderer switch, and Path R's line of sight after `visible` turns its enemies into records (at most 8 first rays per frame), need dropped frames: keep `drop` at 30 or more (the default is 60).
+Path R's knobs live in its runtime's `dev` table; every block sets all four from its condition, and the final state after a run is `{ enabled = true }` with the knobs and the numbers condition off. A renderer switch, and Path R's line of sight after `visible` turns its enemies into records (at most 8 first rays per frame), need dropped frames: keep `drop` at 30 or more (the default is 60).
+
+### The numbers condition
+
+`{ numbers = true }`, alone or with other fields (`{ renderer = "r", visible = true, numbers = true }`), hits the live minions the harness spawned, N of them when the condition goes on: every 2.5 s / N the next one in turn, so each one every 2.5 s, at most one hit a frame. A damage number lives 3 s and hits closer than 0.2 s merge, so each bar shows one number, two in the last 0.5 s before its next hit. Consecutive blocks with it keep its schedule; a block without it, the run's end and `remove` turn it off.
+
+- **The hit** is `Attack.execute(unit, DamageProfileTemplates.knocked_down_tick, "target_index", 1, "target_number", 1, "power_level", 100, "hit_zone_name", "torso", "attacking_unit", <the local player's unit>, "attack_type", "melee", "is_critical_strike", false, "instakill", false)`: the call the game's knocked-down tick makes (`scripts/settings/buff/player_buff_templates.lua:118-123`), with the player as the attacker, as the game's test hooks hit a minion for a player (`scripts/game_states/game/state_gameplay_testify.lua:278-289`). On the host it deals the damage through `Damage.deal_damage` and writes the attack report with the player as the attacker (`scripts/utilities/attack/attack.lua:385, 396, 545`), so the world markers see the health change, and Path R the report and the change, as after the player's own hit. The profile has no impact power (`scripts/settings/damage/damage_profiles/common_damage_profile_templates.lua:602-639`), so nothing staggers; at power level 100 a hit deals 14 before the character's damage buffs (`power_level_settings.lua:21-54`, `damage_calculation.lua:235-246`): a white two-digit number, neither critical nor on a weakspot. There is no hit position, so the crosshair shows no hit marker (`attack_report_manager.lua:245-248`). The hit asks the minion to aggro, which the harness's enemies ignore, their perception being off (`attack.lua:1013-1018`, `scripts/utilities/minion_perception.lua:19-22`).
+- **Where it runs:** in the `UIManager.update` swap, right after a queued condition is applied: at the start of the frame, before the HUD, outside every timed section. The hit's attack report passes the `atk` wrapper, which keeps none of its time; it counts in `ring`. The hit's own time lengthens that frame's `frame_ms`.
+- **It never kills.** Before each hit the enemy must keep at least 50 % of its maximum health after a hit as large as the bound: 10 % of the maximum until a hit was measured, then twice the largest hit so far. Otherwise its turn stays empty. A hit larger than the bound it was allowed by stops the condition and the run, so only that hit could end below 50 %. An enemy that lost health between two of its hits (a DoT from a talent or blessing proc, the tester's own hit) leaves the rotation for good; a dead enemy, or one whose perception is on, leaves its turn empty. A whole pass of empty turns stops the condition and the run; `run.error` and `status`'s `numbers.stopped` give the reason (despawn and spawn new enemies then).
+- **Refused** outside the Psykhanium (game mode `shooting_range`), as a client, and without a live minion the harness spawned: `start` refuses, and a block whose condition is applied there ends the run. It hits only minions in the harness's list, never the player's unit or enemies the harness did not spawn.
+- **Allocation:** none in a frame without a hit. A hit allocates what the game's attack path allocates: the box of the attack direction in its buff code (`attack.lua:587`), and whatever the character's procs and the stats hook add. `numbers.kb_per_hit` in a block's results measures it in the game; its rate is N / 2.5 hits a second, 32 with 80 Ragers.
+- **The player** gets what a real hit gives: the character's on-hit and on-damage procs fire (`attack.lua:600-642, 732-769`), a leech stat heals (`damage.lua:138-156`), and the stats hook records the damage (`attack.lua:870`). Use a character whose talents and blessings put no DoT on a hit enemy; with one, every enemy leaves the rotation after its first hit and the run stops after a pass.
+- **Budget:** at 14 per hit an 850-health Rager takes about 28 hits before the floor, about 70 s of the condition. `status` gives `numbers.lowest_health_share` and the enemies' `max_health`; spawn new enemies before each run with the condition.
+- **Ramp:** every enemy has its first number 2.5 s after the condition goes on. A block with it that follows a block without it must drop 3 s of frames (`drop` = 3 × the frame rate) before it records; `r_text_counters.numbers_live.min` ≥ N shows that every bar held a number in every recorded frame.
 
 `wrap_fn` adds about `qpc_mark_and_read_us` (from `probe`) to `upd` and `calc` per Healthbars marker. Run the
 comparison numbers without it, and use it only for the split of `calc`.
@@ -92,17 +108,24 @@ left out for a Healthbars without the counters, and while the status engine is.
 - The harness counts frames in the world-marker element's update. A second HUD, such as a spectator HUD, would count
   twice; the Psykhanium has one. Path R's element has the world-marker element's visibility groups, so it updates and
   draws in exactly those frames.
+- Settings may change while the swaps are installed and during a run, through `settings_apply` or the mod options.
+  Healthbars' setting handler (`Healthbars.lua`, `mod.on_setting_changed`) adds or removes no HUD element (only markers
+  in the world-marker element, through its resync) and hooks none of the swapped functions: the hooks it switches at
+  runtime are on `AttackReportManager.add_attack_result`'s class field, which the harness's instance wrapper calls
+  through, and on `BtStaggerAction`. The conditions change no setting. A block that records across a change mixes two
+  configurations, so measured runs change settings only between runs (R-17); during a run, only in one whose blocks
+  are not used (R-19's toggles).
 
 ## Commands
 
 | `op` | Does |
 |---|---|
 | `probe` | LuaJIT version and JIT state, `jit.profile` availability, clock resolution and cost, `Profiler.lua_stats()`, Lua heap, game mode, host or client, Healthbars and UIThrottle state, Healthbars' renderer and whether it has Path R, markers by type; engine call costs, the 1-px floor and the HUD render pass (see below) |
-| `status` | Installed swaps, Healthbars' renderer, Healthbars markers alive, drawn and visible, Path R's knobs, the mode UIThrottle gave its element (`exempt` expected) and its counters (`dev_snapshot`), the status engine's poll schedule and counters (`status_engine`, below), the boss bars (`boss`: `force_writes`, whether a renderer is kept for `boss_names`, the boss bar writes so far, `progress_bar_open`: whether a stand-in progress bar is open), spawned units, knobs, changed settings, the run's progress |
-| `install`, `remove` | Install or remove the timing wrappers (Path R's two only with a Healthbars that has it) and the `UIManager.update` swap that applies the conditions; `start` refuses to run without that swap. `remove` also ends a run, drops a condition not yet applied, restores the knobs (Path R's too, once the harness set them), turns Healthbars back on if the harness turned it off, switches back to the renderer from before the harness's first switch, and closes a stand-in progress bar (`progress_bar`). |
+| `status` | Installed swaps, Healthbars' renderer, Healthbars markers alive, drawn and visible, Path R's knobs, the mode UIThrottle gave its element (`exempt` expected) and its counters (`dev_snapshot`), the status engine's poll schedule and counters (`status_engine`, below), the boss bars (`boss`: `force_writes`, whether a renderer is kept for `boss_names`, the boss bar writes so far, `progress_bar_open`: whether a stand-in progress bar is open), the numbers condition (`numbers`: `on`, its `targets` and `interval_s` while on, its counters `hits`, `kb`, `late`, `skipped_guard`, `skipped_gone`, `skipped_aware` and `skipped_foreign`, `max_hit`, why it `stopped`, and the harness's live enemies: `live_units`, the first one's `max_health` and the `lowest_health_share`), spawned units, knobs, changed settings, the run's progress |
+| `install`, `remove` | Install or remove the timing wrappers (Path R's two only with a Healthbars that has it) and the `UIManager.update` swap that applies the conditions; `start` refuses to run without that swap. `remove` also ends a run, drops a condition not yet applied, restores the knobs (Path R's too, once the harness set them), turns Healthbars back on if the harness turned it off, switches back to the renderer from before the harness's first switch, closes a stand-in progress bar (`progress_bar`), and turns the numbers condition off. Each swap records the harness version that installed it; `start` refuses swaps of an older harness, whose wrappers neither hit nor read Path R's texts (`remove`, then `install`). |
 | `wrap_fn`, `unwrap_fn` | Time every Healthbars marker update |
-| `start` | Start a run: `pattern` (condition names in order) or `a`, `b` and `repeats` for ABBA, plus `conditions`, `frames` (300) and `drop` (60) |
-| `results`, `raw`, `clear` | Per-block summaries (mean, median, P95, P99, min, max; with Path R also its counters when the block's recording started and ended, `r_at_start` and `r_at_end`, and `r_us_per_drawn_bar`; the status engine's counters at the same two points, `status_at_start` and `status_at_end`, and `status_per_frame`) and per-condition means with standard errors, with Path R's bars drawn (`r_drawn_mean`, and `r_drawn_min`, the fewest in any frame); one block's raw series (`block = n`); forget the results |
+| `start` | Start a run: `pattern` (condition names in order) or `a`, `b` and `repeats` for ABBA, plus `conditions`, `frames` (300), `drop` (60) and `clear_results` (true). Refuses a `numbers` condition outside the Psykhanium, as a client, or without a live minion the harness spawned |
+| `results`, `raw`, `clear` | Per-block summaries (mean, median, P95, P99, min, max; with Path R also its counters when the block's recording started and ended, `r_at_start` and `r_at_end`, `r_us_per_drawn_bar`, its text counters per recorded frame (`r_text_counters`: `texts_drawn` min, median, max and mean, `numbers_live`, `numbered_candidates`, `numbered_in_view` and `dps_reports` min, median and max) and `r_us_per_text`, the median of `r_upd + r_drw` over the median of `texts_drawn` where that is above 0; the status engine's counters at the same two points, `status_at_start` and `status_at_end`, and `status_per_frame`; with the numbers condition its hits in the recorded frames, `numbers`: `hits`, `hits_per_s`, `kb` and `kb_per_hit` (Lua KB allocated inside the hits, outside every timed section; a GC step inside one lowers it), `late` (frames that found the schedule more than an interval behind) and the skips by reason) and per-condition means with standard errors, with Path R's bars drawn (`r_drawn_mean`, and `r_drawn_min`, the fewest in any frame) and texts drawn (`r_texts_mean`); one block's raw series (`block = n`); forget the results |
 | `spawn` | Queue `count` enemies of `breed`, passive with perception off, on a grid `min_distance` to `max_distance` m (10-20) ahead of the camera, `spacing` m apart (1.5) |
 | `despawn`, `despawn_all` | Despawn the harness's enemies, or every minion |
 | `show_boss_bars`, `hide_boss_bars` | Start or end a boss health bar for each spawned enemy that has one. The boss HUD ignores encounters in the Psykhanium, so the harness hides the game mode from that check during the call only. |
@@ -229,12 +252,96 @@ The same scene as above, with Healthbars' Path R (`HudElementHealthbarsOverhead`
 6. `status` shows UIThrottle's mode for the element; with UIThrottle on it must be `exempt`.
 7. Clean up as above; `remove` also switches back to the renderer from before the run.
 
+## Protocol: R2 cost (R-17)
+
+R2's texts on Path R in the acceptance scene, each condition against `{ enabled = false }`. R-00 runs first in the
+session: `probe` three times, keeping `call_costs.us`'s `text_*` values (S, one `Gui2.slug_text`).
+
+1. Steps 1-3 of the acceptance scene, as host in the Psykhanium, with a character whose talents and blessings put no DoT
+   on a hit enemy (see the numbers condition).
+2. Three text settings, each applied with `settings_apply` between runs, never during one:
+   - **R2 off:** step 4 of the acceptance scene (healthbar only);
+   - **label only:** R2 off, then `{ show_armour_type = true, renegade_berzerker_show_info_label = true }`;
+   - **texts on:** R2 off, then the texts' defaults, DoTs and debuffs still off:
+
+     ```lua
+     { op = "settings_apply", values = {
+       show_damage_numbers = true, show_dps = true, show_armour_type = true,
+       renegade_berzerker_show_damage_numbers = true, renegade_berzerker_show_dps = true,
+       renegade_berzerker_show_info_label = true } }
+     ```
+
+3. Before each run: `{ op = "despawn" }`, `{ op = "spawn", count = 80, breed = "renegade_berzerker" }`, and wait until
+   `status` shows 80 units and `numbers.live_units` 80, then about 5 s more; `{ op = "collect_garbage" }`, and
+   `{ op = "install" }` once. Then, with D = 3 × the frame rate (480 at 160 fps), so that every bar has its number
+   before a block records:
+
+   ```lua
+   { op = "start", repeats = 4, a = "num", drop = D,
+     conditions = { num = { renderer = "r", visible = true, numbers = true }, off = { enabled = false } } }
+   ```
+
+   Poll `status` every few seconds until the run is done, then save `{ op = "results" }`; a run that stopped early gives
+   its reason in `run.error`. A `num` block counts only with `numbers.late` and every skip 0, `stats.r_drawn.min` 78 or
+   more (else run again with `los_clear = true` in `num`, as in the R1 gate) and, with texts on,
+   `r_text_counters.numbers_live.min` 80 or more. Run it in each of the three settings; with R2 off once more with
+   `vis = { renderer = "r", visible = true }` in place of `num` (`a = "vis"`, `drop` 60): R-03 again, without hits.
+4. Numbered candidates (decision D1), texts on, in `{ renderer = "r" }` blocks, whose bars fade:
+   - first Path R idle: `{ op = "start", pattern = { "idle" }, conditions = { idle = { renderer = "r" } } }`, and save
+     `results`;
+   - hit each Rager by hand, or have the harness hit each once with
+     `{ op = "start", pattern = { "hit" }, conditions = { hit = { renderer = "r", numbers = true } }, frames = 1, drop = H }`,
+     H being 2.5 s of frames: its last hit comes as the run ends, about 2.5 s after it is sent. Turn away within 0.5 s of
+     the last hit;
+   - wait at least 7 s, then, still looking away,
+     `{ op = "start", pattern = { "away" }, conditions = { away = { renderer = "r" } }, drop = 30 }`, and save `results`:
+     `r_text_counters.numbered_candidates.min` above 0 and `numbered_in_view.max` 0;
+   - look back as you send `{ op = "start", pattern = { "back" }, conditions = { back = { renderer = "r" } }, frames = F, drop = 0 }`,
+     F being 1.5 s of frames, and save `results`: `numbered_in_view.max` above 0.
+5. Steps 3 and 4 with 8 and 30 Ragers (`count`, and the checks with 8 or 30 in place of 80, and of 78 all but two).
+6. The world markers, for their cost per text: step 3 with `m = { renderer = "markers", visible = true, numbers = true }`
+   in place of `num` (`a = "m"`), with R2 off and with texts on. The harness counts no texts for the world markers:
+   take their texts per frame from the Path R run in the same settings and scene, which has the same hits, bars and
+   labels.
+7. Clean up as in the acceptance scene; `remove` also ends the hits.
+
+## Protocol: allocation and settings mid-fight (R-19)
+
+1. Steps 1-3 of R-17 with 30 Ragers and texts on.
+2. Allocation: `{ op = "collect_garbage" }`, then
+   `{ op = "start", repeats = 4, a = "num", drop = D, conditions = { num = { renderer = "r", numbers = true }, off = { enabled = false } } }`.
+   During the `num` blocks kill a Rager by hand now and then, for the DPS reports (an enemy the tester hurts leaves the
+   harness's rotation). Save `results`: `stats.kb.median` of each block (0 expected) and `stats.kb.max` (the events: a
+   DPS text per death, a bar's logic at a promotion). `numbers.kb_per_hit` is the game's own attack path, outside every
+   timed section.
+3. Settings mid-fight, during a run whose blocks are not used (see Rules): fresh enemies as in R-17's step 3, then
+   `{ op = "start", pattern = { "num", "num", "num", "num" }, frames = 3000, drop = D, conditions = { num = { renderer = "r", numbers = true } } }`,
+   about 75 s at 160 fps; if it ends or stops first, spawn fresh enemies and start it again. With numbers and labels
+   showing, and a DPS report after a kill by hand, turn each of these off and on again with `settings_apply`, with
+   `status` after each:
+   - `show_damage_numbers`, `show_dps` and `show_armour_type`;
+   - `renegade_berzerker_show_damage_numbers` and `renegade_berzerker_show_info_label`;
+   - `renegade_berzerker_info_label_content` to `"enemy_name"`, then `"armour_type"`;
+   - `psykhanium_healthbar_behavior` to `"full_debug"`, then `"normal"`;
+   - and drag **DPS report duration** in the mod options by hand.
+
+   Watch the log (`dt-cli logs`) for errors.
+4. `{ op = "remove" }`, which ends the run and the hits, `{ op = "settings_restore" }`, then clean up as in the
+   acceptance scene.
+
 ## Reading the numbers
 
 - **Healthbars' cost:** `conditions.on.total_us_median_of_medians - conditions.off.total_us_median_of_medians`, the median metric of the performance report; the same difference of `total_us_mean`, with both `total_us_stderr`, shows how stable the run was.
 - **Forced-visible cost:** the same with `vis`.
 - **Path R per bar:** `r_us_per_drawn_bar` of a block, Path R's update and draw (block means) over the bars it drew.
   `total_us` already holds `r_upd` and `r_drw`, so `on - off` compares the two renderers the same way.
+- **Path R per text:** `r_us_per_text`, the median of Path R's update and draw over the median of the texts it drew:
+  its whole cost per text, bars included, beside `r_us_per_drawn_bar`.
+- **R2's added time per text** (R-17): Δ = `num - off` (`total_us_median_of_medians`) of each run;
+  (Δ texts on − Δ R2 off) over the texts-on `num` blocks' median `texts_drawn` (`r_text_counters`), minus S. The world
+  markers' per text the same with step 6's Δ, over the same texts.
+- **Numbered candidates** (R-17): (`stats.r_us.median` of `away` − of `idle`) over `numbered_candidates`' median, and
+  of `back` over its candidates in view.
 - **World-marker floor** (gate R in the modernization plan): the cost of keeping the markers in the world-marker
   system once their own update returns at once.
 

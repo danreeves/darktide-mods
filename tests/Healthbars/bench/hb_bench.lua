@@ -16,7 +16,11 @@
 -- Path R (the HUD element HudElementHealthbarsOverhead) is measured through its runtime table,
 -- get_mod("Healthbars")._hb_runtime: its update and draw are swapped there (the element reads them
 -- at every call), its knobs are the runtime's dev table, its counters come from dev_snapshot, and a
--- condition switches the renderer through Healthbars' dev_set_renderer.
+-- condition switches the renderer through Healthbars' dev_set_renderer. Its text counters are also
+-- read in every recorded frame, after its timed draw.
+--
+-- The condition { numbers = true } hits the harness's own enemies, one at a time, so that each bar
+-- keeps about one damage number (see numbers_tick). Host in the Psykhanium only.
 
 local cmd = ... or {}
 local op = cmd.op or "status"
@@ -60,12 +64,56 @@ local PROBES = {
 	"r_drw", -- Path R's draw (the runtime's draw), inclusive
 	"r_drawn", -- bars Path R drew in the frame
 	"ring", -- attack reports written in the frame (the attack report manager's write index)
+	-- Path R's text counters after its draw (R2), only in recorded frames (sample_r_texts):
+	"r_texts", -- texts drawn (dev_snapshot's texts_drawn)
+	"r_numbers", -- damage numbers live (numbers_live)
+	"r_numbered", -- numbered candidates (numbered_candidates)
+	"r_numbered_view", -- numbered candidates in view (numbered_in_view)
+	"r_dps", -- DPS reports drawn (dps_reports)
 }
 
 local acc = B.acc
 
 for i = 1, #PROBES do
 	acc[PROBES[i]] = acc[PROBES[i]] or 0
+end
+
+-- Swaps record the version of the harness that installed them: a wrapper from an older one calls
+-- functions this one no longer feeds (start refuses then).
+local SWAP_VERSION = 2
+
+-- The numbers condition's state (see numbers_tick). Its counters run over the life of the state;
+-- a block keeps them at its recording's start and end.
+if not B.numbers then
+	B.numbers = {
+		on = false,
+		-- Set up when a condition turns it on: the enemies it hits, each one's health after its
+		-- last hit (false before the first, true once something else hurt it), the attack
+		-- function, damage profile and attacker.
+		targets = false,
+		n_targets = 0,
+		last_health = false,
+		attack = false,
+		profile = false,
+		player_unit = false,
+		interval = 0,
+		next_t = false,
+		cursor = 0,
+		-- Turns in a row without a hit.
+		misses = 0,
+		-- Counters: hits, Lua KB allocated inside them, frames that found the schedule more than an
+		-- interval behind, skipped turns by reason, the largest health a hit took, and why it
+		-- stopped (false while it did not).
+		hits = 0,
+		kb = 0,
+		late = 0,
+		skipped_guard = 0,
+		skipped_gone = 0,
+		skipped_aware = 0,
+		skipped_foreign = 0,
+		max_hit = 0,
+		stopped = false,
+	}
 end
 
 local QPC = Application.query_performance_counter
@@ -207,6 +255,297 @@ local function set_path_r_knobs(force_visible, sleep, los_assume_clear, los_clea
 	B.path_r_knobs_set = force_visible or sleep or los_assume_clear or los_clear or frustum_check or nil
 end
 
+-- A condition turns Healthbars off or on through DMF and switches its renderer, and DMF then takes
+-- Path R's element out of the player HUD's element array or appends it
+-- (dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:40-111, modules/core/toggling.lua:10-22).
+-- UIHud.update and UIHud.draw walk that array with a limit fixed when the loop starts and index
+-- every element (scripts/managers/ui/ui_hud.lua:373-375, 427-429), and the frame boundary runs
+-- inside the world-marker element's update: an element taken out there leaves the loop a nil at
+-- its end, and the game crashes. So the frame boundary only queues a condition, and the
+-- UIManager.update swap applies it at the start of the next frame, before the HUD's update
+-- (scripts/game_states/state_game.lua:431, 513; scripts/managers/ui/ui_manager.lua:1147-1156).
+-- `block_index` is false for the condition that ends a run.
+local function queue_condition(condition, block_index)
+	B.pending_condition = condition
+	B.pending_block = block_index
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- The numbers condition: hits on the harness's own enemies that keep about one damage number on
+-- each bar (R-17, R-19). Host in the Psykhanium only.
+--
+-- Each hit is the call the game's knocked-down tick makes, Attack.execute with the damage profile
+-- knocked_down_tick (scripts/settings/buff/player_buff_templates.lua:118-123), with the local
+-- player as the attacking unit, a melee attack type and the torso as the hit zone, as the game's
+-- own test hooks hit a minion for a player (scripts/game_states/game/state_gameplay_testify.lua:
+-- 278-289). On the host Attack.execute deals the damage through Damage.deal_damage, so the health
+-- extension changes, and writes the attack report with the player as the attacker
+-- (scripts/utilities/attack/attack.lua:385, 396, 545): the world markers read the first, Path R
+-- the second and then the first, as after the player's own hit. The profile has no impact power
+-- (scripts/settings/damage/damage_profiles/common_damage_profile_templates.lua:602-639), so the hit
+-- adds nothing to the stagger pool and never staggers (scripts/utilities/attack/
+-- stagger_calculation.lua:15-58, stagger.lua:69-117); at power level 100 it deals 0.14 x 100 =
+-- 14 before the player's damage buffs (power_level_settings.lua:21-54, damage_calculation.lua:
+-- 235-246). The hit asks the minion to aggro (attack.lua:1013-1018), which an enemy the harness
+-- spawned ignores, its perception being off (scripts/utilities/minion_perception.lua:19-22).
+-- There is no hit position, so the crosshair shows no hit marker (attack_report_manager.lua:
+-- 245-248). The player's on-hit and on-damage procs fire and a leech stat heals as after a real
+-- hit (attack.lua:600-642, 732-769; damage.lua:138-156): a talent or blessing that puts a DoT on
+-- the enemy, like the tester's own hit, shows as health lost between two of the harness's hits,
+-- and that enemy leaves the rotation.
+--
+-- Never kills: before each hit the enemy's health must stay at least NUMBERS_FLOOR of its maximum
+-- after a hit as large as the bound (NUMBERS_FIRST_BOUND of the maximum until a hit was measured,
+-- then twice the largest so far), else its turn is skipped. A hit larger than the bound it was
+-- allowed by stops the condition at once, so only that one hit can end below the floor, and it
+-- would need more than half the enemy's health to kill it. Never touches the player: it hits only
+-- live minions the harness spawned whose perception is off, and nothing it calls takes a duration.
+-- ---------------------------------------------------------------------------------------------
+
+-- Seconds between two hits on one enemy: a number lives 3 s and hits within 0.2 s merge, so each
+-- bar holds one number, two for the last 0.5 s of each.
+local NUMBERS_PERIOD = 2.5
+local NUMBERS_PROFILE = "knocked_down_tick"
+local NUMBERS_POWER_LEVEL = 100
+local NUMBERS_FLOOR = 0.5
+local NUMBERS_FIRST_BOUND = 0.1
+local NUMBERS_GAME_MODE = "shooting_range"
+local NUMBERS_COUNTERS = { "hits", "kb", "late", "skipped_guard", "skipped_gone", "skipped_aware", "skipped_foreign" }
+
+-- A live minion: never the player or another player's unit.
+local function is_live_minion(unit)
+	local unit_data = HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, "unit_data_system")
+	local breed = unit_data and unit_data:breed()
+
+	return breed ~= nil and breed.breed_type == "minion"
+end
+
+-- Why the numbers condition can't run here, or nil: the Psykhanium as host, with live minions the
+-- harness spawned.
+local function numbers_refusal()
+	local state = Managers.state
+	local game_mode = state and state.game_mode
+	local mode_name = game_mode and game_mode:game_mode_name()
+
+	if mode_name ~= NUMBERS_GAME_MODE then
+		return "numbers: only in the Psykhanium (game mode " .. tostring(mode_name) .. ")"
+	end
+
+	local game_session = state.game_session
+
+	if not (game_session and game_session:is_server()) then
+		return "numbers: only as host"
+	end
+
+	for i = 1, #B.units do
+		if is_live_minion(B.units[i]) then
+			return nil
+		end
+	end
+
+	return "numbers: no live enemy the harness spawned (spawn first)"
+end
+
+-- Turns the condition on, set up once: a condition that keeps it on keeps its schedule. Errors
+-- (caught by apply_pending, which ends the run) where it can't run.
+local function numbers_on()
+	local nb = B.numbers
+
+	if nb.on then
+		return
+	end
+
+	local refusal = numbers_refusal()
+
+	if refusal then
+		error(refusal, 0)
+	end
+
+	local player = Managers.player:local_player(1)
+	local player_unit = player and player.player_unit
+
+	if not (player_unit and ALIVE[player_unit]) then
+		error("numbers: no live local player unit", 0)
+	end
+
+	local profile = require("scripts/settings/damage/damage_profile_templates")[NUMBERS_PROFILE]
+
+	if not profile then
+		error("numbers: no damage profile " .. NUMBERS_PROFILE, 0)
+	end
+
+	-- The targets, fixed until the condition goes off; numbers_refusal found at least one.
+	local targets, last_health = {}, {}
+
+	for i = 1, #B.units do
+		local unit = B.units[i]
+
+		if is_live_minion(unit) then
+			targets[#targets + 1] = unit
+			last_health[unit] = false
+		end
+	end
+
+	nb.targets, nb.n_targets, nb.last_health = targets, #targets, last_health
+	nb.attack = require("scripts/utilities/attack/attack").execute
+	nb.profile, nb.player_unit = profile, player_unit
+	nb.interval = NUMBERS_PERIOD / #targets
+	nb.next_t, nb.cursor, nb.misses, nb.stopped = false, 0, 0, false
+	nb.on = true
+end
+
+local function numbers_off()
+	local nb = B.numbers
+
+	nb.on = false
+	nb.targets, nb.last_health, nb.player_unit = false, false, false
+end
+
+-- Stops the condition and the run, whose remaining blocks would have no hits: the run's final
+-- condition is applied at the next frame's start.
+local function numbers_stop(nb, reason)
+	numbers_off()
+	nb.stopped = reason
+
+	local run = B.run
+
+	if run and not run.done then
+		run.done = true
+		run.error = reason
+		queue_condition(run.final or {}, false)
+	end
+end
+
+-- One enemy: 1 hit, 0 skipped, -1 the condition stopped.
+local function numbers_try(nb, unit)
+	local health = HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, "health_system")
+
+	if not health then
+		nb.skipped_gone = nb.skipped_gone + 1
+
+		return 0
+	end
+
+	local perception = ScriptUnit.has_extension(unit, "perception_system")
+
+	if not (perception and perception:is_perception_disabled()) then
+		nb.skipped_aware = nb.skipped_aware + 1
+
+		return 0
+	end
+
+	local max_health = health:max_health()
+	local before = health:current_health()
+	local last = nb.last_health[unit]
+
+	-- Hurt by something else since its last hit (a DoT from a talent or blessing proc, or the
+	-- tester): out of the rotation for good.
+	if last == true or last and before < last - 1e-6 then
+		nb.last_health[unit] = true
+		nb.skipped_foreign = nb.skipped_foreign + 1
+
+		return 0
+	end
+
+	local bound = nb.max_hit > 0 and 2 * nb.max_hit or NUMBERS_FIRST_BOUND * max_health
+
+	if before - bound < NUMBERS_FLOOR * max_health then
+		nb.skipped_guard = nb.skipped_guard + 1
+
+		return 0
+	end
+
+	-- The hit's add_attack_result goes through the atk timing wrapper: its time is taken out
+	-- again, as it is not Healthbars'.
+	local atk = acc.atk
+	local kb = collectgarbage("count")
+	local ok, err = pcall(nb.attack, unit, nb.profile, "target_index", 1, "target_number", 1, "power_level",
+		NUMBERS_POWER_LEVEL, "hit_zone_name", "torso", "attacking_unit", nb.player_unit, "attack_type", "melee",
+		"is_critical_strike", false, "instakill", false)
+
+	nb.kb = nb.kb + collectgarbage("count") - kb
+	acc.atk = atk
+	nb.hits = nb.hits + 1
+
+	if not ok then
+		numbers_stop(nb, "numbers: Attack.execute failed: " .. tostring(err))
+
+		return -1
+	end
+
+	local after = health:current_health()
+	local dealt = before - after
+
+	nb.last_health[unit] = after
+
+	if dealt > bound then
+		numbers_stop(nb, string.format("numbers: a hit took %.1f health, more than the %.1f the guard allowed " ..
+			"(the character's damage buffs?); stopped", dealt, bound))
+
+		return -1
+	end
+
+	if dealt > nb.max_hit then
+		nb.max_hit = dealt
+	end
+
+	return 1
+end
+
+-- Every frame while the condition is on, from the UIManager.update swap: the start of the frame,
+-- before the HUD's update, outside every timed section. Every NUMBERS_PERIOD / targets seconds the
+-- next target in turn gets its hit, so each one every NUMBERS_PERIOD: at most one hit a frame (a
+-- frame that finds the schedule more than an interval behind counts as late). A target that fails
+-- a check leaves its turn empty, and a whole pass of empty turns stops the condition and the run.
+-- Nothing is allocated unless a hit is made.
+local function numbers_tick(nb, t)
+	local due = nb.next_t
+
+	if due and t < due then
+		return
+	end
+
+	due = (due or t) + nb.interval
+
+	if due <= t then
+		nb.late = nb.late + 1
+		due = t + nb.interval
+	end
+
+	nb.next_t = due
+
+	local n = nb.n_targets
+	local i = nb.cursor % n + 1
+
+	nb.cursor = i
+
+	local verdict = numbers_try(nb, nb.targets[i])
+
+	if verdict > 0 then
+		nb.misses = 0
+	elseif verdict == 0 then
+		nb.misses = nb.misses + 1
+
+		if nb.misses >= n then
+			numbers_stop(nb, string.format("numbers: every enemy was skipped in turn (skips so far: %d at the %d %% " ..
+				"floor, %d gone, %d not passive, %d hurt by something else): despawn and spawn new ones; stopped",
+				nb.skipped_guard, NUMBERS_FLOOR * 100, nb.skipped_gone, nb.skipped_aware, nb.skipped_foreign))
+		end
+	end
+end
+
+-- The numbers counters into a table of the block's, which the run's start already gave every
+-- field.
+local function snapshot_numbers(out)
+	local nb = B.numbers
+
+	for i = 1, #NUMBERS_COUNTERS do
+		local name = NUMBERS_COUNTERS[i]
+
+		out[name] = nb[name]
+	end
+end
+
 local function apply_condition(condition)
 	set_healthbars_enabled(condition.enabled ~= false)
 
@@ -225,21 +564,12 @@ local function apply_condition(condition)
 	-- returns from the draw before any camera work.
 	set_path_r_knobs(B.knob_visible, B.knob_sleep, condition.los_assume_clear == true, condition.los_clear == true,
 		condition.frustum_check == true)
-end
 
--- A condition turns Healthbars off or on through DMF and switches its renderer, and DMF then takes
--- Path R's element out of the player HUD's element array or appends it
--- (dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:40-111, modules/core/toggling.lua:10-22).
--- UIHud.update and UIHud.draw walk that array with a limit fixed when the loop starts and index
--- every element (scripts/managers/ui/ui_hud.lua:373-375, 427-429), and the frame boundary runs
--- inside the world-marker element's update: an element taken out there leaves the loop a nil at
--- its end, and the game crashes. So the frame boundary only queues a condition, and the
--- UIManager.update swap applies it at the start of the next frame, before the HUD's update
--- (scripts/game_states/state_game.lua:431, 513; scripts/managers/ui/ui_manager.lua:1147-1156).
--- `block_index` is false for the condition that ends a run.
-local function queue_condition(condition, block_index)
-	B.pending_condition = condition
-	B.pending_block = block_index
+	if condition.numbers == true then
+		numbers_on()
+	else
+		numbers_off()
+	end
 end
 
 local function apply_pending()
@@ -257,9 +587,26 @@ local function apply_pending()
 	local ok, err = pcall(apply_condition, condition)
 	local run = B.run
 
-	if not ok and block_index and run and not run.done then
-		run.done = true
-		run.error = "applying block " .. tostring(block_index) .. ": " .. tostring(err)
+	if not ok then
+		-- No hits under a condition that was not applied in full.
+		numbers_off()
+
+		if block_index and run and not run.done then
+			run.done = true
+			run.error = "applying block " .. tostring(block_index) .. ": " .. tostring(err)
+		end
+	end
+end
+
+-- The UIManager.update swap's work at the start of every frame: a queued condition, then the
+-- numbers condition's hit, if one is due.
+local function frame_start(t)
+	apply_pending()
+
+	local nb = B.numbers
+
+	if nb.on then
+		numbers_tick(nb, t)
 	end
 end
 
@@ -304,6 +651,31 @@ local function snapshot_path_r(out)
 	if runtime and out and type(runtime.dev_snapshot) == "function" then
 		runtime.dev_snapshot(out)
 	end
+end
+
+-- Path R's text counters for the frame (R2), from the Path R draw swap after its timed section,
+-- for its attached element only, and only while a block records: the frame boundary commits them
+-- with the frame. They are the runtime's own fields, which dev_snapshot copies as texts_drawn,
+-- dps_reports, numbered_in_view, numbered_candidates and numbers_live
+-- (Healthbars/scripts/mods/Healthbars/HealthbarsRuntime.lua:430-433, 494-496, 523, 526): read
+-- directly, as dev_snapshot writes some thirty fields. Reads only, so nothing is allocated; 0 for a
+-- Healthbars without them.
+local function sample_r_texts(runtime)
+	local run = B.run
+
+	if not run or run.done or run.phase ~= "record" then
+		return
+	end
+
+	acc.r_texts = runtime.n_texts or 0
+	acc.r_dps = runtime.n_dps or 0
+	acc.r_numbered_view = runtime.n_nc_view or 0
+
+	local records = runtime.records
+	local pool = records and records.num_pool
+
+	acc.r_numbered = records and records.n_numc or 0
+	acc.r_numbers = pool and pool.n_live or 0
 end
 
 -- The status engine of the DoT and debuff indicators (HealthbarsStatus.lua), through the function
@@ -410,6 +782,7 @@ local function advance(run, element)
 			snapshot_path_r(run.current.r_at_start)
 			snapshot_status(run.current.status_at_start)
 			snapshot_boss(run.current.boss_at_start)
+			snapshot_numbers(run.current.numbers_at_start)
 			run.phase = "record"
 			run.index = 1
 		end
@@ -420,6 +793,7 @@ local function advance(run, element)
 		snapshot_path_r(current.r_at_end)
 		snapshot_status(current.status_at_end)
 		snapshot_boss(current.boss_at_end)
+		snapshot_numbers(current.numbers_at_end)
 		current.markers_at_end, current.drawn_at_end, current.visible_at_end = alive, drawn, visible
 		B.results[#B.results + 1] = current
 		run.current = nil
@@ -508,7 +882,14 @@ local function force_boss_writes(element)
 	end
 end
 
-B.impl = { frame_boundary = frame_boundary, apply_pending = apply_pending, force_boss_writes = force_boss_writes }
+-- apply_pending stays for a UIManager.update swap of an older harness, which calls it alone.
+B.impl = {
+	frame_boundary = frame_boundary,
+	frame_start = frame_start,
+	apply_pending = apply_pending,
+	sample_r_texts = sample_r_texts,
+	force_boss_writes = force_boss_writes,
+}
 
 -- ---------------------------------------------------------------------------------------------
 -- The large objective progress bar, shown with a stand-in objective (test tooling: the Psykhanium
@@ -641,7 +1022,14 @@ local function install_swap(owner, label, key, make_wrapper)
 	local wrapper = make_wrapper(original)
 
 	owner[key] = wrapper
-	B.swaps[#B.swaps + 1] = { owner = owner, label = label, key = key, original = original, wrapper = wrapper }
+	B.swaps[#B.swaps + 1] = {
+		owner = owner,
+		label = label,
+		key = key,
+		original = original,
+		wrapper = wrapper,
+		version = SWAP_VERSION,
+	}
 
 	return label .. "." .. key .. ": installed"
 end
@@ -806,6 +1194,7 @@ local function install()
 			key = "add_attack_result",
 			wrapper = wrapper,
 			instance_field = true,
+			version = SWAP_VERSION,
 		}
 		report[#report + 1] = "AttackReportManager instance.add_attack_result: installed"
 	end
@@ -843,18 +1232,20 @@ local function install()
 				acc.r_drw = acc.r_drw + SINCE(h)
 				acc.kb = acc.kb + kb
 
+				-- After the timed section: the bars and, while a block records, the texts.
 				if element == runtime.attached then
 					acc.r_drawn = runtime.n_drawn or 0
+					B.impl.sample_r_texts(runtime)
 				end
 			end
 		end)
 	end
 
-	-- Where a run's conditions are applied (queue_condition): the start of every frame, outside the
-	-- HUD's element loops.
+	-- Where a run's conditions are applied (queue_condition) and the numbers condition hits: the
+	-- start of every frame, outside the HUD's element loops and every timed section.
 	report[#report + 1] = install_swap(CLASS.UIManager, "UIManager", "update", function(original)
 		return function(self, dt, t)
-			B.impl.apply_pending()
+			B.impl.frame_start(t)
 
 			return original(self, dt, t)
 		end
@@ -913,6 +1304,12 @@ local function remove()
 
 	-- remove restores what a queued condition would have set.
 	B.pending_condition, B.pending_block = nil, nil
+
+	if B.numbers.on then
+		report[#report + 1] = "numbers: off"
+	end
+
+	numbers_off()
 
 	if B.boss_force_writes then
 		report[#report + 1] = "boss_force_writes: off"
@@ -1021,7 +1418,59 @@ local SCALE = {
 	upd = 1000, calc = 1000, fn = 1000, drw = 1000, boss = 1000, boss_upd = 1000, boss_drw = 1000, atk = 1000,
 	r_upd = 1000, r_drw = 1000, -- ms to µs
 	fn_calls = 1, kb = 1, boss_kb = 1, gc_ms = 1, frame_ms = 1, r_drawn = 1, ring = 1,
+	r_texts = 1, r_numbers = 1, r_numbered = 1, r_numbered_view = 1, r_dps = 1,
 }
+
+-- Path R's text counters per recorded frame, by dev_snapshot's names: min, median and max (and the
+-- texts' mean), from the block's stats.
+local R_TEXT_COUNTERS = {
+	{ "texts_drawn", "r_texts" },
+	{ "numbers_live", "r_numbers" },
+	{ "numbered_candidates", "r_numbered" },
+	{ "numbered_in_view", "r_numbered_view" },
+	{ "dps_reports", "r_dps" },
+}
+
+local function r_text_counters(stats)
+	local counters = {}
+
+	for i = 1, #R_TEXT_COUNTERS do
+		local name, probe = R_TEXT_COUNTERS[i][1], R_TEXT_COUNTERS[i][2]
+		local s = stats[probe]
+
+		counters[name] = { min = s.min, median = s.median, max = s.max }
+	end
+
+	counters.texts_drawn.mean = stats.r_texts.mean
+
+	return counters
+end
+
+-- The numbers condition's hits in the block's recorded frames: how many, per second, the Lua KB
+-- allocated inside them in all and per hit, the frames that found the schedule behind, and the
+-- skips by reason. Nil for a block without the condition.
+local function numbers_summary(block, frames, frame_ms_mean)
+	local at_start, at_end = block.numbers_at_start, block.numbers_at_end
+
+	if not (block.numbers and at_start and at_end and at_start.hits and at_end.hits) then
+		return nil
+	end
+
+	local hits, kb = at_end.hits - at_start.hits, at_end.kb - at_start.kb
+	local seconds = frame_ms_mean * frames / 1000
+
+	return {
+		hits = hits,
+		hits_per_s = seconds > 0 and hits / seconds or nil,
+		kb = kb,
+		kb_per_hit = hits > 0 and kb / hits or nil,
+		late = at_end.late - at_start.late,
+		skipped_guard = at_end.skipped_guard - at_start.skipped_guard,
+		skipped_gone = at_end.skipped_gone - at_start.skipped_gone,
+		skipped_aware = at_end.skipped_aware - at_start.skipped_aware,
+		skipped_foreign = at_end.skipped_foreign - at_start.skipped_foreign,
+	}
+end
 
 -- A table with something in it, or nil.
 local function filled(t)
@@ -1047,20 +1496,33 @@ local function block_summary(block)
 	local by_name = {}
 
 	for p = 1, #PROBES do
-		by_name[PROBES[p]] = block.data[p]
+		local series = block.data[p]
+
+		-- A block an older harness recorded, without this probe: zeros.
+		if not series then
+			series = {}
+
+			for i = 1, n do
+				series[i] = 0
+			end
+		end
+
+		by_name[PROBES[p]] = series
 	end
 
-	local total, calc_excl = {}, {}
+	local total, calc_excl, r_total = {}, {}, {}
 
 	for i = 1, n do
 		total[i] = by_name.upd[i] + by_name.drw[i] + by_name.boss[i] + by_name.atk[i] + by_name.r_upd[i] +
 			by_name.r_drw[i]
 		calc_excl[i] = by_name.calc[i] - by_name.fn[i]
+		r_total[i] = by_name.r_upd[i] + by_name.r_drw[i]
 	end
 
 	local stats = {
 		total_us = summarize(total, n, 1000),
 		calc_excl_us = summarize(calc_excl, n, 1000),
+		r_us = summarize(r_total, n, 1000),
 	}
 
 	for p = 1, #PROBES do
@@ -1071,6 +1533,9 @@ local function block_summary(block)
 
 	-- Path R's time per bar it drew: its update and draw over its bars, both as means of the block.
 	local drawn = stats.r_drawn.mean
+	-- And per text: the median of its update and draw over the median of the texts it drew.
+	local texts = stats.r_texts.median
+	local path_r = filled(block.r_at_start) ~= nil
 
 	return {
 		label = block.label,
@@ -1090,6 +1555,9 @@ local function block_summary(block)
 			block.boss_at_end.boss_writes and n > 0 and
 			(block.boss_at_end.boss_writes - block.boss_at_start.boss_writes) / n or nil,
 		r_us_per_drawn_bar = drawn > 0 and (stats.r_upd.mean + stats.r_drw.mean) / drawn or nil,
+		r_text_counters = path_r and r_text_counters(stats) or nil,
+		r_us_per_text = texts > 0 and stats.r_us.median / texts or nil,
+		numbers = numbers_summary(block, n, stats.frame_ms.mean),
 		stats = stats,
 	}
 end
@@ -1108,6 +1576,8 @@ local function results()
 		list[#list + 1] = summary.stats.total_us
 		list.r_drawn = list.r_drawn or {}
 		list.r_drawn[#list.r_drawn + 1] = summary.stats.r_drawn
+		list.r_texts = list.r_texts or {}
+		list.r_texts[#list.r_texts + 1] = summary.stats.r_texts
 	end
 
 	-- Mean and standard error of the block means and medians, per label.
@@ -1130,12 +1600,13 @@ local function results()
 
 		-- Path R's bars drawn: the mean of the block means, and the fewest in any frame (the R1
 		-- gate keeps only blocks with enough bars drawn in every frame).
-		local drawn_sum, drawn_min = 0, math.huge
+		local drawn_sum, drawn_min, texts_sum = 0, math.huge, 0
 
 		for i = 1, n do
 			local drawn = list.r_drawn[i]
 
 			drawn_sum = drawn_sum + drawn.mean
+			texts_sum = texts_sum + list.r_texts[i].mean
 
 			if drawn.min < drawn_min then
 				drawn_min = drawn.min
@@ -1149,6 +1620,8 @@ local function results()
 			total_us_stderr = n > 1 and math.sqrt(var / (n - 1) / n) or nil,
 			r_drawn_mean = drawn_sum / n,
 			r_drawn_min = drawn_min,
+			-- Path R's texts drawn: the mean of the block means.
+			r_texts_mean = texts_sum / n,
 		}
 	end
 
@@ -2228,6 +2701,42 @@ local function status_info()
 	}
 end
 
+-- The numbers condition: on or not, its targets and interval while on, its counters, why it
+-- stopped, and the harness's live enemies: how many, the first one's maximum health and the lowest
+-- health share among them (below NUMBERS_FLOOR plus a hit, an enemy is skipped).
+local function numbers_status()
+	local nb = B.numbers
+	local live, max_health, lowest = 0, nil, nil
+
+	for i = 1, #B.units do
+		local unit = B.units[i]
+		local health = HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, "health_system")
+
+		if health then
+			local share = health:current_health() / health:max_health()
+
+			live = live + 1
+			max_health = max_health or health:max_health()
+			lowest = lowest and math.min(lowest, share) or share
+		end
+	end
+
+	local info = {
+		on = nb.on,
+		targets = nb.on and nb.n_targets or nil,
+		interval_s = nb.on and nb.interval or nil,
+		max_hit = nb.max_hit,
+		stopped = nb.stopped or nil,
+		live_units = live,
+		max_health = max_health,
+		lowest_health_share = lowest,
+	}
+
+	snapshot_numbers(info)
+
+	return info
+end
+
 local function status()
 	local swaps = {}
 
@@ -2270,6 +2779,7 @@ local function status()
 		healthbar_markers = { alive = alive, drawn = drawn, visible = visible },
 		path_r = path_r,
 		status_engine = status_info(),
+		numbers = protected(numbers_status),
 		boss = {
 			force_writes = B.boss_force_writes == true,
 			renderer_kept = B.boss_ui_renderer ~= nil,
@@ -2315,7 +2825,9 @@ end
 -- result of Path R as clear for the whole block, so every bar in view is drawn; frustum_check = true
 -- has Path R's draw also ask Camera.inside_frustum and count where it disagrees with the draw's own
 -- test (the counters frustum_checks and frustum_mismatches, split into frustum_draw_only,
--- frustum_engine_only_screen and frustum_engine_only_near).
+-- frustum_engine_only_screen and frustum_engine_only_near); numbers = true hits the harness's own
+-- enemies so that each bar keeps about one damage number (numbers_tick; refused outside the
+-- Psykhanium as host, or without a live enemy the harness spawned).
 local function start(options)
 	if #B.swaps == 0 then
 		return { error = "install first" }
@@ -2327,6 +2839,13 @@ local function start(options)
 
 	if not find_swap(CLASS.UIManager, "update") then
 		return { error = "UIManager.update is not swapped, so no condition could be applied: run remove, then install" }
+	end
+
+	for i = 1, #B.swaps do
+		if B.swaps[i].version ~= SWAP_VERSION then
+			return { error = "the swaps are an older harness's, which neither hits nor reads Path R's texts: run " ..
+				"remove, then install" }
+		end
 	end
 
 	local conditions = options.conditions or {
@@ -2363,6 +2882,14 @@ local function start(options)
 			return { error = "condition " .. tostring(name) .. ": renderer must be \"markers\" or \"r\"" }
 		end
 
+		if condition.numbers == true then
+			local refusal = numbers_refusal()
+
+			if refusal then
+				return { error = "condition " .. tostring(name) .. ": " .. refusal }
+			end
+		end
+
 		-- Preallocated here, so that recording allocates nothing in game frames.
 		local data = {}
 
@@ -2395,6 +2922,12 @@ local function start(options)
 		snapshot_boss(boss_at_start)
 		snapshot_boss(boss_at_end)
 
+		-- The numbers condition's counters at the block's start and end, likewise.
+		local numbers_at_start, numbers_at_end = {}, {}
+
+		snapshot_numbers(numbers_at_start)
+		snapshot_numbers(numbers_at_end)
+
 		plan[i] = {
 			label = name,
 			enabled = condition.enabled,
@@ -2404,6 +2937,7 @@ local function start(options)
 			los_assume_clear = condition.los_assume_clear,
 			los_clear = condition.los_clear,
 			frustum_check = condition.frustum_check,
+			numbers = condition.numbers,
 			data = data,
 			r_at_start = r_at_start,
 			r_at_end = r_at_end,
@@ -2411,6 +2945,8 @@ local function start(options)
 			status_at_end = status_at_end,
 			boss_at_start = boss_at_start,
 			boss_at_end = boss_at_end,
+			numbers_at_start = numbers_at_start,
+			numbers_at_end = numbers_at_end,
 		}
 	end
 
