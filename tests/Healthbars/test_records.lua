@@ -2845,6 +2845,202 @@ end)
 -- Pool and containers
 -- ---------------------------------------------------------------------------
 
+-- ---------------------------------------------------------------------------
+-- R3: the DoT and debuff indicators
+-- ---------------------------------------------------------------------------
+
+test("the records take the template's status engine, slot places and key check; R3's switches start off", function(t)
+	local w = world(t, { settings = settings() })
+	local st, template = w.st, w.template
+	local Status, Layout = template.get_status()
+
+	t.eq(st.Status, Status)
+	t.eq(st.Layout, Layout)
+	t.eq(st.ANY, Status.ANY, "the engine's flags, filled in place")
+	t.eq(st.refresh_status, template.refresh_boss_status, "the template's own key check")
+	t.eq(st.get_settings_revision, template.get_settings_revision)
+	t.eq(st.next_phase, Status.next_phase, "the engine's phases by default")
+	t.eq(st.wrap_timer, Status.wrap_timer)
+
+	-- The template's own grid: Layout.overhead_grid keeps one table per bar size, and the template's
+	-- widget is built from it.
+	local grid = st.grid_geom
+	local definition = template.create_widget_defintion(template, "pivot")
+
+	t.eq(grid, Layout.overhead_grid(template.size[1], template.size[2]), "the template's table")
+
+	for i = 1, Layout.SLOTS do
+		local icon, text = definition.style[Layout.ICON_IDS[i]], definition.style[Layout.TEXT_IDS[i]]
+
+		t.eq(icon.offset[1], grid.x[i], "slot " .. i)
+		t.eq(icon.offset[2], grid.y[i], "slot " .. i)
+		t.eq(text.offset[1], grid.x[i], "slot " .. i)
+		t.eq(text.offset[2], grid.y[i], "slot " .. i)
+	end
+
+	t.eq(st.polls_status, false)
+	t.eq(st.draws_status, false)
+	t.eq(st.draws_grid, false)
+	t.eq(st.n_lane + st.n_born + st.n_had + st.n_gdraw, 0)
+
+	-- Another phase counter, as the twin gives it.
+	local function counter()
+		return 0
+	end
+
+	w.deps.next_phase = counter
+	w.deps.polls_status = true
+	t.eq(w.Records.new(w.deps).next_phase, counter)
+	t.eq(w.Records.new(w.deps).polls_status, true)
+	w.deps.next_phase, w.deps.polls_status = nil, nil
+
+	-- The status step's tick takes the poll interval as a literal.
+	local interval = Status.POLL_INTERVAL
+
+	Status.POLL_INTERVAL = 0.2
+	t.raises(function()
+		w.Records.new(w.deps)
+	end, "poll interval")
+	Status.POLL_INTERVAL = interval
+end)
+
+-- HM's flags against grid_flags over every switch that reaches them: the marker's own update runs
+-- with a line added after its combo (HealthbarMarker.lua:1385) that keeps it in the content, and
+-- its label row is content.healthbars_show_info_label (use_armour_slot_offset, HM:1339-1342).
+test("grid_flags gives HM's categories and label row over every switch, full debug and the post-kill hide", function(t)
+	local Driver = dofile(t.root .. "tests/Healthbars/support/marker_driver.lua")
+	local path = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+	local file = assert(io.open(t.root .. path, "rb"))
+	local text = file:read("*a"):gsub("\r\n", "\n")
+
+	file:close()
+
+	local line = "\tlocal combo = (show_dots and 2 or 0) + (show_debuffs and 1 or 0)\n"
+	local at = text:find(line, 1, true)
+
+	t.ok(at, "the combo's line")
+	text = text:sub(1, at + #line - 1) .. "\tcontent.hb_test_combo = combo\n" .. text:sub(at + #line)
+
+	local d = Driver.new(t, { sources = { [path] = text } })
+	local Records = d.env:load("Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua")
+	local cfg = {}
+	local st = { cfg = cfg }
+	local e = { features = d.features, pk_visible = true, combo = -1, g_row = -1 }
+	local cases, combos, rows = 0, {}, { [true] = 0, [false] = 0 }
+
+	for _, full_debug in ipairs({ false, true }) do
+		for _, armour in ipairs({ true, false, "unset" }) do
+			for mask = 0, 7 do
+				for _, pk_visible in ipairs({ true, false }) do
+					d:set_feature("show_dots", mask % 2 == 1)
+					d:set_feature("show_debuffs", math.floor(mask / 2) % 2 == 1)
+					d:set_feature("show_info_label", mask >= 4)
+					d:set("show_armour_type", armour ~= "unset" and armour or nil)
+					d:set_full_debug(full_debug)
+					d.content.post_kill_ui_visible = pk_visible
+					d:update(1 / 60)
+					Records.read_settings(cfg, d.env.mod)
+					e.pk_visible = pk_visible
+					Records.grid_flags(st, e)
+
+					local where = string.format("full debug %s, label %s, features %d, post-kill UI %s", tostring(full_debug),
+						tostring(armour), mask, tostring(pk_visible))
+
+					t.eq(e.combo, d.content.hb_test_combo, where .. ": combo")
+					t.eq(e.g_row, d.content.healthbars_show_info_label, where .. ": label row")
+					cases = cases + 1
+					combos[e.combo] = true
+					rows[e.g_row] = rows[e.g_row] + 1
+				end
+			end
+		end
+	end
+
+	t.eq(cases, 96)
+	t.ok(combos[0] and combos[1] and combos[2] and combos[3], "every combo")
+	t.ok(rows[true] > 0 and rows[false] > 0, "both rows")
+
+	-- Path R reads the settings in Records.read_settings alone.
+	local source = assert(io.open(t.root .. "Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua", "rb"))
+	local records_text = source:read("*a"):gsub("\r\n", "\n")
+	local reads = 0
+
+	source:close()
+
+	for _ in records_text:gmatch(":get%(") do
+		reads = reads + 1
+	end
+
+	local read_settings = records_text:match("function Records%.read_settings.-\nend\n")
+	local inside = 0
+
+	for _ in read_settings:gmatch(":get%(") do
+		inside = inside + 1
+	end
+
+	t.ok(reads > 0 and reads == inside, "mod:get outside Records.read_settings")
+end)
+
+test("the indicators' flags are taken at the spawn, in the revision step and at the post-kill hide", function(t)
+	local w = world(t, {
+		settings = settings({ show_armour_type = true, post_kill_display_duration = 0, dps_report_duration = 3 }),
+		features = { show_dots = true, show_info_label = true },
+	})
+	local cand, rec = w:spawn(), w:spawn()
+	local seeded = w:spawn({ seed_now = true })
+
+	for _, unit in ipairs({ cand, rec, seeded }) do
+		t.eq(w:entry(unit).combo, 2, "at the spawn")
+		t.eq(w:entry(unit).g_row, true)
+	end
+
+	w:frame()
+	w:hit(rec, 100)
+	w:frame()
+	t.eq(w:entry(rec).state, w.Records.REC)
+
+	-- A feature and the label switch: every candidate and record takes them at the next update.
+	w.features.show_debuffs = true
+	w.features.show_dots = false
+	w:set("show_armour_type", false)
+
+	for _, unit in ipairs({ cand, rec, seeded }) do
+		t.eq(w:entry(unit).combo, 2, "not before the update")
+	end
+
+	w:frame()
+
+	for _, unit in ipairs({ cand, rec, seeded }) do
+		t.eq(w:entry(unit).combo, 1, "after the revision")
+		t.eq(w:entry(unit).g_row, false)
+	end
+
+	-- Full debug turns everything on.
+	w.env.mod._psykhanium_full_debug_display = true
+	w:set("show_armour_type", false)
+	w:frame()
+	t.eq(w:entry(cand).combo, 3)
+	t.eq(w:entry(cand).g_row, true)
+	w.env.mod._psykhanium_full_debug_display = false
+	w:set("show_armour_type", true)
+	w:frame()
+
+	-- The post-kill hide (post-kill 0 with a DPS report) turns them off for good.
+	w:kill(rec)
+	w:frame()
+
+	local e = w:entry(rec)
+
+	t.eq(e.dying, true)
+	t.eq(e.pk_visible, false, "hidden")
+	t.eq(e.combo, 0)
+	t.eq(e.g_row, false)
+	w:set("show_dps", true)
+	w:frame()
+	t.eq(e.combo, 0, "a revision keeps them off")
+	t.eq(w:entry(cand).combo, 1)
+end)
+
 test("a reused entry has the shape of a new one", function(t)
 	local w = world(t, { settings = settings() })
 	local fresh = w.st.pool[1]

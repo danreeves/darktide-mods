@@ -63,8 +63,10 @@ local EXCLUDED_GAME_MODES = Runtime.EXCLUDED_GAME_MODES
 --                      Camera_local_position, Camera_local_rotation, Quaternion_forward,
 --                      Camera_near_range, Camera_inside_frustum, Camera_world_to_screen, Actor_unit,
 --                      has_extension, game_object_field, RENDER_PASS_LAYER, bor, resolution,
---                      new_array, new_map, Localize, and font_data (function(font_type): the font
---                      manager's data for a font, Managers.font:data_by_type)
+--                      new_array, new_map, Localize, font_data (function(font_type): the font
+--                      manager's data for a font, Managers.font:data_by_type), and
+--                      status_text_options (function(horizontal, vertical): a status slot's text
+--                      options for those alignments, and its style)
 --   warning            function(text), optional; mod:warning by default
 --   los_policy         optional, HealthbarsRecords.lua's line-of-sight policy
 function Runtime.new(deps)
@@ -187,6 +189,10 @@ function Runtime.new(deps)
 			draws_dps = true,
 			draws_labels = true,
 			Localize = natives.Localize,
+			-- R3's DoT and debuff indicators: not polled, kept or drawn yet.
+			polls_status = false,
+			draws_status = false,
+			draws_grid = false,
 		})
 		sight = Sight.new({
 			Actor_unit = natives.Actor_unit,

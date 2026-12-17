@@ -228,47 +228,97 @@ local function copy4(color)
 	return { color[1], color[2], color[3], color[4] }
 end
 
--- A renderer without widgets, as Path R's will be: it reads a state through the engine's and the
--- layout's API alone (the amendment's 2.5, points 1 to 6) and keeps what it would draw per slot in
--- `cache` (false: an empty slot), refilled only when the state says the slots are out of date.
-local function headless_overhead(cache, st, Status, Layout, grid, label_row, revision, entries, slots)
-	if not (st.dirty or st.applied_revision ~= revision or st.applied_label_row ~= label_row) then
-		return
+-- What Layout.write_overhead put into a slot cache (Path R's, a renderer without widgets) against
+-- what Layout.apply_overhead wrote into the widget: the cache's slots in ascending slot order, each
+-- drawing something, with what the widget's passes for that slot draw (the icon, its colour and
+-- place; the text, its font size, alignment, colour and place, in the 25 x 25 box; ty for the
+-- status yellow), bit for bit, and every slot not in the cache drawing nothing in the widget (no
+-- icon and an empty text). The cache's counts of icons, texts and their characters too. A cache of
+-- false is one never written with an indicator: the widget draws no slot.
+local function overhead_cache_differs(widget, cache, Layout)
+	local content, style = widget.content, widget.style
+	local icon_ids, text_ids = Layout.ICON_IDS, Layout.TEXT_IDS
+	local by_slot, last = {}, 0
+	local n = cache and cache.n or 0
+
+	if cache and (cache.made < n or cache.made > 14) then
+		return "slot records made: " .. cache.made .. " for " .. n
 	end
 
-	st.applied_revision, st.applied_label_row = revision, label_row
+	for j = 1, n do
+		local s = cache.slots[j]
 
-	if st.n == 0 and st.shown_n == 0 then
-		st.dirty = false
+		if s.slot <= last then
+			return "slot record " .. j .. " out of slot order"
+		elseif not s.mat and not s.txt then
+			return "slot record " .. j .. " draws nothing"
+		end
 
-		return
+		last = s.slot
+		by_slot[s.slot] = s
 	end
+
+	local ni, nt, gl = 0, 0, 0
 
 	for slot = 1, Layout.SLOTS do
-		cache[slot] = false
+		local icon_id, text_id = icon_ids[slot], text_ids[slot]
+		local icon, text = content[icon_id], content[text_id]
+		local s = by_slot[slot]
+		local where = "slot " .. slot .. " "
+
+		if not s then
+			if icon ~= nil or text ~= "" then
+				return where .. "is not in the cache, the widget has " .. tostring(icon) .. " " .. tostring(text)
+			end
+		elseif (s.mat or nil) ~= icon then
+			return where .. "icon " .. tostring(s.mat) .. " vs " .. tostring(icon)
+		elseif (s.txt or "") ~= text then
+			return where .. "text " .. tostring(s.txt) .. " vs " .. tostring(text)
+		else
+			local icon_style, text_style = style[icon_id], style[text_id]
+
+			if s.mat then
+				local c = icon_style.color
+
+				ni = ni + 1
+
+				if not (s.ia == c[1] and s.ir == c[2] and s.ig == c[3] and s.ib == c[4]) then
+					return where .. "icon colour"
+				elseif not (same_number(s.x, icon_style.offset[1]) and same_number(s.y, icon_style.offset[2])) then
+					return where .. "icon offset"
+				end
+			end
+
+			if s.txt then
+				local c = text_style.text_color
+				local h = s.cen and "center" or "right"
+				local v = s.cen and "center" or "bottom"
+
+				nt = nt + 1
+				gl = gl + #s.txt
+
+				if s.fs ~= text_style.font_size then
+					return where .. "font size " .. s.fs .. " vs " .. tostring(text_style.font_size)
+				elseif text_style.text_horizontal_alignment ~= h or text_style.text_vertical_alignment ~= v then
+					return where .. "alignment"
+				elseif text_style.size[1] ~= 25 or text_style.size[2] ~= 25 then
+					return where .. "text box"
+				elseif not (s.ta == c[1] and s.tr == c[2] and s.tg == c[3] and s.tb == c[4]) then
+					return where .. "text colour"
+				elseif s.ty ~= (c[1] == 255 and c[2] == 255 and c[3] == 255 and c[4] == 0) then
+					return where .. "yellow flag"
+				elseif not (same_number(s.x, text_style.offset[1]) and same_number(s.y, text_style.offset[2])) then
+					return where .. "text offset"
+				end
+			end
+		end
 	end
 
-	local placed = Layout.pack_overhead(st.list, st.n, Status.IS_DOT, entries, slots)
-	local ys = label_row and grid.y_label or grid.y
-
-	for k = 1, placed do
-		local slot = slots[k]
-		local P = Status.present(st, entries[k])
-
-		cache[slot] = {
-			icon = P.icon,
-			color = copy4(P.color),
-			text = P.text,
-			font_size = P.font_size,
-			h = P.centered and "center" or "right",
-			v = P.centered and "center" or "bottom",
-			text_color = copy4(P.text_color),
-			x = grid.x[slot],
-			y = ys[slot],
-		}
+	if cache and (ni ~= cache.ni or nt ~= cache.nt or gl ~= cache.gl) then
+		return string.format("counts %d %d %d vs the widget's %d %d %d", cache.ni, cache.nt, cache.gl, ni, nt, gl)
 	end
 
-	Status.mark_shown(st)
+	return nil
 end
 
 -- The same for a boss bar: what a write of the state would draw per slot, from the packing and
@@ -1264,7 +1314,7 @@ return {
 		t.eq(after - before, 0, "KB allocated")
 	end },
 
-	{ "a renderer without widgets gets what the slot writer writes, through the engine's API alone", function(t)
+	{ "Layout.write_overhead gives a renderer without widgets what the slot writer writes, through the engine's API alone", function(t)
 		local env, template, Status, Layout = load_marker(t)
 		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
 		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
@@ -1282,8 +1332,8 @@ return {
 
 		local names = fixture.names
 		local grid = Layout.overhead_grid(120, 6)
-		local entries, slots = {}, {}
-		local placed_slots = 0
+		local IS_DOT = Status.IS_DOT
+		local placed_slots, written, mixed, hidden = 0, 0, 0, 0
 
 		for _, breed in ipairs({ Parity.BREEDS.gunner, Parity.BREEDS.executor, Parity.BREEDS.poxwalker }) do
 			for seed = 1, 4 do
@@ -1291,13 +1341,10 @@ return {
 				local fake = Fake.new({ templates = fixture.templates })
 				local widget = new_widget(env, template.create_widget_defintion(template, "pivot"))
 				local with_widget, headless = Status.new_state(breed, 0), Status.new_state(breed, 0)
-				local cache = {}
+				-- Made at the first write with an indicator, as Path R makes it.
+				local cache = false
 				local revision, label_row = template.get_settings_revision(), false
 				local now = 0
-
-				for slot = 1, Layout.SLOTS do
-					cache[slot] = false
-				end
 
 				Layout.clear_overhead(widget.content, nil)
 
@@ -1347,12 +1394,12 @@ return {
 						Status.clear(with_widget)
 						Layout.clear_overhead(widget.content, with_widget)
 						Status.clear(headless)
+						Layout.clear_overhead_cache(cache, headless)
+						t.eq(cache and cache.n or 0, 0, "the hide empties the cache")
 
-						for slot = 1, Layout.SLOTS do
-							cache[slot] = false
+						for _, field in ipairs({ "n", "shown_n", "dirty" }) do
+							t.eq(headless[field], with_widget[field], "the hide: " .. field)
 						end
-
-						Status.mark_shown(headless)
 					end
 
 					if with_widget.dirty or with_widget.applied_revision ~= revision or
@@ -1361,9 +1408,38 @@ return {
 							label_row, revision)
 					end
 
-					headless_overhead(cache, headless, Status, Layout, grid, label_row, revision, entries, slots)
+					-- Path R writes under the slot writer's condition.
+					if headless.dirty or headless.applied_revision ~= revision or headless.applied_label_row ~= label_row then
+						if not cache and headless.n > 0 then
+							cache = Layout.new_overhead_cache()
+						end
 
-					local problem = cache_differs(widget, cache, Layout.ICON_IDS, Layout.TEXT_IDS, true)
+						local count = Layout.write_overhead(cache, headless, grid, label_row, revision)
+
+						t.eq(count, cache and cache.n or 0, "the count written")
+						written = written + 1
+
+						-- A DoT and a debuff: the DoT goes into the second row, after the debuffs it is placed before.
+						local dots, debuffs = 0, 0
+
+						for k = 1, headless.n do
+							if IS_DOT[headless.list[k]] then
+								dots = dots + 1
+							else
+								debuffs = debuffs + 1
+							end
+						end
+
+						if dots > 0 and debuffs > 0 then
+							mixed = mixed + 1
+						end
+
+						if count < headless.n then
+							hidden = hidden + 1
+						end
+					end
+
+					local problem = overhead_cache_differs(widget, cache, Layout)
 
 					if problem then
 						t.fail(string.format("%s seed %d step %d: %s", breed.name, seed, step, problem))
@@ -1377,6 +1453,76 @@ return {
 		end
 
 		t.ok(placed_slots > 2000, "slots written: " .. placed_slots)
+		t.ok(written > 1000 and mixed > 200 and hidden > 10, string.format(
+			"cache writes %d, with DoTs and debuffs %d, with an active entry that draws nothing %d", written, mixed, hidden))
+	end },
+
+	{ "Layout.write_overhead allocates nothing once its cache has its slot records", function(t)
+		local env, template, Status, Layout = load_marker(t)
+		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
+		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
+		local fake = Fake.new({ templates = fixture.templates })
+		local grid = Layout.overhead_grid(120, 6)
+		local state = Status.new_state(Parity.BREEDS.gunner, 0)
+		local cache = Layout.new_overhead_cache()
+
+		-- Every fixture buff at once: DoTs and debuffs, a ninth debuff without a slot.
+		for _, name in ipairs(fixture.names) do
+			fake:add(name, 0, 3)
+		end
+
+		fake:update(0)
+		Status.refresh(template.get_settings_revision(), false)
+		Status.step(state, fake, "enemy", 3)
+		t.ok(state.n > 9, "active entries: " .. state.n)
+
+		local first = Layout.write_overhead(cache, state, grid, false, 1)
+
+		t.ok(first >= 9 and cache.made == first and cache.made <= 14, "slot records: " .. cache.made)
+		t.ok(cache.slots[first].slot > 8, "a DoT in the second row comes last")
+
+		collectgarbage("stop")
+
+		local before = collectgarbage("count")
+
+		for i = 1, 1000 do
+			Layout.write_overhead(cache, state, grid, i % 2 == 0, i)
+		end
+
+		Status.clear(state)
+		Layout.write_overhead(cache, state, grid, false, 0)
+		Layout.clear_overhead_cache(cache, state)
+
+		local after = collectgarbage("count")
+
+		collectgarbage("restart")
+		t.eq(after - before, 0, "KB allocated")
+		t.eq(cache.n, 0)
+		t.eq(cache.made, first, "the slot records are kept")
+
+		-- ty marks the status yellow alone: Chordclaw Bleed with DoT numbers only, its number in its own
+		-- colour (it has no icon mode), white and then the yellow.
+		env.settings.dot_numbers_only = true
+		template.on_settings_changed()
+		Status.refresh(template.get_settings_revision(), false)
+		fake:clear()
+		fake:add("bleed_long", 1, 2)
+		fake:update(1)
+		Status.step(state, fake, "enemy", 3)
+
+		for _, case in ipairs({ { { 255, 255, 255, 255 }, false }, { { 255, 255, 255, 0 }, true } }) do
+			env.mod.colors.chordclaw_bleed = case[1]
+			Status.mark_shown(state)
+			t.eq(Layout.write_overhead(cache, state, grid, false, 2), 1)
+
+			local s = cache.slots[1]
+
+			t.eq(s.mat, false, "numbers only")
+			t.eq(s.txt, "2")
+			t.eq(s.ty, case[2], "yellow")
+			t.eq(s.cen, true, "centred")
+		end
 	end },
 
 	{ "a renderer without widgets gets what the boss bar writer writes, through the engine's API alone", function(t)

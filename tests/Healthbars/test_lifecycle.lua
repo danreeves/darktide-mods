@@ -948,6 +948,130 @@ return {
 		t.ok((env.engine_calls["Gui2.bitmap"] or 0) >= 2, "end caps were drawn")
 	end },
 
+	-- The status indicators of Path R (R3) take full debug from the settings snapshot
+	-- (HealthbarsRecords.lua's read_settings), the status engine from the live flag
+	-- (HealthbarMarker.lua's refresh_boss_status). So every path of Healthbars.lua that can give
+	-- mod._psykhanium_full_debug_display a new value while Path R runs refreshes the snapshot.
+	{ "Path R: every path that moves the Psykhanium's full-debug flag refreshes the settings snapshot", function(t)
+		-- The calls that read the flag's inputs, by the function they are in. Under Path R only those
+		-- marked "refreshes" run while the records run; each of them is exercised below. The others:
+		-- should_enable_marker without a behaviour is the markers' (add_custom_healthbar_marker);
+		-- teardown_r runs once the runtime is detached (its next attach refreshes); the main chunk
+		-- runs before any attach; on_enabled's markers branch; and the world-marker element's
+		-- add_world_marker_unit hook, which reads inputs that only change through a path below.
+		local EXPECTED = {
+			"should_enable_marker", "resync_existing_healthbars refreshes", "teardown_r", "main chunk",
+			"mod.on_setting_changed refreshes", "mod.on_enabled refreshes", "mod.on_enabled", "HudElementWorldMarkers init refreshes",
+			"HudElementWorldMarkers event_add_world_marker_unit",
+		}
+		local file = assert(io.open(t.root .. MOD_DIR .. "Healthbars.lua", "rb"))
+		local text = file:read("*a"):gsub("\r\n", "\n")
+
+		file:close()
+
+		local found = {}
+		local where = "main chunk"
+		local seen_in = {}
+
+		for line in text:gmatch("([^\n]*)\n") do
+			local name = line:match("^local function ([%w_]+)") or line:match("^function ([%w_.]+)") or
+				line:match("^([%w_.]+) = function")
+			local target, method = line:match('^mod:hook[%w_]*%("([%w_]+)", "([%w_]+)"')
+
+			if name then
+				where = name
+			elseif target then
+				where = target .. " " .. method
+			elseif line:match("^end") then
+				-- Back in the main chunk after a top-level function or hook.
+				where = "main chunk"
+			end
+
+			if line:find("current_psykhanium_behavior()", 1, true) and not line:find("local function", 1, true) then
+				local key = where
+
+				if seen_in[where] then
+					key = where .. " (again)"
+				end
+
+				seen_in[where] = true
+				found[#found + 1] = key
+			end
+		end
+
+		local expected_places = {}
+
+		for i = 1, #EXPECTED do
+			expected_places[i] = EXPECTED[i]:gsub(" refreshes$", "")
+		end
+
+		-- on_enabled calls it twice: before the resync, and in the markers' branch.
+		expected_places[7] = "mod.on_enabled (again)"
+		t.same(found, expected_places, "the calls of current_psykhanium_behavior")
+
+		-- Each refreshing path, in the Psykhanium, with the flag moving both ways.
+		local game = new_game({ mode = "shooting_range" })
+
+		add_enemy(game, "rager_1")
+		game.settings.psykhanium_healthbar_behavior = "normal"
+
+		local env = load_r(t, game)
+
+		create_hud(env, game)
+
+		local runtime = env.mod._hb_runtime
+		local cfg = runtime.cfg
+		local full = false
+
+		local function check(path)
+			t.eq(env.mod._psykhanium_full_debug_display, full, path .. ": the flag")
+			t.eq(cfg.full_debug, full, path .. ": the snapshot")
+		end
+
+		local function flip()
+			full = not full
+			game.settings.psykhanium_healthbar_behavior = full and "full_debug" or "normal"
+		end
+
+		check("attach")
+
+		-- A setting changed (DMF's notification).
+		flip()
+		env.mod.on_setting_changed("psykhanium_healthbar_behavior")
+		check("on_setting_changed")
+
+		-- A new HUD: the world-marker element's init hook (the resync), then Path R's attach.
+		flip()
+		init_hud(env, game)
+		check("the world markers' init")
+
+		-- A game state change, a settings reset, the mod enabled again, the renderer switched.
+		flip()
+		env.mod.on_game_state_changed()
+		check("on_game_state_changed")
+		flip()
+		env.mod.on_settings_reset()
+		check("on_settings_reset")
+		flip()
+		env.mod._enabled = false
+		game.dmf.remove_injected_hud_elements(env.mod)
+		env.mod.on_disabled()
+		env.mod._enabled = true
+		game.dmf.inject_hud_elements(env.mod)
+		env.mod.on_enabled()
+		check("on_enabled")
+		flip()
+		t.eq(env.mod.dev_set_renderer("markers"), true)
+		t.eq(env.mod.dev_set_renderer("r"), true)
+		check("dev_set_renderer")
+
+		-- Leaving the Psykhanium: a new HUD in a mission.
+		game.mode = "coop_complete_objective"
+		full = false
+		init_hud(env, game)
+		check("a mission's HUD")
+	end },
+
 	{ "Path R: the renderer switch, both ways mid-fight, leaves one bar per enemy", function(t)
 		local game = new_game()
 

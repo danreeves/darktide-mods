@@ -231,6 +231,22 @@ local function reset_entry(e)
 	e.zone = false
 	e.trev = -1
 	e.dps_text = false
+	-- R3's DoT and debuff indicators. status: the entry's status state (HealthbarsStatus.lua) while it
+	-- has one. spare: a state of an earlier life, and grid: the slot cache (Layout.write_overhead),
+	-- both kept with the pooled entry, so a reused entry allocates neither. g_n: the cache's slots that
+	-- draw something; g_act: the state shows an indicator; had: HM's marker._had_active_debuff. combo
+	-- and g_row: HM's categories and label row (grid_flags). li and bi: the index in the poll lane
+	-- and in the births, 0 = absent.
+	e.status = false
+	e.spare = e.spare or false
+	e.grid = e.grid or false
+	e.g_n = 0
+	e.g_act = false
+	e.had = false
+	e.combo = 0
+	e.g_row = false
+	e.li = 0
+	e.bi = 0
 end
 
 -- The constructor lists every field that reset_entry writes, so the table gets its shape at
@@ -254,6 +270,8 @@ local function new_entry(st)
 		hit_ws = false, hit_crit = false, hit_t = -1,
 		nums_on = false, num_head = false, n_num = 0, num_next = false,
 		label = false, label_zoned = false, zone = false, trev = -1, dps_text = false,
+		status = false, spare = false, grid = false, g_n = 0, g_act = false, had = false, combo = 0, g_row = false,
+		li = 0, bi = 0,
 	}
 
 	st.n_created = st.n_created + 1
@@ -712,6 +730,29 @@ local function refresh_text(st, e)
 
 	e.trev = cfg.rev
 end
+
+-- The DoT and debuff indicators' flags of entry `e`, as HM's update takes them [src HM:1320-1342,
+-- 1385]: combo, the categories shown on the enemy (2 for the DoTs plus 1 for the debuffs), and g_row,
+-- the info label's row below the bar (use_armour_slot_offset). Both are off once the post-kill hide
+-- ran (pk_visible false). cfg.show_label holds full debug, as _feature_enabled does. The row follows
+-- the label's flag, not e.label, which is false for an empty or unlocalized text (label_of): the
+-- marker's rows move anyway. Taken at the spawn, in the revision step and at the post-kill hide,
+-- never per frame: nothing they read changes in between.
+local function grid_flags(st, e)
+	if e.pk_visible then
+		local features, cfg = e.features, st.cfg
+		local full_debug = cfg.full_debug
+
+		e.combo = ((full_debug or features.show_dots == true) and 2 or 0) +
+			((full_debug or features.show_debuffs == true) and 1 or 0)
+		e.g_row = cfg.show_label and (full_debug or features.show_info_label == true) or false
+	else
+		e.combo = 0
+		e.g_row = false
+	end
+end
+
+Records.grid_flags = grid_flags
 
 -- A damage number's weak spot and critical flags, as HM takes them [src HM:1427-1452]: from the
 -- health extension once a hit with an owner set its last damaging unit (the host's; a client's is
@@ -1279,6 +1320,16 @@ end
 --   draws_labels       true once the renderer draws the info label (R2); until then no entry has
 --                      one
 --   Localize           the game's Localize, for the info label (with draws_labels)
+--   polls_status       true once the renderer polls the DoT and debuff indicators (R3): entries
+--                      get status states, whose poll timers run and whose due ticks poll; until then
+--                      no entry has one
+--   draws_status       true once the indicators keep records visible (R3)
+--   draws_grid         true once the renderer draws the status grid (R3)
+--   next_phase         optional, function(): a new status state's poll timer; the status engine's
+--                      Status.next_phase by default (a test can give a counter of its own)
+-- The status engine and the slot layout are the ones the template loaded (template.get_status), and
+-- the template's own settings key check resolves the engine (template.refresh_boss_status), so
+-- every caller of the engine passes one key.
 function Records.new(deps)
 	local template = deps.template
 	local style = template.get_bar_style()
@@ -1287,6 +1338,10 @@ function Records.new(deps)
 	local new_map = deps.new_map
 	local Numbers = deps.Numbers
 	local W = style.width
+	local Status, Layout = template.get_status()
+
+	-- A literal operand in the status step's tick.
+	assert(Status.POLL_INTERVAL == 0.1, "Records.new: the status engine's poll interval is not 0.1 s")
 
 	Numbers.configure(dns)
 
@@ -1374,6 +1429,49 @@ function Records.new(deps)
 		-- Demotions that kept damage numbers (numc).
 		n_numbered = 0,
 		n_releases = 0,
+		-- R3's DoT and debuff indicators. The status engine and the slot layout the template loaded,
+		-- the engine's flags of what is enabled (Status.ANY, filled in place by a resolution), the
+		-- template's key check (it resolves the engine when the settings or the full-debug flag
+		-- changed, and returns Status.ANY [src HM:1085-1096]) and settings revision, the poll
+		-- schedule's functions, and the slots' places below the bar: the template's own table
+		-- (Layout.overhead_grid keeps one per bar size [src HM:370]).
+		Status = Status,
+		Layout = Layout,
+		ANY = Status.ANY,
+		refresh_status = template.refresh_boss_status,
+		get_settings_revision = template.get_settings_revision,
+		next_phase = deps.next_phase or Status.next_phase,
+		wrap_timer = Status.wrap_timer,
+		grid_geom = Layout.overhead_grid(template.size[1], template.size[2]),
+		polls_status = deps.polls_status == true,
+		draws_status = deps.draws_status == true,
+		draws_grid = deps.draws_grid == true,
+		-- The poll lane: the entries whose state's poll timer runs (lane_e, e.li) and their states
+		-- (lane_s), dense with swap-remove; the due ticks of a frame (s_due). The births: entries
+		-- (false for a burn), their seq and their combo, to be given a state in seq order.
+		lane_e = new_array(64),
+		lane_s = new_array(64),
+		n_lane = 0,
+		s_due = new_array(64),
+		born_e = new_array(64),
+		born_seq = new_array(64),
+		born_c = new_array(64),
+		n_born = 0,
+		-- The settings revision the slots are written with, and whether the lane's slots wait for a
+		-- rewrite under it; the entries with `had` and with slots that draw (g_n > 0).
+		g_rev = -1,
+		g_walk = false,
+		n_had = 0,
+		n_gdraw = 0,
+		-- Counters: states made, due ticks, windows and promotions a poll made, slot writes, burns, and
+		-- records visible through an indicator alone.
+		n_states = 0,
+		n_sticks = 0,
+		n_swindows = 0,
+		n_spromotions = 0,
+		n_repacks = 0,
+		n_burns = 0,
+		n_gonly = 0,
 	}
 
 	for i = 1, WATCH_PER_FRAME do
@@ -1499,6 +1597,7 @@ function Records.spawn(st, unit, ext, features, seed_now, breed)
 	e.probe_t = st.last_t >= 0 and st.last_t or 0
 	st.by_unit[unit] = e
 	push_cand(st, e)
+	grid_flags(st, e)
 
 	if not seed_now then
 		push_seed(st, e)
@@ -1628,7 +1727,8 @@ end
 -- visited, into this slot.
 --
 -- Then the text flags of every record. Numbered candidates get only HM's clear of numbers turned
--- off [src HM:1333-1335]; the rest waits for their promotion, as any candidate's.
+-- off [src HM:1333-1335]; the rest waits for their promotion, as any candidate's. Every entry left
+-- takes the indicators' flags again (grid_flags), as every marker does at its next update.
 local function revision_step(st)
 	local cands = st.cands
 
@@ -1637,13 +1737,18 @@ local function revision_step(st)
 
 		if e.features.enabled ~= true then
 			release(st, e)
+		else
+			grid_flags(st, e)
 		end
 	end
 
 	local recs = st.recs
 
 	for i = 1, st.n_recs do
-		refresh_text(st, recs[i])
+		local e = recs[i]
+
+		refresh_text(st, e)
+		grid_flags(st, e)
 	end
 
 	local numc = st.numc
@@ -1846,6 +1951,9 @@ local function hide_post_kill(st, e)
 	if e.n_num > 0 then
 		st.Numbers.clear(st.num_pool, e)
 	end
+
+	-- The indicators' categories and label row go with the post-kill UI [src HM:1321-1324, 1329-1330].
+	grid_flags(st, e)
 end
 
 -- The death timers, a port of HM:2690-2741. The first dying frame starts the post-kill and DPS

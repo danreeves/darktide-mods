@@ -508,6 +508,69 @@ return {
 		t.eq(env.mod._hb_runtime.records, false, "Path R built nothing")
 	end },
 
+	{ "Path R's natives give a status slot's text options as the game's text pass takes them", function(t)
+		t.need_game_source()
+
+		-- The runtime keeps the natives function Healthbars.lua hands it; the runtime's file gets a line
+		-- that hands it to the test too.
+		local runtime_path = MOD_DIR .. "HealthbarsRuntime.lua"
+		local file = assert(io.open(t.root .. runtime_path, "rb"))
+		local text = file:read("*a"):gsub("\r\n", "\n")
+
+		file:close()
+
+		local line = "function Runtime.new(deps)\n"
+		local at = text:find(line, 1, true)
+
+		t.ok(at, "Runtime.new's line")
+		text = text:sub(1, at + #line - 1) .. "\tHB_TEST_NATIVES = deps.natives\n" .. text:sub(at + #line)
+
+		-- The game's own UIFonts and DefaultPassStyles, over the font settings' stand-in with the game's
+		-- body style, which DefaultPassStyles.text clones (scripts/managers/ui/ui_font_settings.lua:131-137).
+		local font_settings = dofile(t.root .. "tests/Healthbars/support/game_modules.lua")["scripts/managers/ui/ui_font_settings"]()
+
+		font_settings.body = { font_size = 24, font_type = "proxima_nova_bold", line_spacing = 1.2 }
+
+		local env = t.Env.new({
+			sources = { [runtime_path] = text },
+			modules = { ["scripts/managers/ui/ui_font_settings"] = font_settings },
+			game_modules = { "scripts/managers/ui/ui_fonts", "scripts/ui/default_pass_styles" },
+		})
+		local Gui = env.G.Gui
+
+		Gui.HorizontalAlignLeft, Gui.HorizontalAlignCenter, Gui.HorizontalAlignRight = "h_left", "h_center", "h_right"
+		Gui.VerticalAlignTop, Gui.VerticalAlignCenter, Gui.VerticalAlignBottom = "v_top", "v_center", "v_bottom"
+		load_main(env)
+
+		local natives = rawget(env.G, "HB_TEST_NATIVES")()
+		local default_text = env.G.require("scripts/ui/default_pass_styles").text
+
+		for _, case in ipairs({ { "right", "bottom", "h_right", "v_bottom" }, { "center", "center", "h_center", "v_center" } }) do
+			local options, style = natives.status_text_options(case[1], case[2])
+			local keys = {}
+
+			for key, value in pairs(options) do
+				keys[#keys + 1] = key .. "=" .. tostring(value)
+			end
+
+			table.sort(keys)
+			-- UIFonts.get_font_options_by_style's five keys (ui_fonts.lua:55-61), character_spacing nil.
+			t.eq(table.concat(keys, " "), "horizontal_alignment=" .. case[3] .. " line_spacing=1.2 shadow=true " ..
+				"vertical_alignment=" .. case[4], case[1])
+			t.eq(style.text_horizontal_alignment, case[1])
+			t.eq(style.text_vertical_alignment, case[2])
+			-- The text pass's optional branches stay off, as for the world markers' slots.
+			t.eq(style.material, nil)
+			t.eq(style.text_fit_with, nil)
+			t.eq(style.box_color, nil)
+			t.eq(style.debug_draw_box, false)
+			t.ok(style ~= default_text, "a clone")
+		end
+
+		t.eq(default_text.text_horizontal_alignment, "left", "the game's style is left as it was")
+		t.eq(default_text.text_vertical_alignment, "top")
+	end },
+
 	{ "the renderer comes from the session's persistent table, never from the settings", function(t)
 		local env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "r" } } } })
 

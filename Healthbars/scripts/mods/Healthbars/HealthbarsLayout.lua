@@ -39,7 +39,8 @@
 -- (Layout.apply_boss, called every frame and written again only when the widget does not hold its
 -- state's last write with the current settings and row key, a write setting every slot's position
 -- and box size; Layout.hide_boss). They allocate nothing either, apart from a boss widget's first
--- entry in the boss writer's record.
+-- entry in the boss writer's record. For a renderer without widgets, Layout.write_overhead writes
+-- what apply_overhead would into a slot cache instead (Path R, HealthbarsRecords.lua).
 
 local math_floor = math.floor
 
@@ -74,6 +75,10 @@ local OVERHEAD_GRIDS = {}
 
 -- The writers' placements (entry, slot), filled by the packers on every write.
 local PLACE_ENTRY, PLACE_SLOT = {}, {}
+
+-- Layout.write_overhead's own: its placements, and the entry placed in each slot (0: none), which it
+-- empties again as it reads it.
+local W_ENTRY, W_SLOT, W_BY = {}, {}, {}
 
 -- deps (all optional; the defaults are the layout of 26.10.24):
 --   slots = 16, cols = 8, icon_size = 25 (the icon and its text box), gap_x = 4, gap_y = 4 (between
@@ -116,6 +121,7 @@ function Layout.init(deps)
 	local icon_ids, text_ids, boss_icon_ids, boss_text_ids = {}, {}, {}, {}
 
 	PLACE_ENTRY, PLACE_SLOT = {}, {}
+	W_ENTRY, W_SLOT, W_BY = {}, {}, {}
 
 	for i = 1, slots do
 		icon_ids[i] = "status_icon_" .. i
@@ -123,6 +129,7 @@ function Layout.init(deps)
 		boss_icon_ids[i] = "boss_status_icon_" .. i
 		boss_text_ids[i] = "boss_status_stacks_" .. i
 		PLACE_ENTRY[i], PLACE_SLOT[i] = 0, 0
+		W_ENTRY[i], W_SLOT[i], W_BY[i] = 0, 0, 0
 	end
 
 	ICON_IDS, TEXT_IDS, BOSS_ICON_IDS, BOSS_TEXT_IDS = icon_ids, text_ids, boss_icon_ids, boss_text_ids
@@ -429,6 +436,143 @@ function Layout.clear_overhead(content, state)
 	if state then
 		STATUS.mark_shown(state)
 	end
+end
+
+-- The slot cache of a renderer without widgets (Path R, HealthbarsRecords.lua), which
+-- Layout.write_overhead fills: slots[1..n], the placed slots that draw something, in slot order;
+-- made, the slot records made so far, which it keeps (at most the 8 debuffs' and 6 DoTs' slots that
+-- can draw); ni, nt and gl, the icons, the texts and the texts' characters among the n.
+function Layout.new_overhead_cache()
+	return { slots = {}, made = 0, n = 0, ni = 0, nt = 0, gl = 0 }
+end
+
+-- The post-kill hide (with a state) and a release (without) for a slot cache, as clear_overhead is
+-- for a widget: no slot draws, and no slot record keeps a material or a text. A state, which the
+-- caller has cleared (Status.clear) first, gets nothing shown as its baseline.
+function Layout.clear_overhead_cache(cache, state)
+	if cache then
+		local slots = cache.slots
+
+		for j = 1, cache.made do
+			local s = slots[j]
+
+			s.mat, s.txt = false, false
+		end
+
+		cache.n, cache.ni, cache.nt, cache.gl = 0, 0, 0, 0
+	end
+
+	if state then
+		STATUS.mark_shown(state)
+	end
+end
+
+-- A slot record: the slot's index and place (UI units from the bar's centre: grid.x and grid.y or
+-- grid.y_label), its icon (a material, false for none) and the icon's colour, its text (false for
+-- none), font size, alignment (cen: centred, else right and bottom) and colour, ARGB, copied as
+-- apply_overhead copies them into the styles; ty: the text colour is the status yellow
+-- { 255, 255, 255, 0 }.
+local function new_slot()
+	return { slot = 0, x = 0, y = 0, mat = false, ia = 0, ir = 0, ig = 0, ib = 0, txt = false, fs = 0, cen = false,
+		ty = false, ta = 0, tr = 0, tg = 0, tb = 0 }
+end
+
+-- Writes a marker's status state as Layout.apply_overhead writes it into a widget, for a renderer
+-- without widgets: into `cache` (Layout.new_overhead_cache, or false while nothing was ever placed,
+-- which needs state.n == 0 and state.shown_n == 0) the placed slots that draw something, in slot
+-- order, which is the order of the widget's passes, each copied from Status.present. A placed slot
+-- with no icon and an empty text is left out: its passes draw nothing. Call it under
+-- apply_overhead's condition; it records the revision and the row, and Status.mark_shown what it
+-- wrote, as apply_overhead does. Returns the number of slots in the cache. It allocates nothing once
+-- the cache has made the slot records a write needs.
+function Layout.write_overhead(cache, state, grid, label_row, revision)
+	state.applied_revision, state.applied_label_row = revision, label_row
+
+	local n = state.n
+	local status = STATUS
+
+	-- Nothing to place: no slot draws. With nothing shown either, apply_overhead writes nothing.
+	if n == 0 then
+		if cache then
+			cache.n, cache.ni, cache.nt, cache.gl = 0, 0, 0, 0
+		end
+
+		if state.shown_n == 0 then
+			state.dirty = false
+		else
+			status.mark_shown(state)
+		end
+
+		return 0
+	end
+
+	-- The placements are in placement order (the DoTs first), the passes in slot order: with a debuff
+	-- the DoTs take the second row, so the slots are read back through `by`.
+	local placed = pack_overhead(state.list, n, status.IS_DOT, W_ENTRY, W_SLOT)
+	local by = W_BY
+
+	for k = 1, placed do
+		by[W_SLOT[k]] = W_ENTRY[k]
+	end
+
+	local present = status.present
+	local xs, ys = grid.x, label_row and grid.y_label or grid.y
+	local slots, made = cache.slots, cache.made
+	local m, ni, nt, gl = 0, 0, 0, 0
+
+	for slot = 1, SLOTS do
+		local i = by[slot]
+
+		if i ~= 0 then
+			by[slot] = 0
+
+			-- One shared record, valid until the next call: copied.
+			local p = present(state, i)
+			local icon, text = p.icon, p.text
+
+			if icon or text ~= "" then
+				m = m + 1
+
+				if m > made then
+					made = m
+					slots[m] = new_slot()
+				end
+
+				local s = slots[m]
+
+				s.slot, s.x, s.y = slot, xs[slot], ys[slot]
+
+				if icon then
+					local color = p.color
+
+					s.mat, s.ia, s.ir, s.ig, s.ib = icon, color[1], color[2], color[3], color[4]
+					ni = ni + 1
+				else
+					s.mat = false
+				end
+
+				if text ~= "" then
+					local color = p.text_color
+					local a, r, g, b = color[1], color[2], color[3], color[4]
+
+					s.txt, s.fs, s.cen = text, p.font_size, p.centered
+					s.ta, s.tr, s.tg, s.tb = a, r, g, b
+					s.ty = a == 255 and r == 255 and g == 255 and b == 0
+					nt = nt + 1
+					-- A string's length is O(1).
+					gl = gl + #text
+				else
+					s.txt = false
+				end
+			end
+		end
+	end
+
+	cache.made, cache.n, cache.ni, cache.nt, cache.gl = made, m, ni, nt, gl
+	-- Every active entry was written, placed or not (a ninth debuff has no slot).
+	status.mark_shown(state)
+
+	return m
 end
 
 -- The boss writer's counters over the life of this load, for the tests, the offline bench and the

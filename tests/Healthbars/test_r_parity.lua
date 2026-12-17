@@ -1775,8 +1775,8 @@ tests[#tests + 1] = { "the text comparison fails for each planted defect of the 
 		{ "a candidate killed for its report alone released", "HealthbarsRecords.lua",
 			"return st.draws_dps and cfg.dps_dur > 0", "return false and cfg.dps_dur > 0", "member_dps_kill" },
 		{ "candidates of a breed turned off kept until the sweep", "HealthbarsRecords.lua",
-			"\t\tif e.features.enabled ~= true then\n\t\t\trelease(st, e)\n\t\tend\n\tend\n\n\tlocal recs",
-			"\tend\n\n\tlocal recs", "breed_toggle" },
+			"\t\tif e.features.enabled ~= true then\n\t\t\trelease(st, e)\n\t\telse\n\t\t\tgrid_flags(st, e)",
+			"\t\tif false then\n\t\t\trelease(st, e)\n\t\telse\n\t\t\tgrid_flags(st, e)", "breed_toggle" },
 	})
 end }
 
@@ -1796,8 +1796,8 @@ tests[#tests + 1] = { "the text comparison fails for each planted defect of the 
 		{ "no zone read at a refresh", "HealthbarsRecords.lua",
 			"\t\tif zoned then\n\t\t\tread_zone(st, e, live_ext(st, e))\n\t\tend\n", "", "zone_untracked" },
 		{ "the revision pass skips dying records", "HealthbarsRecords.lua",
-			"\tfor i = 1, st.n_recs do\n\t\trefresh_text(st, recs[i])\n\tend",
-			"\tfor i = 1, st.n_recs do\n\t\tif not recs[i].dying then\n\t\t\trefresh_text(st, recs[i])\n\t\tend\n\tend",
+			"\t\tlocal e = recs[i]\n\n\t\trefresh_text(st, e)\n",
+			"\t\tlocal e = recs[i]\n\n\t\tif not e.dying then\n\t\t\trefresh_text(st, e)\n\t\tend\n",
 			"post_kill_settings" },
 		{ "no zone read at a health change without a number", "HealthbarsRecords.lua",
 			"\telseif e.label_zoned then\n\t\tlocal ext = e.ext", "\telseif false then\n\t\tlocal ext = e.ext", "labels" },

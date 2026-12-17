@@ -649,6 +649,24 @@ local function path_r_natives()
 		font_data = function(font_type)
 			return Managers.font:data_by_type(font_type)
 		end,
+		-- The font options of a status slot's text, for its alignments: the text pass's style is
+		-- DefaultPassStyles.text with the slot's style merged over a clone of it
+		-- (scripts/managers/ui/ui_widget.lua:180-196), and the pass takes its options through
+		-- UIFonts.get_font_options_by_style (scripts/managers/ui/ui_passes.lua:746-747), here into a
+		-- map of the caller's own (scripts/managers/ui/ui_fonts.lua:55-79). The slot's style adds no key
+		-- that the options read but the alignments (HealthbarMarker.lua's create_widget_defintion,
+		-- HealthbarsLayout.lua's write_text_style). Both files come with ui_widget.lua, which
+		-- HealthbarMarker.lua requires (ui_widget.lua:3, 6; ui_passes.lua:6). Returns the options and
+		-- the merged style.
+		status_text_options = function(horizontal, vertical)
+			local style = table.clone(require("scripts/ui/default_pass_styles").text)
+			local UIFonts = require("scripts/managers/ui/ui_fonts")
+
+			style.text_horizontal_alignment = horizontal
+			style.text_vertical_alignment = vertical
+
+			return UIFonts.get_font_options_by_style(style, Script.new_map(16)), style
+		end,
 	}
 end
 
