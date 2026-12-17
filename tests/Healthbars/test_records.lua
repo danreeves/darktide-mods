@@ -3164,6 +3164,107 @@ test("states are born in seq order with the markers' phases: spawn and revision 
 	t.eq(w:entry(uc).status.timer, 40e-3 + dt, "C after B's burn")
 	w:check_invariants(t, { after_update = true })
 
+	-- The resync takes a marker away before its first update (Records.drop): the marker made no state,
+	-- so the birth goes with the entry, no burn.
+	local dropped = w:spawn({ features = b })
+
+	t.eq(w.st.n_born, 1)
+	w.Records.drop(w.st, dropped)
+	w:frame(dt)
+	t.eq(w:entry(dropped), nil)
+	t.eq(w.st.n_burns, 1, "a dropped birth: no burn")
+	t.eq(phases, 40, "a dropped birth: no phase")
+	w:check_invariants(t, { after_update = true })
+	w:delete(dropped)
+
+	-- A birth that no longer qualifies when the status step comes makes no state and takes no phase,
+	-- as its marker makes none. (a) An entry read at once (the attach scan, the resync) whose unit is
+	-- deleted before the next update: no seed read releases it first.
+	local states = w.st.n_states
+	local gone = w:spawn({ features = b, seed_now = true })
+
+	t.ok(w:entry(gone).bi > 0, "its birth is queued")
+	w:delete(gone)
+	w:frame(dt)
+	t.eq(phases, 40, "a unit outside ALIVE: no phase")
+	t.eq(w.st.n_states, states)
+	t.eq(w.st.n_burns, 1, "a unit outside ALIVE: no burn")
+	w:check_invariants(t, { after_update = true })
+
+	-- (b) A record of a breed with no category, whose debuffs come on in the revision that turns the
+	-- breed off: the revision step queues its birth, the records pass lets it go.
+	local c = { enabled = true, show_healthbar = true, show_dots = false, show_debuffs = false }
+	local rec_off = w:spawn({ features = c })
+
+	w:frame(dt)
+	w:hit(rec_off, 100)
+	w:frame(dt)
+	t.eq(w:entry(rec_off).state, w.Records.REC)
+	c.show_debuffs = true
+	c.enabled = false
+	w:set("show_bar", true)
+	w:frame(dt)
+	t.eq(w:entry(rec_off), nil, "a breed off: released in the records pass")
+	t.eq(phases, 40, "a breed off: no phase")
+	t.eq(w.st.n_states, states)
+	w:check_invariants(t, { after_update = true })
+
+	-- (c) A record whose death timers ran out in the last update (flagged for removal; without a DPS
+	-- report no post-kill hide turned its categories off for good), its DoTs turned on before the next.
+	local dead_features = { enabled = true, show_healthbar = true, show_dots = false, show_debuffs = false }
+	local dead = w:spawn({ features = dead_features })
+
+	w:frame(dt)
+	w:hit(dead, 100)
+	w:frame(dt)
+
+	local de = w:entry(dead)
+
+	t.eq(de.state, w.Records.REC)
+	w:kill(dead)
+
+	for _ = 1, 600 do
+		w:frame(dt)
+
+		if de.remove then
+			break
+		end
+	end
+
+	t.eq(de.remove, true, "the death timers ran out")
+	t.eq(de.pk_visible, true, "no post-kill hide")
+	dead_features.show_dots = true
+	w:set("show_bar", true)
+	w:frame(dt)
+	t.eq(w:entry(dead), nil, "flagged for removal: released in the records pass")
+	t.eq(phases, 40, "flagged for removal: no phase")
+	t.eq(w.st.n_states, states)
+	w:check_invariants(t, { after_update = true })
+
+	-- (d) A burn (killed before its first read) in the window in which every indicator kind goes off,
+	-- its breed's categories still on: Status.ANY is all false at the status step, so no phase.
+	local burnt = w:spawn({ features = b })
+
+	t.eq(w.st.n_born, 1)
+	w:kill(burnt, { no_event = true })
+
+	for kind in pairs(STATUS_SETTINGS) do
+		w:set(kind, false)
+	end
+
+	w:frame(dt)
+	t.eq(w:entry(burnt), nil)
+	t.eq(w.st.n_burns, 1, "every kind off: no burn")
+	t.eq(phases, 40, "every kind off: no phase")
+	t.eq(w.st.n_states, states)
+	w:check_invariants(t, { after_update = true })
+
+	for kind in pairs(STATUS_SETTINGS) do
+		w:set(kind, true)
+	end
+
+	w:frame(dt)
+
 	-- A detach empties the births first: no burn.
 	w:spawn({ features = b })
 	t.eq(w.st.n_born, 1)
@@ -3370,7 +3471,8 @@ test("the slider storm: a revision every frame resolves the engine once a frame 
 	w:check_invariants(t, { after_update = true })
 end)
 
-test("SAFE: polls run through deaths, buff extensions removed first, deleted units and corpses with buffs", function(t)
+test("polls run through deaths, buff extensions removed first, deleted units and corpses with buffs; " ..
+	"none for a record flagged for removal or of a breed turned off", function(t)
 	for _, is_server in ipairs({ true, false }) do
 		local where = is_server and "host" or "client"
 		local w = status_world(t, { is_server = is_server, settings = { post_kill_display_duration = 2 } })
@@ -3419,10 +3521,65 @@ test("SAFE: polls run through deaths, buff extensions removed first, deleted uni
 		t.eq(d.status, false)
 		w:delete(deleted)
 		w:check_invariants(t, { after_update = true })
+
+		-- The guard's two other terms, each alone, in a world of its own so that no other state polls: a
+		-- record whose death timers ran out in the last update (flagged for removal, its unit still in
+		-- ALIVE with its buffs; no DPS report, so no post-kill hide closes its gate) and a record whose
+		-- breed goes off in the frame its state is due. Neither marker runs that update: the tick counts
+		-- the due state, the engine polls nothing, the records pass lets the entry go.
+		for _, removal in ipairs({ true, false }) do
+			local case = where .. (removal and ": a record flagged for removal" or ": a record whose breed went off")
+			local v = status_world(t, { is_server = is_server, settings = { post_kill_display_duration = 0.5,
+				show_dps = false } })
+			local unit = v:spawn()
+
+			v:frame(dt)
+			v:add_buff(unit, "bleed", 2)
+			v:hit(unit, 10)
+			v:run(0.3, dt)
+
+			local r = v:entry(unit)
+
+			t.eq(r.state, v.Records.REC, case)
+			t.eq(r.status.n, 1, case .. ": its bleed")
+
+			local step = dt
+
+			if removal then
+				v:kill(unit)
+
+				for _ = 1, 300 do
+					v:frame(dt)
+
+					if r.remove then
+						break
+					end
+				end
+
+				t.eq(r.remove, true, case .. ": the death timers ran out")
+				-- A frame of 0.1 s makes any state due.
+				step = 0.1
+			else
+				until_due(t, v, unit, dt)
+				v.features.enabled = false
+				v:set("show_bar", true)
+			end
+
+			t.ok(r.li > 0, case .. ": in the lane")
+
+			local counters = v.st.Status.counters
+			local polls, ticks = counters.polls, v.st.n_sticks
+
+			v:frame(step)
+			t.eq(v.st.n_sticks, ticks + 1, case .. ": its due tick counted")
+			t.eq(counters.polls, polls, case .. ": not polled")
+			t.eq(v:entry(unit), nil, case .. ": released in the records pass")
+			v:check_invariants(t, { after_update = true })
+		end
 	end
 end)
 
-test("CO1: with every indicator off from the start no state, birth, lane member or poll is made", function(t)
+test("with every indicator off from the start no state, birth, lane member or poll is made", function(t)
 	for _, case in ipairs({
 		{ "every kind off", { bleed = false, skullcrusher = false, damage_taken = false, stagger = false }, {} },
 		{ "both categories off", {}, { show_dots = false, show_debuffs = false } },
@@ -3862,7 +4019,7 @@ local R3_EVENT_READS = { combo = true, status = true, bi = true, li = true, had 
 for _, is_server in ipairs({ true, false }) do
 	local where = is_server and "host" or "client"
 
-	test("CO1: with the indicators polled but every one off, no frame without an event reads R3's fields (" ..
+	test("with the indicators polled but every one off, no frame without an event reads R3's fields (" ..
 		where .. ")", function(t)
 		local w = world(t, {
 			is_server = is_server,

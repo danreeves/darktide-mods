@@ -519,10 +519,11 @@ local function born_add(st, e)
 	e.bi = n
 end
 
--- An entry released before its birth. The marker made its state at its first update, before its
--- death branch [src HM:1386-1391, 1590], if it ran that update: its unit in ALIVE, not flagged for
--- removal, its breed on [src hud_element_world_markers.lua:296-330; HM:1308-1318]. Then the birth
--- becomes a burn, which takes the phase the marker's state took (born_step); otherwise it takes none.
+-- An entry released before its birth (Records.drop takes the birth out first). The marker made its
+-- state at its first update, before its death branch [src HM:1386-1391, 1590], if it ran that
+-- update: its unit in ALIVE, not flagged for removal, its breed on [src
+-- hud_element_world_markers.lua:296-330; HM:1308-1318]. Then the birth becomes a burn, which takes
+-- the phase the marker's state took (born_step); otherwise it takes none.
 local function born_release(st, e)
 	local i = e.bi
 	local alive = alive_lookup
@@ -1739,10 +1740,22 @@ function Records.spawn(st, unit, ext, features, seed_now, breed)
 	return e
 end
 
+-- The resync's reconcile, for a unit whose marker it takes away (Healthbars.lua:916-939). The
+-- markers' path removes that marker at once [src hud_element_world_markers.lua:87-104, 190-227],
+-- with no update of it in between, so a marker added since the last update makes no state and
+-- takes no phase: a birth still queued is dropped here, not made a burn (born_release).
 function Records.drop(st, unit)
 	local e = st.by_unit[unit]
 
 	if e then
+		local i = e.bi
+
+		if i > 0 then
+			st.born_e[i] = false
+			st.born_c[i] = 0
+			e.bi = 0
+		end
+
 		release(st, e)
 	end
 end

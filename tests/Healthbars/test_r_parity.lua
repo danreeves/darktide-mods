@@ -210,7 +210,8 @@ local function new_twin(t, options)
 		gone = false,
 		-- What the status comparison covered: frames with a state on both sides, with an indicator,
 		-- with slots, due polls of the record, and frames in which the marker had a state and Path R no
-		-- entry (I2: Path R let a one-shot kill go).
+		-- entry (I2: Path R let a one-shot kill go; or the marker's last update after its breed went
+		-- off, whose entry the revision step let go in that frame).
 		status = { frames = 0, shown = 0, slots = 0, polls = 0, apart = 0 },
 		frame_count = 0,
 		removed_frame = nil,
@@ -413,7 +414,7 @@ end
 -- the marker's (healthbars_status): its poll timer and due ticks bit for bit, its active indicators
 -- in order with their exact values, its signature's and shown counts; and Path R's slot cache against
 -- the marker's widget slots (support/overhead_cache.lua), g_n with the cache. A marker with a state
--- and no entry on Path R's side is counted apart (I2).
+-- and no entry on Path R's side is counted apart (status.apart); the state tests check that count.
 local overhead_cache
 
 function Twin:compare_status()
@@ -2028,6 +2029,12 @@ local function run_status_scenario(t, scenario, client, sources)
 	return twin
 end
 
+-- The status scenarios with frames of a marker state and no entry on Path R's side (status.apart), and
+-- how many; every other scenario has none. In this one the breed goes off after the marker's first
+-- update: Path R's revision step lets the candidate go, and the marker's update in that frame flags
+-- it for removal and returns, its state still there (HealthbarMarker.lua's update_function).
+local STATUS_APART = { ["H settings and full debug while the boss bars resolve them"] = 1 }
+
 local function status_totals(totals, twin)
 	for k, v in pairs(twin.status) do
 		totals[k] = (totals[k] or 0) + v
@@ -2073,8 +2080,14 @@ for _, client in ipairs({ false, true }) do
 		for _, group in ipairs({ Scenarios.group_a(t), Scenarios.group_b(t), Scenarios.group_c(t), Scenarios.group_d(t),
 			Scenarios.group_e(t), Scenarios.group_f(t), Scenarios.group_g(t), Scenarios.group_h(t) }) do
 			for i = 1, #group do
-				if twin_scenario(group[i]) then
-					status_totals(totals, run_status_scenario(t, group[i], client))
+				local scenario = group[i]
+
+				if twin_scenario(scenario) then
+					local twin = run_status_scenario(t, scenario, client)
+
+					t.eq(twin.status.apart, STATUS_APART[scenario.name] or 0, scenario.name .. " (" .. where ..
+						"): frames of a marker state with no entry on Path R's side")
+					status_totals(totals, twin)
 				else
 					skipped = skipped + 1
 				end
@@ -2100,6 +2113,7 @@ for _, client in ipairs({ false, true }) do
 		end
 
 		t.ok(totals.runs >= 30, "runs: " .. totals.runs)
+		t.eq(totals.apart, 0, "frames of a marker state with no entry on Path R's side")
 		t.ok(totals.shown > 5000 and totals.polls > 1500, string.format("frames with an indicator %d, with a poll %d",
 			totals.shown, totals.polls))
 	end }
