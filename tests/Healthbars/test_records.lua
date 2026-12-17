@@ -3041,6 +3041,416 @@ test("the indicators' flags are taken at the spawn, in the revision step and at 
 	t.eq(w:entry(cand).combo, 1)
 end)
 
+-- A world whose records poll the indicators, every enemy with a buff extension. Bleed (a DoT) and
+-- Skullcrusher and Damage taken (debuffs) are on; the categories per breed come from `features`.
+local STATUS_SETTINGS = { bleed = true, skullcrusher = true, damage_taken = true, stagger = true }
+
+local function status_world(t, options)
+	options = options or {}
+
+	local over = {}
+
+	for k, v in pairs(STATUS_SETTINGS) do
+		over[k] = v
+	end
+
+	for k, v in pairs(options.settings or {}) do
+		over[k] = v
+	end
+
+	local features = { show_dots = true, show_debuffs = true }
+
+	for k, v in pairs(options.features or {}) do
+		features[k] = v
+	end
+
+	return world(t, { settings = settings(over), features = features, polls_status = true, buffs = true,
+		is_server = options.is_server, next_phase = options.next_phase, draws_numbers = options.draws_numbers })
+end
+
+-- Runs frames until the state of `unit`'s entry polls in the next frame of `dt`.
+local function until_due(t, w, unit, dt)
+	for _ = 1, 100 do
+		local status = w:entry(unit).status
+
+		if status.timer + dt >= 0.1 then
+			return
+		end
+
+		w:frame(dt)
+	end
+
+	t.fail("the state never became due")
+end
+
+test("states are born in seq order with the markers' phases: spawn and revision births, burns", function(t)
+	local phases = 0
+	local w = status_world(t, {
+		next_phase = function()
+			phases = phases + 1
+
+			return phases * 1e-3
+		end,
+	})
+	-- Breed A shows no category yet; breed B both.
+	local a = { enabled = true, show_healthbar = true, show_dots = false, show_debuffs = false }
+	local b = { enabled = true, show_healthbar = true, show_dots = true, show_debuffs = true }
+	local units = {}
+
+	for i = 1, 20 do
+		units[i] = w:spawn({ features = a })
+	end
+
+	w:frames(3)
+	t.eq(w.st.n_states, 0, "no category: no state")
+	t.eq(phases, 0)
+
+	-- Some candidates go, so the rest are out of seq order in the candidates' array.
+	for _, i in ipairs({ 3, 7, 11 }) do
+		w:delete(units[i])
+	end
+
+	w:run(0.3)
+	t.eq(w.st.n_cands, 17)
+
+	-- In one frame: breed A's debuffs come on (a revision: 17 births in the candidates' order) and 20
+	-- enemies of breed B spawn (20 births in spawn order, queued first).
+	for i = 21, 40 do
+		units[i] = w:spawn({ features = b })
+	end
+
+	a.show_debuffs = true
+	w:set("show_bar", true)
+	t.eq(w.st.n_born, 20, "the spawns' births, before the update")
+
+	local dt = 1 / 60
+
+	w:frame(dt)
+	t.eq(w.st.n_born, 0)
+	t.eq(phases, 37, "one phase per state")
+	t.eq(w.st.n_states, 37)
+
+	local last_seq, last_timer = -1, -1
+
+	for i = 1, 40 do
+		local e = w:entry(units[i])
+
+		if e then
+			t.ok(e.seq > last_seq)
+			t.ok(e.status and e.status.timer > last_timer, "enemy " .. i .. ": its phase after the earlier ones'")
+			last_seq, last_timer = e.seq, e.status.timer
+		end
+	end
+
+	t.eq(w:entry(units[1]).status.timer, 1e-3 + dt, "the first enemy's phase, ticked in its birth frame")
+
+	-- Burns: in one frame A, B and C spawn, B dies before its first read (its marker made its state at
+	-- its first update, before its death branch), D is deleted (no marker update), E's breed goes off
+	-- (removed before its update).
+	local e_features = { enabled = true, show_healthbar = true, show_dots = true, show_debuffs = true }
+	local ua, ub, uc = w:spawn({ features = b }), w:spawn({ features = b }), w:spawn({ features = b })
+	local ud, ue = w:spawn({ features = b }), w:spawn({ features = e_features })
+
+	w:kill(ub, { no_event = true })
+	w:delete(ud)
+	e_features.enabled = false
+	w:frame(dt)
+	t.eq(w:entry(ub), nil)
+	t.eq(w:entry(ud), nil)
+	t.eq(w:entry(ue), nil)
+	t.eq(w.st.n_burns, 1, "B's burn")
+	t.eq(phases, 40, "A, B's burn and C")
+	t.eq(w:entry(ua).status.timer, 38e-3 + dt)
+	t.eq(w:entry(uc).status.timer, 40e-3 + dt, "C after B's burn")
+	w:check_invariants(t, { after_update = true })
+
+	-- A detach empties the births first: no burn.
+	w:spawn({ features = b })
+	t.eq(w.st.n_born, 1)
+	w:detach()
+	t.eq(w.st.n_born, 0)
+	t.eq(w.st.n_burns, 1, "no burn at a detach")
+	t.eq(w.st.n_lane, 0, "the lane is empty")
+end)
+
+-- The marker's gate opens and closes only at the events that change its inputs.
+test("the poll lane follows the marker's gate: a kind off, the categories off, a kind on, the hide, release", function(t)
+	local w = status_world(t, { settings = { post_kill_display_duration = 0, dps_report_duration = 3 } })
+	local unit = w:spawn()
+
+	w:frame()
+
+	local e = w:entry(unit)
+	local status = e.status
+
+	t.ok(status, "a state")
+	t.ok(e.li > 0, "enabled kinds: in the lane")
+
+	-- Bleed: a poll finds it, its slots are written.
+	w:add_buff(unit, "bleed", 2)
+	w:run(0.15)
+	t.eq(status.n, 1)
+	t.eq(e.g_act, true)
+	t.eq(e.g_n, 1)
+	t.ok(e.grid.slots[1].mat and e.grid.slots[1].txt == "2", "the bleed's icon and stacks")
+	w:check_invariants(t, { after_update = true })
+
+	-- Every kind off: the gate stays open while Bleed shows, the next poll empties it, and then
+	-- closes it (no indicator enabled, the signature empty).
+	for kind in pairs(STATUS_SETTINGS) do
+		w:set(kind, false)
+	end
+
+	w:frame()
+	t.ok(e.li > 0, "open while an indicator shows")
+	w:run(0.12)
+	t.eq(status.n, 0)
+	t.eq(e.g_n, 0)
+	t.eq(e.li, 0, "closed")
+
+	local polls = status.polls
+
+	w:run(0.5)
+	t.eq(status.polls, polls, "the timer stands")
+	w:check_invariants(t, { after_update = true })
+
+	-- A kind back on: the resolution opens the gate in the revision step.
+	w:set("bleed", true)
+	w:frame()
+	t.ok(e.li > 0, "a kind on")
+	w:run(0.15)
+	t.eq(status.n, 1)
+
+	-- Both categories off with Bleed showing: the next due tick clears it (the signature stays) and
+	-- the gate closes.
+	w.features.show_dots = false
+	w.features.show_debuffs = false
+	w:set("show_bar", true)
+	w:frame()
+	t.eq(e.combo, 0)
+	t.ok(e.li > 0, "open while an indicator shows")
+	w:run(0.12)
+	t.eq(status.n, 0)
+	t.ok(status.sig_n > 0, "the clear keeps the signature")
+	t.eq(e.li, 0)
+	w:check_invariants(t, { after_update = true })
+
+	-- On again; then the hide: post-kill 0 with a DPS report.
+	w.features.show_dots = true
+	w.features.show_debuffs = true
+	w:set("show_bar", true)
+	w:run(0.15)
+	t.eq(status.n, 1)
+	w:hit(unit, 100)
+	w:frame()
+	w:kill(unit)
+	w:frame()
+	t.eq(e.pk_visible, false, "hidden")
+	t.eq(status.n, 0)
+	t.eq(e.g_n, 0)
+	t.eq(e.g_act, false)
+	t.eq(e.li, 0, "the hide closes the gate")
+	t.eq(e.grid.n, 0)
+	w:check_invariants(t, { after_update = true })
+	w:run(1)
+	t.eq(w:entry(unit) ~= nil, true, "the report keeps it")
+
+	-- Release: the state goes into spare, reset.
+	w:delete(unit)
+	w:frame()
+	t.eq(w:entry(unit), nil)
+	t.eq(e.status, false)
+	t.eq(e.spare, status, "kept for the entry's next life")
+	t.eq(status.n + status.sig_n + status.polls, 0)
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("a reused entry takes its spare state and slot cache again; a detach trims the pool", function(t)
+	local w = status_world(t)
+	local units = {}
+
+	for i = 1, 70 do
+		units[i] = w:spawn()
+	end
+
+	w:frame()
+
+	for i = 1, 70 do
+		w:add_buff(units[i], "bleed", 1)
+		w:add_buff(units[i], "increase_damage_received_while_staggered", 1)
+	end
+
+	w:run(0.15)
+
+	local e = w:entry(units[1])
+	local status, grid = e.status, e.grid
+
+	t.ok(status and grid and e.g_n == 2, "a state and two slots")
+
+	w:delete(units[1])
+	w:run(0.3)
+	t.eq(e.status, false)
+	t.eq(e.spare, status)
+	t.eq(e.grid, grid, "the cache stays with the entry")
+	t.eq(grid.n, 0)
+	t.ok(not grid.slots[1].mat and not grid.slots[1].txt, "its slot records keep no string")
+
+	-- The pool hands out its last entry first: the released one.
+	local states = w.st.n_states
+	local unit = w:spawn()
+
+	t.eq(w:entry(unit), e)
+	w:frame()
+	t.eq(e.status, status, "the spare state, not a new one")
+	t.eq(e.spare, false)
+	t.eq(w.st.n_states, states + 1)
+	t.eq(status.relevance, w.st.Status.new_state(w.BREED, 0).relevance, "the breed's relevance")
+	w:add_buff(unit, "bleed", 3)
+	w:run(0.15)
+	t.eq(e.grid, grid, "the same cache")
+	t.eq(e.g_n, 1)
+	w:check_invariants(t, { after_update = true })
+
+	-- A spare of another load of the engine (a reload) is not reused.
+	w:delete(unit)
+	w:run(0.3)
+	t.eq(e.spare, status)
+	status.version = {}
+
+	local again = w:spawn()
+
+	t.eq(w:entry(again), e)
+	w:frame()
+	t.ok(e.status and e.status ~= status, "a new state")
+	t.eq(e.status.version, w.st.Status.VERSION)
+	t.eq(e.spare, false, "the old one let go")
+
+	-- A detach: 71 entries were made; 64 stay in the pool, each with nothing of R3 that shows.
+	w:detach()
+	t.eq(w.st.n_pool, 64)
+	t.eq(w.st.n_lane, 0)
+	t.eq(w.st.n_gdraw, 0)
+	w:check_invariants(t)
+end)
+
+test("the slider storm: a revision every frame resolves the engine once a frame and rewrites the lane's slots", function(t)
+	local w = status_world(t)
+	local units = {}
+
+	for i = 1, 10 do
+		units[i] = w:spawn()
+	end
+
+	w:frame()
+
+	for i = 1, 10 do
+		w:add_buff(units[i], "bleed", i)
+	end
+
+	w:run(0.2)
+
+	local counters = w.st.Status.counters
+	local resolves, repacks = counters.resolves, w.st.n_repacks
+
+	for frame = 1, 120 do
+		-- Bleed held at full duration: the stacks stay, the slots change by the font size alone.
+		for i = 1, 10 do
+			w:buff_ext(units[i]):set_progress("bleed", 1, w.t)
+		end
+
+		w:set("dot_text_font_size", 10 + frame % 7)
+		w:frame()
+	end
+
+	t.eq(counters.resolves - resolves, 120, "one resolution a frame")
+	t.ok(w.st.n_repacks - repacks >= 1200, "every lane member written in every frame")
+	t.eq(w:entry(units[5]).g_n, 1)
+	t.eq(w:entry(units[5]).grid.slots[1].txt, "5")
+	t.eq(w:entry(units[5]).grid.slots[1].fs, 10 + 120 % 7, "the last font size")
+	w:check_invariants(t, { after_update = true })
+end)
+
+test("SAFE: polls run through deaths, buff extensions removed first, deleted units and corpses with buffs", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = status_world(t, { is_server = is_server, settings = { post_kill_display_duration = 2 } })
+		local corpse, stripped, deleted = w:spawn(), w:spawn(), w:spawn()
+
+		w:frame()
+
+		for _, unit in ipairs({ corpse, stripped, deleted }) do
+			w:add_buff(unit, "bleed", 2)
+			w:hit(unit, 10)
+		end
+
+		w:run(0.3)
+
+		-- A corpse with buffs polls through its post-kill time.
+		local e = w:entry(corpse)
+		local before = e.status.polls
+
+		w:kill(corpse)
+		w:run(1)
+		t.eq(e.dying, true, where)
+		t.ok(e.status.polls >= before + 9, where .. ": the corpse polls")
+		t.eq(e.status.n, 1, where .. ": its bleed")
+
+		-- The buff extension goes first: the last result stays, the removed one is never read.
+		local s = w:entry(stripped)
+
+		w:remove_buff_extension(stripped)
+		w:run(0.5)
+		t.eq(s.status.n, 1, where .. ": the last result stays")
+		w:kill(stripped, { strip = not is_server })
+		w:run(0.5)
+
+		-- A record whose unit left ALIVE, its extensions still there, in the frame its state is due: not
+		-- polled, as its marker runs no update; the Stagger estimate would call Unit functions on it,
+		-- which raise outside ALIVE.
+		local d = w:entry(deleted)
+		local dt = 1 / 60
+
+		until_due(t, w, deleted, dt)
+		w.env.mod._animation_events_available = true
+		w.env.mod._estimated_stagger_start_times[deleted] = w.t - 1
+		w.G.ALIVE[deleted] = nil
+		w:frame(dt)
+		t.eq(w:entry(deleted), nil, where .. ": released in the records pass")
+		t.eq(d.status, false)
+		w:delete(deleted)
+		w:check_invariants(t, { after_update = true })
+	end
+end)
+
+test("CO1: with every indicator off from the start no state, birth, lane member or poll is made", function(t)
+	for _, case in ipairs({
+		{ "every kind off", { bleed = false, skullcrusher = false, damage_taken = false, stagger = false }, {} },
+		{ "both categories off", {}, { show_dots = false, show_debuffs = false } },
+	}) do
+		local w = status_world(t, { settings = case[2], features = case[3] })
+		local polls = w.st.Status.counters.polls
+		local units = {}
+
+		for i = 1, 20 do
+			units[i] = w:spawn()
+		end
+
+		w:frame()
+
+		for i = 1, 20 do
+			w:add_buff(units[i], "bleed", 2)
+			w:hit(units[i], 10)
+		end
+
+		w:run(2)
+		w:kill(units[1])
+		w:run(2)
+		t.eq(w.st.n_states, 0, case[1])
+		t.eq(w.st.n_lane + w.st.n_born + w.st.n_sticks, 0, case[1])
+		t.eq(w.st.Status.counters.polls, polls, case[1] .. ": no poll")
+	end
+end)
+
 test("a reused entry has the shape of a new one", function(t)
 	local w = world(t, { settings = settings() })
 	local fresh = w.st.pool[1]
@@ -3090,9 +3500,20 @@ end)
 -- candidates and the numbers' pool included), every candidate visited within 0.25 s and every host
 -- record read every frame. The world's extensions fail the test on a health read after
 -- HEALTH_ALIVE was cleared, and on any read of a removed extension.
-local function property_run(t, seed, dt, is_server)
-	local w = world(t, { settings = settings({ show_damage_numbers = true }), features = { show_damage_numbers = true },
-		is_server = is_server, draws_numbers = true })
+-- With `status`, the DoT and debuff indicators are polled too (R3), every enemy has a buff
+-- extension, and the fight also adds and removes buffs, switches the categories per breed, a kind
+-- and the label, turns full debug on and off, and on a client takes a unit's buff extension away
+-- before its death; R3's invariants (records_world's check_status) hold after every frame, and no
+-- removed buff extension is read.
+local BUFF_NAMES = { "bleed", "flamer_assault", "rending_debuff", "increase_damage_received_while_staggered",
+	"psyker_force_staff_quick_attack_debuff", "veteran_improved_tag_debuff", "warp_fire", "neurotoxin_interval_buff",
+	"ogryn_staggering_damage_taken_increase" }
+
+local function property_run(t, seed, dt, is_server, status)
+	local w = world(t, { settings = settings({ show_damage_numbers = true, bleed = status, brittleness_indicator = status, skullcrusher = status, empyric_shock = status, damage_taken = status, burn = status,
+		warpfire = status, toxin = status, melee_damage_taken = status, show_armour_type = status }),
+		features = { show_damage_numbers = true, show_dots = status, show_debuffs = status, show_info_label = status },
+		is_server = is_server, draws_numbers = true, polls_status = status, buffs = status })
 	local rng = seed
 	local units = {}
 
@@ -3131,6 +3552,18 @@ local function property_run(t, seed, dt, is_server)
 	end
 
 	local seen = { promotions = 0, demotions = 0, numbered = 0, deaths = 0, rebuilds = 0, reloads = 0 }
+
+	if status then
+		seen.states, seen.ticks, seen.repacks, seen.buffs, seen.extensions_removed = 0, 0, 0, 0, 0
+	end
+
+	local function count_status()
+		if status then
+			seen.states = seen.states + w.st.n_states
+			seen.ticks = seen.ticks + w.st.n_sticks
+			seen.repacks = seen.repacks + w.st.n_repacks
+		end
+	end
 	local next_op = 0
 	local rebuilt, reloaded = false, false
 	local enable_at
@@ -3219,6 +3652,7 @@ local function property_run(t, seed, dt, is_server)
 			seen.promotions = seen.promotions + w.st.n_promotions
 			seen.demotions = seen.demotions + w.st.n_demotions
 			seen.numbered = seen.numbered + w.st.n_numbered
+			count_status()
 			w:detach()
 			w.Records = w.env:load("Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua")
 			w.st = w.Records.new(w.deps)
@@ -3233,6 +3667,39 @@ local function property_run(t, seed, dt, is_server)
 			w.features.enabled = true
 			enable_at = nil
 			rescan()
+		elseif status and op >= 111 and op <= 140 then
+			local unit = pick()
+
+			if unit and w:buff_ext(unit) then
+				w:add_buff(unit, BUFF_NAMES[random(#BUFF_NAMES)], random(4))
+				seen.buffs = seen.buffs + 1
+			end
+		elseif status and op >= 141 and op <= 150 then
+			local unit = pick()
+
+			if unit and w:buff_ext(unit) then
+				w:remove_buff(unit, BUFF_NAMES[random(#BUFF_NAMES)], random(3))
+			end
+		elseif status and op == 151 then
+			w.features.show_dots = not w.features.show_dots
+			w:set("show_bar", true)
+		elseif status and op == 152 then
+			w.features.show_debuffs = not w.features.show_debuffs
+			w:set("show_bar", true)
+		elseif status and op == 153 then
+			w:set("bleed", random(2) == 1)
+		elseif status and op == 154 then
+			w:set("show_armour_type", random(2) == 1)
+		elseif status and op == 155 then
+			w.env.mod._psykhanium_full_debug_display = random(3) == 1
+			w:set("show_bar", true)
+		elseif status and op >= 156 and op <= 160 and not is_server then
+			local unit = pick()
+
+			if unit and w:buff_ext(unit) then
+				w:remove_buff_extension(unit)
+				seen.extensions_removed = seen.extensions_removed + 1
+			end
 		end
 
 		w:frame(dt)
@@ -3261,6 +3728,11 @@ local function property_run(t, seed, dt, is_server)
 	seen.promotions = seen.promotions + w.st.n_promotions
 	seen.demotions = seen.demotions + w.st.n_demotions
 	seen.numbered = seen.numbered + w.st.n_numbered
+	count_status()
+
+	if status and is_server then
+		seen.extensions_removed = nil
+	end
 
 	for name, count in pairs(seen) do
 		t.ok(count > 0, "the run had " .. name)
@@ -3380,6 +3852,109 @@ for _, is_server in ipairs({ true, false }) do
 	end)
 end
 
+-- R3's fields of an entry, and the reads an event may make of them with every indicator off: the
+-- spawn's birth check and the revision step's (combo; status and bi), the post-kill hide's (status,
+-- had) and a release's (li, bi, had, g_n, grid, status).
+local R3_FIELDS = { status = true, spare = true, grid = true, g_n = true, g_act = true, had = true, combo = true,
+	g_row = true, li = true, bi = true }
+local R3_EVENT_READS = { combo = true, status = true, bi = true, li = true, had = true, g_n = true, grid = true }
+
+for _, is_server in ipairs({ true, false }) do
+	local where = is_server and "host" or "client"
+
+	test("CO1: with the indicators polled but every one off, no frame without an event reads R3's fields (" ..
+		where .. ")", function(t)
+		local w = world(t, {
+			is_server = is_server,
+			polls_status = true,
+			buffs = true,
+			features = { show_dots = true, show_debuffs = true },
+			settings = settings({ show_dps = false }),
+		})
+		local others = {}
+
+		for i = 1, 6 do
+			others[i] = w:spawn()
+		end
+
+		local unit = w:spawn()
+
+		w:add_buff(unit, "bleed", 2)
+		w:frame()
+
+		local e = w:entry(unit)
+		local shadow, reads = {}, {}
+
+		for k, v in pairs(e) do
+			shadow[k] = v
+		end
+
+		for k in pairs(shadow) do
+			e[k] = nil
+		end
+
+		setmetatable(e, {
+			__index = function(_, key)
+				if R3_FIELDS[key] then
+					reads[#reads + 1] = key
+				end
+
+				return shadow[key]
+			end,
+			__newindex = function(_, key, value)
+				shadow[key] = value
+			end,
+		})
+
+		-- Hits on it and on the others, a revision now and then, its window, fade, demotion and death.
+		local events, quiet = 0, 0
+
+		for frame = 1, 1000 do
+			local touched = false
+
+			if frame % 600 == 50 then
+				w:hit(unit, 50)
+				touched = true
+			elseif frame % 300 == 100 then
+				w:set("show_bar", true)
+				touched = true
+			elseif frame == 990 then
+				w:kill(unit)
+				touched = true
+			end
+
+			if frame % 7 == 0 then
+				w:hit(others[frame % 6 + 1], 10)
+			end
+
+			local before = { state = shadow.state, damage = shadow.damage, dying = shadow.dying, gen = shadow.gen }
+
+			for i = #reads, 1, -1 do
+				reads[i] = nil
+			end
+
+			w:frame()
+
+			local event = touched or shadow.state ~= before.state or shadow.damage ~= before.damage or
+				shadow.dying ~= before.dying or shadow.gen ~= before.gen
+
+			if event then
+				events = events + 1
+
+				for i = 1, #reads do
+					t.ok(R3_EVENT_READS[reads[i]], where .. ", frame " .. frame .. ": an event read " .. reads[i])
+				end
+			else
+				quiet = quiet + 1
+				t.eq(#reads, 0, where .. ", frame " .. frame .. ": a frame without an event read " .. tostring(reads[1]))
+			end
+		end
+
+		t.ok(events >= 8 and quiet > 900, events .. " frames with an event, " .. quiet .. " without")
+		t.eq(w.st.n_states + w.st.n_lane, 0, "nothing of R3 made")
+	end)
+end
+
 test("property: the containers stay consistent through a random fight (host, 30 and 144 fps)", function(t)
 	property_run(t, 17, 1 / 30, true)
 	property_run(t, 23, 1 / 144, true)
@@ -3388,6 +3963,13 @@ end)
 test("property: the containers stay consistent through a random fight (client, 30 and 144 fps)", function(t)
 	property_run(t, 31, 1 / 30, false)
 	property_run(t, 37, 1 / 144, false)
+end)
+
+test("property: R3's states, poll lane and slots stay consistent through a random fight with buffs", function(t)
+	property_run(t, 41, 1 / 30, true, true)
+	property_run(t, 43, 1 / 144, true, true)
+	property_run(t, 47, 1 / 60, false, true)
+	property_run(t, 53, 1 / 144, false, true)
 end)
 
 return tests

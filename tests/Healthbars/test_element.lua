@@ -1114,6 +1114,17 @@ test("dev_snapshot copies the counters into the caller's table", function(t)
 	t.eq(out.numbered_candidates, 0)
 	t.eq(out.numbered_demotions, 0)
 	t.eq(out.numbered_in_view, 0)
+	-- R3: no indicator enabled, no state.
+	t.eq(out.status_states, 0)
+	t.eq(out.status_lane, 0)
+	t.eq(out.status_ticks, 0)
+	t.eq(out.status_burns, 0)
+	t.eq(out.status_repacks, 0)
+	t.eq(out.status_promotions, 0)
+	t.eq(out.status_windows, 0)
+	t.eq(out.status_only, 0)
+	t.eq(type(out.status_polls), "number")
+	t.eq(type(out.status_buffs), "number")
 
 	-- The first ray in the first frame, a refresh ray in each frame after its result.
 	t.eq(out.first_rays, 1)
@@ -1142,6 +1153,61 @@ test("dev_snapshot copies the counters into the caller's table", function(t)
 	w:frame()
 	w.runtime.dev_snapshot(out)
 	t.eq(out.numbered_in_view, 1)
+end)
+
+-- R3: the element's records poll the DoT and debuff indicators (polls_status), and draw nothing of
+-- them yet: the bars are the same as with every indicator off.
+test("the element's records poll the indicators through the update and draw nothing of them yet", function(t)
+	local results = {}
+
+	for _, on in ipairs({ false, true }) do
+		local w = world(t, { buffs = true, settings = { bleed = on, skullcrusher = on },
+			features = { show_dots = true, show_debuffs = true } })
+		local units = {}
+		local out = {}
+
+		for i = 1, 6 do
+			units[i] = w:spawn()
+		end
+
+		w:create_hud()
+		w:frames(2)
+
+		for i = 1, 6 do
+			w:add_buff(units[i], "bleed", i)
+			w:add_buff(units[i], i % 2 == 0 and "increase_damage_received_while_staggered" or "bleed", 1)
+		end
+
+		w:hit(units[1], 100)
+
+		local polls = w.runtime.get_status().counters.polls
+		local drawn = 0
+
+		for _ = 1, 60 do
+			w:frame()
+			drawn = drawn + w.runtime.n_drawn
+		end
+
+		w.runtime.dev_snapshot(out)
+		results[on] = { drawn = drawn, gui = w.n_gui }
+
+		if on then
+			t.eq(out.status_states, 6)
+			t.eq(out.status_lane, 6)
+			t.ok(out.status_ticks >= 6 * 9, "due ticks: " .. out.status_ticks)
+			t.ok(out.status_repacks >= 6, "slot writes")
+			t.ok(out.status_polls - polls >= 6 * 9, "the engine's polls")
+			t.eq(w.st.recs[1].g_n, 1, "a record's slots are written")
+		else
+			t.eq(out.status_states, 0)
+			t.eq(out.status_polls - polls, 0, "no poll")
+		end
+
+		t.eq(out.status_only + out.status_promotions + out.status_windows, 0, "nothing kept visible yet")
+	end
+
+	t.eq(results[true].drawn, results[false].drawn, "the same bars")
+	t.eq(results[true].gui, results[false].gui, "the same draw calls")
 end)
 
 return tests

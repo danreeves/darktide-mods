@@ -591,6 +591,13 @@ function RWorld:frame(dt)
 	local t = self.t + dt
 
 	self.t = t
+	-- Managers.time:time("gameplay"), and the buff extensions' update in the game's update (records_world).
+	self.env.t = t
+
+	for _, ext in pairs(self.buff_exts) do
+		ext:update(t)
+	end
+
 	self.game_mode:resolve_rays()
 
 	local hud = self.hud

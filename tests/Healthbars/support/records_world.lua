@@ -44,6 +44,11 @@ World.BREED = BREED
 --   draws_labels = true: the records keep the info label (the runtime's draws_labels), localized
 --                through the environment's Localize (Env.new's localize), counted in world.n_localize
 --   localize   = { key = text }: what Localize returns
+--   polls_status = true: the records poll the DoT and debuff indicators (the runtime's polls_status)
+--   next_phase = function(): the records' poll phases (Records.new's next_phase)
+--   buffs      = true: every spawned enemy gets a buff extension (support/fake_buff_extension.lua with
+--                the fixtures' templates), which World:frame updates before the records; a spawn with
+--                no_buffs gets none
 function World.new(t, options)
 	options = options or {}
 
@@ -58,6 +63,16 @@ function World.new(t, options)
 	local G = env.G
 
 	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+
+	-- What Healthbars.lua sets at load for the status indicators: the icons, the colours and the
+	-- Stagger caches (support/marker_driver.lua sets the same).
+	local colors = dofile(env.root .. "tests/Healthbars/fixtures/status_colors.lua")
+
+	env.mod.textures = colors.textures
+	env.mod.colors = colors.colors(env.settings.warpfire_color_option)
+	env.mod._stagger_end_times = {}
+	env.mod._estimated_stagger_start_times = {}
+	env.mod._estimated_stagger_states = {}
 
 	local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
 	local Records = env:load(MOD_DIR .. "HealthbarsRecords.lua")
@@ -99,7 +114,20 @@ function World.new(t, options)
 		reads = { damage_taken = 0, max_health = 0, field = 0, hit_info = 0 },
 		-- Localize calls.
 		n_localize = 0,
+		-- Buff extensions (options.buffs): the fixtures' templates and the unit -> extension map.
+		buffs = options.buffs == true,
+		buff_templates = options.buffs and dofile(env.root .. "tests/Healthbars/fixtures/buff_templates.lua").templates,
+		Fake = options.buffs and dofile(env.root .. "tests/Healthbars/support/fake_buff_extension.lua"),
+		buff_exts = {},
 	}, World)
+
+	-- The Stagger provider's Unit calls (Animation Events' estimate), which raise for a unit outside
+	-- ALIVE, as the engine does for a deleted unit.
+	G.Unit.has_animation_state_machine = function(unit)
+		assert(G.ALIVE[unit], "Unit.has_animation_state_machine on a unit outside ALIVE")
+
+		return false
+	end
 
 	-- Each entry has room for every field a report writes, as the game's Script.new_map(11) gives it
 	-- (attack_report_manager.lua:38-54), so writing a report allocates nothing here either.
@@ -164,6 +192,8 @@ function World.new(t, options)
 
 			return G.Localize(key)
 		end,
+		polls_status = options.polls_status == true,
+		next_phase = options.next_phase,
 	}
 
 	Records.read_settings(world.cfg, env.mod)
@@ -183,9 +213,11 @@ function World:detach()
 	self.Records.wipe(self.st)
 end
 
--- A setting changed: the settings snapshot is read again.
+-- A setting changed, in the order of Healthbars.lua's on_setting_changed: the marker template's
+-- settings cache and revision, then the settings snapshot.
 function World:set(setting_id, value)
 	self.env.settings[setting_id] = value
+	self.template.on_settings_changed()
 	self.Records.read_settings(self.cfg, self.env.mod)
 end
 
@@ -275,6 +307,13 @@ function World:spawn(options)
 	}
 
 	self.env.units[unit] = { unit_data_system = unit_data, health_system = extension }
+
+	if self.buffs and not options.no_buffs then
+		local buff_ext = self.Fake.new({ templates = self.buff_templates })
+
+		self.env.units[unit].buff_system = buff_ext
+		self.buff_exts[unit] = buff_ext
+	end
 	self.units[unit] = { health = health, extension = extension, unit_data = unit_data, breed = breed }
 	G.ALIVE[unit] = 1
 	G.HEALTH_ALIVE[unit] = true
@@ -405,14 +444,54 @@ function World:kill(unit, options)
 	G.HEALTH_ALIVE[unit] = nil
 end
 
+-- The unit's buff extension (options.buffs), while it has one.
+function World:buff_ext(unit)
+	return self.buff_exts[unit]
+end
+
+-- `count` applications of buff template `name` on the unit, now (the fake's add).
+function World:add_buff(unit, name, count)
+	self.buff_exts[unit]:add(name, self.t, count)
+end
+
+function World:remove_buff(unit, name, count)
+	self.buff_exts[unit]:remove(name, count)
+end
+
+-- The buff extension goes (a client's unit can lose it before its death): the unit has none from
+-- now on, and the old one raises on any read, as a removed extension does [src script_unit.lua:76-87;
+-- class.lua:5-11, 86-95].
+function World:remove_buff_extension(unit)
+	local ext = self.buff_exts[unit]
+
+	self.buff_exts[unit] = nil
+
+	if self.env.units[unit] then
+		self.env.units[unit].buff_system = nil
+	end
+
+	if ext then
+		for k in pairs(ext) do
+			ext[k] = nil
+		end
+
+		setmetatable(ext, {
+			__index = function(_, key)
+				error("buff extension read after its removal: " .. tostring(key), 2)
+			end,
+		})
+	end
+end
+
 -- The health extension goes without a death (a despawn_on_death unit or a removal).
 function World:remove_extension(unit)
 	self.env.units[unit].health_system = nil
 	self.G.HEALTH_ALIVE[unit] = nil
 end
 
--- The unit is deleted.
+-- The unit is deleted: its extensions go with it.
 function World:delete(unit)
+	self:remove_buff_extension(unit)
 	self.env.units[unit] = nil
 	self.G.ALIVE[unit] = nil
 	self.G.HEALTH_ALIVE[unit] = nil
@@ -426,6 +505,14 @@ function World:frame(dt)
 
 	self.t = t
 	self.n_frames = self.n_frames + 1
+	-- Managers.time:time("gameplay"), which the Stagger provider reads.
+	self.env.t = t
+
+	-- The buff extensions update in the game's update, before the HUD's.
+	for _, ext in pairs(self.buff_exts) do
+		ext:update(t)
+	end
+
 	self.Records.poll_ring(self.st, self.attack_report, t, self.parent)
 	self.Records.update(self.st, dt, t)
 end
@@ -617,7 +704,106 @@ function World:check_invariants(t, options)
 	t.eq(st.lb_tail, prev, "lane B's list tail")
 	t.eq(listed, st.n_cands, "lane B's list holds every candidate")
 
+	self:check_status(t, seen, after_update)
+
 	return live
+end
+
+-- R3's invariants (HealthbarsRecords.lua's status states, poll lane and births), over the entries
+-- check_invariants has seen (entry -> "pool", "cand" or "rec"):
+--   G1  li > 0 exactly for the lane's entries, lane_e[li] == e and lane_s[li] == e.status; n_lane exact
+--   G2  li > 0 exactly for an entry with a state whose marker's gate is open
+--   G3  g_act == (the state shows an indicator)
+--   G4  g_n == the cache's count <= its slot records <= 14; slots[1..g_n] in slot order, each drawing
+--   G5  n_gdraw counts the entries with g_n > 0, n_had those with had
+--   G6  right after an update, no birth is queued
+--   G7  a pooled entry: no state, no lane or birth index, no flags, no slot that draws, no slot record
+--       with a material or a text; its spare, if any, shows nothing and references no breed
+--   G8  combo == 0 and g_row == false once the post-kill UI is hidden
+function World:check_status(t, seen, after_update)
+	local st = self.st
+	local Status = st.Status
+
+	if not Status then
+		return
+	end
+
+	local any = st.ANY
+	local no_breed = Status.new_state(nil, 0).relevance
+	local lane, had, gdraw = 0, 0, 0
+
+	for e, where in pairs(seen) do
+		local status, grid = e.status, e.grid
+
+		if grid then
+			t.ok(grid.n <= grid.made and grid.made <= 14, "G4: a cache's slot records")
+
+			local last = 0
+
+			for j = 1, grid.n do
+				local s = grid.slots[j]
+
+				t.ok(s.slot > last, "G4: the cache's slots in slot order")
+				t.ok(s.mat or s.txt, "G4: a cached slot draws something")
+				last = s.slot
+			end
+		end
+
+		if where == "pool" then
+			t.eq(status, false, "G7: a pooled entry has no state")
+			t.eq(e.li + e.bi + e.combo + e.g_n, 0, "G7: a pooled entry's indices and flags")
+			t.ok(not e.g_row and not e.g_act and not e.had, "G7: a pooled entry's flags")
+
+			for j = 1, grid and grid.made or 0 do
+				t.ok(not grid.slots[j].mat and not grid.slots[j].txt, "G7: a pooled slot record keeps nothing")
+			end
+
+			local spare = e.spare
+
+			if spare then
+				t.eq(spare.n + spare.sig_n, 0, "G7: a spare state shows nothing")
+				t.eq(spare.relevance, no_breed, "G7: a spare state references no breed")
+			end
+		else
+			local combo = e.combo
+			local open = status and (status.n > 0 or combo > 0 and (any[combo] or status.sig_n > 0)) or false
+
+			if e.li > 0 then
+				lane = lane + 1
+				t.eq(st.lane_e[e.li], e, "G1: the lane's entry")
+				t.eq(st.lane_s[e.li], status, "G1: the lane's state")
+			end
+
+			t.eq(e.li > 0, open, "G2: in the lane exactly while the marker's gate is open")
+			t.eq(e.g_act, status and status.n > 0 or false, "G3")
+			t.eq(e.g_n, grid and grid.n or 0, "G4: g_n")
+
+			if not e.pk_visible then
+				t.ok(combo == 0 and not e.g_row, "G8")
+			end
+
+			if after_update then
+				t.eq(e.bi, 0, "G6: no birth after an update")
+			end
+		end
+
+		if e.g_n > 0 then
+			gdraw = gdraw + 1
+		end
+
+		if e.had then
+			had = had + 1
+		end
+	end
+
+	t.eq(lane, st.n_lane, "G1: n_lane")
+	t.eq(gdraw, st.n_gdraw, "G5: n_gdraw")
+	t.eq(had, st.n_had, "G5: n_had")
+	t.ok(not st.lane_e[st.n_lane + 1] and not st.lane_s[st.n_lane + 1], "G1: nothing past the lane")
+
+	if after_update then
+		t.eq(st.n_born, 0, "G6: n_born")
+	end
 end
 
 return World

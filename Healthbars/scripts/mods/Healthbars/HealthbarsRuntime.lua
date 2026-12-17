@@ -132,6 +132,9 @@ function Runtime.new(deps)
 		n_texts = 0,
 		n_dps = 0,
 		n_nc_view = 0,
+		-- The status engine and the slot layout of the marker template, for the harness while Path R
+		-- draws (no marker to ask then).
+		get_status = deps.template.get_status,
 	}
 
 	-- Whether a HUD gets the element. UIHud calls it before it requires the element's file, so a
@@ -189,8 +192,8 @@ function Runtime.new(deps)
 			draws_dps = true,
 			draws_labels = true,
 			Localize = natives.Localize,
-			-- R3's DoT and debuff indicators: not polled, kept or drawn yet.
-			polls_status = false,
+			-- R3's DoT and debuff indicators: polled, not kept or drawn yet.
+			polls_status = true,
 			draws_status = false,
 			draws_grid = false,
 		})
@@ -531,6 +534,22 @@ function Runtime.new(deps)
 		out.numbers_free = st and st.num_pool.n_free or 0
 		out.numbered_candidates = st and st.n_numc or 0
 		out.numbered_demotions = st and st.n_numbered or 0
+		-- The DoT and debuff indicators: states made, the poll lane now, due ticks, burns, slot writes,
+		-- promotions and windows a poll made, records visible through an indicator alone; the status
+		-- engine's polls and the buffs they read (both renderers share the engine's counters).
+		out.status_states = st and st.n_states or 0
+		out.status_lane = st and st.n_lane or 0
+		out.status_ticks = st and st.n_sticks or 0
+		out.status_burns = st and st.n_burns or 0
+		out.status_repacks = st and st.n_repacks or 0
+		out.status_promotions = st and st.n_spromotions or 0
+		out.status_windows = st and st.n_swindows or 0
+		out.status_only = st and st.n_gonly or 0
+
+		local counters = st and st.Status.counters
+
+		out.status_polls = counters and counters.polls or 0
+		out.status_buffs = counters and counters.buffs_scanned or 0
 
 		local si = sight
 

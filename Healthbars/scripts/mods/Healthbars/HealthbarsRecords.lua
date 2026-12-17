@@ -27,6 +27,11 @@
 -- with the info label keeps its text (refresh_text), localized once per HUD, and on the host the
 -- hit zone it follows (read_zone).
 --
+-- The DoT and debuff indicators (R3): an entry whose marker would have a status state has one, made
+-- in the markers' order with their poll phases; its poll timer runs while the marker's would, in a
+-- lane of such states, and a due tick polls the buffs through the marker template's status engine
+-- and writes the entry's slot cache as the marker's writer writes its widget (status_step).
+--
 -- Nothing here requires a file or reads an engine global at load. Records.new gets the game's
 -- functions through `deps`, and ALIVE and HEALTH_ALIVE are read on every call, because the game
 -- creates a new ALIVE table for each game session [src position_lookup_manager.lua:40, 44].
@@ -473,9 +478,85 @@ local function remove_rec(st, e)
 	e.ri = 0
 end
 
+-- R3's poll lane: the entries whose state's poll timer runs, that is whose marker's gate is open
+-- (lane_sync), with their states beside them, so the tick reads no entry. Dense, swap-remove.
+local function lane_add(st, e)
+	local n = st.n_lane + 1
+
+	st.lane_e[n] = e
+	st.lane_s[n] = e.status
+	st.n_lane = n
+	e.li = n
+end
+
+local function lane_remove(st, e)
+	local lane_e, lane_s = st.lane_e, st.lane_s
+	local i = e.li
+	local n = st.n_lane
+
+	if i ~= n then
+		local moved = lane_e[n]
+
+		lane_e[i] = moved
+		lane_s[i] = lane_s[n]
+		moved.li = i
+	end
+
+	lane_e[n] = false
+	lane_s[n] = false
+	st.n_lane = n - 1
+	e.li = 0
+end
+
+-- R3's births: entries whose state is made in the next status step, in seq order (born_step).
+local function born_add(st, e)
+	local n = st.n_born + 1
+
+	st.born_e[n] = e
+	st.born_seq[n] = e.seq
+	st.born_c[n] = e.combo
+	st.n_born = n
+	e.bi = n
+end
+
+-- An entry released before its birth. The marker made its state at its first update, before its
+-- death branch [src HM:1386-1391, 1590], if it ran that update: its unit in ALIVE, not flagged for
+-- removal, its breed on [src hud_element_world_markers.lua:296-330; HM:1308-1318]. Then the birth
+-- becomes a burn, which takes the phase the marker's state took (born_step); otherwise it takes none.
+local function born_release(st, e)
+	local i = e.bi
+	local alive = alive_lookup
+
+	st.born_e[i] = false
+	st.born_c[i] = alive and alive[e.unit] and not e.remove and e.features.enabled == true and e.combo or 0
+	e.bi = 0
+end
+
+-- The entries whose slot cache draws something (st.n_gdraw), and those whose marker had an active
+-- indicator (st.n_had), kept with the field.
+local function set_g_n(st, e, n)
+	if e.g_n > 0 then
+		if n == 0 then
+			st.n_gdraw = st.n_gdraw - 1
+		end
+	elseif n > 0 then
+		st.n_gdraw = st.n_gdraw + 1
+	end
+
+	e.g_n = n
+end
+
+local function set_had(st, e, had)
+	if e.had ~= had then
+		e.had = had
+		st.n_had = st.n_had + (had and 1 or -1)
+	end
+end
+
 -- Releases an entry: out of every container, generation + 1 (HealthbarsSight ignores a ray result
 -- of an older generation), its damage numbers back into their pool, every reference cleared, back
--- into the pool.
+-- into the pool. Its status state is made as new without a breed and kept with the slot cache for
+-- its next life, the cache emptied [src HealthbarsStatus.lua:1201-1221].
 local function release(st, e)
 	if e.ri > 0 then
 		remove_rec(st, e)
@@ -499,6 +580,30 @@ local function release(st, e)
 
 	if e.n_num > 0 then
 		st.Numbers.clear(st.num_pool, e)
+	end
+
+	if e.li > 0 then
+		lane_remove(st, e)
+	end
+
+	if e.bi > 0 then
+		born_release(st, e)
+	end
+
+	set_had(st, e, false)
+	set_g_n(st, e, 0)
+
+	local grid = e.grid
+
+	if grid then
+		st.Layout.clear_overhead_cache(grid, nil)
+	end
+
+	local status = e.status
+
+	if status then
+		st.Status.reset_state(status, nil, 0)
+		e.spare = status
 	end
 
 	st.by_unit[e.unit] = nil
@@ -1513,8 +1618,23 @@ function Records.bind(st, is_server, session_manager, unit_spawner, attack_repor
 end
 
 -- Stops tracking: every entry goes back to the pool, which is trimmed to its usual size, and the
--- game session's managers are let go, so a finished mission's are not kept until the next bind.
+-- game session's managers are let go, so a finished mission's are not kept until the next bind. The
+-- births go first, so no release makes a burn; the releases empty the poll lane.
 function Records.wipe(st)
+	local born_e = st.born_e
+
+	for i = 1, st.n_born do
+		local e = born_e[i]
+
+		if e then
+			e.bi = 0
+		end
+
+		born_e[i] = false
+	end
+
+	st.n_born = 0
+
 	local recs = st.recs
 
 	for i = st.n_recs, 1, -1 do
@@ -1598,6 +1718,13 @@ function Records.spawn(st, unit, ext, features, seed_now, breed)
 	st.by_unit[unit] = e
 	push_cand(st, e)
 	grid_flags(st, e)
+
+	-- Its marker makes its status state at its first update. Before the first resolution after an
+	-- attach Status.ANY is all false; the revision step that follows every attach and resync
+	-- (HealthbarsRuntime.lua's refresh_cfg) queues the birth then.
+	if st.polls_status and e.combo > 0 and st.ANY[e.combo] then
+		born_add(st, e)
+	end
 
 	if not seed_now then
 		push_seed(st, e)
@@ -1712,6 +1839,229 @@ function Records.poll_ring(st, manager, t, parent)
 end
 
 -- ---------------------------------------------------------------------------
+-- R3: the DoT and debuff indicators' states, polls and slots
+-- ---------------------------------------------------------------------------
+--
+-- Each entry whose marker would have a status state has one (HM's marker.healthbars_status), made
+-- in the marker's order and with its poll phase, and its poll timer runs while the marker's would.
+-- A due tick polls the buffs through the one engine and writes the slot cache as the marker's
+-- writer writes its widget. The markers keep their states on markers transparent or out of view,
+-- so a candidate polls too.
+
+-- The marker's gate [src HM:1393-1397; HealthbarsStatus.lua:90-97]: its timer runs while the state
+-- shows an indicator, one is enabled in its categories, or its signature still holds indicators to
+-- report as gone. Its inputs change only at a poll, the post-kill hide, a resolution (the revision
+-- step) and a birth, each of which calls this, so the tick tests no gate.
+local function lane_sync(st, e)
+	local status, combo = e.status, e.combo
+
+	if status.n > 0 or combo > 0 and (st.ANY[combo] or status.sig_n > 0) then
+		if e.li == 0 then
+			lane_add(st, e)
+		end
+	elseif e.li > 0 then
+		lane_remove(st, e)
+	end
+end
+
+-- The revision step's part for an entry with its new flags: its gate again, or a birth when an
+-- indicator in its categories was turned on (the marker makes its state at its next update).
+local function status_sync(st, e, any)
+	if e.status then
+		lane_sync(st, e)
+	elseif e.bi == 0 and e.combo > 0 and any[e.combo] then
+		born_add(st, e)
+	end
+end
+
+-- The births of this update, at the status step's start, after the resolution. The markers make
+-- their states at their first update with an indicator enabled in their categories
+-- [src HM:1386-1391], in the order the world-marker element added them, which it keeps
+-- [src hud_element_world_markers.lua:168-222, 514]: spawn order, seq (Records.spawn), for the init
+-- hook and for the attach scan and the resync alike, which visit the health system's units in one
+-- pairs order. So the states take their phases (Status.next_phase) in seq order, a burn its own.
+-- A birth that no longer qualifies (its categories off, its unit gone, flagged for removal, its
+-- breed off) makes nothing, as the marker would make nothing. A state comes from the entry's
+-- spare when that is of this load. Event rate.
+local function born_step(st)
+	local n = st.n_born
+	local born_e, born_seq, born_c = st.born_e, st.born_seq, st.born_c
+
+	-- Insertion sort by seq: spawns come in order, a revision's births in the containers' order.
+	for i = 2, n do
+		local e, seq, combo = born_e[i], born_seq[i], born_c[i]
+		local j = i - 1
+
+		while j > 0 and born_seq[j] > seq do
+			born_e[j + 1], born_seq[j + 1], born_c[j + 1] = born_e[j], born_seq[j], born_c[j]
+			j = j - 1
+		end
+
+		born_e[j + 1], born_seq[j + 1], born_c[j + 1] = e, seq, combo
+	end
+
+	local any, next_phase = st.ANY, st.next_phase
+	local Status = st.Status
+	local alive = alive_lookup
+
+	for i = 1, n do
+		local e = born_e[i]
+
+		born_e[i] = false
+
+		if not e then
+			local combo = born_c[i]
+
+			if combo > 0 and any[combo] then
+				next_phase()
+				st.n_burns = st.n_burns + 1
+			end
+		else
+			local combo = e.combo
+
+			e.bi = 0
+
+			if not e.status and combo > 0 and any[combo] and alive[e.unit] and not e.remove and
+				e.features.enabled == true then
+				local status = e.spare
+
+				e.spare = false
+
+				if status and status.version == Status.VERSION then
+					Status.reset_state(status, e.breed or nil, next_phase())
+				else
+					status = Status.new_state(e.breed or nil, next_phase())
+				end
+
+				e.status = status
+				st.n_states = st.n_states + 1
+				lane_sync(st, e)
+			end
+		end
+	end
+
+	st.n_born = 0
+end
+
+-- The slot cache written as the marker's writer writes its widget [src HM:1418-1421;
+-- HealthbarsLayout.lua's Layout.write_overhead], made at the first write with an indicator.
+local function write_grid(st, e, status, rev)
+	local grid = e.grid
+	local Layout = st.Layout
+
+	if not grid and status.n > 0 then
+		grid = Layout.new_overhead_cache()
+		e.grid = grid
+	end
+
+	set_g_n(st, e, Layout.write_overhead(grid, status, st.grid_geom, e.g_row, rev))
+	st.n_repacks = st.n_repacks + 1
+end
+
+-- A due tick's poll [src HM:1398-1414]. The marker of a unit outside ALIVE, flagged for removal or
+-- of a breed turned off runs no update [src hud_element_world_markers.lua:296-330; HM:1308-1318];
+-- such an entry goes in this update's records pass or the sweep, and is not polled: the Stagger
+-- provider calls Unit functions on the unit [src HM:959-966]. The buff extension is the unit's now,
+-- read in the poll's own statement and never kept [src HealthbarsStatus.lua:35-37]; without one
+-- the last result stays. Then the slots, under the writer's condition [src HM:1418-1421].
+local function poll_due(st, e, t, rev)
+	local unit = e.unit
+
+	if not alive_lookup[unit] or e.remove or e.features.enabled ~= true then
+		return
+	end
+
+	local status, combo = e.status, e.combo
+
+	st.Status.step(status, combo > 0 and st.has_extension(unit, "buff_system") or nil, unit, combo)
+	e.g_act = status.n > 0
+
+	if status.dirty or status.applied_revision ~= rev or status.applied_label_row ~= e.g_row then
+		write_grid(st, e, status, rev)
+	end
+
+	lane_sync(st, e)
+end
+
+-- After a revision step: every lane member whose slots were written under another settings revision
+-- or label row is written again, after this frame's polls, as each marker writes after its tick
+-- [src HM:1416-1421]. Only lane members can show anything: a closed gate needs n == 0, and n == 0
+-- with something shown is dirty, which its poll or the hide wrote at once. The marker's write of any
+-- other state only records the key. With the lane empty the walk waits for a frame with members.
+local function walk_step(st, rev)
+	local lane_e, lane_s = st.lane_e, st.lane_s
+
+	st.g_walk = false
+
+	for i = 1, st.n_lane do
+		local e, status = lane_e[i], lane_s[i]
+
+		if status.applied_revision ~= rev or status.applied_label_row ~= e.g_row then
+			write_grid(st, e, status, rev)
+		end
+	end
+end
+
+-- The poll timers of the states whose gate is open, then their due polls [src HM:1393-1414]. Every
+-- indicator off (no state, no birth) costs two reads. The engine resolves first when the settings or
+-- the full-debug flag changed, through the template's own key check, as every marker's update checks
+-- it. The timer arithmetic is the marker's, so a state polls in the frames its marker would; a state
+-- born in this update ticks in it, as the marker's does in its first update. The polls come after
+-- the tick, so a poll that changes the lane cannot disturb it; their order changes no result, as
+-- polls never nest and keep nothing between them [src HealthbarsStatus.lua:35-37].
+local function status_step(st, t, dt)
+	if st.n_born == 0 and st.n_lane == 0 then
+		return
+	end
+
+	st.refresh_status()
+
+	if st.n_born > 0 then
+		born_step(st)
+	end
+
+	local n = st.n_lane
+
+	if n == 0 then
+		return
+	end
+
+	local lane_e, lane_s, due = st.lane_e, st.lane_s, st.s_due
+	local wrap_timer = st.wrap_timer
+	local k = 0
+
+	for i = 1, n do
+		local s = lane_s[i]
+		local timer = s.timer + dt
+
+		-- Status.POLL_INTERVAL, asserted at Records.new.
+		if timer < 0.1 then
+			s.timer = timer
+		else
+			s.timer = wrap_timer(timer)
+			s.polls = s.polls + 1
+			k = k + 1
+			due[k] = lane_e[i]
+		end
+	end
+
+	st.n_sticks = st.n_sticks + k
+
+	local rev = st.g_rev
+
+	for j = 1, k do
+		local e = due[j]
+
+		due[j] = false
+		poll_due(st, e, t, rev)
+	end
+
+	if st.g_walk then
+		walk_step(st, rev)
+	end
+end
+
+-- ---------------------------------------------------------------------------
 -- Per frame
 -- ---------------------------------------------------------------------------
 
@@ -1730,6 +2080,18 @@ end
 -- off [src HM:1333-1335]; the rest waits for their promotion, as any candidate's. Every entry left
 -- takes the indicators' flags again (grid_flags), as every marker does at its next update.
 local function revision_step(st)
+	-- With the indicators polled: the engine resolves now, on the template's key, before any gate or
+	-- birth reads Status.ANY. The lane's slots are checked against the writer's key [src
+	-- HM:1418-1420] after this update's polls (walk_step): the settings revision may have moved, and
+	-- an entry's label row may have moved without it (full debug flipped).
+	local polls = st.polls_status
+	local any = polls and st.refresh_status()
+
+	if polls then
+		st.g_rev = st.get_settings_revision()
+		st.g_walk = true
+	end
+
 	local cands = st.cands
 
 	for i = st.n_cands, 1, -1 do
@@ -1739,6 +2101,10 @@ local function revision_step(st)
 			release(st, e)
 		else
 			grid_flags(st, e)
+
+			if polls then
+				status_sync(st, e, any)
+			end
 		end
 	end
 
@@ -1749,6 +2115,10 @@ local function revision_step(st)
 
 		refresh_text(st, e)
 		grid_flags(st, e)
+
+		if polls then
+			status_sync(st, e, any)
+		end
 	end
 
 	local numc = st.numc
@@ -1941,7 +2311,7 @@ end
 local function hide_post_kill(st, e)
 	-- HM's _hide_post_kill_ui [src HM:372-396]: the bar passes and the window's fade go, and the
 	-- damage numbers and the info label, which stay off (refresh_text needs pk_visible) [src
-	-- HM:1326-1330]. R3 clears its status slots here.
+	-- HM:1326-1330], and the DoT and debuff indicators with their slots (below).
 	e.pk_visible = false
 	e.fade = -1
 	e.nums_on = false
@@ -1952,8 +2322,21 @@ local function hide_post_kill(st, e)
 		st.Numbers.clear(st.num_pool, e)
 	end
 
-	-- The indicators' categories and label row go with the post-kill UI [src HM:1321-1324, 1329-1330].
+	-- The indicators' categories and label row go with the post-kill UI [src HM:1321-1324, 1329-1330],
+	-- and the indicators with their slots; the signature stays [src HM:372-396]. The poll timer stops
+	-- (combo 0 closes the gate). The marker's next write only records its key; this needs none.
 	grid_flags(st, e)
+	set_had(st, e, false)
+
+	local status = e.status
+
+	if status then
+		st.Status.clear(status)
+		st.Layout.clear_overhead_cache(e.grid, status)
+		set_g_n(st, e, 0)
+		e.g_act = false
+		lane_sync(st, e)
+	end
 end
 
 -- The death timers, a port of HM:2690-2741. The first dying frame starts the post-kill and DPS
@@ -2249,7 +2632,9 @@ local function records_pass(st, dt, t)
 end
 
 -- One frame: the text flags if the settings changed, the numbered candidates, seeds, the watch
--- list, the sweep, then every record. Call Records.poll_ring first.
+-- list, the sweep, the DoT and debuff indicators' polls, then every record. Call Records.poll_ring
+-- first. The polls come after every read and before the records pass, as the marker's status block
+-- comes before its death branch and visibility [src HM:1379-1421, 1590-1692].
 function Records.update(st, dt, t)
 	if not st.bound or not st.cfg.active or not refresh_lookups() then
 		return
@@ -2296,6 +2681,7 @@ function Records.update(st, dt, t)
 
 	watch_step(st, t, dt)
 	sweep_step(st, t, dt)
+	status_step(st, t, dt)
 	records_pass(st, dt, t)
 end
 

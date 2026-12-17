@@ -1690,22 +1690,27 @@ local truth_on_screen, truth_damaged_on_screen = 0, 0
 local truth_debuffed_on_screen, truth_debuffs_on_screen = 0, 0
 local shown_debuff_bars, shown_debuffs = 0, 0
 -- The status engine's counters (HealthbarsStatus.lua) when measuring starts, through the marker
--- template's get_status; nil for a tree without the engine.
+-- template's get_status, which Path R's runtime hands out too (renderer=r: no marker to ask); nil
+-- for a tree without the engine, or whose runtime does not hand it out.
 local status_at_start
 
 local function status_counters()
-	for _, m in ipairs(world_markers and world_markers._markers or {}) do
-		local get_status = m.template and m.template.get_status
+	local get_status = runtime and runtime.get_status
 
-		if type(get_status) == "function" then
-			local status = get_status()
-			local counters = status and status.counters
+	if not runtime then
+		for _, m in ipairs(world_markers and world_markers._markers or {}) do
+			get_status = m.template and m.template.get_status
 
-			return counters and { polls = counters.polls, buffs_scanned = counters.buffs_scanned } or nil
+			if type(get_status) == "function" then
+				break
+			end
 		end
 	end
 
-	return nil
+	local status = type(get_status) == "function" and get_status()
+	local counters = status and status.counters
+
+	return counters and { polls = counters.polls, buffs_scanned = counters.buffs_scanned } or nil
 end
 
 -- A boss bar counter so far, from the layout's counters (HealthbarsLayout.lua's Layout.counters, the

@@ -795,6 +795,94 @@ return {
 		end
 	end },
 
+	-- polls.lua's files of the two renderers: every enemy with a status state on both sides has the
+	-- same poll timer, due ticks, indicators and signature before every frame, so Path R polls in its
+	-- markers' frames; an enemy with a state on the world markers' side alone is one Path R let go at
+	-- its death (the one-shot kill, I2), counted apart; and the engine's polls per frame are equal
+	-- but for those enemies' polls.
+	{ "the bench's fight: Path R polls the indicators in the world markers' frames, at both schedules", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source():gsub("[/\\]+$", "")
+
+		local function load(path)
+			local frames, current = {}, nil
+
+			for line in io.lines(path) do
+				local polls = line:match("^# frame %d+ polls=(%-?%d+)")
+
+				if polls then
+					current = { polls = tonumber(polls), units = {} }
+					frames[#frames + 1] = current
+				else
+					local unit, rest = line:match("^(%d+) (.*)$")
+
+					t.ok(unit and current, "a state line: " .. line)
+					current.units[unit] = { rest, tonumber(rest:match("^%S+ (%d+)")) }
+				end
+			end
+
+			return frames
+		end
+
+		local states, apart_frames, ticks = 0, 0, 0
+
+		for _, config in ipairs({ "debuffs", "status" }) do
+			for _, schedule in ipairs({ "staggered", "legacy" }) do
+				local where = config .. ", " .. schedule
+				local files = {}
+
+				for _, renderer in ipairs({ "markers", "r" }) do
+					local path = temp_path("polls_" .. renderer .. ".txt")
+					local output, ok = run(t, "scripts/bench/healthbars/polls.lua", path, source, t.root .. "Healthbars",
+						"heavy", config, "120", "renderer=" .. renderer, "schedule=" .. schedule, "los=assume_clear")
+
+					t.ok(ok, "polls.lua, " .. renderer .. ", " .. where .. ":\n" .. output)
+					files[renderer] = load(path)
+					os.remove(path)
+				end
+
+				local m, r = files.markers, files.r
+
+				-- 600 warm-up frames and 120 more.
+				t.eq(#m, 720, where)
+				t.eq(#r, 720, where)
+
+				for f = 1, #m do
+					local mu, ru = m[f].units, r[f].units
+					local apart = 0
+
+					for unit, state in pairs(mu) do
+						if ru[unit] then
+							t.eq(ru[unit][1], state[1], where .. ", frame " .. f .. ", enemy " .. unit)
+							states = states + 1
+						else
+							apart_frames = apart_frames + 1
+
+							local before = f > 1 and m[f - 1].units[unit]
+
+							apart = apart + state[2] - (before and before[2] or 0)
+						end
+					end
+
+					for unit in pairs(ru) do
+						t.ok(mu[unit], where .. ", frame " .. f .. ": a state of Path R alone, enemy " .. unit)
+					end
+
+					if f > 1 then
+						local dm, dr = m[f].polls - m[f - 1].polls, r[f].polls - r[f - 1].polls
+
+						t.eq(dm - dr, apart, where .. ", frame " .. f .. ": the engine's polls")
+						ticks = ticks + dr
+					end
+				end
+			end
+		end
+
+		t.ok(states > 20000 and ticks > 10000, "states compared: " .. states .. ", Path R's polls: " .. ticks)
+		t.ok(apart_frames <= 8, "frames of an enemy's state on the world markers' side alone: " .. apart_frames)
+	end },
+
 	{ "the bench's text config as a client with reports=full colours the numbers from the reports", function(t)
 		t.need_game_source()
 

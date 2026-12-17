@@ -60,8 +60,35 @@ local PIXEL_X, PIXEL_Y = 960, 540
 local Twin = {}
 Twin.__index = Twin
 
+-- Path R's own poll phases: a counter with the status engine's formula and schedule switch
+-- (HealthbarsStatus.lua's Status.next_phase). Path R updates before the marker in a twin frame, so on
+-- the engine's one counter the record would take the k-th phase and the marker the next; with its own,
+-- both take the k-th. A unit test checks it against Status.next_phase on a fresh load.
+local PHASE_STEP = 0.6180339887498949
+
+local function phase_counter(Status)
+	local given = 0
+
+	return function()
+		if Status.get_schedule() == "legacy" then
+			return 0
+		end
+
+		local k = given
+
+		given = k + 1
+
+		return k * PHASE_STEP % 1 * Status.POLL_INTERVAL
+	end
+end
+
 -- options: settings, features, full_debug, shield = { health, max }, seed, client (a client's
--- records and colours), sources (Env.new's: text that runs instead of a mod file)
+-- records and colours), sources (Env.new's: text that runs instead of a mod file), breed (default
+-- BREED), fake (a buff extension, support/fake_buff_extension.lua, the unit's on both sides; it
+-- updates at the start of every frame), mode ("state": only the DoT and debuff indicators' states and
+-- slots are compared, not the visibility and the texts, which they change on the marker's side
+-- alone until Path R shows them), no_buffs (the unit starts without the fake), damage (taken before
+-- the marker exists), max_health
 local function new_twin(t, options)
 	t.need_game_source()
 
@@ -70,11 +97,14 @@ local function new_twin(t, options)
 		settings = options.settings,
 		features = options.features,
 		shield = options.shield,
-		max_health = 1500,
+		max_health = options.max_health or 1500,
+		damage = options.damage,
 		game_modules = { HEALTH_BAR_LOGIC },
-		breed = BREED,
+		breed = options.breed or BREED,
 		sources = options.sources,
 		localize = LOCALIZE,
+		buff_extension = not options.no_buffs and options.fake or nil,
+		full_debug = options.full_debug,
 	})
 	local env, G = d.env, d.G
 
@@ -83,8 +113,8 @@ local function new_twin(t, options)
 	env.colors.orange = { 255, 165, 0 }
 
 	-- The Psykhanium's full debug display also polls the status icons, which need a buff
-	-- extension; this enemy carries no buff, so R1 (no status icons) and the marker agree.
-	if options.full_debug then
+	-- extension; this enemy carries no buff.
+	if options.full_debug and not options.fake then
 		env.mod._psykhanium_full_debug_display = true
 		env.units[d.unit].buff_system = {
 			_buffs = {},
@@ -128,6 +158,8 @@ local function new_twin(t, options)
 		draws_dps = true,
 		draws_labels = true,
 		Localize = G.Localize,
+		polls_status = true,
+		next_phase = phase_counter(d.module.get_status()),
 	})
 
 	-- Path R's draw, over the same template.
@@ -172,6 +204,14 @@ local function new_twin(t, options)
 			end,
 		},
 		rng = options.seed or 1,
+		fake = options.fake or false,
+		mode = options.mode or "full",
+		-- The unit left the game: its marker runs no update any more.
+		gone = false,
+		-- What the status comparison covered: frames with a state on both sides, with an indicator,
+		-- with slots, due polls of the record, and frames in which the marker had a state and Path R no
+		-- entry (I2: Path R let a one-shot kill go).
+		status = { frames = 0, shown = 0, slots = 0, polls = 0, apart = 0 },
 		frame_count = 0,
 		removed_frame = nil,
 		promotions = 0,
@@ -369,6 +409,89 @@ function Twin:compare()
 	end
 end
 
+-- The DoT and debuff indicators (R3), after both sides' updates: the record's status state against
+-- the marker's (healthbars_status): its poll timer and due ticks bit for bit, its active indicators
+-- in order with their exact values, its signature's and shown counts; and Path R's slot cache against
+-- the marker's widget slots (support/overhead_cache.lua), g_n with the cache. A marker with a state
+-- and no entry on Path R's side is counted apart (I2).
+local overhead_cache
+
+function Twin:compare_status()
+	local t, d = self.t_, self.d
+	local e = self:entry()
+	local hm = d.marker.healthbars_status
+	local counts = self.status
+	local where = string.format("frame %d (t = %.4f)", self.frame_count, d.t)
+
+	if not e then
+		if hm then
+			counts.apart = counts.apart + 1
+		end
+
+		return
+	end
+
+	local s = e.status
+
+	if not hm then
+		t.ok(not s, where .. ": a state of Path R alone")
+
+		return
+	end
+
+	t.ok(s, where .. ": the marker's state, none on Path R's side")
+
+	if not s then
+		return
+	end
+
+	counts.frames = counts.frames + 1
+
+	if s.polls ~= (self.last_polls or -1) then
+		counts.polls = counts.polls + 1
+	end
+
+	self.last_polls = s.polls
+
+	for _, field in ipairs({ "timer", "polls", "n", "sig_n", "shown_n" }) do
+		t.eq(s[field], hm[field], where .. ": the state's " .. field)
+	end
+
+	-- The writer's key of a state whose gate is open: the marker writes under the settings revision
+	-- and its label row every update, Path R at the poll or the walk of the same update. A closed
+	-- gate's state shows nothing; the marker's write of it only records the key.
+	if e.li > 0 then
+		t.eq(s.applied_revision, hm.applied_revision, where .. ": the slots' settings revision")
+		t.eq(s.applied_label_row, hm.applied_label_row, where .. ": the slots' label row")
+	end
+
+	for k = 1, hm.n do
+		local i = hm.list[k]
+
+		t.eq(s.list[k], i, where .. ": active indicator " .. k)
+		t.eq(s.stacks[i], hm.stacks[i], where .. ": indicator " .. i .. "'s stacks")
+		t.eq(s.percent[i], hm.percent[i], where .. ": indicator " .. i .. "'s percent")
+		t.eq(s.time[i], hm.time[i], where .. ": indicator " .. i .. "'s time")
+	end
+
+	if hm.n > 0 then
+		counts.shown = counts.shown + 1
+	end
+
+	overhead_cache = overhead_cache or dofile(t.root .. "tests/Healthbars/support/overhead_cache.lua")
+
+	local grid = e.grid
+	local problem = overhead_cache.differs(d.widget, grid, self.st.Layout)
+
+	t.ok(not problem, where .. ": the slots: " .. tostring(problem))
+	t.eq(e.g_n, grid and grid.n or 0, where .. ": g_n")
+	t.eq(e.g_act, hm.n > 0, where .. ": g_act")
+
+	if e.g_n > 0 then
+		counts.slots = counts.slots + 1
+	end
+end
+
 -- One frame of `dt` (a seeded one by default).
 function Twin:frame(dt)
 	local d = self.d
@@ -378,8 +501,25 @@ function Twin:frame(dt)
 	local t = d.t + dt
 	local Records = self.Records
 
+	-- The gameplay time of this frame for both sides (the Stagger provider reads it), and the buff
+	-- extension's update in the game's update, before the HUD's.
+	d.env.t = t
+
+	if self.fake then
+		self.fake:update(t)
+	end
+
 	Records.poll_ring(self.st, self.manager, t, self.parent)
 	Records.update(self.st, dt, t)
+
+	if self.gone then
+		-- The marker's unit left ALIVE, or the marker was removed (state mode): the world-marker element
+		-- runs no update of it (hud_element_world_markers.lua:296-330).
+		d.t = t
+		self.frame_count = self.frame_count + 1
+
+		return
+	end
 
 	local e = self:entry()
 	local is_record = e ~= nil and e.state == Records.REC
@@ -401,6 +541,19 @@ function Twin:frame(dt)
 	-- The health extension's critical flag holds for one render frame.
 	d.health.critical = false
 
+	self.frame_count = self.frame_count + 1
+	self:compare_status()
+
+	if self.mode == "state" then
+		-- The world-marker element drops a removed marker before its next update
+		-- (hud_element_world_markers.lua:277, 296-330).
+		if d.marker.remove then
+			self.gone = true
+		end
+
+		return
+	end
+
 	-- The draws: Path R's over its records and numbered candidates, the marker's logic pass.
 	local stubs = self.stubs
 
@@ -409,7 +562,6 @@ function Twin:frame(dt)
 		self.st.cfg.text, self.st.numc, self.st.n_numc)
 	d:draw_logic(dt, PIXEL_X, PIXEL_Y, 0)
 
-	self.frame_count = self.frame_count + 1
 	self:compare()
 	self:compare_numbers()
 
@@ -1695,6 +1847,384 @@ tests[#tests + 1] = { "random fights with numbers frozen, numbered candidates an
 	t.ok(numbered > 0, "demotions that kept numbers: " .. numbered)
 	t.ok(merged > 0, "merged numbers: " .. merged)
 	t.ok(drawn > 1000, "numbers drawn: " .. drawn)
+end }
+
+-- ---------------------------------------------------------------------------
+-- R3: the DoT and debuff indicators' states and slots (state mode)
+-- ---------------------------------------------------------------------------
+
+local Fake, Fixture, Parity, Scenarios
+
+local function status_support(t)
+	Fake = Fake or dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
+	Fixture = Fixture or dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+	Parity = Parity or dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
+	Scenarios = Scenarios or dofile(t.root .. "tests/Healthbars/support/status_scenarios.lua").load(t)
+end
+
+-- The status parity pair's per-enemy defaults (support/status_parity.lua): both categories on.
+local SCENARIO_FEATURES = { enabled = true, show_healthbar = true, show_damage_numbers = false, show_dps = false,
+	show_info_label = false, info_label_content = "armour_type", show_dots = true, show_debuffs = true }
+
+-- A twin in state mode for the options of a status scenario (support/status_parity.lua's Pair.new):
+-- the mod's defaults with the scenario's settings, its features over the pair's, its breed (the
+-- pair's Flak-armoured executor by default), its buff extension's options and first buffs, and its
+-- phases handed out first on both sides.
+local function status_twin(t, options, client, sources)
+	status_support(t)
+	options = options or {}
+
+	local fake_options = { templates = Fixture.templates }
+
+	for k, v in pairs(options.fake or {}) do
+		fake_options[k] = v
+	end
+
+	local fake = Fake.new(fake_options)
+
+	if options.before then
+		options.before(fake)
+		fake:update(0)
+	end
+
+	local settings, features = {}, {}
+
+	for k, v in pairs(Parity.defaults(t)) do
+		settings[k] = v
+	end
+
+	for k, v in pairs(options.settings or {}) do
+		if v == Parity.UNSET then
+			settings[k] = nil
+		else
+			settings[k] = v
+		end
+	end
+
+	for k, v in pairs(SCENARIO_FEATURES) do
+		features[k] = v
+	end
+
+	for k, v in pairs(options.features or {}) do
+		features[k] = v
+	end
+
+	local twin = new_twin(t, {
+		settings = settings,
+		features = features,
+		breed = options.breed or Parity.BREEDS.executor,
+		fake = fake,
+		no_buffs = options.no_buffs,
+		full_debug = options.full_debug,
+		max_health = options.max_health,
+		damage = options.damage,
+		shield = options.shield,
+		client = client,
+		mode = "state",
+		seed = 5,
+		sources = sources,
+	})
+
+	for _ = 1, options.phases or 0 do
+		twin.d.module.get_status().next_phase()
+		twin.st.next_phase()
+	end
+
+	return twin
+end
+
+-- One event of a status scenario (support/status_parity.lua's Pair:apply) at time `now`, on the
+-- twin's buff extension and both sides. The boss bars' events and those of boss units of their own
+-- concern neither the marker nor the record. Returns false for an event the twin has no counterpart
+-- of.
+local function apply_status_event(twin, event, now)
+	local kind = event[1]
+	local fake, d = twin.fake, twin.d
+
+	if event.unit or kind == "boss_offset" or kind == "boss_hide" or kind == "boss_target" then
+		return true
+	elseif kind == "add" then
+		fake:add(event[2], now, event[3])
+	elseif kind == "remove" then
+		fake:remove(event[2], event[3])
+	elseif kind == "stacks" then
+		fake:set_stacks(event[2], event[3], now)
+	elseif kind == "progress" then
+		fake:set_progress(event[2], event[3], now)
+	elseif kind == "condition" then
+		fake:set_condition(event[2], event[3])
+	elseif kind == "context" then
+		fake:set_context(event[2], event[3], event[4])
+	elseif kind == "clear" then
+		fake:clear()
+	elseif kind == "set" then
+		twin:set(event[2], event[3] ~= Parity.UNSET and event[3] or nil)
+	elseif kind == "revision" then
+		-- Healthbars.lua's on_settings_reset and on_game_state_changed: a revision, then the snapshot.
+		d.module.on_settings_changed()
+		twin.Records.read_settings(twin.st.cfg, d.env.mod)
+	elseif kind == "feature" then
+		twin:set_feature(event[2], event[3])
+	elseif kind == "full_debug" then
+		twin:set_full_debug(event[2])
+	elseif kind == "stagger" then
+		d:stagger(event[2], event[3])
+	elseif kind == "damage" then
+		d:damage(event[2])
+	elseif kind == "shield" then
+		twin:shield(event[2])
+	elseif kind == "kill" then
+		twin:kill()
+	elseif kind == "despawn" then
+		d:despawn()
+		twin.gone = true
+	elseif kind == "buff_extension" then
+		d:set_buff_extension(event[2] and fake or nil)
+	else
+		return false
+	end
+
+	return true
+end
+
+-- Whether the twin can run a scenario: one without a reload (the records keep the engine of their
+-- load; a reload makes new ones). Its boss bars are left out (apply_status_event).
+local function twin_scenario(scenario)
+	for _, events in pairs(scenario.events or {}) do
+		for i = 1, #events do
+			if events[i][1] == "reload" then
+				return false
+			end
+		end
+	end
+
+	return true
+end
+
+-- Runs a status scenario through a state-mode twin; returns the twin. A failed comparison names the
+-- scenario.
+local function run_status_scenario(t, scenario, client, sources)
+	local twin = status_twin(t, scenario.options, client, sources)
+	local dt = scenario.dt or 1 / 60
+	local events = scenario.events or {}
+	local ok, err = pcall(function()
+		for frame = 1, scenario.frames do
+			local step = type(dt) == "function" and dt(frame) or dt
+			local list = events[frame]
+
+			for i = 1, list and #list or 0 do
+				t.ok(apply_status_event(twin, list[i], twin.d.t + step), "an event the twin runs")
+			end
+
+			twin:frame(step)
+		end
+	end)
+
+	if not ok then
+		error(scenario.name .. (scenario.seed and " (seed " .. scenario.seed .. ")" or "") ..
+			(client and " (client)" or " (host)") .. ": " .. tostring(err), 0)
+	end
+
+	return twin
+end
+
+local function status_totals(totals, twin)
+	for k, v in pairs(twin.status) do
+		totals[k] = (totals[k] or 0) + v
+	end
+
+	totals.runs = (totals.runs or 0) + 1
+end
+
+tests[#tests + 1] = { "Path R's poll phases: the twin's counter gives Status.next_phase's, at both schedules", function(t)
+	for _, schedule in ipairs({ "staggered", "legacy" }) do
+		-- A fresh load of the engine, through the marker file.
+		local env = t.Env.new({ settings = {} })
+
+		env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+
+		for _, name in ipairs({ "_stagger_end_times", "_estimated_stagger_start_times", "_estimated_stagger_states" }) do
+			env.mod[name] = {}
+		end
+
+		local Status = env:load(MOD_DIR .. "HealthbarMarker.lua").get_status()
+		local counter = phase_counter(Status)
+
+		t.eq(Status.set_schedule(schedule), true)
+
+		for k = 1, 200 do
+			local a, b = counter(), Status.next_phase()
+
+			t.ok(a == b, string.format("%s, phase %d: %.17g vs %.17g", schedule, k, a, b))
+		end
+	end
+end }
+
+for _, client in ipairs({ false, true }) do
+	local where = client and "client" or "host"
+
+	tests[#tests + 1] = { "R3 state twin: the records' status states and slots match the marker's over the status scenarios (" ..
+		where .. ")", function(t)
+		t.need_game_source()
+		status_support(t)
+
+		local totals, skipped = {}, 0
+
+		for _, group in ipairs({ Scenarios.group_a(t), Scenarios.group_b(t), Scenarios.group_c(t), Scenarios.group_d(t),
+			Scenarios.group_e(t), Scenarios.group_f(t), Scenarios.group_g(t), Scenarios.group_h(t) }) do
+			for i = 1, #group do
+				if twin_scenario(group[i]) then
+					status_totals(totals, run_status_scenario(t, group[i], client))
+				else
+					skipped = skipped + 1
+				end
+			end
+		end
+
+		t.ok(totals.runs > 100, "scenarios run: " .. totals.runs .. " (" .. skipped .. " left out)")
+		t.ok(totals.frames > 20000 and totals.shown > 10000 and totals.slots > 8000 and totals.polls > 3000,
+			string.format("frames with a state %d, with an indicator %d, with slots %d, with a poll %d", totals.frames,
+				totals.shown, totals.slots, totals.polls))
+	end }
+
+	tests[#tests + 1] = { "R3 state twin: random status fights match the marker (" .. where .. ")", function(t)
+		t.need_game_source()
+		status_support(t)
+
+		local totals = {}
+
+		for _, scenario in ipairs(Scenarios.fuzz(t, 40, 400, client and 5001 or 4001)) do
+			if twin_scenario(scenario) then
+				status_totals(totals, run_status_scenario(t, scenario, client))
+			end
+		end
+
+		t.ok(totals.runs >= 30, "runs: " .. totals.runs)
+		t.ok(totals.shown > 5000 and totals.polls > 1500, string.format("frames with an indicator %d, with a poll %d",
+			totals.shown, totals.polls))
+	end }
+end
+
+-- The label's row with indicators showing (the global switch, the feature, full debug without a
+-- settings revision), a hidden HUD (neither side updates; the timers stand), off-screen stretches, and
+-- the buff extension taken away and given back, on a host and a client.
+tests[#tests + 1] = { "R3 state twin: the label row, full debug, a hidden HUD, off screen and no buff extension", function(t)
+	t.need_game_source()
+
+	for _, client in ipairs({ false, true }) do
+		local twin = status_twin(t, { features = { show_info_label = true }, settings = { show_armour_type = true,
+			skullcrusher_display = "time" } }, client)
+		local fake = twin.fake
+
+		fake:add("bleed", 0, 3)
+		fake:add("increase_damage_received_while_staggered", 0, 2)
+		fake:add("rending_debuff", 0, 4)
+		twin:run(0.5)
+		twin:set("show_armour_type", false)
+		twin:run(0.3)
+		twin:set_full_debug(true)
+		twin:run(0.3)
+		twin:set_feature("show_info_label", false)
+		twin:run(0.3)
+		twin:set_full_debug(false)
+		twin:run(0.3)
+		twin:set_feature("show_info_label", true)
+		twin:set("show_armour_type", true)
+		twin:run(0.2)
+		twin:hidden(0.75)
+		twin:run(0.4)
+		twin:offscreen(1, true)
+		fake:add("bleed", twin.d.t, 2)
+		twin:run(0.4)
+		twin.d:set_buff_extension(nil)
+		twin:run(0.5)
+		twin.d:set_buff_extension(fake)
+		fake:remove("bleed", 5)
+		twin:run(0.5)
+		t.ok(twin.status.frames > 200 and twin.status.shown > 200 and twin.status.polls > 30,
+			string.format("frames %d, shown %d, polls %d", twin.status.frames, twin.status.shown, twin.status.polls))
+	end
+end }
+
+-- Several markers of one template in one environment (support/marker_driver.lua's add_marker), the
+-- same enemies on Path R's side, updated in the order the world-marker element added them. Six
+-- enemies come in one frame: the third dies before its first update (its marker makes a state, a
+-- burn on Path R's side), the fifth leaves the game (no update, no state); four more later, the second
+-- of them dead at once. Every live enemy's state must have its marker's poll timer and due ticks in
+-- every frame, at both schedules.
+tests[#tests + 1] = { "R3 state twin: births and burns give Path R's states their markers' phases, at both schedules", function(t)
+	t.need_game_source()
+
+	for _, schedule in ipairs({ "staggered", "legacy" }) do
+		local twin = status_twin(t, { settings = { bleed = true } }, false)
+		local d, G, Records, st = twin.d, twin.G, twin.Records, twin.st
+		local extra = {}
+		local compared = 0
+
+		d.module.get_status().set_schedule(schedule)
+		twin.fake:add("bleed", 0, 2)
+
+		local function add(unit)
+			extra[#extra + 1] = { unit = unit, marker = d:add_marker(unit) }
+			Records.spawn(st, unit, d.health_extension, d.features, false, d.breed)
+		end
+
+		local function frame()
+			local dt = twin:next_dt()
+
+			twin:frame(dt)
+
+			for i = 1, #extra do
+				local x = extra[i]
+
+				if G.ALIVE[x.unit] and not x.marker.remove then
+					d:update_marker(x.marker, dt)
+
+					local e = Records.entry(st, x.unit)
+					local hm = x.marker.healthbars_status
+
+					if e and hm and G.HEALTH_ALIVE[x.unit] then
+						local where = schedule .. ", frame " .. twin.frame_count .. ", " .. x.unit
+
+						t.ok(e.status, where .. ": a state")
+						t.eq(e.status.timer, hm.timer, where .. ": timer")
+						t.eq(e.status.polls, hm.polls, where .. ": polls")
+						t.eq(e.status.n, hm.n, where .. ": n")
+						compared = compared + 1
+					end
+				end
+			end
+		end
+
+		for _ = 1, 5 do
+			frame()
+		end
+
+		for i = 1, 6 do
+			add("extra_" .. i)
+		end
+
+		G.HEALTH_ALIVE.extra_3 = nil
+		G.ALIVE.extra_5 = nil
+		G.HEALTH_ALIVE.extra_5 = nil
+
+		for _ = 1, 30 do
+			frame()
+		end
+
+		for i = 7, 10 do
+			add("extra_" .. i)
+		end
+
+		G.HEALTH_ALIVE.extra_8 = nil
+
+		for _ = 1, 60 do
+			frame()
+		end
+
+		t.eq(st.n_burns, 2, schedule .. ": the two deaths before a first update")
+		t.ok(compared >= 500, schedule .. ": states compared: " .. compared)
+	end
 end }
 
 -- Planted defects: each { name, file, text, planted text, case } must make its case fail on the
