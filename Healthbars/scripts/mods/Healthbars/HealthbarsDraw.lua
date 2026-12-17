@@ -1262,8 +1262,9 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 						-- the bars drawn, as before.
 						if A > 0 then
 							-- The record's pivot in UI units and its layer, for its texts and its bar:
-							-- start layer + 3 (screen 2 + pivot 1) + 10 per record drawn before it, at
-							-- most 300 [src hud_element_world_markers.lua:603-606;
+							-- 3 (screen 2 + pivot 1) + 10 per record drawn before it, that part at most
+							-- 300; texts() and bar() add the start layer [src
+							-- hud_element_world_markers.lua:603-606;
 							-- hud_element_world_markers_settings.lua:4-5;
 							-- hud_element_world_markers_definitions.lua:4-20].
 							local layer = k * 10
