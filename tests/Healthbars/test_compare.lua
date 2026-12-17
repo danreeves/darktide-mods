@@ -488,7 +488,7 @@ return {
 		t.ok(ok, output)
 		t.eq(counts.equal, 1)
 
-		-- "100%" at 9 against 11: the same text at the same place, paired as a size difference.
+		-- The same text at the same place at 11.9997 instead of 14.6663: paired as a size difference.
 		counts, output, ok = compare(t, a, recording(0, { { status_text("40%", 40, 80, 14, 11.9997, true) } }))
 		t.ok(not ok, "the font size differs")
 		t.eq(counts.size, 1)
@@ -674,11 +674,16 @@ return {
 
 			t.ok(ok, config .. ": record.lua, markers:\n" .. output)
 
-			-- Tags in the run, and bars that only an indicator shows (bench.lua, tag_step).
-			local tags, status_only = output:match("\ttags=(%d+)"), output:match("\tshown_status_only_bars=([%d%.]+)")
+			-- Tags in the run, and the markers of tagged enemies never hit that show, with the tag's
+			-- indicator active and after the tag ended, when nothing else keeps them (bench.lua,
+			-- tag_step): a tag that never ends leaves the second at 0.
+			local tags = tonumber(output:match("\ttags=(%d+)"))
+			local active = tonumber(output:match("\ttag_active_frames=(%d+)"))
+			local window = tonumber(output:match("\ttag_window_frames=(%d+)"))
 
-			t.ok(tonumber(tags) and tonumber(tags) > 0, config .. ": tags " .. tostring(tags))
-			t.ok(tonumber(status_only) and tonumber(status_only) > 0, config .. ": status only " .. tostring(status_only))
+			t.ok(tags and tags > 0, config .. ": tags " .. tostring(tags))
+			t.ok(active and active > 0, config .. ": tag_active_frames " .. tostring(active))
+			t.ok(window and window > 0, config .. ": tag_window_frames " .. tostring(window))
 
 			-- A copy with every text and bitmap moved 0.0004 px right, within the tolerance: only a call
 			-- that compare.lua parses still pairs; one it compared as a line would not.

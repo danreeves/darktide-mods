@@ -1329,18 +1329,23 @@ local function hit(u)
 end
 
 -- Tags (the status configs): every `period` steps of the fight (2 s) one elite or special that was
--- never hit and carries no buff gets Brittleness (rending_debuff, `stacks_min` to `stacks_max`
--- stacks) for `seconds`, which deals no damage. So an indicator appears on an enemy without a hit,
--- which only a poll of its buffs finds, and ends while nothing else keeps its bar: in the fight,
--- debuffs come only with hits, which show the bar first. The choice has a generator of its own
--- (`rng`), so the fight is the same with and without tags. `applied` counts the tags of the run;
+-- never hit, carries no buff and was never tagged gets Brittleness (rending_debuff, `stacks_min` to
+-- `stacks_max` stacks) for its template's duration (5 s), which deals no damage. So an indicator
+-- appears on an enemy without a hit, which only a poll of its buffs finds, and ends while nothing
+-- else keeps its bar: in the fight, debuffs come only with hits, which show the bar first. Until its
+-- `tag_quiet_until` a tagged enemy's hits are held off (world_step), so the end is the tag's alone:
+-- the world markers fade the bar over 0.35 s, show it again for the rest of the 5 s window the end
+-- opened, and fade it once more. The choice has a generator of its own (`rng`), so the fight is the
+-- same as without tags until the first hit a tag holds off. `applied` counts the tags of the run;
 -- `shown_status_only` the markers drawn with an active indicator on an enemy never hit, whose bar
--- only the indicator shows, over the measured frames. One table: the main chunk is at Lua's limit
--- of local variables.
-local tags = { period = 120, seconds = 3, stacks_min = 2, stacks_max = 6, rng = 86420, steps = 0, applied = 0,
-	shown_status_only = 0, candidates = {} }
+-- only the indicator shows, over the measured frames; `active_frames` and `window_frames` the
+-- markers of tagged enemies never hit drawn with an alpha above 0, with an active indicator and
+-- without one (after the tag's end), over the whole run. One table: the main chunk is at Lua's
+-- limit of local variables.
+local tags = { period = 120, stacks_min = 2, stacks_max = 6, rng = 86420, steps = 0, applied = 0,
+	shown_status_only = 0, active_frames = 0, window_frames = 0, candidates = {} }
 
-local function tag_step()
+local function tag_step(t)
 	tags.steps = tags.steps + 1
 
 	if tags.steps % tags.period ~= 0 then
@@ -1352,7 +1357,8 @@ local function tag_step()
 	for i = 1, #units do
 		local u = units[i]
 
-		if HEALTH_ALIVE[u] and is_elite_or_special(u.breed) and u.go.damage == 0 and #u.extensions.buff_system._buffs == 0 then
+		if HEALTH_ALIVE[u] and is_elite_or_special(u.breed) and u.go.damage == 0 and #u.extensions.buff_system._buffs == 0
+			and not u.tagged then
 			n = n + 1
 			candidates[n] = u
 		end
@@ -1366,8 +1372,16 @@ local function tag_step()
 		tags.rng = tags.rng * 16807 % 2147483647
 
 		local stacks = tags.stacks_min + math.floor(tags.rng / 2147483647 * (tags.stacks_max - tags.stacks_min + 1))
+		-- A timed buff lasts its template's duration (buff.lua:57-61, 579-581), from which the status
+		-- engine computes its time left (HealthbarsStatus.lua, S_DURATION).
+		local duration = BUFF_TEMPLATES.rending_debuff.duration
 
-		u.extensions.buff_system:_add("rending_debuff", stacks, tags.seconds)
+		u.extensions.buff_system:_add("rending_debuff", stacks, duration)
+		-- Quiet for the tag and 5.7 s more: its end opens the 5 s window at the next poll, within
+		-- 0.1 s, and the window's end fades the bar over 0.35 s, so the bar is gone 5.45 s after the
+		-- end at the latest (HealthbarMarker.lua: the status poll, the fade below it, and
+		-- damage_number_settings).
+		u.tagged, u.tag_quiet_until = true, t + duration + 5.7
 		tags.applied = tags.applied + 1
 	end
 
@@ -1563,14 +1577,16 @@ local function world_step(dt, t)
 
 			local rate = is_elite_or_special(u.breed) and ELITE_HIT_RATE or HORDE_HIT_RATE
 
-			if rand() < rate * dt then
+			-- A tagged enemy is not hit while its tag and the window its end opens last (tag_step). The
+			-- roll is drawn first all the same; only the status configs tag.
+			if rand() < rate * dt and not (u.tag_quiet_until and t < u.tag_quiet_until) then
 				hit(u)
 			end
 		end
 	end
 
 	if STATUS_CONFIG then
-		tag_step()
+		tag_step(t)
 	end
 
 	for i = 1, #units do
@@ -1767,6 +1783,25 @@ for frame = 1, WARMUP + FRAMES do
 
 	N.counting = false
 
+	-- The status configs: the markers of tagged enemies never hit that show, with the tag's indicator
+	-- active and after its end, over the whole run as the tags (tag_step).
+	if STATUS_CONFIG then
+		local markers = world_markers._markers
+
+		for i = 1, #markers do
+			local m = markers[i]
+			local u, widget = m.unit, m.widget
+
+			if m.draw and u and u.tagged and u.go.damage == 0 and widget and widget.alpha_multiplier > 0 then
+				if widget.content.has_active_debuff then
+					tags.active_frames = tags.active_frames + 1
+				else
+					tags.window_frames = tags.window_frames + 1
+				end
+			end
+		end
+	end
+
 	if measuring then
 		counted_frames = counted_frames + 1
 		frame_ticks[counted_frames] = spent
@@ -1904,6 +1939,8 @@ local result = {
 	shown_debuffs = shown_debuffs / counted_frames,
 	shown_status_only_bars = STATUS_CONFIG and tags.shown_status_only / counted_frames or nil,
 	tags = STATUS_CONFIG and tags.applied or nil,
+	tag_active_frames = STATUS_CONFIG and tags.active_frames or nil,
+	tag_window_frames = STATUS_CONFIG and tags.window_frames or nil,
 	status_polls = status_at_end and status_at_end.polls and (status_at_end.polls - status_at_start.polls) / counted_frames or nil,
 	status_buffs = status_at_end and status_at_end.buffs_scanned and
 		(status_at_end.buffs_scanned - status_at_start.buffs_scanned) / counted_frames or nil,
@@ -1952,7 +1989,7 @@ if MODE == "count" then
 	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "reports", "schedule", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "r_texts", "r_numbers_live", "r_numbered", "r_numbered_in_view", "r_dps", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "shown_status_only_bars", "tags", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "reports", "schedule", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "r_texts", "r_numbers_live", "r_numbered", "r_numbered_in_view", "r_dps", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "shown_status_only_bars", "tags", "tag_active_frames", "tag_window_frames", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do
