@@ -900,11 +900,14 @@ end
 -- given), the host's game session (options.server, true unless false), the local player's unit
 -- "player", and minions with a health extension (options.health, 1000) and a perception extension
 -- that is off unless the unit is in options.aware. The harness spawned options.units ("u1" to "u4"
--- unless given); options.strangers are live minions it did not spawn. Attack.execute records each
--- call in game.hits (unit, damage profile, arguments, frame, and whether the HUD was walking),
--- takes game.damage (14) off the unit's health and writes an attack report through the manager
--- instance, as the game's does on the host (scripts/utilities/attack/attack.lua:396).
--- game.health[unit] is { cur, max }; game.lowest is the lowest share of health after a hit.
+-- unless given); options.strangers are live minions it did not spawn. Attack.execute counts its
+-- calls in game.execute_calls and raises an error from the one after the first options.fail_after;
+-- otherwise it records each call in game.hits (unit, damage profile, arguments, frame, and whether
+-- the HUD was walking), allocates some tables (game.junk), takes game.damage (14) off the unit's
+-- health and writes an attack report through the manager instance, as the game's does on the host
+-- (scripts/utilities/attack/attack.lua:396). game.health[unit] is { cur, max }; game.lowest is the
+-- lowest share of health after a hit. The minion spawn manager's despawns take a unit out of
+-- ALIVE and HEALTH_ALIVE.
 local function add_psykhanium(game, options)
 	options = options or {}
 
@@ -946,7 +949,7 @@ local function add_psykhanium(game, options)
 		},
 	}
 
-	game.health, game.hits, game.damage, game.lowest = { player = player_health }, {}, 14, 1
+	game.health, game.hits, game.damage, game.lowest, game.execute_calls = { player = player_health }, {}, 14, 1, 0
 
 	for i = 1, #minions do
 		local unit = minions[i]
@@ -1000,10 +1003,28 @@ local function add_psykhanium(game, options)
 			return { player_unit = "player" }
 		end,
 	}
+	G.Managers.state.minion_spawn = {
+		despawn_minion = function(_, unit)
+			alive[unit], health_alive[unit] = nil, nil
+		end,
+		despawn_all_minions = function()
+			for i = 1, #minions do
+				alive[minions[i]], health_alive[minions[i]] = nil, nil
+			end
+		end,
+	}
 
 	local profiles = { knocked_down_tick = { name = "knocked_down_tick" } }
 	local Attack = {
 		execute = function(unit, profile, ...)
+			game.execute_calls = game.execute_calls + 1
+
+			if options.fail_after and game.execute_calls > options.fail_after then
+				error("boom")
+			end
+
+			game.junk = { {}, {}, {}, {} }
+
 			local args = {}
 
 			for i = 1, select("#", ...), 2 do
@@ -2437,13 +2458,18 @@ return {
 		local reads = 0
 
 		-- texts_drawn is the square of the frame's number, so the series shows which frames were read
-		-- and its median and mean differ, and its reads are counted. The other counters are fixed, in
-		-- the runtime's own fields.
+		-- and its median and mean differ, and its reads are counted. The other counters, in the
+		-- runtime's own fields, follow the frame's number too, each with its own min, median, max
+		-- and mean, one of them falling. The draw costs (frame % 3) µs more, so Path R's time per
+		-- frame has a median apart from its mean.
 		game.on_r_draw = function(r)
-			game.texts_value = game.frames * game.frames
-			rawset(r, "n_dps", 1)
-			rawset(r, "n_nc_view", 2)
-			rawset(r, "records", { n_numc = 3, num_pool = { n_live = 5 } })
+			local frame = game.frames
+
+			game.texts_value = frame * frame
+			game.now = game.now + 0.001 * (frame % 3)
+			rawset(r, "n_dps", frame % 4)
+			rawset(r, "n_nc_view", (10 - frame) * (10 - frame))
+			rawset(r, "records", { n_numc = frame * frame % 7, num_pool = { n_live = 3 * frame % 11 } })
 		end
 		setmetatable(runtime, {
 			__index = function(_, key)
@@ -2475,18 +2501,21 @@ return {
 		-- frames 4 to 8 recorded; the off block has no Path R element.
 		t.eq(reads, 5, "read in the recorded frames only")
 		t.same(game.exec({ op = "raw", block = 1 }).series.r_texts, { 16, 25, 36, 49, 64 })
+		-- Frames 4 to 8: numbers_live 1, 4, 7, 10, 2; numbered_candidates 2, 4, 1, 0, 1; numbered_in_view
+		-- 36, 25, 16, 9, 4; dps_reports 0, 1, 2, 3, 0.
 		t.same(vis.r_text_counters, {
 			texts_drawn = { min = 16, median = 36, max = 64, mean = 38 },
-			numbers_live = { min = 5, median = 5, max = 5 },
-			numbered_candidates = { min = 3, median = 3, max = 3 },
-			numbered_in_view = { min = 2, median = 2, max = 2 },
-			dps_reports = { min = 1, median = 1, max = 1 },
+			numbers_live = { min = 1, median = 4, max = 10 },
+			numbered_candidates = { min = 0, median = 1, max = 4 },
+			numbered_in_view = { min = 4, median = 16, max = 36 },
+			dps_reports = { min = 0, median = 1, max = 3 },
 		})
-		-- Path R's 4 µs update and 3 µs draw (4 bars) over the median of 36 texts, beside the time per
-		-- bar.
-		t.near(vis.stats.r_us.median, 7, 1e-6)
-		t.near(vis.r_us_per_text, 7 / 36, 1e-6)
-		t.near(vis.r_us_per_drawn_bar, 7 / 4, 1e-6)
+		-- Path R's 4 µs update and 3 µs draw (4 bars), plus 1, 2, 0, 1 and 2 µs: 8, 9, 7, 8 and 9 µs a
+		-- frame, median 8 over the median of 36 texts; the time per bar from the means, 8.2 over 4.
+		t.near(vis.stats.r_us.median, 8, 1e-6)
+		t.near(vis.stats.r_us.mean, 8.2, 1e-6)
+		t.near(vis.r_us_per_text, 8 / 36, 1e-6)
+		t.near(vis.r_us_per_drawn_bar, 8.2 / 4, 1e-6)
 		t.eq(results.conditions.vis.r_texts_mean, 38)
 		t.eq(off.r_text_counters.texts_drawn.max, 0)
 		t.eq(off.r_us_per_text, nil)
@@ -2636,12 +2665,17 @@ return {
 		t.eq(game.exec({ op = "status" }).numbers.on, false)
 		game.exec({ op = "remove" })
 
-		-- Swaps an older harness installed: refused until remove and install.
+		-- Swaps an older harness installed (1: before R2; 2: hits that raise the character's procs):
+		-- refused until remove and install.
 		game = new_game(t, { path_r = true })
 		add_psykhanium(game, {})
 		game.exec({ op = "install" })
-		game.persistent.healthbars_bench.state.swaps[1].version = 1
-		refused(game.exec({ op = "start", pattern = { "num" }, conditions = conditions }), "an older harness's")
+
+		for version = 1, 2 do
+			game.persistent.healthbars_bench.state.swaps[1].version = version
+			refused(game.exec({ op = "start", pattern = { "num" }, conditions = conditions }), "an older harness's")
+		end
+
 		game.exec({ op = "remove" })
 		game.exec({ op = "install" })
 		t.eq(game.exec({ op = "start", pattern = { "num" }, conditions = conditions, frames = 5, drop = 1 }).started, 1)
@@ -2671,9 +2705,14 @@ return {
 
 		t.eq(started.started, 2)
 
+		-- Without the collector, the KB inside the hits is what they allocated.
+		collectgarbage("stop")
+
 		for _ = 1, 900 do
 			game.frame()
 		end
+
+		collectgarbage("restart")
 
 		local results = game.exec({ op = "results" })
 		local hits = game.hits
@@ -2683,7 +2722,8 @@ return {
 		t.ok(#hits >= 20, "hits: " .. #hits)
 
 		-- u1 to u4 in turn across both blocks, 2.5 / 4 s apart (a frame is 0.016 s), so each every
-		-- 2.5 s; never during the HUD's walk; the knocked-down tick's call with the player as attacker.
+		-- 2.5 s; never during the HUD's walk; the knocked-down tick's call with the player as attacker,
+		-- every proc event of the attacker passed as triggered.
 		local order = { "u1", "u2", "u3", "u4" }
 
 		for i = 1, #hits do
@@ -2701,6 +2741,12 @@ return {
 				attack_type = "melee",
 				is_critical_strike = false,
 				instakill = false,
+				triggered_proc_events = {
+					on_hit = true,
+					on_damage_dealt = true,
+					on_kill = true,
+					on_bleed_on_activated_hit_trait_hit = true,
+				},
 			})
 
 			if i > 1 then
@@ -2726,7 +2772,9 @@ return {
 			t.near(numbers.hits_per_s, numbers.hits / 6.4, 1e-6)
 			t.eq(numbers.late, 0)
 			t.eq(numbers.skipped_guard + numbers.skipped_gone + numbers.skipped_aware, 0)
-			t.ok(numbers.kb_per_hit ~= nil, "KB per hit")
+			t.ok(numbers.kb > 0, "KB " .. numbers.kb)
+			t.ok(numbers.kb_per_hit > 0, "KB per hit")
+			t.near(numbers.kb_per_hit, numbers.kb / numbers.hits, 1e-9)
 			t.eq(block.stats.atk.max, 0)
 			t.near(block.stats.ring.mean * 400, numbers.hits, 1e-9)
 		end
@@ -2869,7 +2917,33 @@ return {
 			"allowed (the character's damage buffs?); stopped")
 		t.eq(game.exec({ op = "status" }).numbers.on, false)
 
-		-- 3 health gone from u1 between two of its hits (a DoT, or the tester): u1 leaves the rotation
+		-- The bound starts again whenever the condition goes on: after hits of 10, a character that
+		-- hits 25 on fresh enemies keeps hitting, instead of being stopped at its first hit.
+		game = run({ units = { "u1", "u2" } }, 10)
+
+		for _ = 1, 200 do
+			game.frame()
+		end
+
+		t.eq(game.exec({ op = "status" }).numbers.max_hit, 10)
+		game.exec({ op = "remove" })
+		game.damage = 25
+		game.health.u1.cur, game.health.u2.cur = 1000, 1000
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "num" }, conditions = conditions, frames = 1000, drop = 1 })
+
+		local before = #game.hits
+
+		for _ = 1, 400 do
+			game.frame()
+		end
+
+		t.ok(#game.hits - before >= 5, "hits of 25: " .. #game.hits - before)
+		t.eq(game.exec({ op = "results" }).run.error, nil)
+		t.eq(game.exec({ op = "status" }).numbers.max_hit, 25)
+		game.exec({ op = "remove" })
+
+		-- 3 health gone from u1 between two of its hits (the tester's hit): u1 leaves the rotation
 		-- and its turns stay empty, the others are still hit; once they are hurt too, a pass of empty
 		-- turns stops the run.
 		game = run({ units = { "u1", "u2", "u3" } }, 14)
@@ -2935,6 +3009,228 @@ return {
 
 		t.ok(skipped == #hits or skipped == #hits - 1, "skipped " .. skipped)
 		t.eq(game.exec({ op = "results" }).run.error, nil)
+		game.exec({ op = "remove" })
+	end },
+
+	{ "numbers: an error in Attack.execute stops the condition and the run and never leaves the frame", function(t)
+		local game = new_game(t, { path_r = true })
+
+		-- The first two hits land, the third raises.
+		add_psykhanium(game, { fail_after = 2 })
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "num", "num" },
+			conditions = { num = { renderer = "r", visible = true, numbers = true } }, frames = 1000, drop = 1 })
+
+		for i = 1, 300 do
+			local ok, err = pcall(game.frame)
+
+			t.ok(ok, "frame " .. i .. ": " .. tostring(err))
+		end
+
+		local results = game.exec({ op = "results" })
+		local numbers = game.exec({ op = "status" }).numbers
+		local error_text = results.run.error
+
+		t.eq(game.execute_calls, 3)
+		t.eq(#game.hits, 2)
+		t.eq(results.run.done, true)
+		t.ok(error_text and error_text:find("numbers: Attack.execute failed:", 1, true) == 1 and
+			error_text:find("boom", 1, true) ~= nil, tostring(error_text))
+		t.eq(numbers.on, false)
+		t.eq(numbers.stopped, error_text)
+
+		-- No call after it, and the run's final condition: Healthbars on, the knobs off.
+		for _ = 1, 200 do
+			game.frame()
+		end
+
+		t.eq(game.execute_calls, 3)
+		t.eq(game.healthbars.enabled, true)
+		t.eq(game.runtime.dev.force_visible, false)
+		game.exec({ op = "remove" })
+	end },
+
+	{ "numbers: a target that died leaves its turn empty and the others keep theirs; no live target or player stops it", function(t)
+		local conditions = { num = { renderer = "r", visible = true, numbers = true } }
+		local game = new_game(t, { path_r = true })
+
+		add_psykhanium(game, { units = { "u1", "u2", "u3" } })
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "num" }, conditions = conditions, frames = 2000, drop = 1 })
+
+		for _ = 1, 300 do
+			if #game.hits == 3 then
+				break
+			end
+
+			game.frame()
+		end
+
+		t.eq(#game.hits, 3)
+
+		-- u2 dies: out of HEALTH_ALIVE, with its extensions still there, as a dead minion keeps them
+		-- until its despawn.
+		game.globals.HEALTH_ALIVE.u2 = nil
+
+		for _ = 1, 700 do
+			game.frame()
+		end
+
+		local hits = game.hits
+		local last = {}
+
+		t.ok(#hits >= 11, "hits: " .. #hits)
+
+		for i = 4, #hits do
+			local unit = hits[i].unit
+
+			t.ok(unit ~= "u2", "u2 is not hit again")
+
+			if last[unit] then
+				t.ok(math.abs((hits[i].frame - last[unit]) * 0.016 - 2.5) <= 0.016 + 1e-9, unit .. " every 2.5 s")
+			end
+
+			last[unit] = hits[i].frame
+		end
+
+		t.ok(last.u1 and last.u3, "u1 and u3 still hit")
+		t.eq(game.health.u2.cur, 986)
+
+		local gone = game.exec({ op = "status" }).numbers.skipped_gone
+
+		t.ok(gone >= 4, "skipped_gone " .. gone)
+		t.eq(game.exec({ op = "results" }).run.error, nil)
+
+		-- u1 and u3 die too: a pass of empty turns stops the run.
+		local count = #hits
+
+		game.globals.HEALTH_ALIVE.u1 = nil
+		game.globals.HEALTH_ALIVE.u3 = nil
+
+		for _ = 1, 300 do
+			game.frame()
+		end
+
+		t.eq(#game.hits, count)
+
+		local error_text = game.exec({ op = "results" }).run.error
+
+		t.ok(error_text and error_text:find("^numbers: every enemy was skipped in turn %(skips so far: 0 at the 50 %% " ..
+			"floor, %d+ gone, 0 not passive, 0 hurt by something else%)"), tostring(error_text))
+		t.eq(game.exec({ op = "status" }).numbers.on, false)
+		game.exec({ op = "remove" })
+
+		-- No live local player unit when the block's condition is applied: the run ends, nothing is
+		-- hit.
+		game = new_game(t, { path_r = true })
+		add_psykhanium(game, {})
+		game.exec({ op = "install" })
+		t.eq(game.exec({ op = "start", pattern = { "num" }, conditions = conditions, frames = 50,
+			drop = 1 }).started, 1)
+		game.globals.ALIVE.player = nil
+
+		for _ = 1, 100 do
+			game.frame()
+		end
+
+		t.eq(game.exec({ op = "results" }).run.error, "applying block 1: numbers: no live local player unit")
+		t.eq(game.execute_calls, 0)
+		t.eq(game.exec({ op = "status" }).numbers.on, false)
+		game.exec({ op = "remove" })
+	end },
+
+	{ "numbers: despawn and despawn_all stop it and the run with it; a run without it goes on", function(t)
+		local text = "numbers: the harness's enemies were despawned; stopped"
+
+		for _, op in ipairs({ "despawn", "despawn_all" }) do
+			local game = new_game(t, { path_r = true })
+
+			add_psykhanium(game, {})
+			game.exec({ op = "install" })
+			game.exec({ op = "start", pattern = { "num" },
+				conditions = { num = { renderer = "r", visible = true, numbers = true } }, frames = 2000, drop = 1 })
+
+			for _ = 1, 100 do
+				game.frame()
+			end
+
+			t.ok(#game.hits > 0, op .. ": hits before")
+			game.exec({ op = op })
+
+			local numbers = game.exec({ op = "status" }).numbers
+
+			t.eq(numbers.on, false, op)
+			t.eq(numbers.stopped, text, op)
+			t.eq(game.exec({ op = "results" }).run.error, text, op)
+
+			local count = game.execute_calls
+
+			for _ = 1, 300 do
+				game.frame()
+			end
+
+			t.eq(game.execute_calls, count, op .. ": no hit after")
+			t.eq(game.runtime.dev.force_visible, false, op .. ": the run's final condition")
+
+			-- A run without the condition: the despawn leaves it running.
+			add_psykhanium(game, {})
+			game.exec({ op = "start", pattern = { "vis" }, conditions = { vis = { renderer = "r", visible = true } },
+				frames = 2000, drop = 1 })
+
+			for _ = 1, 10 do
+				game.frame()
+			end
+
+			game.exec({ op = op })
+
+			local results = game.exec({ op = "results" })
+
+			t.ok(not results.run.done, op .. ": still running")
+			t.eq(results.run.error, nil, op)
+			t.eq(game.exec({ op = "status" }).numbers.stopped, text, op)
+			game.exec({ op = "remove" })
+		end
+	end },
+
+	{ "numbers: the hits pass as triggered every proc event the game's attack path raises for the attacker (game source)", function(t)
+		t.need_game_source()
+
+		local file = assert(io.open(t.Env.game_source() .. "scripts/utilities/attack/attack.lua", "rb"))
+		local source = file:read("*a")
+
+		file:close()
+
+		-- The proc events raised on the attacker's buff extension, and those triggered_proc_events
+		-- gates (scripts/utilities/attack/attack.lua:561-567, 600-767).
+		local raised, gated = {}, {}
+
+		for name in source:gmatch("attacker_owner_buff_extension_or_nil:add_proc_event%(proc_events%.([%w_]+)") do
+			raised[name] = true
+		end
+
+		for name in source:gmatch("_already_procced%(triggered_proc_events_or_nil, proc_events%.([%w_]+)%)") do
+			gated[name] = true
+		end
+
+		t.ok(raised.on_hit and raised.on_damage_dealt, "found the attacker's proc events")
+
+		for name in pairs(raised) do
+			t.ok(gated[name], name .. " is gated by triggered_proc_events")
+		end
+
+		local game = new_game(t, { path_r = true })
+
+		add_psykhanium(game, {})
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "num" }, conditions = { num = { numbers = true } }, frames = 50,
+			drop = 1 })
+
+		for _ = 1, 10 do
+			game.frame()
+		end
+
+		t.ok(#game.hits > 0, "a hit")
+		t.same(game.hits[1].args.triggered_proc_events, raised)
 		game.exec({ op = "remove" })
 	end },
 }

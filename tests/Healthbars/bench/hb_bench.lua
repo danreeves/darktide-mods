@@ -78,9 +78,10 @@ for i = 1, #PROBES do
 	acc[PROBES[i]] = acc[PROBES[i]] or 0
 end
 
--- Swaps record the version of the harness that installed them: a wrapper from an older one calls
--- functions this one no longer feeds (start refuses then).
-local SWAP_VERSION = 2
+-- Swaps record the version of the harness that installed them: a wrapper from an older one runs
+-- that harness's own code (version 1 neither hits nor reads Path R's texts; version 2's hits raise
+-- the character's procs), so start refuses it.
+local SWAP_VERSION = 3
 
 -- The numbers condition's state (see numbers_tick). Its counters run over the life of the state;
 -- a block keeps them at its recording's start and end.
@@ -89,21 +90,23 @@ if not B.numbers then
 		on = false,
 		-- Set up when a condition turns it on: the enemies it hits, each one's health after its
 		-- last hit (false before the first, true once something else hurt it), the attack
-		-- function, damage profile and attacker.
+		-- function, damage profile and attacker, and the proc events the hits pass as triggered
+		-- (made once by numbers_on).
 		targets = false,
 		n_targets = 0,
 		last_health = false,
 		attack = false,
 		profile = false,
 		player_unit = false,
+		no_procs = false,
 		interval = 0,
 		next_t = false,
 		cursor = 0,
 		-- Turns in a row without a hit.
 		misses = 0,
 		-- Counters: hits, Lua KB allocated inside them, frames that found the schedule more than an
-		-- interval behind, skipped turns by reason, the largest health a hit took, and why it
-		-- stopped (false while it did not).
+		-- interval behind, skipped turns by reason, the largest health a hit took since the
+		-- condition last went on, and why it stopped (false while it did not).
 		hits = 0,
 		kb = 0,
 		late = 0,
@@ -289,17 +292,25 @@ end
 -- 235-246). The hit asks the minion to aggro (attack.lua:1013-1018), which an enemy the harness
 -- spawned ignores, its perception being off (scripts/utilities/minion_perception.lua:19-22).
 -- There is no hit position, so the crosshair shows no hit marker (attack_report_manager.lua:
--- 245-248). The player's on-hit and on-damage procs fire and a leech stat heals as after a real
--- hit (attack.lua:600-642, 732-769; damage.lua:138-156): a talent or blessing that puts a DoT on
--- the enemy, like the tester's own hit, shows as health lost between two of the harness's hits,
--- and that enemy leaves the rotation.
+-- 245-248). The hit raises none of the attacker's procs: it passes every proc event the attack
+-- path raises for the attacker as already triggered (triggered_proc_events, attack.lua:181,
+-- 561-567, 600, 644, 688, 732), as the game does so that a hit does not proc twice
+-- (broker_buff_templates.lua:2127-2166). Otherwise a talent like Kinetic Flayer
+-- (psyker_smite_on_hit, psyker_buff_templates.lua:1988-2087: a smite at a hit on an elite, a
+-- special or a monster, at most every 12 s) would hit a Rager later in the buff update, outside
+-- the guard, and kill and stagger it, and a bleed, burn or electrocute blessing would put a DoT
+-- or a stagger on every target. The health change and the attack report stay those of a player's
+-- hit. A leech stat still heals the player (damage.lua:138-156) and the stats hook still records
+-- the damage (attack.lua:870); the tester's own hit shows as health lost between two of the
+-- harness's hits, and that enemy leaves the rotation.
 --
 -- Never kills: before each hit the enemy's health must stay at least NUMBERS_FLOOR of its maximum
--- after a hit as large as the bound (NUMBERS_FIRST_BOUND of the maximum until a hit was measured,
--- then twice the largest so far), else its turn is skipped. A hit larger than the bound it was
--- allowed by stops the condition at once, so only that one hit can end below the floor, and it
--- would need more than half the enemy's health to kill it. Never touches the player: it hits only
--- live minions the harness spawned whose perception is off, and nothing it calls takes a duration.
+-- after a hit as large as the bound (NUMBERS_FIRST_BOUND of the maximum until a hit was measured
+-- since the condition went on, then twice the largest so far), else its turn is skipped. A hit
+-- larger than the bound it was allowed by stops the condition at once, so only that one hit can
+-- end below the floor, and it would need more than half the enemy's health to kill it. Never
+-- touches the player: it hits only live minions the harness spawned whose perception is off, and
+-- nothing it calls takes a duration.
 -- ---------------------------------------------------------------------------------------------
 
 -- Seconds between two hits on one enemy: a number lives 3 s and hits within 0.2 s merge, so each
@@ -389,8 +400,16 @@ local function numbers_on()
 	nb.targets, nb.n_targets, nb.last_health = targets, #targets, last_health
 	nb.attack = require("scripts/utilities/attack/attack").execute
 	nb.profile, nb.player_unit = profile, player_unit
+	-- Every proc event the attack path raises for the attacker, passed as already triggered so
+	-- that the hit raises none (proc event names are their own values, buff_settings.lua:706). Set
+	-- here, not where B.numbers is made: a state from an older harness lives on in the game.
+	nb.no_procs = nb.no_procs or { on_hit = true, on_damage_dealt = true, on_kill = true,
+		on_bleed_on_activated_hit_trait_hit = true }
 	nb.interval = NUMBERS_PERIOD / #targets
 	nb.next_t, nb.cursor, nb.misses, nb.stopped = false, 0, 0, false
+	-- The guard's bound starts again from NUMBERS_FIRST_BOUND: another character or loadout may hit
+	-- harder than the last condition's hits.
+	nb.max_hit = 0
 	nb.on = true
 end
 
@@ -438,8 +457,8 @@ local function numbers_try(nb, unit)
 	local before = health:current_health()
 	local last = nb.last_health[unit]
 
-	-- Hurt by something else since its last hit (a DoT from a talent or blessing proc, or the
-	-- tester): out of the rotation for good.
+	-- Hurt by something else since its last hit (the tester's hit, say; the hits raise no procs):
+	-- out of the rotation for good.
 	if last == true or last and before < last - 1e-6 then
 		nb.last_health[unit] = true
 		nb.skipped_foreign = nb.skipped_foreign + 1
@@ -461,7 +480,7 @@ local function numbers_try(nb, unit)
 	local kb = collectgarbage("count")
 	local ok, err = pcall(nb.attack, unit, nb.profile, "target_index", 1, "target_number", 1, "power_level",
 		NUMBERS_POWER_LEVEL, "hit_zone_name", "torso", "attacking_unit", nb.player_unit, "attack_type", "melee",
-		"is_critical_strike", false, "instakill", false)
+		"is_critical_strike", false, "instakill", false, "triggered_proc_events", nb.no_procs)
 
 	nb.kb = nb.kb + collectgarbage("count") - kb
 	acc.atk = atk
@@ -1700,7 +1719,16 @@ local function spawn(options)
 	return { queued = queued, skipped_off_navmesh = skipped, breed = breed, rows = rows, columns = columns }
 end
 
+-- The numbers condition's targets go with the harness's enemies: it stops, and the run with it.
+local function stop_numbers_at_despawn()
+	if B.numbers.on then
+		numbers_stop(B.numbers, "numbers: the harness's enemies were despawned; stopped")
+	end
+end
+
 local function despawn()
+	stop_numbers_at_despawn()
+
 	local spawn_manager = Managers.state.minion_spawn
 	local despawned = 0
 
@@ -2843,8 +2871,8 @@ local function start(options)
 
 	for i = 1, #B.swaps do
 		if B.swaps[i].version ~= SWAP_VERSION then
-			return { error = "the swaps are an older harness's, which neither hits nor reads Path R's texts: run " ..
-				"remove, then install" }
+			return { error = "the swaps are an older harness's, whose wrappers run its own code: run remove, then " ..
+				"install" }
 		end
 	end
 
@@ -3013,6 +3041,7 @@ local handlers = {
 	despawn = despawn,
 	-- Every minion, including the Psykhanium's own enemies (host only).
 	despawn_all = function()
+		stop_numbers_at_despawn()
 		Managers.state.minion_spawn:despawn_all_minions()
 
 		for i = #B.units, 1, -1 do
