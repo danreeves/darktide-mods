@@ -145,8 +145,9 @@ healthbars with `Gui2` itself instead of through world markers (Path R of the mo
 report keeps them (row R-00 of the regression tests); B0 below is the first in-game run of these calls, recorded there.
 
 `call_costs.us` holds µs per call, net of an empty loop of the same length. Each loop makes 2,000 calls (`calls`)
-inside the one frame of the exec, a `text_*` loop 250 (`text_calls`); all loops run three times, interleaved, and the
-median of the three counts. `empty_us` is the 2,000-call empty loop's own cost per iteration.
+inside the one frame of the exec, a `text_*`, `status_text_*` or `status_icon_*` loop 125 (`text_calls`); all loops run
+three times, interleaved, and the median of the three counts. `empty_us` is the 2,000-call empty loop's own cost per
+iteration.
 
 | Name | Call |
 |---|---|
@@ -159,6 +160,12 @@ median of the three counts. `empty_us` is the 2,000-call empty loop's own cost p
 | `text_label`, `text_dps` | `"Unyielding"` (10 glyphs, a label) and `"123 DPS"` at 14.4 px |
 | `text_empty` | `""` at 14.4 px. Healthbars never draws it; it shows what a call costs without glyphs |
 | `text_negative` | The number `42` at -17/60 px with alpha -255/60: a damage number's last frame at 60 fps, which the world markers draw with a size and alpha below 0 |
+| `status_text_3`, `status_text_16` | `Gui2.slug_text` of a status grid's stacks, `"3"` and `"16"`, at 14 × the HUD scale, right and bottom in the slot's box, with the status text options (below) |
+| `status_text_35`, `status_text_100` | `"35%"` at 11 and `"100%"` at 9 × the HUD scale, centred: a debuff's percent, as Brittleness shows it |
+| `status_text_16_no_shadow`, `status_text_16_no_alignment` | `"16"` as `status_text_16`, without the `shadow` key, and without the two alignment keys: their parts of a status text's cost |
+| `status_icon_bleed`, `status_icon_brittleness` | `Gui2.bitmap` of Healthbars' Bleed and Brittleness icons (`mod.textures.bleed`, `.brittleness`) in the slot's box, white |
+| `vector2` | `Vector2(25, 25)`, the size UIWidget hands each pass |
+| `scale_vector3` | `Gui.scale_vector3` of a position by the HUD scale, which a world-marker pass calls twice (position and size) |
 | `localize` | `Localize("loc_glossary_armour_type_resistant")`, a Lua function that answers from the localization manager's cache, as the world markers' info label calls it in every frame |
 | `world_position_to_elements` | `Unit.world_position` of a minion's head node, then `Vector3.to_elements` |
 | `has_extension` | `ScriptUnit.has_extension`, a Lua function |
@@ -171,19 +178,38 @@ median of the three counts. `empty_us` is the 2,000-call empty loop's own cost p
 - `hhbl_update_idle_bytes` is the Lua memory one idle `HudHealthBarLogic:update` allocates, in bytes.
 - The unit calls need a live minion: the harness's own enemies first, then any other. Without a minion, a game object
   or a camera, the calls that need it are listed in `skipped` with the reason, and `world_to_screen` uses the origin.
-  Without the font manager's data for the texts' font, the `text_*` calls are listed there too, and `localize` before
-  the localization manager has set up `Localize`.
+  Without the font manager's data for the texts' font, the `text_*` and `status_text_*` calls are listed there too, and
+  `localize` before the localization manager has set up `Localize`.
 - The texts are drawn as Healthbars' logic pass draws its damage numbers, DPS reports and labels through
   `UIRenderer.draw_text` on the HUD renderer: the pass's font (`UIFontSettings.nameplates`) with the path array and render
   flags of `Managers.font:data_by_type`, the pass's box of 600 × 6, and the options `UIRenderer.script_draw_text` sets:
   material flags 0, the font's render flags, the colour, no render pass and no pixel snap, the values the HUD renderer
   gives them (B0 found no render pass flag and no base render pass, see `hud_render_pass`) [src
   `scripts/managers/ui/ui_renderer.lua:387-443`]. Each is white, 100 px below the top of the screen.
-- The `Gui2` loops draw 2,000 one-pixel rects, 2,000 end caps and 250 of each text near the top left corner for one
-  frame. The text loops are shorter so that one probe frame draws at most 6,000 texts (8 texts × 250 calls × 3 rounds,
-  about 20,000 glyphs); 250 calls still take 100 to 500 µs a loop at 0.4 to 2.0 µs a text, far above the clock's
-  resolution. With the B0 numbers the rects and end caps make the probe's frame about 13 ms longer, and the texts about
-  2.4 to 12 ms more [expected]. `call_costs` is left out while a run is in progress, so no recorded frame stalls.
+- The status grid's calls are those of the world markers' status slots: each slot is an icon pass and a text pass,
+  both 25 × 25 UI units centred on the same place, drawn by the world-marker element's renderer at the HUD scale
+  (`scale_floor.hud_scale`) [src `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:806-857`,
+  `scripts/managers/ui/ui_passes.lua:83-151, 742-818`]. The probe draws both at one place on screen, 140 px below the
+  top, in a box of 25 × the HUD scale square. A status text has the nameplates' font, as the damage numbers, and the text
+  pass's options: those of `DefaultPassStyles.text` with the slot's alignments through the game's own
+  `UIFonts.get_font_options_by_style` (line spacing 1.2, the alignments, `shadow`; no character spacing), then the five
+  keys of `UIRenderer.script_draw_text` with the HUD's values as above, in the status texts' yellow [src
+  `scripts/ui/default_pass_styles.lua:237-242`, `scripts/managers/ui/ui_fonts.lua:55-79`]. Its font size is its size in
+  UI units times the HUD scale, at least 1 [src `scripts/managers/ui/ui_passes.lua:781-783`]. The icons have the options
+  `UIRenderer.script_draw_bitmap` gives the HUD's draws, as the end cap's [src
+  `scripts/managers/ui/ui_renderer.lua:201-258`]. Healthbars holds the icons' packages from its load; without its
+  `textures` table the icons are listed in `skipped` ("no Healthbars texture").
+- A world-marker slot makes six engine calls per pass: `Vector3` and `Vector2` (UIWidget), two `Gui.scale_vector3`
+  (the pass), `Color.create` and the draw (the renderer). `vector2` and `scale_vector3` price the two that the other
+  values here do not.
+- The `Gui2` loops draw 2,000 one-pixel rects and 2,000 end caps, and 125 of each text and status icon, near the top
+  left corner for one frame. The text and status icon loops are shorter so that one probe frame draws at most 6,000 of
+  them, as many as its texts before the status grid's calls were added (8 texts, 6 status texts and 2 status icons ×
+  125 calls × 3 rounds, about 15,000 glyphs): the frame's draw calls stay at 30,000. 125 calls still take 30 to 600 µs
+  a loop at 0.25 to 4.5 µs a call, far above the clock's resolution. With R-00's numbers the rects and end caps make
+  the probe's frame about 5 ms longer and the `text_*` calls about 8 ms more, and the status texts and icons add about
+  5 to 8 ms at 2 to 3.5 µs a status text [expected]. `call_costs` is left out while a run is in progress, so no
+  recorded frame stalls.
 - `scale_floor` is `Gui.scale_vector3(Vector3(0.3, 0.3, 7), scale)`, the function UIRenderer scales positions and
   sizes with [src `scripts/managers/ui/ui_renderer.lua:837-838`], at `hud_scale` and at 1. `hud_scale` is
   `Hud.hud_scale()`, the scale UIHud sets for an element with `use_hud_scale` [src

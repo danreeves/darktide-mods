@@ -151,7 +151,8 @@ end
 local function new_game(t, options)
 	options = options or {}
 
-	local game = { now = 0, persistent = {}, toggles = 0, switches = 0, t = 0, frames = 0 }
+	-- tester: the test's t, for what a stand-in needs of it (add_engine's UIFonts).
+	local game = { now = 0, persistent = {}, toggles = 0, switches = 0, t = 0, frames = 0, tester = t }
 
 	local function spend(ms)
 		game.now = game.now + ms
@@ -584,13 +585,17 @@ local COST_MS = {
 	quaternion_to_elements = 0.00003,
 	hhbl_update = 0.000175,
 	-- Gui2.slug_text: the call, plus each character of the text as a string, plus a number's
-	-- conversion, plus each px of the font size (its absolute value), so every text of the probe
-	-- has a cost of its own.
+	-- conversion, plus each px of the font size (its absolute value), plus a shadow and the
+	-- alignment keys when its options have them, so every text of the probe has a cost of its own.
 	slug_text = 0.0008,
 	slug_text_char = 0.00001,
 	slug_text_number = 0.0001,
 	slug_text_px = 0.000001,
+	slug_text_shadow = 0.0002,
+	slug_text_aligned = 0.0001,
 	localize = 0.00005,
+	vector2 = 0.000031,
+	scale_vector3 = 0.00007,
 }
 
 -- The font type the stand-in UIFontSettings gives the nameplates, the font manager's data for it,
@@ -607,10 +612,77 @@ local TEXT_COSTS_US = {
 	text_negative = 0.92,
 }
 
+-- The HUD scale of the stand-ins, the status texts' expected costs in µs (with a shadow and the
+-- alignment keys unless left out; font sizes 14, 11 and 9 times the HUD scale) and the status icons'
+-- materials, Healthbars' own (Healthbars.lua's mod.textures).
+local HUD_SCALE = 1.3333
+local STATUS_TEXT_COSTS_US = {
+	status_text_3 = 1.129,
+	status_text_16 = 1.139,
+	status_text_35 = 1.145,
+	status_text_100 = 1.152,
+	status_text_16_no_shadow = 0.939,
+	status_text_16_no_alignment = 1.039,
+}
+local STATUS_TEXTURES = {
+	bleed = "content/ui/materials/icons/presets/preset_13",
+	brittleness = "content/ui/materials/icons/presets/preset_04",
+}
+
+-- The alignment constants of the bench's natives (scripts/bench/healthbars/natives.lua).
+local ALIGN = { left = 4, center = 5, right = 6, top = 2, middle = 1, bottom = 3 }
+
+-- UIFonts for the probe's status texts: the game's own ui_fonts.lua where a copy of the game's
+-- source is at hand (support/env.lua, Env.game_source), run with the natives' alignment constants;
+-- otherwise a copy of its get_font_options_by_style into a destination
+-- (scripts/managers/ui/ui_fonts.lua:45-63).
+local function ui_fonts_module(t)
+	local source = t.Env.game_source()
+
+	if source then
+		local chunk = assert(loadfile(source .. "scripts/managers/ui/ui_fonts.lua"))
+
+		setfenv(chunk, {
+			math = math,
+			Gui = {
+				HorizontalAlignLeft = ALIGN.left,
+				HorizontalAlignCenter = ALIGN.center,
+				HorizontalAlignRight = ALIGN.right,
+				VerticalAlignTop = ALIGN.top,
+				VerticalAlignCenter = ALIGN.middle,
+				VerticalAlignBottom = ALIGN.bottom,
+			},
+			Script = {
+				new_map = function()
+					return {}
+				end,
+			},
+		})
+
+		return chunk()
+	end
+
+	local horizontal = { left = ALIGN.left, center = ALIGN.center, right = ALIGN.right }
+	local vertical = { top = ALIGN.top, center = ALIGN.middle, bottom = ALIGN.bottom }
+
+	return {
+		get_font_options_by_style = function(style, destination)
+			destination.line_spacing = style.line_spacing
+			destination.character_spacing = style.character_spacing
+			destination.horizontal_alignment = horizontal[style.text_horizontal_alignment]
+			destination.vertical_alignment = vertical[style.text_vertical_alignment]
+			destination.shadow = style.drop_shadow
+
+			return destination
+		end,
+	}
+end
+
 -- Engine stand-ins for the call-cost probe: a HUD with a renderer and a camera, units, a game
--- session, the bar logic, the font manager and Localize. options.units maps unit → breed_type;
--- options.own_units is the harness's spawned list; options.camera = false, options.game_object =
--- false, options.font = false and options.localize = false remove those.
+-- session, the bar logic, the font manager, UIFonts, DefaultPassStyles, Localize and Healthbars'
+-- textures. options.units maps unit → breed_type; options.own_units is the harness's spawned list;
+-- options.camera = false, options.game_object = false, options.font = false, options.localize =
+-- false and options.textures = false remove those.
 local function add_engine(game, options)
 	options = options or {}
 
@@ -663,6 +735,11 @@ local function add_engine(game, options)
 			return vector(x, y, z)
 		end,
 	})
+	G.Vector2 = function(x, y)
+		spend(COST_MS.vector2)
+
+		return vector(x, y, 0)
+	end
 	G.Color = {
 		create = function(a, r, g, b)
 			spend(COST_MS.color_create)
@@ -702,6 +779,8 @@ local function add_engine(game, options)
 				material = material,
 				flags = flags,
 				position = position,
+				size = size,
+				options = gui_options,
 			})
 			spend(on and COST_MS.bitmap_on or COST_MS.bitmap_off_alpha0)
 		end,
@@ -716,13 +795,17 @@ local function add_engine(game, options)
 				options = gui_options,
 			})
 			spend(COST_MS.slug_text + COST_MS.slug_text_char * #tostring(text) +
-				(type(text) == "number" and COST_MS.slug_text_number or 0) + COST_MS.slug_text_px * math.abs(font_size))
+				(type(text) == "number" and COST_MS.slug_text_number or 0) + COST_MS.slug_text_px * math.abs(font_size) +
+				(gui_options.shadow and COST_MS.slug_text_shadow or 0) +
+				(gui_options.horizontal_alignment ~= nil and COST_MS.slug_text_aligned or 0))
 		end,
 	}
 	-- The engine's floor: positive x and y become at least 1, z keeps its value
 	-- (scripts/managers/ui/ui_resolution.lua:52-62 for x and y; z as B0 found it in game).
 	G.Gui = {
 		scale_vector3 = function(v, scale)
+			spend(COST_MS.scale_vector3)
+
 			local x, y = v[1] * scale, v[2] * scale
 
 			return vector(v[1] > 0 and math.max(x, 1) or x, v[2] > 0 and math.max(y, 1) or y, v[3])
@@ -821,13 +904,24 @@ local function add_engine(game, options)
 		["scripts/ui/hud/elements/hud_health_bar_logic"] = HudHealthBarLogic,
 		["scripts/utilities/ui/hud"] = {
 			hud_scale = function()
-				return 1.3333
+				return HUD_SCALE
 			end,
 		},
 		["scripts/managers/ui/ui_font_settings"] = {
 			nameplates = { font_type = NAMEPLATES_FONT },
 		},
+		["scripts/managers/ui/ui_fonts"] = ui_fonts_module(game.tester),
+		-- The text style's font options: UIFontSettings.body's line spacing, a shadow, left and top, and no
+		-- character spacing (scripts/ui/default_pass_styles.lua:237-243; ui_font_settings.lua:131-137).
+		["scripts/ui/default_pass_styles"] = {
+			text = { font_size = 24, line_spacing = 1.2, drop_shadow = true, text_horizontal_alignment = "left",
+				text_vertical_alignment = "top" },
+		},
 	}
+
+	if options.textures ~= false then
+		game.healthbars.textures = STATUS_TEXTURES
+	end
 
 	-- The font manager's data: a path array and render flags, as UIFontManager builds them
 	-- (scripts/managers/ui/ui_font_manager.lua:74-101); data only for the nameplates' font.
@@ -1370,19 +1464,23 @@ return {
 
 		t.eq(costs.error, nil)
 		t.eq(costs.calls, 2000)
-		t.eq(costs.text_calls, 250)
+		t.eq(costs.text_calls, 125)
 		t.eq(costs.rounds, 3)
 		t.near(costs.empty_us, 0.001, 1e-12)
 
-		-- µs per call: the stand-ins' costs, the clock overhead gone (the text loops' through an
-		-- empty loop of their own length), the slow first round of on-screen rects ignored.
+		-- µs per call: the stand-ins' costs, the clock overhead gone (the text and status icon loops'
+		-- through an empty loop of their own length), the slow first round of on-screen rects ignored.
 		local expected = {
 			vector3 = 0.03,
 			color_create = 0.03,
+			vector2 = 0.031,
+			scale_vector3 = 0.07,
 			rect_on = 0.33,
 			rect_off_alpha0 = 0.2,
 			bitmap_on = 0.39,
 			bitmap_off_alpha0 = 0.2,
+			status_icon_bleed = 0.39,
+			status_icon_brittleness = 0.39,
 			world_position_to_elements = 0.04,
 			has_extension = 0.016,
 			game_object_field = 0.21,
@@ -1395,6 +1493,10 @@ return {
 		}
 
 		for name, us in pairs(TEXT_COSTS_US) do
+			expected[name] = us
+		end
+
+		for name, us in pairs(STATUS_TEXT_COSTS_US) do
 			expected[name] = us
 		end
 
@@ -1418,9 +1520,20 @@ return {
 
 		local calls = game.calls
 
+		-- The on-screen bitmaps by material: the end caps, then each round's status icons, Bleed's
+		-- 125 then Brittleness's.
+		local caps, icons = {}, {}
+
+		for i = 1, #calls.bitmap_on do
+			local call = calls.bitmap_on[i]
+			local list = call.material == "content/ui/materials/bars/simple/end" and caps or icons
+
+			list[#list + 1] = call
+		end
+
 		t.eq(#calls.rect_on, 6000)
 		t.eq(#calls.rect_off, 6000)
-		t.eq(#calls.bitmap_on, 6000)
+		t.eq(#caps, 6000)
 		t.eq(#calls.bitmap_off, 6000)
 		t.eq(#calls.game_object_field, 6000)
 		-- Each round times world_to_screen twice (with and without to_elements).
@@ -1431,8 +1544,29 @@ return {
 		t.eq(rect.gui, game.gui)
 		t.same(rect.options, { color = { 255, 255, 0, 255 }, snap_pixel_positions = false })
 		t.same(calls.rect_off[1].options, { color = { 0, 0, 0, 0 }, snap_pixel_positions = false })
-		t.eq(calls.bitmap_on[1].material, "content/ui/materials/bars/simple/end")
-		t.eq(calls.bitmap_on[1].flags, 0)
+		t.eq(caps[1].flags, 0)
+
+		-- The status icons: Healthbars' own Bleed and Brittleness materials, 125 calls a loop, three
+		-- rounds, at the slot's place and in its box of 25 x the HUD scale, white, with the options of
+		-- UIRenderer.script_draw_bitmap on the HUD (no render pass key).
+		local slot_size = { 25 * 1.3333, 25 * 1.3333, 0 }
+
+		t.eq(#icons, 3 * 2 * 125)
+
+		for round = 1, 3 do
+			for i, name in ipairs({ "bleed", "brittleness" }) do
+				local first = (round - 1) * 2 * 125 + (i - 1) * 125
+
+				for _, call in ipairs({ icons[first + 1], icons[first + 125] }) do
+					t.eq(call.gui, game.gui)
+					t.eq(call.material, STATUS_TEXTURES[name], name)
+					t.eq(call.flags, 0)
+					t.same(call.position, { 20, 140, 999 })
+					t.same(call.size, slot_size)
+					t.same(call.options, { color = { 255, 255, 255, 255 }, snap_pixel_positions = false })
+				end
+			end
+		end
 
 		for i = 1, #calls.world_position do
 			t.eq(calls.world_position[i].unit, "own")
@@ -1443,10 +1577,10 @@ return {
 		t.eq(calls.world_to_screen[1].camera, game.camera)
 		t.same(calls.world_to_screen[1].position, { 1, 2, 3 }, "the minion's head position")
 
-		-- The texts, as the logic pass draws them on the HUD renderer: eight loops of 250 calls,
-		-- three rounds, so 6,000 texts in the probe's frame, the nameplates' font data, the pass's
-		-- box and UIRenderer.script_draw_text's option keys with the HUD's values (no render pass
-		-- key).
+		-- The texts, as the logic pass draws them on the HUD renderer: eight loops of 125 calls,
+		-- three rounds, the nameplates' font data, the pass's box and UIRenderer.script_draw_text's
+		-- option keys with the HUD's values (no render pass key). Each round's six status text loops
+		-- follow its eight.
 		local texts = {
 			{ 42, 17, 255 },
 			{ 42, 56.4, 255 },
@@ -1458,15 +1592,16 @@ return {
 			{ 42, -17 / 60, -4.25 },
 		}
 
-		t.eq(#calls.slug_text, 3 * 8 * 250)
+		t.eq(#calls.slug_text, 3 * 14 * 125)
+		t.eq(#calls.slug_text + #icons, 6000, "the probe frame's texts and status icons: R2's 6,000 texts at most")
 
 		for i = 1, #texts do
 			local text, font_size, alpha = texts[i][1], texts[i][2], texts[i][3]
 
 			for round = 1, 3 do
-				local first = (round - 1) * 8 * 250 + (i - 1) * 250
+				local first = (round - 1) * 14 * 125 + (i - 1) * 125
 
-				for _, call in ipairs({ calls.slug_text[first + 1], calls.slug_text[first + 250] }) do
+				for _, call in ipairs({ calls.slug_text[first + 1], calls.slug_text[first + 125] }) do
 					t.eq(call.gui, game.gui)
 					t.eq(call.text, text, "text " .. i)
 					t.eq(type(call.text), type(text), "a number stays a number, a string a string")
@@ -1480,6 +1615,51 @@ return {
 						color = { alpha, 255, 255, 255 },
 						snap_pixel_positions = false,
 					})
+				end
+			end
+		end
+
+		-- The status texts, as the world markers' text pass draws a slot's: the same font, the font
+		-- size in UI units times the HUD scale, the slot's place and box, and the pass style's options
+		-- through UIFonts (line spacing 1.2, the alignments, the shadow; no character spacing) with
+		-- UIRenderer.script_draw_text's keys, in the status yellow; "16" once without the shadow and
+		-- once without both alignment keys.
+		local right_bottom = { horizontal_alignment = ALIGN.right, vertical_alignment = ALIGN.bottom }
+		local centred = { horizontal_alignment = ALIGN.center, vertical_alignment = ALIGN.middle }
+		local no_alignment = {}
+		local status_texts = {
+			{ "3", 14, right_bottom, true },
+			{ "16", 14, right_bottom, true },
+			{ "35%", 11, centred, true },
+			{ "100%", 9, centred, true },
+			{ "16", 14, right_bottom, nil },
+			{ "16", 14, no_alignment, true },
+		}
+
+		for i = 1, #status_texts do
+			local text, size, alignment, shadow = status_texts[i][1], status_texts[i][2], status_texts[i][3],
+				status_texts[i][4]
+
+			for round = 1, 3 do
+				local first = (round - 1) * 14 * 125 + (8 + i - 1) * 125
+
+				for _, call in ipairs({ calls.slug_text[first + 1], calls.slug_text[first + 125] }) do
+					t.eq(call.gui, game.gui)
+					t.eq(call.text, text, "status text " .. i)
+					t.eq(call.font, game.font_data.path, "the nameplates' font")
+					t.eq(call.font_size, size * 1.3333)
+					t.same(call.position, { 20, 140, 999 })
+					t.same(call.size, slot_size)
+					t.same(call.options, {
+						line_spacing = 1.2,
+						horizontal_alignment = alignment.horizontal_alignment,
+						vertical_alignment = alignment.vertical_alignment,
+						shadow = shadow,
+						material_flags = 0,
+						flags = 3,
+						color = { 255, 255, 255, 0 },
+						snap_pixel_positions = false,
+					}, "status text " .. i)
 				end
 			end
 		end
@@ -1503,10 +1683,10 @@ return {
 		add_engine(game, { units = { own = "minion" }, own_units = { "own" } })
 		game.exec({ op = "probe" })
 
-		-- One loop makes 2,000 temporaries; the setup keeps six (the rects' two positions and size,
-		-- the texts' position and box, and the minion's head position). Without the frees the rounds
-		-- would hold 30,000.
-		t.eq(game.temp_peak, (2000 + 6) * 16)
+		-- One loop makes 2,000 temporaries; the setup keeps eight (the rects' two positions and size,
+		-- the status slot's place and box, the texts' position and box, and the minion's head
+		-- position). Without the frees the rounds would hold 42,000.
+		t.eq(game.temp_peak, (2000 + 8) * 16)
 	end },
 
 	{ "the probe skips the calls whose unit, game object or camera is missing", function(t)
@@ -1550,6 +1730,11 @@ return {
 			t.eq(costs.us[name], nil, name)
 		end
 
+		for name in pairs(STATUS_TEXT_COSTS_US) do
+			skipped[name] = "no font data"
+			t.eq(costs.us[name], nil, name)
+		end
+
 		t.same(costs.skipped, skipped)
 		t.eq(costs.us.localize, nil)
 		t.eq(game.calls.slug_text, nil)
@@ -1561,8 +1746,34 @@ return {
 		game.font_data = nil
 		costs = game.exec({ op = "probe" }).call_costs
 		t.eq(costs.skipped.text_label, "no font data")
+		t.eq(costs.skipped.status_text_35, "no font data")
 		t.eq(game.calls.slug_text, nil)
 		t.ok(costs.us.localize, "Localize still runs")
+		t.ok(costs.us.status_icon_bleed, "the status icons still run")
+	end },
+
+	{ "the probe skips the status icons without Healthbars' textures", function(t)
+		local game = new_game(t)
+
+		add_engine(game, { units = { own = "minion" }, own_units = { "own" }, textures = false })
+
+		local costs = game.exec({ op = "probe" }).call_costs
+
+		t.same(costs.skipped, {
+			status_icon_bleed = "no Healthbars texture",
+			status_icon_brittleness = "no Healthbars texture",
+		})
+		t.eq(costs.us.status_icon_bleed, nil)
+		t.eq(#game.calls.bitmap_on, 6000, "only the end caps")
+		t.ok(costs.us.status_text_16 and costs.us.bitmap_on, "the other calls still run")
+
+		-- A textures table without one of the two: only that one is skipped.
+		game = new_game(t)
+		add_engine(game, { units = { own = "minion" }, own_units = { "own" }, textures = false })
+		game.healthbars.textures = { bleed = STATUS_TEXTURES.bleed }
+		costs = game.exec({ op = "probe" }).call_costs
+		t.same(costs.skipped, { status_icon_brittleness = "no Healthbars texture" })
+		t.near(costs.us.status_icon_bleed, 0.39, 1e-9)
 	end },
 
 	{ "the probe leaves the call costs out while a run is in progress", function(t)

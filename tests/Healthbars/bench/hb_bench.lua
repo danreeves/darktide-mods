@@ -2256,18 +2256,24 @@ end
 -- HUD element that draws healthbars with Gui2 itself instead of through world markers.
 -- ---------------------------------------------------------------------------------------------
 
--- Each timed loop makes CALL_COST_CALLS calls inside the exec's one frame, a text loop
--- CALL_COST_TEXT_CALLS. All loops run CALL_COST_ROUNDS times, interleaved, and the median round
--- counts. The median of an empty loop of the same length is subtracted, so a value is one call
--- plus its Lua glue, in µs. The text loops are shorter so that one probe frame draws at most
--- 6,000 texts (8 texts x 250 calls x 3 rounds, about 20,000 glyphs); 250 calls still take
--- 100 to 500 µs at 0.4 to 2.0 µs a text, far above the clock's resolution.
+-- Each timed loop makes CALL_COST_CALLS calls inside the exec's one frame, a text loop or a status
+-- icon loop CALL_COST_TEXT_CALLS. All loops run CALL_COST_ROUNDS times, interleaved, and the median
+-- round counts. The median of an empty loop of the same length is subtracted, so a value is one
+-- call plus its Lua glue, in µs. The text and status icon loops are shorter so that one probe frame
+-- draws at most 6,000 of them, as many as its texts before the status grid's were added: 14 texts
+-- (TEXT_CASES and STATUS_TEXT_CASES) and 2 icons (STATUS_ICONS) x 125 calls x 3 rounds, about
+-- 15,000 glyphs. The frame's draw calls stay at 30,000 with the 24,000 rects and end caps.
+-- 125 calls still take 30 to 600 µs at 0.25 to 4.5 µs a call, far above the clock's resolution
+-- (about 1 µs).
 local CALL_COST_CALLS = 2000
-local CALL_COST_TEXT_CALLS = 250
+local CALL_COST_TEXT_CALLS = 125
 local CALL_COST_ROUNDS = 3
 local CAP_MATERIAL = "content/ui/materials/bars/simple/end"
 local HEALTH_BAR_LOGIC = "scripts/ui/hud/elements/hud_health_bar_logic"
 local UI_FONT_SETTINGS = "scripts/managers/ui/ui_font_settings"
+local UI_FONTS = "scripts/managers/ui/ui_fonts"
+local DEFAULT_PASS_STYLES = "scripts/ui/default_pass_styles"
+local HUD_UTILITY = "scripts/utilities/ui/hud"
 
 -- The texts the probe draws with Gui2.slug_text, as Healthbars' logic pass draws them: name, text,
 -- font size in px, alpha. A two-digit damage number at its default size, 17, and at 56.4, the
@@ -2286,6 +2292,28 @@ local TEXT_CASES = {
 	{ "text_empty", "", 14.4, 255 },
 	{ "text_negative", 42, -17 / 60, -255 / 60 },
 }
+
+-- The status grid's texts, as the world markers' text passes draw a slot's stacks or percent: name,
+-- text, font size in UI units (times the HUD scale when drawn), centred (else right and bottom),
+-- and what is left out of the pass's options ("shadow", or "alignment" for both alignment keys),
+-- to split their parts. Stacks at the default 14, a percent centred at 11 and one of four glyphs
+-- at 9 (Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua:68-71, 2094-2127;
+-- HealthbarMarker.lua:806-857).
+local STATUS_TEXT_CASES = {
+	{ "status_text_3", "3", 14, false },
+	{ "status_text_16", "16", 14, false },
+	{ "status_text_35", "35%", 11, true },
+	{ "status_text_100", "100%", 9, true },
+	{ "status_text_16_no_shadow", "16", 14, false, "shadow" },
+	{ "status_text_16_no_alignment", "16", 14, false, "alignment" },
+}
+
+-- The status icons the probe draws, keys of Healthbars' mod.textures: a DoT's and a debuff's
+-- (Healthbars/scripts/mods/Healthbars/Healthbars.lua:58-74).
+local STATUS_ICONS = { "bleed", "brittleness" }
+
+-- The status texts' colour, HealthbarsStatus.lua's yellow (ARGB, HealthbarsStatus.lua:75).
+local STATUS_TEXT_COLOR = { 255, 255, 255, 0 }
 
 -- The label of a resistant enemy's armour type, which the world markers localize in every frame
 -- (HealthbarMarker.lua:186-193, 225-236).
@@ -2377,6 +2405,14 @@ local function call_costs()
 	local on_options = { color = Color_create(255, 255, 0, 255), snap_pixel_positions = false }
 	local off_options = { color = Color_create(0, 0, 0, 0), snap_pixel_positions = false }
 
+	-- A slot of the status grid on screen, 140 px below the top: the place and the box the world
+	-- markers' icon and text passes of a slot both draw at, 25 x 25 UI units centred on the same
+	-- place (HealthbarMarker.lua:806-857), scaled by Gui.scale_vector3 to the scale of the world
+	-- markers' renderer, the HUD scale (scripts/ui/hud/hud_elements_player.lua:276-279;
+	-- scripts/managers/ui/ui_hud.lua:317-324; scripts/managers/ui/ui_passes.lua:132-133, 787-792).
+	local hud_scale = require(HUD_UTILITY).hud_scale()
+	local slot_position, slot_size = Vector3(20, 140, 999), Vector3(25 * hud_scale, 25 * hud_scale, 0)
+
 	add("empty", function()
 		for _ = 1, n do
 		end
@@ -2393,6 +2429,22 @@ local function call_costs()
 	add("color_create", function()
 		for _ = 1, n do
 			local _ = Color_create(255, 1, 2, 3)
+		end
+	end)
+
+	-- The two calls the world markers make per pass besides Vector3 and Color: the size of each
+	-- pass (scripts/managers/ui/ui_widget.lua:655) and the scaling of its position and size, twice a
+	-- pass (scripts/managers/ui/ui_passes.lua:132-133, 787-792).
+	local Vector2_new, scale_vector3 = Vector2, Gui.scale_vector3
+
+	add("vector2", function()
+		for _ = 1, n do
+			local _ = Vector2_new(25, 25)
+		end
+	end)
+	add("scale_vector3", function()
+		for _ = 1, n do
+			local _ = scale_vector3(slot_position, hud_scale)
 		end
 	end)
 	add("rect_on", function()
@@ -2415,6 +2467,30 @@ local function call_costs()
 			Gui2_bitmap(gui, CAP_MATERIAL, 0, off_position, size, off_options)
 		end
 	end)
+
+	-- Gui2.bitmap of a status icon at the slot's place and size, white, with the options
+	-- UIRenderer.script_draw_bitmap gives the HUD's draws: material flags 0, the colour, no render
+	-- pass and no pixel snap (scripts/managers/ui/ui_renderer.lua:201-258). The materials are
+	-- Healthbars' own, whose packages it holds from its load (Healthbars.lua:36-56), as its world
+	-- markers draw them; without its textures table the icons are skipped.
+	local healthbars = get_mod("Healthbars")
+	local textures = healthbars and rawget(healthbars, "textures")
+	local icon_options = { color = Color_create(255, 255, 255, 255), snap_pixel_positions = false }
+
+	for i = 1, #STATUS_ICONS do
+		local name = "status_icon_" .. STATUS_ICONS[i]
+		local material = type(textures) == "table" and textures[STATUS_ICONS[i]]
+
+		if type(material) == "string" then
+			add(name, function()
+				for _ = 1, n_text do
+					Gui2_bitmap(gui, material, 0, slot_position, slot_size, icon_options)
+				end
+			end, n_text)
+		else
+			skipped[name] = "no Healthbars texture"
+		end
+	end
 
 	-- Gui2.slug_text as Healthbars' logic pass reaches it through UIRenderer.draw_text on the HUD
 	-- renderer: the pass style's font (UIFontSettings.nameplates, HealthbarMarker.lua:672-698) with
@@ -2449,9 +2525,52 @@ local function call_costs()
 				end
 			end, n_text)
 		end
+
+		-- The status grid's texts as the world markers' text pass draws them (the same font,
+		-- HealthbarMarker.lua:701-702, 843): the options of the pass's style, DefaultPassStyles.text
+		-- with the pass's alignments (scripts/ui/default_pass_styles.lua:237-242;
+		-- scripts/managers/ui/ui_widget.lua:186-196), through the game's own
+		-- UIFonts.get_font_options_by_style (scripts/managers/ui/ui_passes.lua:746-747), then
+		-- UIRenderer.script_draw_text's keys with the HUD's values as above; the font size times the
+		-- HUD scale, at least 1 (ui_passes.lua:781-783); the slot's place and box.
+		local UIFonts, text_style = require(UI_FONTS), require(DEFAULT_PASS_STYLES).text
+		local yellow = STATUS_TEXT_COLOR
+
+		for i = 1, #STATUS_TEXT_CASES do
+			local case = STATUS_TEXT_CASES[i]
+			local text, font_size, centred, left_out = case[2], math.max(case[3] * hud_scale, 1), case[4], case[5]
+			local options = UIFonts.get_font_options_by_style({
+				line_spacing = text_style.line_spacing,
+				character_spacing = text_style.character_spacing,
+				drop_shadow = text_style.drop_shadow,
+				text_horizontal_alignment = centred and "center" or "right",
+				text_vertical_alignment = centred and "center" or "bottom",
+			}, {})
+
+			options.material_flags = 0
+			options.flags = flags
+			options.color = Color_create(yellow[1], yellow[2], yellow[3], yellow[4])
+			options.snap_pixel_positions = false
+
+			if left_out == "shadow" then
+				options.shadow = nil
+			elseif left_out == "alignment" then
+				options.horizontal_alignment, options.vertical_alignment = nil, nil
+			end
+
+			add(case[1], function()
+				for _ = 1, n_text do
+					Gui2_slug_text(gui, text, font, font_size, slot_position, slot_size, options)
+				end
+			end, n_text)
+		end
 	else
 		for i = 1, #TEXT_CASES do
 			skipped[TEXT_CASES[i][1]] = "no font data"
+		end
+
+		for i = 1, #STATUS_TEXT_CASES do
+			skipped[STATUS_TEXT_CASES[i][1]] = "no font data"
 		end
 	end
 
