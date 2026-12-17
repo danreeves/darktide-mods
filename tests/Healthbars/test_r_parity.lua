@@ -1743,8 +1743,8 @@ tests[#tests + 1] = { "the number comparison fails for each planted defect of th
 		{ "demote without the push", "HealthbarsRecords.lua",
 			"\tif e.n_num > 0 then\n\t\tpush_numc(st, e)\n", "\tif false then\n\t\tpush_numc(st, e)\n", "demotion" },
 		{ "members advanced out of view", "HealthbarsDraw.lua",
-			"\t\t\t\t\tif in_view then\n\t\t\t\t\t\tnumbers(e, 0, 0, 0, 0, dt, false)\n",
-			"\t\t\t\t\tnumbers(e, 0, 0, 0, 0, dt, false)\n\n\t\t\t\t\tif in_view then\n", "demotion" },
+			"\t\t\t\t\tif in_view then\n\t\t\t\t\t\tnumbers(e, dt)\n",
+			"\t\t\t\t\tnumbers(e, dt)\n\n\t\t\t\t\tif in_view then\n", "demotion" },
 		{ "promote without the removal", "HealthbarsRecords.lua",
 			"\tif e.ni > 0 then\n\t\tremove_numc(st, e)\n\tend\n\n\tif e.trev ~= st.cfg.rev then",
 			"\tif e.trev ~= st.cfg.rev then", "demotion" },
@@ -1771,7 +1771,7 @@ tests[#tests + 1] = { "the text comparison fails for each planted defect of the 
 		{ "drawn in the frame its timer reaches 0", "HealthbarsRecords.lua",
 			"\t\tif dps <= 0 then\n\t\t\te.dps_text = false\n\t\tend\n", "", "dps" },
 		{ "drawn at the numbers' height", "HealthbarsDraw.lua",
-			"x0, y0 - N_DPS_Y, z0", "x0, y0, z0", "dps" },
+			"local y = y0 + 24\n", "local y = y0\n", "dps" },
 		{ "a candidate killed for its report alone released", "HealthbarsRecords.lua",
 			"return st.draws_dps and cfg.dps_dur > 0", "return false and cfg.dps_dur > 0", "member_dps_kill" },
 		{ "candidates of a breed turned off kept until the sweep", "HealthbarsRecords.lua",
@@ -1783,7 +1783,7 @@ end }
 tests[#tests + 1] = { "the text comparison fails for each planted defect of the info label", function(t)
 	check_defects(t, {
 		{ "drawn at the numbers' height", "HealthbarsDraw.lua",
-			"x0, y0 - N_LABEL_Y, z0", "x0, y0, z0", "labels" },
+			"local y = y0 - 34\n", "local y = y0\n", "labels" },
 		{ "a record with only its label not drawn", "HealthbarsDraw.lua",
 			"(e.bar_on or n_num > 0 or text and (e.dps_text or e.label))", "(e.bar_on or n_num > 0 or text and e.dps_text)",
 			"labels" },

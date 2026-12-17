@@ -197,9 +197,10 @@ test("the 1-px floor: a position or size above 0 and below a pixel draws at 1 px
 
 	Draw.begin_frame(st, renderer(), settings({ scale = P, inverse_scale = 1 / P }))
 
-	-- Fill 0.48 wide, at x = xb - 60 = 0.5 and y = yb - 3 = 0.25.
+	-- Fill 0.48 wide, at x = xb - 60 = 0.5 and y = yb - 3 = 0.25; Draw.draw gives the bar its pivot
+	-- in UI units (the pixel times the inverse HUD scale), its layer (3 as the first) and its alpha.
 	e.draws = {}
-	Draw.bar(st, rec, 60.5 * P, 3.25 * P, 1, 0)
+	Draw.bar(st, rec, 60.5 * P * (1 / P), 3.25 * P * (1 / P), 3, 1)
 
 	local background, fill, cap = e.draws[1], e.draws[2], e.draws[3]
 
@@ -214,7 +215,7 @@ test("the 1-px floor: a position or size above 0 and below a pixel draws at 1 px
 	-- A HUD scale small enough that the heights fall below a pixel.
 	Draw.begin_frame(st, renderer(), settings({ scale = 0.1, inverse_scale = 10 }))
 	e.draws = {}
-	Draw.bar(st, geometry(rec, 1, 1), 960, 540, 1, 0)
+	Draw.bar(st, geometry(rec, 1, 1), 960 * 10, 540 * 10, 3, 1)
 	near(t, e.draws[1].size, { 12, 1, 0 }, "fill")
 	near(t, e.draws[2].size, { 1.2000000000000002, 1.8, 0 }, "end cap")
 end)
@@ -875,7 +876,8 @@ test("a text's position and box floor at 1 px above 0, as UIResolution.scale_vec
 	Draw.begin_frame(st, renderer(), settings({ scale = P, inverse_scale = 1 / P }), true)
 	e.draws = {}
 	-- Pixel (6, 0): in UI units x = 60 - 60 + 1 and y = 0 - 3 - 6 + 15, both above 0 and below 10.
-	Draw.texts(rec, 6, 0, 1, 0, 0.01)
+	-- Draw.draw gives the texts their pivot in UI units, their layer (3 as the first) and their alpha.
+	Draw.texts(rec, 6 * (1 / P), 0 * (1 / P), 3, 1, 0.01)
 
 	local text = e.draws[1]
 
@@ -885,9 +887,26 @@ test("a text's position and box floor at 1 px above 0, as UIResolution.scale_vec
 
 	-- Below 0 there is no floor.
 	e.draws = {}
-	Draw.texts(rec, 2, -10, 1, 0, 0.01)
+	Draw.texts(rec, 2 * (1 / P), -10 * (1 / P), 3, 1, 0.01)
 	t.near(e.draws[1].pos[1], (20 - 60 + 1) * P, 1e-12)
 	t.near(e.draws[1].pos[2], (-100 - 3 - 6 + 15) * P, 1e-12)
+end)
+
+test("Draw.new refuses a template whose text settings are not the literals texts() has", function(t)
+	local Draw, _, e, _, template = new_draw(t)
+	local dns = template.damage_number_settings
+	local offset = template.get_text_style().offset
+
+	dns.x_offset_between_numbers = 39
+	t.ok(not pcall(Draw.new, e.deps), "x_offset_between_numbers 39")
+	dns.x_offset_between_numbers = 38
+	offset[1] = -61
+	t.ok(not pcall(Draw.new, e.deps), "the pass's x offset -61")
+	offset[1] = -60
+	e.Numbers.EXPAND = 0.25
+	t.ok(not pcall(Draw.new, e.deps), "expand_duration 0.25")
+	e.Numbers.EXPAND = 0.2
+	t.ok(pcall(Draw.new, e.deps), "the template's own values")
 end)
 
 test("text options: the render pass flag adds GUI_RENDER_PASS_LAYER and Gui.RenderPass with +, no _hdr, snap at 1 or more", function(t)

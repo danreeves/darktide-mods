@@ -83,12 +83,6 @@ local Draw = {}
 
 local math_sqrt = math.sqrt
 
--- The world-marker element's layers [src hud_element_world_markers_settings.lua:4-5] and its pivot's
--- layer: screen 2 + pivot 1 [src hud_element_world_markers_definitions.lua:4-20].
-local LAYER_STEP = 10
-local MAX_LAYER = 300
-local PIVOT_LAYER = 3
-
 -- The marker widget's pass layers [src HealthbarMarker.lua:714-786].
 local LAYER_BACKGROUND = 0
 local LAYER_GHOST = 2
@@ -103,43 +97,14 @@ local FILL = 3
 local SHIELD = 4
 local CAP = 5
 
--- Slots of the damage numbers' colours, as their own and as shared per frame: the default, weak
--- spot and critical colours [src HealthbarMarker.lua:155-164, 543-550]. The texts' own colour, the
--- logic pass's text_color (the DPS report's and the label's), is shared in the slot after them.
-local NUM_WHITE = 1
-local NUM_YELLOW = 2
-local NUM_ORANGE = 3
-local TEXT_COLOR = 4
-
--- The texts' constants, the same for every state: the logic pass's style and the damage number
--- settings, taken from the template by Draw.new [src HealthbarMarker.lua:150-173, 204-218,
--- 712-730]. T_*: the pass's offset, its vertical centring on the pivot and its box. N_*: a number's
--- place, font sizes, timers, scales, and the alpha of the default colour, which a shrinking number
--- lowers for itself and every older one [src HealthbarMarker.lua:528-573]; the DPS report's font
--- size, which the label shares, the report's and the label's offsets [src HealthbarMarker.lua:480,
--- 490, 513, 595].
-local T_OX = 0
-local T_OY = 0
-local T_OZ = 0
-local T_CY = 0
+-- The texts' constants that texts() does not have as literals (see Draw.new): the logic pass's box,
+-- the numbers' font sizes and the DPS report's, which the label shares, taken from the template by
+-- Draw.new [src HealthbarMarker.lua:150-173, 204-218, 712-730].
 local T_W = 0
 local T_H = 0
-local N_X_OFFSET = 0
-local N_Y_OFFSET = 0
-local N_X_STEP = 0
 local N_DEFAULT_FS = 0
 local N_HUNDREDS_FS = 0
-local N_DURATION = 1
-local N_EXPAND = 1
-local N_SHRINK = 1
-local N_SHRINK_START = 0
-local N_BONUS = 0
-local N_FIRST_SCALE = 1
-local N_CRIT_SCALE = 1
-local N_ALPHA = 255
 local N_DPS_FS = 0
-local N_DPS_Y = 0
-local N_LABEL_Y = 0
 
 -- This frame's constants, set by Draw.begin_frame and read by the bar functions below as upvalues
 -- rather than as fields of the state: the game runs Lua without its JIT compiler, where a field
@@ -175,20 +140,29 @@ local f_cap_w = 0
 local f_cap_h = 0
 local f_cap_y = 0
 local f_cap_material = false
--- The texts' (Draw.begin_frame with `text`): the call, the font, the options, the font sizes at
--- RESOLUTION_LOOKUP.scale, the box (made on first use), the numbers' colours, the texts' own colour,
--- the colours shared per frame, the number pool and its drop, and the texts and DPS reports drawn
--- this frame.
+-- The texts' (Draw.begin_frame with `text`): the call, the font, the options, the start layer
+-- (0 without one), the font sizes at RESOLUTION_LOOKUP.scale, the box (made on first use); the
+-- numbers' colour slots, default, weak spot and critical [src HealthbarMarker.lua:155-164, 543-550],
+-- each { R, G, B times the intensity, the Color shared per frame or false }; the logic pass's text
+-- colour (the DPS report's and the label's): its alpha, its RGB times the intensity and its Color
+-- shared per frame; the number pool and its drop, and the texts (DPS reports apart) and DPS reports
+-- drawn this frame.
 local f_slug_text = false
 local f_font = false
 local f_t_opts = false
+local f_sl = 0
 local f_fs_default = 0
 local f_fs_hundreds = 0
 local f_fs_dps = 0
 local f_box = false
-local f_ncolors = false
-local f_tcolor = false
-local f_tshared = false
+local f_white = false
+local f_yellow = false
+local f_orange = false
+local f_tca = 0
+local f_tr = 0
+local f_tg = 0
+local f_tb = 0
+local f_tc = false
 local f_pool = false
 local f_num_drop = false
 local f_n_texts = 0
@@ -245,31 +219,29 @@ function Draw.new(deps)
 
 	t_opts.render_pass = nil
 
-	T_OX = text_offset[1]
-	T_OY = text_offset[2]
-	T_OZ = text_offset[3]
 	T_W = text_style.size[1]
 	T_H = text_style.size[2]
-	T_CY = (0 - T_H) / 2
-	N_X_OFFSET = dns.x_offset
-	N_Y_OFFSET = dns.y_offset
-	N_X_STEP = dns.x_offset_between_numbers
 	N_DEFAULT_FS = dns.default_font_size
 	N_HUNDREDS_FS = dns.hundreds_font_size
-	N_DURATION = Numbers.DURATION
-	N_EXPAND = Numbers.EXPAND
-	N_SHRINK = Numbers.SHRINK
-	N_SHRINK_START = Numbers.SHRINK_START
-	N_BONUS = Numbers.BONUS
-	N_FIRST_SCALE = Numbers.FIRST_SCALE
-	N_CRIT_SCALE = Numbers.CRIT_SCALE
 	N_DPS_FS = dns.dps_font_size
-	N_DPS_Y = dns.dps_y_offset
-	N_LABEL_Y = dns.has_taken_damage_timer_y_offset
 
 	local default_color = named_color(dns.default_color)
 
-	N_ALPHA = default_color[1]
+	-- texts() and numbers() have the rest of the texts' constants as literal operands: the game runs
+	-- Lua without its JIT compiler, where an upvalue costs a load and an instruction of its own and a
+	-- literal operand neither. They are the logic pass's offset (-60, -6, 2) and its vertical centring
+	-- on the pivot ((0 - 6) / 2 = -3); a number's offsets (1 right, 15 down, 38 right per older one),
+	-- its timers (gone at 3 s, expanding for 0.2 s, shrinking from 2 s over 1 s), its expand bonus
+	-- (30), the newest's scales (1.2, and 1.5 when critical) and the default colour's alpha (255),
+	-- which a shrinking number lowers for itself and every older one; the DPS report's (-24) and the
+	-- label's (34) offsets [src HealthbarMarker.lua:150-173, 204-218, 480, 490, 513, 528-573, 595,
+	-- 712-730]. So the template must keep them.
+	assert(text_offset[1] == -60 and text_offset[2] == -6 and text_offset[3] == 2 and (0 - T_H) / 2 == -3
+		and dns.x_offset == 1 and dns.y_offset == 15 and dns.x_offset_between_numbers == 38
+		and Numbers.DURATION == 3 and Numbers.EXPAND == 0.2 and Numbers.SHRINK_START == 2 and Numbers.SHRINK == 1
+		and Numbers.BONUS == 30 and Numbers.FIRST_SCALE == 1.2 and Numbers.CRIT_SCALE == 1.5
+		and default_color[1] == 255 and dns.dps_y_offset == -24 and dns.has_taken_damage_timer_y_offset == 34,
+		"HealthbarsDraw: the template's text settings differ from texts()'s literals")
 
 	return {
 		Gui2_rect = deps.Gui2_rect,
@@ -332,13 +304,14 @@ function Draw.new(deps)
 		cap_material = style.cap_material,
 		colors = { colors.background, colors.ghost, colors.bar, colors.shield, colors.cap },
 		-- The texts: the font's path array and render flags (Draw.attach_text), the options, the
-		-- numbers' colours, the logic pass's text colour and the colours shared per frame.
+		-- numbers' colours, the logic pass's text colour and the numbers' colour slots
+		-- (Draw.begin_frame).
 		font_path = false,
 		font_flags = 0,
 		t_opts = t_opts,
 		num_colors = { default_color, named_color(dns.weakspot_color), named_color(dns.crit_color) },
 		text_color = text_style.text_color,
-		tshared = { false, false, false, false },
+		num_slots = { { 0, 0, 0, false }, { 0, 0, 0, false }, { 0, 0, 0, false } },
 		-- This frame's constants (Draw.begin_frame).
 		gui = false,
 		P = 1,
@@ -483,8 +456,11 @@ function Draw.begin_frame(st, ui_renderer, render_settings, text)
 		local bor = st.bor
 		local text_flags = bor(0, render_settings.material_flags or 0)
 		local font_flags = st.font_flags
-		local tshared = st.tshared
 		local RS = resolution.scale
+		local I = st.I
+		local num_colors = st.num_colors
+		local slots = st.num_slots
+		local text_color = st.text_color
 
 		if ui_renderer.render_pass_flag then
 			text_flags = bor(text_flags, st.RENDER_PASS_LAYER)
@@ -495,20 +471,35 @@ function Draw.begin_frame(st, ui_renderer, render_settings, text)
 		t_opts.flags = font_flags
 		t_opts.render_pass = render_pass
 		t_opts.snap_pixel_positions = options.snap_pixel_positions
-		tshared[NUM_WHITE] = false
-		tshared[NUM_YELLOW] = false
-		tshared[NUM_ORANGE] = false
-		tshared[TEXT_COLOR] = false
+
+		-- The RGB of each colour times the intensity, as script_draw_text multiplies it per text,
+		-- made once per frame: the same products.
+		for i = 1, 3 do
+			local c = num_colors[i]
+			local slot = slots[i]
+
+			slot[1] = c[2] * I
+			slot[2] = c[3] * I
+			slot[3] = c[4] * I
+			slot[4] = false
+		end
+
 		f_slug_text = st.Gui2_slug_text
 		f_font = st.font_path
 		f_t_opts = t_opts
+		f_sl = st.start_layer or 0
 		f_fs_default = N_DEFAULT_FS * RS
 		f_fs_hundreds = N_HUNDREDS_FS * RS
 		f_fs_dps = N_DPS_FS * RS
 		f_box = false
-		f_ncolors = st.num_colors
-		f_tcolor = st.text_color
-		f_tshared = tshared
+		f_white = slots[1]
+		f_yellow = slots[2]
+		f_orange = slots[3]
+		f_tca = text_color[1]
+		f_tr = text_color[2] * I
+		f_tg = text_color[3] * I
+		f_tb = text_color[4] * I
+		f_tc = false
 		f_pool = st.num_pool
 		f_num_drop = st.Numbers.drop
 	end
@@ -531,8 +522,10 @@ function Draw.detach(st)
 	f_font = false
 	f_t_opts = false
 	f_box = false
-	f_tcolor = false
-	f_tshared = false
+	f_white = false
+	f_yellow = false
+	f_orange = false
+	f_tc = false
 	f_pool = false
 end
 
@@ -591,26 +584,15 @@ local function rect(x, y, z, w, h_px, color, size)
 	f_Gui2_rect(f_gui, f_Vector3(px, py, z), size, f_options)
 end
 
--- The bar of record `e` at pixel (X, Y), with alpha `a` (the record's alpha times the distance
--- fade), as the k-th bar of the frame (from 0). Returns whether it drew anything.
-local function bar(st, e, X, Y, a, k)
-	local A = f_A0 * a
-
-	if not (A > 0) or not e.bar_on then
+-- The bar of record `e` on its pivot (xb, yb) in UI units at layer z (Draw.draw), at an alpha A
+-- above 0 (the HUD's alpha times the record's alpha and the distance fade). Returns whether it drew
+-- anything.
+local function bar(st, e, xb, yb, z, A)
+	if not e.bar_on then
 		return false
 	end
 
 	local P = f_P
-	local inv = f_inv
-	local xb = X * inv
-	local yb = Y * inv
-	local layer = k * LAYER_STEP
-
-	if layer > MAX_LAYER then
-		layer = MAX_LAYER
-	end
-
-	local z = PIVOT_LAYER + layer
 	-- Widths are 0 or more; anything above 0 draws at least 1 px.
 	local bar_y = yb + f_bar_y
 	local bar_h = f_bar_h
@@ -762,204 +744,357 @@ end
 
 Draw.bar = bar
 
--- One text: position in UI units, as UIRenderer.draw_text scales it (UIResolution.scale_vector: x
--- and y times the HUD scale, those above 0 at least 1 px, z as it is) and script_draw_text adds the
--- start layer [src ui_renderer.lua:387-443, 1064-1073; ui_resolution.lua:23-39]. The box is the
--- pass's 600 x 6, scaled the same way, made once per frame.
-local function text_at(text, font_size, x, y, z, color)
+-- The texts' box: the pass's 600 x 6, scaled as UIRenderer.draw_text scales it (UIResolution's 1-px
+-- floor, below), made by the frame's first text.
+local function make_box()
 	local P = f_P
-	local px = x * P
-	local py = y * P
+	local bw = T_W * P
+	local bh = T_H * P
+	local box = f_Vector3(bw < 1 and 1 or bw, bh < 1 and 1 or bh, 0)
 
-	if px < 1 and x > 0 then
-		px = 1
-	end
+	f_box = box
 
-	if py < 1 and y > 0 then
-		py = 1
-	end
-
-	local box = f_box
-
-	if not box then
-		local bw = T_W * P
-		local bh = T_H * P
-
-		box = f_Vector3(bw < 1 and 1 or bw, bh < 1 and 1 or bh, 0)
-		f_box = box
-	end
-
-	local start_layer = f_start_layer
-
-	if start_layer then
-		z = start_layer + z
-	end
-
-	local options = f_t_opts
-
-	options.color = color
-	f_slug_text(f_gui, text, f_font, font_size, f_Vector3(px, py, z), box, options)
-	f_n_texts = f_n_texts + 1
+	return box
 end
 
--- Damage number colour `i` with the alpha `ta` the number has come to, at alpha A, as
--- script_draw_text makes it: a new Color, or at the default colour's alpha and the frame's own
--- alpha one made once per frame.
-local function number_color(i, ta, A)
-	local c = f_ncolors[i]
-	local I = f_I
+-- Damage number colour `slot` at the default colour's alpha and the frame's own alpha A, as
+-- script_draw_text makes it, made by its first number of the frame.
+local function shared_number_color(slot, A)
+	local color = f_Color_create(255 * A, slot[1], slot[2], slot[3])
 
-	if ta == N_ALPHA and A == f_A0 then
-		local color = f_tshared[i]
+	slot[4] = color
 
-		if not color then
-			color = f_Color_create(ta * A, c[2] * I, c[3] * I, c[4] * I)
-			f_tshared[i] = color
-		end
-
-		return color
-	end
-
-	return f_Color_create(ta * A, c[2] * I, c[3] * I, c[4] * I)
+	return color
 end
 
--- The logic pass's text colour at alpha A, as script_draw_text makes it: a new Color, or at the
--- frame's own alpha one made once per frame.
-local function text_color(A)
-	local c = f_tcolor
-	local I = f_I
+-- The logic pass's text colour at the frame's own alpha A, as script_draw_text makes it, made by the
+-- frame's first DPS report or label.
+local function shared_text_color(A)
+	local color = f_Color_create(f_tca * A, f_tr, f_tg, f_tb)
 
-	if A == f_A0 then
-		local color = f_tshared[TEXT_COLOR]
+	f_tc = color
 
-		if not color then
-			color = f_Color_create(c[1] * A, c[2] * I, c[3] * I, c[4] * I)
-			f_tshared[TEXT_COLOR] = color
-		end
-
-		return color
-	end
-
-	return f_Color_create(c[1] * A, c[2] * I, c[3] * I, c[4] * I)
+	return color
 end
 
--- The damage numbers of entry `e`, newest first, as the marker's logic pass walks them [src
--- HealthbarMarker.lua:498-590]: a number whose time has run out is taken out (NUM.drop) but drawn
--- once more, the others' time grows by dt first; a critical number re-arms its expand in every
--- frame, so it never shrinks; an expanding number grows by the bonus and then starts to shrink at
--- its shrink start, which lowers its alpha and that of every older number after it; the newest is
--- scaled up. (x0, y0, z0) is the newest's place; with `draw` false the timers only advance, as in
--- the marker's update for a transparent widget [src HealthbarMarker.lua:1696-1706]. math.clamp is
--- written out, with its comparisons in its order [src math.lua:35-43].
-local function numbers(e, x0, y0, z0, A, dt, draw)
+-- The damage numbers of entry `e` where they are not drawn (a transparent record, a numbered
+-- candidate in view): only their timers advance, as in the marker's update for a transparent widget
+-- [src HealthbarMarker.lua:1696-1706], by the rules of texts() below, which writes the same fields.
+local function numbers(e, dt)
 	local node = e.num_head
 	local prev = false
-	local o = 0
-	local ta = N_ALPHA
 
 	while node do
 		local older = node.next
 		local time = node.time
-		-- math.clamp(time / duration, 0, 1) >= 1
-		local removed = time / N_DURATION >= 1
 
-		if not removed then
-			time = time + dt
-			node.time = time
+		if node.crit then
+			node.expanding = true
 		end
 
-		local kind = NUM_WHITE
+		if node.expanding then
+			local etime = node.etime
+
+			if etime >= 0.2 then
+				node.expanding = false
+				node.shrink = 2
+			else
+				node.etime = etime + dt
+			end
+		end
+
+		if time >= 3 then
+			f_num_drop(f_pool, e, prev, node)
+		else
+			node.time = time + dt
+			prev = node
+		end
+
+		node = older
+	end
+end
+
+-- The texts of record `e` on its pivot (xb, yb) in UI units at layer z (Draw.draw), at alpha A: the
+-- logic pass's place in UIWidget's order (the pivot, the centring, the offset), HM's offsets after
+-- it [src HealthbarMarker.lua:472-494, 498-606, 714-717]. In the logic pass's order: the damage
+-- numbers, then the DPS report while it shows, then the info label, both at the newest number's x and
+-- z, dps_y_offset and has_taken_damage_timer_y_offset above the numbers, at the DPS font size, in the
+-- pass's text colour. Draw.new checks the literals against the template.
+--
+-- A text's position is in UI units, as UIRenderer.draw_text scales it (UIResolution.scale_vector:
+-- x and y times the HUD scale, those above 0 at least 1 px, z as it is) and script_draw_text adds the
+-- start layer [src ui_renderer.lua:387-443, 1064-1073; ui_resolution.lua:23-39]; its colour is the
+-- number's or the text colour with its alpha times A: a new Color, or at the frame's own alpha (and,
+-- for a number, at the default colour's alpha) one made once per frame.
+--
+-- The damage numbers, newest first, as the marker's logic pass walks them [src
+-- HealthbarMarker.lua:498-590]: a number whose time has run out (time / 3 >= 1, the same as
+-- time >= 3) is taken out (NUM.drop) but drawn once more, the others' time grows by dt first; a
+-- critical number re-arms its expand in every frame, so it never shrinks; an expanding number grows
+-- by the bonus, 30 times 1 - etime / 0.2 clamped to 0..1, and once that reaches 1 (etime >= 0.2),
+-- where the bonus is + 0 to a font size above 0, it starts to shrink at 2 s, over 1 s, which lowers
+-- its alpha and that of every older number after it; the newest is scaled up. The steps of x and y
+-- stay apart: (y - 3) - 6 is not always y - 9 in floating point. The newest is drawn before the
+-- loop of the older ones at the record's x and z, which (x0 + 0 * 38 and z0 + 0) it shares with the
+-- DPS report and the label.
+--
+-- The function is long because the interpreter pays for every call and every upvalue read: the
+-- per-text helpers written out, and the per-record values (the newest's x and z, the numbers' y)
+-- made once, give the same values in the same order.
+local function texts(e, xb, yb, z, A, dt)
+	-- (xb + -60) + 1, ((yb + -3) + -6) + 15 and z + 2: the pass's offset and centring, then x_offset
+	-- and y_offset.
+	local x0 = (xb + -60) + 1
+	local y0 = ((yb + -3) + -6) + 15
+	local P = f_P
+	local px0 = x0 * P
+
+	if px0 < 1 and x0 > 0 then
+		px0 = 1
+	end
+
+	-- The start layer's add; without one 0 + z0, which is z0 as z0 is 5 or more.
+	local z0 = z + 2
+	local zs = f_sl + z0
+	local box = f_box
+	local node = e.num_head
+
+	if node then
+		local A0 = f_A0
+		local options = f_t_opts
+		local py = y0 * P
+
+		if py < 1 and y0 > 0 then
+			py = 1
+		end
+
+		-- The newest.
+		local older = node.next
+		local time = node.time
+		local prev = false
+		local ta = 255
+
+		if time >= 3 then
+			f_num_drop(f_pool, e, false, node)
+		else
+			time = time + dt
+			node.time = time
+			prev = node
+		end
+
+		local slot = f_white
 		local crit = node.crit
 
 		if crit then
-			kind = NUM_ORANGE
+			slot = f_orange
 			node.expanding = true
 		elseif node.ws then
-			kind = NUM_YELLOW
+			slot = f_yellow
 		end
 
 		local value = node.value
-		local font_size = value <= 99 and f_fs_default or f_fs_hundreds
+		local font_size = f_fs_default
 
-		if node.expanding then
-			local progress = node.etime / N_EXPAND
+		if not (value <= 99) then
+			font_size = f_fs_hundreds
+		end
 
-			if 1 < progress then
-				progress = 1
-			elseif progress < 0 then
-				progress = 0
-			end
+		if crit or node.expanding then
+			local etime = node.etime
 
-			font_size = font_size + N_BONUS * (1 - progress)
-
-			if progress >= 1 then
+			if etime >= 0.2 then
 				node.expanding = false
-				node.shrink = N_SHRINK_START
+				node.shrink = 2
 			else
-				node.etime = node.etime + dt
+				local progress = etime / 0.2
+
+				if progress < 0 then
+					progress = 0
+				end
+
+				font_size = font_size + 30 * (1 - progress)
+				node.etime = etime + dt
 			end
 		else
 			local shrink = node.shrink
 
 			if shrink >= 0 and shrink < time then
-				local s = 1 - (time - shrink) / N_SHRINK
+				local s = 1 - (time - shrink)
 
 				font_size = font_size * s
 				ta = ta * s
 			end
 		end
 
-		if o == 0 then
-			font_size = font_size * (crit and N_CRIT_SCALE or N_FIRST_SCALE)
+		local color = slot[4]
+
+		if ta ~= 255 or A ~= A0 then
+			color = f_Color_create(ta * A, slot[1], slot[2], slot[3])
+		elseif not color then
+			color = shared_number_color(slot, A)
 		end
 
-		if draw then
-			text_at(value, font_size, x0 + o * N_X_STEP, y0, z0 + o, number_color(kind, ta, A))
-		end
-
-		if removed then
-			f_num_drop(f_pool, e, prev, node)
+		if crit then
+			font_size = font_size * 1.5
 		else
-			prev = node
+			font_size = font_size * 1.2
 		end
 
-		o = o + 1
+		if not box then
+			box = make_box()
+		end
+
+		options.color = color
+		f_slug_text(f_gui, value, f_font, font_size, f_Vector3(px0, py, zs), box, options)
+
+		-- The older ones, each 38 further right and a layer up.
 		node = older
-	end
-end
 
--- The texts of record `e` at pixel (X, Y), at alpha A, as the k-th record drawn (from 0): the logic
--- pass's place in UIWidget's order (the pivot, the centring, the offset) and HM's offsets after it.
--- The steps of y stay apart: (y - 3) - 6 is not always y - 9 in floating point. In the logic pass's
--- order: the damage numbers, then the DPS report while it shows, then the info label, both at the
--- numbers' x and z, dps_y_offset and has_taken_damage_timer_y_offset above them, at the DPS font
--- size, in the pass's text colour [src HealthbarMarker.lua:472-494, 498-606, 714-717].
-local function texts(e, X, Y, A, k, dt)
-	local layer = k * LAYER_STEP
+		if node then
+			local o = 1
 
-	if layer > MAX_LAYER then
-		layer = MAX_LAYER
-	end
+			repeat
+				older = node.next
+				time = node.time
 
-	local x0 = (X * f_inv + T_OX) + N_X_OFFSET
-	local y0 = ((Y * f_inv + T_CY) + T_OY) + N_Y_OFFSET
-	local z0 = (PIVOT_LAYER + layer) + T_OZ
+				if time >= 3 then
+					f_num_drop(f_pool, e, prev, node)
+				else
+					time = time + dt
+					node.time = time
+					prev = node
+				end
 
-	if e.n_num > 0 then
-		numbers(e, x0, y0, z0, A, dt, true)
+				slot = f_white
+				crit = node.crit
+
+				if crit then
+					slot = f_orange
+					node.expanding = true
+				elseif node.ws then
+					slot = f_yellow
+				end
+
+				value = node.value
+				font_size = f_fs_default
+
+				if not (value <= 99) then
+					font_size = f_fs_hundreds
+				end
+
+				if crit or node.expanding then
+					local etime = node.etime
+
+					if etime >= 0.2 then
+						node.expanding = false
+						node.shrink = 2
+					else
+						local progress = etime / 0.2
+
+						if progress < 0 then
+							progress = 0
+						end
+
+						font_size = font_size + 30 * (1 - progress)
+						node.etime = etime + dt
+					end
+				else
+					local shrink = node.shrink
+
+					if shrink >= 0 and shrink < time then
+						local s = 1 - (time - shrink)
+
+						font_size = font_size * s
+						ta = ta * s
+					end
+				end
+
+				color = slot[4]
+
+				if ta ~= 255 or A ~= A0 then
+					color = f_Color_create(ta * A, slot[1], slot[2], slot[3])
+				elseif not color then
+					color = shared_number_color(slot, A)
+				end
+
+				local x = x0 + o * 38
+				local px = x * P
+
+				if px < 1 and x > 0 then
+					px = 1
+				end
+
+				options.color = color
+				f_slug_text(f_gui, value, f_font, font_size, f_Vector3(px, py, f_sl + (z0 + o)), box, options)
+				o = o + 1
+				node = older
+			until not node
+
+			f_n_texts = f_n_texts + o
+		else
+			f_n_texts = f_n_texts + 1
+		end
 	end
 
 	local dps_text = e.dps_text
 
 	if dps_text then
-		text_at(dps_text, f_fs_dps, x0, y0 - N_DPS_Y, z0, text_color(A))
+		local color = f_tc
+
+		if A ~= f_A0 then
+			color = f_Color_create(f_tca * A, f_tr, f_tg, f_tb)
+		elseif not color then
+			color = shared_text_color(A)
+		end
+
+		-- y0 - dps_y_offset, which is -24.
+		local y = y0 + 24
+		local py = y * P
+
+		if py < 1 and y > 0 then
+			py = 1
+		end
+
+		if not box then
+			box = make_box()
+		end
+
+		local options = f_t_opts
+
+		options.color = color
+		f_slug_text(f_gui, dps_text, f_font, f_fs_dps, f_Vector3(px0, py, zs), box, options)
+		-- Counted into st.n_texts at the end of Draw.draw.
 		f_n_dps = f_n_dps + 1
 	end
 
 	local label = e.label
 
 	if label then
-		text_at(label, f_fs_dps, x0, y0 - N_LABEL_Y, z0, text_color(A))
+		local color = f_tc
+
+		if A ~= f_A0 then
+			color = f_Color_create(f_tca * A, f_tr, f_tg, f_tb)
+		elseif not color then
+			color = shared_text_color(A)
+		end
+
+		-- y0 - has_taken_damage_timer_y_offset, which is 34.
+		local y = y0 - 34
+		local py = y * P
+
+		if py < 1 and y > 0 then
+			py = 1
+		end
+
+		if not box then
+			box = make_box()
+		end
+
+		local options = f_t_opts
+
+		options.color = color
+		f_slug_text(f_gui, label, f_font, f_fs_dps, f_Vector3(px0, py, zs), box, options)
+		f_n_texts = f_n_texts + 1
 	end
 end
 
@@ -1036,6 +1171,7 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 	local fade_min, fade_max = st.fade_min, st.fade_max
 	local fade_from, fade_to, fade_span, fade_delta, ease = st.fade_from, st.fade_to, st.fade_span, st.fade_delta, st.ease
 	local alive = ALIVE
+	local inv = f_inv
 	local seen = st.seen
 	local n_seen = 0
 	-- Records drawn, each of which takes a layer, and bars drawn.
@@ -1125,18 +1261,33 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 						-- bar() draws exactly when A > 0 and the bar is on, so without texts k counts
 						-- the bars drawn, as before.
 						if A > 0 then
-							if n_num > 0 or text and (e.dps_text or e.label) then
-								texts(e, X, Y, A, k, dt)
+							-- The record's pivot in UI units and its layer, for its texts and its bar:
+							-- start layer + 3 (screen 2 + pivot 1) + 10 per record drawn before it, at
+							-- most 300 [src hud_element_world_markers.lua:603-606;
+							-- hud_element_world_markers_settings.lua:4-5;
+							-- hud_element_world_markers_definitions.lua:4-20].
+							local layer = k * 10
+
+							if layer > 300 then
+								layer = 300
 							end
 
-							if bar(st, e, X, Y, a, k) then
+							local xb = X * inv
+							local yb = Y * inv
+							local z = 3 + layer
+
+							if n_num > 0 or text and (e.dps_text or e.label) then
+								texts(e, xb, yb, z, A, dt)
+							end
+
+							if bar(st, e, xb, yb, z, A) then
 								bars = bars + 1
 							end
 
 							k = k + 1
 						elseif n_num > 0 then
 							-- In view but transparent, or under a HUD alpha of 0.
-							numbers(e, 0, 0, 0, 0, dt, false)
+							numbers(e, dt)
 						end
 					end
 				elseif check and d2 <= max_distance_sq then
@@ -1193,7 +1344,7 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 					end
 
 					if in_view then
-						numbers(e, 0, 0, 0, 0, dt, false)
+						numbers(e, dt)
 						n_nc_view = n_nc_view + 1
 					end
 				elseif check and d2 <= max_distance_sq then
@@ -1208,7 +1359,7 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 	st.n_seen = n_seen
 	st.n_drawn = k
 	st.n_bars = bars
-	st.n_texts = f_n_texts
+	st.n_texts = f_n_texts + f_n_dps
 	st.n_dps = f_n_dps
 	st.n_nc_view = n_nc_view
 
