@@ -4,15 +4,20 @@
 -- Within a frame the order of the calls does not count, and neither does a bar's layer: each
 -- rect's, bitmap's and text's z becomes the pass's place in the bar's layers, (z - start - 3) % 10
 -- below start + 303 and z - start - 303 from there on, where start is the element's draw layer from
--- the file's header. The world markers count every marker in view for the layers, Path R counts only
--- the bars it draws (hud_element_world_markers.lua:603-606; HealthbarsDraw.lua). Numbers compare
--- within the tolerance.
+-- the file's header; a bitmap's and a text's place is then taken modulo 10. The world markers count
+-- every marker in view for the layers, Path R counts only the bars it draws
+-- (hud_element_world_markers.lua:603-606; HealthbarsDraw.lua), so one of them can be at the cap
+-- where the other is not. Numbers compare within the tolerance.
 --
--- A text (Gui2.slug_text) pairs by its text, font, box, options without the colour, and pass, which
--- for a text is taken modulo 10 (a damage number's order can pass the 10 places); its position, font
--- size and colour compare within the tolerance, its font size where a rect's size does. A number
--- text and the same digits as a string do not pair: record.lua writes the number with five
--- decimals.
+-- A bitmap pairs by its material, flags, options without the colour, and place: the bar's end cap,
+-- or a status icon, which is drawn 10 layers above its bar's first pass (HealthbarsLayout.lua's
+-- ICON_Z) and so lands on place 10 at the cap and on 0 below it, until taken modulo 10. A text
+-- (Gui2.slug_text) pairs by its text, font, box, options without the colour, and place (a damage
+-- number's order can pass the 10 places; a status text is drawn 11 layers above, TEXT_Z); its
+-- position, font size and colour compare within the tolerance, its font size where a rect's size
+-- does. A number text and the same digits as a string do not pair: record.lua writes the number with
+-- five decimals. A status text's box (25 x 25) and options (its alignments, line spacing and shadow)
+-- keep it apart from a damage number, a DPS report or a label (600 x 6, none of those options).
 --
 -- A call without an equal one on the other side is paired with the closest kind of difference:
 -- - LOS transition: the same rect, bitmap or text at the same place with only the colour's alpha
@@ -180,8 +185,10 @@ local function parse(line, start_layer)
 
 	-- A damage number's pass is 2 plus its order (HealthbarMarker.lua:553, 694), which can pass the 10
 	-- places of a bar's layers: from the 9th number on, it is 10 or more at the layer cap and wraps
-	-- below it, and the two renderers count layers differently. So a text's pass is taken modulo 10.
-	if name == "slug_text" then
+	-- below it, and the two renderers count layers differently. A status slot's icon and text are 10
+	-- and 11 places above the bar's first (HealthbarsLayout.lua's ICON_Z and TEXT_Z) and do the same.
+	-- So a text's and a bitmap's pass is taken modulo 10.
+	if name == "slug_text" or name == "bitmap" then
 		pass = pass % 10
 	end
 

@@ -88,6 +88,33 @@ local function text(value, x, y, z, font_size, a)
 		type(value) == "number" and string.format("%.5f", value) or value, font_size, x, y, z, a or 255)
 end
 
+-- A status slot's calls as record.lua writes the world markers' (HealthbarMarker.lua's status passes,
+-- drawn through UIPasses): the icon, Gui2.bitmap of an icon material in the 25 x 25 box, and the
+-- text, Gui2.slug_text in the same box with the text pass's options: the alignments (right and
+-- bottom, or centred), line spacing 1.2 and the shadow (options.shadow = false leaves it out,
+-- options.alignment = false both alignment keys), in the status yellow.
+local BLEED = "content/ui/materials/icons/presets/preset_13"
+local BRITTLENESS = "content/ui/materials/icons/presets/preset_04"
+
+local function status_icon(material, x, y, z, a)
+	return string.format(
+		"bitmap %s 0.00000 {1=%.5f,2=%.5f,3=%.5f} {1=25.00000,2=25.00000,3=0.00000} {color={1=%.5f,2=255.00000,3=255.00000,4=255.00000},snap_pixel_positions=false}",
+		material, x, y, z, a or 255)
+end
+
+local function status_text(value, x, y, z, font_size, centred, options)
+	options = options or {}
+
+	local alignment = options.alignment == false and "" or centred and "horizontal_alignment=5.00000," or
+		"horizontal_alignment=6.00000,"
+	local vertical = options.alignment == false and "" or centred and ",vertical_alignment=1.00000" or
+		",vertical_alignment=3.00000"
+
+	return string.format(
+		"slug_text %s content/ui/fonts/proxima_nova_bold %.5f {1=%.5f,2=%.5f,3=%.5f} {1=25.00000,2=25.00000,3=0.00000} {color={1=%.5f,2=255.00000,3=255.00000,4=0.00000},flags=0.00000,%sline_spacing=1.20000,material_flags=0.00000,%ssnap_pixel_positions=false%s}",
+		value, font_size, x, y, z, options.a or 255, alignment, options.shadow == false and "" or "shadow=true,", vertical)
+end
+
 -- Compares two recordings; returns the counts of the "compare:" line, the output and the exit.
 local function compare(t, a, b, ...)
 	local path_a, path_b = temp_path("a.txt"), temp_path("b.txt")
@@ -387,6 +414,105 @@ return {
 		t.eq(counts.only_b, 1)
 	end },
 
+	{ "a status slot's icon and text pair across renderers, on other layers, below and at the layer cap", function(t)
+		-- A slot's icon and text, 10 and 11 layers above the bar's first pass, in another order, both on
+		-- start layer 7: a marker past the cap (start + 303) against the third drawn record (start + 3 +
+		-- 20), where the icon lands on place 10 and on place 0 before the modulo; both below the cap at
+		-- other places in the count; both at the cap.
+		local function slot(base, x)
+			return { status_icon(BLEED, x, 640.5, base + 10), status_text("16", x, 640.5, base + 11, 14) }
+		end
+
+		for _, case in ipairs({ { 7 + 303, 7 + 23 }, { 7 + 53, 7 + 13 }, { 7 + 303, 7 + 303 } }) do
+			local a_calls, b_calls = slot(case[1], 696.5), slot(case[2], 696.5)
+
+			b_calls[1], b_calls[2] = b_calls[2], b_calls[1]
+
+			local counts, output, ok = compare(t, recording(7, { a_calls }), recording(7, { b_calls }))
+
+			t.ok(ok, output)
+			t.eq(counts.equal, 2, case[1] .. " against " .. case[2])
+			t.eq(counts.lines_a, 2)
+		end
+
+		-- Two rows of a grid and a percent centred at 11 px, with the bar's end cap beside them: each
+		-- pairs with its own.
+		local function grid(base)
+			return {
+				cap(700, 650, base + 4),
+				status_icon(BLEED, 680, 610, base + 10),
+				status_text("3", 680, 610, base + 11, 14),
+				status_icon(BRITTLENESS, 680, 581, base + 10),
+				status_text("35%", 680, 581, base + 11, 11, true),
+			}
+		end
+
+		local counts, output, ok = compare(t, recording(0, { grid(303) }), recording(0, { grid(3) }))
+
+		t.ok(ok, output)
+		t.eq(counts.equal, 5)
+	end },
+
+	{ "a status text's shadow, alignment and box are part of its key, and an icon's material", function(t)
+		local base = status_text("16", 40, 80, 14, 14)
+		local cases = {
+			{ "no shadow", status_text("16", 40, 80, 14, 14, false, { shadow = false }) },
+			{ "no alignment", status_text("16", 40, 80, 14, 14, false, { alignment = false }) },
+			{ "centred", status_text("16", 40, 80, 14, 14, true) },
+			{ "another box", (base:gsub("{1=25%.00000,2=25%.00000", "{1=30.00000,2=30.00000")) },
+		}
+
+		for _, case in ipairs(cases) do
+			t.ok(case[2] ~= base, case[1] .. ": the line changed")
+
+			local counts, output, ok = compare(t, recording(0, { { base } }), recording(0, { { case[2] } }))
+
+			t.ok(not ok, case[1] .. ":\n" .. output)
+			t.eq(counts.equal, 0, case[1])
+			t.eq(counts.only_a, 1, case[1])
+			t.eq(counts.only_b, 1, case[1])
+		end
+
+		local counts, output, ok = compare(t, recording(0, { { status_icon(BLEED, 40, 80, 13) } }),
+			recording(0, { { status_icon(BRITTLENESS, 40, 80, 13) } }))
+
+		t.ok(not ok, "another icon:\n" .. output)
+		t.eq(counts.only_a, 1)
+		t.eq(counts.only_b, 1)
+	end },
+
+	{ "a status text's font size compares within the tolerance, and beyond it is a size difference", function(t)
+		local a = recording(0, { { status_text("40%", 40, 80, 14, 14.6663, true) } })
+		local counts, output, ok = compare(t, a, recording(0, { { status_text("40%", 40, 80, 14, 14.6667, true) } }))
+
+		t.ok(ok, output)
+		t.eq(counts.equal, 1)
+
+		-- "100%" at 9 against 11: the same text at the same place, paired as a size difference.
+		counts, output, ok = compare(t, a, recording(0, { { status_text("40%", 40, 80, 14, 11.9997, true) } }))
+		t.ok(not ok, "the font size differs")
+		t.eq(counts.size, 1)
+		t.eq(counts.only_a, 0)
+		t.eq(counts.only_b, 0)
+	end },
+
+	{ "a status \"16\" never pairs with a damage number 16 or a text \"16\" of the logic pass", function(t)
+		-- At the same place and on the same place of the layers: a slot's text (11 above the bar's
+		-- first pass) and the 10th damage number (2 + 9, the same place modulo 10), and a text "16" in
+		-- the logic pass's box and options.
+		local status = status_text("16", 40, 80, 3 + 11, 14)
+
+		for _, other in ipairs({ text(16, 40, 80, 3 + 11, 14), text("16", 40, 80, 3 + 11, 14) }) do
+			local counts, output, ok = compare(t, recording(0, { { status } }), recording(0, { { other } }))
+
+			t.ok(not ok, output)
+			t.eq(counts.equal, 0)
+			t.eq(counts.size, 0)
+			t.eq(counts.only_a, 1)
+			t.eq(counts.only_b, 1)
+		end
+	end },
+
 	{ "files with other frames fail", function(t)
 		local a = recording(0, { { cap(100, 50, 7) }, { cap(100, 50, 7) } })
 		local b = recording(0, { { cap(100, 50, 7) } })
@@ -536,6 +662,134 @@ return {
 		end
 	end },
 
+	{ "the bench's status configs drawn by the world markers pair with themselves, every grid call parsed", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source():gsub("[/\\]+$", "")
+
+		for _, config in ipairs({ "status", "status_alt" }) do
+			local markers, moved = temp_path(config .. ".txt"), temp_path(config .. "_moved.txt")
+			local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
+				t.root .. "Healthbars", "heavy", config, "60", "los=assume_clear")
+
+			t.ok(ok, config .. ": record.lua, markers:\n" .. output)
+
+			-- Tags in the run, and bars that only an indicator shows (bench.lua, tag_step).
+			local tags, status_only = output:match("\ttags=(%d+)"), output:match("\tshown_status_only_bars=([%d%.]+)")
+
+			t.ok(tonumber(tags) and tonumber(tags) > 0, config .. ": tags " .. tostring(tags))
+			t.ok(tonumber(status_only) and tonumber(status_only) > 0, config .. ": status only " .. tostring(status_only))
+
+			-- A copy with every text and bitmap moved 0.0004 px right, within the tolerance: only a call
+			-- that compare.lua parses still pairs; one it compared as a line would not.
+			local file = assert(io.open(markers, "rb"))
+			local lines = {}
+			local icons, status_texts, armour_labels, name_labels = 0, 0, 0, 0
+
+			for line in file:lines() do
+				local head, x, tail
+
+				if line:find("^slug_text loc_weapon_stats_display_") then
+					armour_labels = armour_labels + 1
+				elseif line:find("^slug_text loc_breed_display_name_") then
+					name_labels = name_labels + 1
+				end
+
+				if line:sub(1, 10) == "slug_text " then
+					head, x, tail = line:match("^(slug_text .+ %S+ %S+ ){1=([^,]+),([^ ]+ %S+ %S+)$")
+				elseif line:sub(1, 7) == "bitmap " then
+					head, x, tail = line:match("^(bitmap %S+ %S+ ){1=([^,]+),([^ ]+ %S+ %S+)$")
+				end
+
+				if line:find(" {1=25.00000,2=25.00000,3=0.00000} ", 1, true) then
+					if line:sub(1, 7) == "bitmap " then
+						icons = icons + 1
+					else
+						status_texts = status_texts + 1
+					end
+				end
+
+				if line:sub(1, 10) == "slug_text " or line:sub(1, 7) == "bitmap " then
+					t.ok(head, line)
+					line = head .. string.format("{1=%.5f,", tonumber(x) + 0.0004) .. tail
+				end
+
+				lines[#lines + 1] = line
+			end
+
+			file:close()
+			write(moved, table.concat(lines, "\n") .. "\n")
+
+			local compared
+
+			compared, ok = run(t, "scripts/bench/healthbars/compare.lua", markers, moved)
+			os.remove(markers)
+			os.remove(moved)
+
+			local line = compared:match("compare: [^\n]*")
+
+			t.ok(line, config .. ": compare.lua printed no result:\n" .. compared)
+			t.ok(ok, compared)
+			t.eq(tonumber(line:match(" equal=(%d+)")), tonumber(line:match("lines_a=(%d+)")), line)
+			t.ok(icons > 100 and status_texts > 100, config .. ": " .. icons .. " icons, " .. status_texts .. " status texts")
+			t.eq(lines[1]:match("config=(%S+)"), config)
+
+			-- full's labels (the armour type) and full_alt's (the enemy's name).
+			if config == "status" then
+				t.ok(armour_labels > 100 and name_labels == 0, armour_labels .. " " .. name_labels)
+			else
+				t.ok(name_labels > 100 and armour_labels == 0, armour_labels .. " " .. name_labels)
+			end
+
+			-- As in full and full_alt, the breeds have no weak spot and the critical flag is cleared before
+			-- the HUD reads it, so the numbers stay white and no label shows super armour
+			-- (scripts/bench/healthbars/README.md).
+			local kinds = count_kinds(lines)
+
+			t.ok(kinds.numbers > 100, config .. ": " .. kinds.numbers .. " numbers")
+			t.eq(kinds.yellow + kinds.orange + kinds.super_armour, 0, config)
+		end
+	end },
+
+	{ "the bench's status configs have no walls: Path R's bars pair with the world markers'", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source():gsub("[/\\]+$", "")
+
+		for _, config in ipairs({ "status", "status_alt" }) do
+			local markers, r = temp_path(config .. "_markers.txt"), temp_path(config .. "_r.txt")
+			local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
+				t.root .. "Healthbars", "heavy", config, "60", "los=assume_clear")
+
+			t.ok(ok, config .. ": record.lua, markers:\n" .. output)
+			output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", r, source, t.root .. "Healthbars",
+				"heavy", config, "60", "renderer=r", "los=assume_clear")
+			t.ok(ok, config .. ": record.lua, Path R:\n" .. output)
+
+			local compared = run(t, "scripts/bench/healthbars/compare.lua", markers, r, "--bars-only")
+
+			os.remove(markers)
+			os.remove(r)
+
+			local line = compared:match("compare: [^\n]*")
+
+			t.ok(line, config .. ": compare.lua printed no result:\n" .. compared)
+
+			local function count(name)
+				return tonumber(line:match(" " .. name .. "=(%d+)"))
+			end
+
+			-- Walls would block a different third of the bars for each renderer (bench.lua, world_step),
+			-- which leaves thousands of bars on Path R's side alone in 660 frames. Without them a bar of Path
+			-- R's pairs with the world markers' but for a few in the 0.35 s the world markers fade a bar when
+			-- its last indicator ends, which Path R does not do before R3. The world markers' side also
+			-- has the bars that indicators keep visible.
+			t.ok(count("equal") > 10000, line)
+			t.ok(count("only_b") * 100 < count("lines_b"), line)
+			t.eq(count("position") + count("size") + count("colour"), 0, line)
+		end
+	end },
+
 	{ "the bench's text config as a client with reports=full colours the numbers from the reports", function(t)
 		t.need_game_source()
 
@@ -566,5 +820,31 @@ return {
 		-- label keeps the body armour, as no hit zone is read (HealthbarMarker.lua:288-295).
 		t.ok(kinds.yellow > 0 and kinds.orange > 0, kinds.yellow .. " " .. kinds.orange)
 		t.eq(kinds.super_armour, 0)
+	end },
+
+	{ "the bench's status config has full's head and critical hits: as a client with reports=full they colour numbers", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source():gsub("[/\\]+$", "")
+		local markers = temp_path("status_client.txt")
+		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
+			t.root .. "Healthbars", "heavy", "status", "60", "los=assume_clear", "peer=client", "reports=full")
+
+		t.ok(ok, "record.lua, markers:\n" .. output)
+
+		local file = assert(io.open(markers, "rb"))
+		local lines = {}
+
+		for line in file:lines() do
+			lines[#lines + 1] = line
+		end
+
+		file:close()
+		os.remove(markers)
+
+		local kinds = count_kinds(lines)
+
+		t.eq(lines[1]:match("config=(%S+)"), "status")
+		t.ok(kinds.yellow > 0 and kinds.orange > 0, kinds.yellow .. " " .. kinds.orange)
 	end },
 }

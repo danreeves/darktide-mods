@@ -6,7 +6,7 @@
 --   game source: the folder that holds the game's `scripts` folder
 --   Healthbars folder: the mod folder to measure, or `none` for the cost of the empty HUD
 --   scenario: light | heavy (default) | extreme
---   config: bars (default) | debuffs | full | full_alt | text | text_alt, or a render config:
+--   config: bars (default) | debuffs | full | full_alt | text | text_alt | status | status_alt, or a render config:
 --     hudscale | alpha | intensity | snap | renderpass | layer7 (the bars config with one HUD render
 --     setting changed); see README.md
 --   mode: time (default) | count
@@ -24,6 +24,7 @@
 --     reports=default | full: full gives every attack report the hit's weakspot and critical hit, and
 --       on a client leaves only a killing blow's report without its unit (see README.md)
 -- The fight is the same in every config: enemies carry debuffs whether or not the mod shows them.
+-- The status configs add tags, debuffs on enemies never hit (see tag_step).
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
 local POSITIONAL, OPTIONS = {}, {}
 
@@ -58,7 +59,8 @@ end
 local KNOWN_SCENARIOS = { light = true, heavy = true, extreme = true }
 -- The render configs: the bars config, drawn with one HUD render setting changed.
 local RENDER_CONFIGS = { hudscale = true, alpha = true, intensity = true, snap = true, renderpass = true, layer7 = true }
-local KNOWN_CONFIGS = { bars = true, debuffs = true, full = true, full_alt = true, text = true, text_alt = true }
+local KNOWN_CONFIGS = { bars = true, debuffs = true, full = true, full_alt = true, text = true, text_alt = true,
+	status = true, status_alt = true }
 
 for name in pairs(RENDER_CONFIGS) do
 	KNOWN_CONFIGS[name] = true
@@ -80,18 +82,20 @@ if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (
 	or not BOSS or BOSS < 0 or BOSS > 12 or BOSS % 1 ~= 0
 	or (OCCUPANT ~= nil and OCCUPANT ~= "compass") or not MARKS or MARKS < 0 or MARKS > 3 or MARKS % 1 ~= 0
 	or ((OCCUPANT ~= nil or MARKS > 0) and BOSS == 0) or (REPORTS ~= "default" and REPORTS ~= "full") then
-	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | text | text_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12, occupant=compass and marks=0..3 (both with boss=1 or more), reports=default|full\n")
+	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | text | text_alt | status | status_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12, occupant=compass and marks=0..3 (both with boss=1 or more), reports=default|full\n")
 	os.exit(1)
 end
 
 local SOURCE = SOURCE_ROOT:gsub("[/\\]+$", "") .. "/"
 local WITH_MOD = MOD_ROOT ~= "none"
--- The configs with every display on, and the text configs, also get critical and weakspot hits,
--- so that those paths run too.
-local FULL = CONFIG == "full" or CONFIG == "full_alt" or CONFIG == "text" or CONFIG == "text_alt"
+-- The status configs: full's and full_alt's settings without walls, and tags (see tag_step).
+local STATUS_CONFIG = CONFIG == "status" or CONFIG == "status_alt"
+-- The configs with every display on, the text configs and the status configs also get critical and
+-- weakspot hits, so that those paths run too.
+local FULL = CONFIG == "full" or CONFIG == "full_alt" or CONFIG == "text" or CONFIG == "text_alt" or STATUS_CONFIG
 -- The configs with every display on also get walls that block the line of sight of a changing
--- third of the bars. The text configs get none: the two renderers' walls differ (see world_step), so
--- without them every bar and text of the world markers can pair with one of Path R's.
+-- third of the bars. The text and status configs get none: the two renderers' walls differ (see
+-- world_step), so without them every bar and text of the world markers can pair with one of Path R's.
 local WALLS = CONFIG == "full" or CONFIG == "full_alt"
 -- The text configs also let those hits reach the damage numbers and labels on the host's path: their
 -- breeds get a weak spot and an armour override on the head (see the breed table), and a unit's
@@ -984,10 +988,10 @@ local function apply_config(s)
 		s.show_damage_numbers = false
 		s.show_dps = false
 		s.show_armour_type = false
-	elseif CONFIG == "full" then
+	elseif CONFIG == "full" or CONFIG == "status" then
 		-- The defaults: bars, indicators, damage numbers, DPS reports and info labels.
 		return
-	elseif CONFIG == "full_alt" then
+	elseif CONFIG == "full_alt" or CONFIG == "status_alt" then
 		apply_alt_settings(s)
 	elseif CONFIG == "text" or CONFIG == "text_alt" then
 		-- The texts without the DoT and debuff indicators, which Path R draws only from R3 on: the
@@ -1324,6 +1328,54 @@ local function hit(u)
 	end
 end
 
+-- Tags (the status configs): every `period` steps of the fight (2 s) one elite or special that was
+-- never hit and carries no buff gets Brittleness (rending_debuff, `stacks_min` to `stacks_max`
+-- stacks) for `seconds`, which deals no damage. So an indicator appears on an enemy without a hit,
+-- which only a poll of its buffs finds, and ends while nothing else keeps its bar: in the fight,
+-- debuffs come only with hits, which show the bar first. The choice has a generator of its own
+-- (`rng`), so the fight is the same with and without tags. `applied` counts the tags of the run;
+-- `shown_status_only` the markers drawn with an active indicator on an enemy never hit, whose bar
+-- only the indicator shows, over the measured frames. One table: the main chunk is at Lua's limit
+-- of local variables.
+local tags = { period = 120, seconds = 3, stacks_min = 2, stacks_max = 6, rng = 86420, steps = 0, applied = 0,
+	shown_status_only = 0, candidates = {} }
+
+local function tag_step()
+	tags.steps = tags.steps + 1
+
+	if tags.steps % tags.period ~= 0 then
+		return
+	end
+
+	local candidates, n = tags.candidates, 0
+
+	for i = 1, #units do
+		local u = units[i]
+
+		if HEALTH_ALIVE[u] and is_elite_or_special(u.breed) and u.go.damage == 0 and #u.extensions.buff_system._buffs == 0 then
+			n = n + 1
+			candidates[n] = u
+		end
+	end
+
+	if n > 0 then
+		tags.rng = tags.rng * 16807 % 2147483647
+
+		local u = candidates[1 + math.floor(tags.rng / 2147483647 * n)]
+
+		tags.rng = tags.rng * 16807 % 2147483647
+
+		local stacks = tags.stacks_min + math.floor(tags.rng / 2147483647 * (tags.stacks_max - tags.stacks_min + 1))
+
+		u.extensions.buff_system:_add("rending_debuff", stacks, tags.seconds)
+		tags.applied = tags.applied + 1
+	end
+
+	for i = 1, n do
+		candidates[i] = nil
+	end
+end
+
 local function remove_unit(u)
 	ALIVE[u] = nil
 	HEALTH_ALIVE[u] = nil
@@ -1515,6 +1567,10 @@ local function world_step(dt, t)
 				hit(u)
 			end
 		end
+	end
+
+	if STATUS_CONFIG then
+		tag_step()
 	end
 
 	for i = 1, #units do
@@ -1775,6 +1831,10 @@ for frame = 1, WARMUP + FRAMES do
 				local status = m.healthbars_status
 
 				shown_debuffs = shown_debuffs + (status and status.n or m.debuffs and #m.debuffs or 0)
+
+				if STATUS_CONFIG and m.unit and m.unit.go.damage == 0 then
+					tags.shown_status_only = tags.shown_status_only + 1
+				end
 			end
 		end
 
@@ -1842,6 +1902,8 @@ local result = {
 	truth_debuffs_on_screen = truth_debuffs_on_screen / counted_frames,
 	shown_debuff_bars = shown_debuff_bars / counted_frames,
 	shown_debuffs = shown_debuffs / counted_frames,
+	shown_status_only_bars = STATUS_CONFIG and tags.shown_status_only / counted_frames or nil,
+	tags = STATUS_CONFIG and tags.applied or nil,
 	status_polls = status_at_end and status_at_end.polls and (status_at_end.polls - status_at_start.polls) / counted_frames or nil,
 	status_buffs = status_at_end and status_at_end.buffs_scanned and
 		(status_at_end.buffs_scanned - status_at_start.buffs_scanned) / counted_frames or nil,
@@ -1890,7 +1952,7 @@ if MODE == "count" then
 	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "reports", "schedule", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "r_texts", "r_numbers_live", "r_numbered", "r_numbered_in_view", "r_dps", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "reports", "schedule", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "r_texts", "r_numbers_live", "r_numbered", "r_numbered_in_view", "r_dps", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "shown_status_only_bars", "tags", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do
