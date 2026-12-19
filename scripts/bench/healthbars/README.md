@@ -179,7 +179,7 @@ luajit -joff scripts/bench/healthbars/polls.lua r.txt ../Darktide-Source-Code He
 cmp m.txt r.txt
 ```
 
-What to expect [measured offline, heavy, 600 frames after 600 warm-up, `los=assume_clear`]: `status` gives the same file for both renderers, byte for byte, at `schedule=staggered` and `legacy` (5,997 and 5,126 polls). `debuffs` differs by one enemy killed by one hit while its bar was not showing, whose marker keeps its state for two frames after Path R let it go (I2); every other state is the same in every frame, and the engine's polls per frame differ only by that enemy's (5,997 both at `staggered`, 5,128 against 5,127 at `legacy`). `tests/Healthbars/test_compare.lua` compares both configs at both schedules over 120 frames, enemy for enemy.
+What to expect [measured offline, heavy, 600 frames after 600 warm-up, `los=assume_clear`]: `status` gives the same file for both renderers, byte for byte, at `schedule=staggered` and `legacy` (5,997 and 5,126 polls). `debuffs` gives the same file too, at both schedules (5,997 and 5,128 polls). Until R3 kept records visible through their indicators, it differed by one enemy killed by one hit, whose marker kept its state for two frames after Path R let it go (I2). That enemy is now a record at its death, because the window its last indicator's end opened still runs. `tests/Healthbars/test_compare.lua` compares both configs at both schedules over 120 frames, enemy for enemy.
 
 ## Path R's draw against the world-marker element
 

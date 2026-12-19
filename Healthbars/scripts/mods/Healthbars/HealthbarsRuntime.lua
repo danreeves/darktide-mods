@@ -535,8 +535,9 @@ function Runtime.new(deps)
 		out.numbered_candidates = st and st.n_numc or 0
 		out.numbered_demotions = st and st.n_numbered or 0
 		-- The DoT and debuff indicators: states made, the poll lane now, due ticks, burns, slot writes,
-		-- promotions and windows a poll made, records visible through an indicator alone; the status
-		-- engine's polls and the buffs they read (both renderers share the engine's counters).
+		-- promotions and windows a poll made, records kept visible through an active indicator alone
+		-- (no hit since the entry came, in view or not); the status engine's polls and the buffs they
+		-- read (both renderers share the engine's counters).
 		out.status_states = st and st.n_states or 0
 		out.status_lane = st and st.n_lane or 0
 		out.status_ticks = st and st.n_sticks or 0

@@ -1584,7 +1584,8 @@ function Records.new(deps)
 		n_had = 0,
 		n_gdraw = 0,
 		-- Counters: states made, due ticks, windows and promotions a poll made, slot writes, burns, and
-		-- the records the last records pass found visible through an indicator alone.
+		-- the records the last records pass kept visible through an active indicator alone, with no hit
+		-- since the entry came, in view or not.
 		n_states = 0,
 		n_sticks = 0,
 		n_swindows = 0,
@@ -2484,7 +2485,8 @@ local function records_pass(st, dt, t)
 	local health_alive = health_alive_lookup
 	local kept = 0
 	local want = 0
-	-- Records visible through an indicator alone: an active one, and no hit since the entry came.
+	-- Records kept visible through an active indicator alone, with no hit since the entry came, in
+	-- view or not: the pass does not know what is in view (the draw decides it).
 	local gonly = 0
 	-- The host's reads this pass, added to st.n_probes once at the end.
 	local host_probes = 0
