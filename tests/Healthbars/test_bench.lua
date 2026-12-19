@@ -1156,6 +1156,207 @@ local function add_psykhanium(game, options)
 	game.persistent.healthbars_bench.state.units = units
 end
 
+-- The status condition's buff templates, with the game's stack counts and durations
+-- (scripts/settings/buff/weapon_buff_templates.lua:65-96, 119-252, 253-332, 343-367, 384-394,
+-- 1467-1492, 2482-2514; archetype_buff_templates/ogryn_buff_templates.lua:3180-3189,
+-- psyker_buff_templates.lua:3566-3575, veteran_buff_templates.lua:3460-3467;
+-- scripts/settings/talent/talent_settings_ogryn.lua:124-127). dot marks a DoT.
+local STATUS_TEMPLATES = {
+	rending_debuff = { max_stacks = 16, max_stacks_cap = 16, duration = 5 },
+	ogryn_staggering_damage_taken_increase = { max_stacks = 1, duration = 5 },
+	increase_damage_received_while_staggered = { max_stacks = 8, duration = 5 },
+	increase_impact_received_while_staggered = { max_stacks = 8, duration = 5 },
+	psyker_force_staff_quick_attack_debuff = { max_stacks = 5, duration = 10 },
+	veteran_improved_tag_debuff = { max_stacks = 6 },
+	bleed = { max_stacks = 16, max_stacks_cap = 16, duration = 1.5, dot = true },
+	bleed_long = { max_stacks = 18, max_stacks_cap = 18, duration = 9.5, dot = true },
+	flamer_assault = { max_stacks = 31, max_stacks_cap = 31, duration = 4, dot = true },
+	phosphor_burn = { max_stacks = 1, max_stacks_cap = 1, duration = 20, dot = true },
+	warp_fire = { max_stacks = 31, max_stacks_cap = 31, duration = 8, dot = true },
+	neurotoxin_interval_buff = { max_stacks = 30, max_stacks_cap = 30, duration = 4, dot = true },
+}
+
+-- A minion's buff extension for the status condition: stacks and start times by template, the
+-- local indexes of externally controlled buffs, and every call (op, template, extra arguments,
+-- frame, whether the HUD was walking, whether the unit was alive). An add at max_stacks_cap only
+-- moves the start time, below it adds a stack; a template without a cap stacks on, as the game's
+-- (scripts/extension_systems/buff/buff_extension_base.lua:484-512, 614-645).
+local function new_buff_extension(game, unit)
+	local ext = { unit = unit, stacks = {}, start = {}, external = {}, n_index = 0, calls = {} }
+
+	local function record(op, name, n_args)
+		ext.calls[#ext.calls + 1] = { op = op, name = name, n_args = n_args, frame = game.frames,
+			walking = game.walking == true, alive = game.globals.ALIVE[unit] ~= nil }
+	end
+
+	function ext:current_stacks(name)
+		return self.stacks[name] or 0
+	end
+
+	function ext:add_internally_controlled_buff(name, t, ...)
+		record("add", name, select("#", ...))
+
+		local template = assert(STATUS_TEMPLATES[name], name)
+		local stacks = self.stacks[name] or 0
+
+		if not (template.max_stacks_cap and stacks >= template.max_stacks_cap) then
+			self.stacks[name] = stacks + 1
+		end
+
+		self.start[name] = t
+	end
+
+	function ext:refresh_duration_of_stacking_buff(name, t)
+		assert((self.stacks[name] or 0) > 0, "no stacking buff " .. name)
+		record("refresh", name, 0)
+		self.start[name] = t
+	end
+
+	function ext:add_externally_controlled_buff(name, t, ...)
+		record("add_external", name, select("#", ...))
+		self.n_index = self.n_index + 1
+		self.external[self.n_index] = name
+		self.stacks[name] = (self.stacks[name] or 0) + 1
+		self.start[name] = t
+
+		return false, self.n_index
+	end
+
+	function ext:has_running_buff_with_index(index)
+		return self.external[index] ~= nil
+	end
+
+	function ext:remove_externally_controlled_buff(index)
+		local name = assert(self.external[index], "no buff at that index")
+
+		record("remove_external", name, 0)
+		self.external[index] = nil
+		self.stacks[name] = self.stacks[name] - 1
+	end
+
+	function ext:has_buff_using_buff_template(name)
+		return (self.stacks[name] or 0) > 0
+	end
+
+	return ext
+end
+
+-- The status condition's stand-ins, after add_psykhanium: BuffTemplates, FixedFrame's time (the
+-- frame's), a buff extension for every unit (game.buff_ext; the player's too, so that a call on it
+-- shows) and set_unkillable on every health extension (game.unkillable[unit], game.unkillable_calls).
+-- game.status_step() ends each buff past its duration, every stack at once (game.expired), and
+-- has each unit with a DoT lose 20 health a frame: down to 0 while unkillable, else it counts as
+-- killed (game.killed).
+local function add_status_world(game)
+	local G = game.globals
+	local units = { "player" }
+
+	for unit in pairs(game.health) do
+		if unit ~= "player" then
+			units[#units + 1] = unit
+		end
+	end
+
+	local exts = {}
+
+	game.buff_ext, game.unkillable, game.unkillable_calls, game.expired, game.killed = exts, {}, {}, {}, {}
+
+	for i = 1, #units do
+		local unit = units[i]
+
+		exts[unit] = new_buff_extension(game, unit)
+	end
+
+	local inner = G.ScriptUnit.has_extension
+
+	G.ScriptUnit.has_extension = function(unit, system)
+		local extension = inner(unit, system)
+
+		if system == "buff_system" then
+			return exts[unit]
+		elseif system == "health_system" and extension and not extension.set_unkillable then
+			function extension.set_unkillable(_, unkillable)
+				game.unkillable[unit] = unkillable
+				local dots = 0
+
+				for name, stacks in pairs(exts[unit].stacks) do
+					if STATUS_TEMPLATES[name].dot then
+						dots = dots + stacks
+					end
+				end
+
+				game.unkillable_calls[#game.unkillable_calls + 1] = { unit = unit, unkillable = unkillable,
+					frame = game.frames, dots = dots }
+			end
+		end
+
+		return extension
+	end
+
+	local templates = {}
+
+	for name, template in pairs(STATUS_TEMPLATES) do
+		templates[name] = { name = name, max_stacks = template.max_stacks, max_stacks_cap = template.max_stacks_cap,
+			duration = template.duration }
+	end
+
+	game.buff_templates = templates
+
+	local previous = G.require
+
+	G.require = function(path)
+		if path == "scripts/settings/buff/buff_templates" then
+			return templates
+		elseif path == "scripts/utilities/fixed_frame" then
+			return {
+				get_latest_fixed_time = function()
+					return game.t
+				end,
+			}
+		end
+
+		return previous(path)
+	end
+
+	function game.status_step()
+		for unit, ext in pairs(exts) do
+			local dot = false
+
+			for name, stacks in pairs(ext.stacks) do
+				local template = STATUS_TEMPLATES[name]
+
+				if stacks > 0 and template.duration and game.t > ext.start[name] + template.duration then
+					ext.stacks[name] = 0
+					game.expired[#game.expired + 1] = { unit = unit, name = name, frame = game.frames }
+				elseif stacks > 0 and template.dot then
+					dot = true
+				end
+			end
+
+			local health = game.health[unit]
+
+			if dot and health then
+				health.cur = health.cur - 20
+
+				if health.cur <= 0 then
+					if game.unkillable[unit] then
+						health.cur = 0
+					else
+						game.killed[unit] = true
+					end
+				end
+			end
+		end
+	end
+
+	function game.status_frames(n)
+		for _ = 1, n do
+			game.frame()
+			game.status_step()
+		end
+	end
+end
+
 return {
 	{ "install swaps seven functions and remove restores the originals", function(t)
 		local game = new_game(t)
@@ -3443,5 +3644,633 @@ return {
 		t.ok(#game.hits > 0, "a hit")
 		t.same(game.hits[1].args.triggered_proc_events, raised)
 		game.exec({ op = "remove" })
+	end },
+	{ "status: refused outside the Psykhanium, as a client, without the harness's own minions, for another load, two loads or dots with numbers", function(t)
+		local function start(options, conditions, pattern)
+			local game = new_game(t, { path_r = true })
+
+			add_psykhanium(game, options)
+			add_status_world(game)
+			game.exec({ op = "install" })
+
+			return game, game.exec({ op = "start", pattern = pattern or { "s" },
+				conditions = conditions or { s = { renderer = "r", status = "free2" } }, frames = 5, drop = 1 })
+		end
+
+		local function refused(reply, text)
+			t.ok(reply.error and reply.error:find(text, 1, true), tostring(reply.error))
+		end
+
+		local game, reply = start({ mode = "coop_complete_objective" })
+
+		refused(reply, "condition s: status: only in the Psykhanium (game mode coop_complete_objective)")
+		game, reply = start({ server = false })
+		refused(reply, "condition s: status: only as host")
+		game, reply = start({ units = {}, strangers = { "s1" } })
+		refused(reply, "condition s: status: no live enemy the harness spawned")
+		game, reply = start({}, { s = { status = "free3" } })
+		refused(reply, "condition s: status must be \"free2\", \"free4\", \"free6\" or \"dots\"")
+		game, reply = start({}, { a = { status = "free2" }, b = { status = "free4" } }, { "a", "b" })
+		refused(reply, "status: one load per run, not free2 and free4")
+
+		for _, pattern in ipairs({ { "d", "n" }, { "n", "d" }, { "dn" } }) do
+			game, reply = start({}, { d = { status = "dots" }, n = { numbers = true }, dn = { status = "dots", numbers = true } },
+				pattern)
+			refused(reply, "status: the dots load's damage would stop a numbers condition's hits")
+		end
+
+		for _ = 1, 10 do
+			game.status_frames(1)
+		end
+
+		for _, ext in pairs(game.buff_ext) do
+			t.eq(#ext.calls, 0, "no buff call")
+		end
+
+		-- Allowed at the start, out of the Psykhanium when the block's condition is applied: the run
+		-- ends with the refusal and no buff is added.
+		game, reply = start({})
+		t.eq(reply.started, 1)
+		game.globals.Managers.state.game_mode = {
+			game_mode_name = function()
+				return "hub"
+			end,
+		}
+		game.status_frames(10)
+
+		local results = game.exec({ op = "results" })
+
+		t.eq(results.run.error, "applying block 1: status: only in the Psykhanium (game mode hub)")
+		t.eq(game.exec({ op = "status" }).status_load.on, false)
+
+		for _, ext in pairs(game.buff_ext) do
+			t.eq(#ext.calls, 0, "no buff call")
+		end
+
+		game.exec({ op = "remove" })
+
+		-- A game update that shortens a debuff below a visit's period, or lets one stack no further
+		-- than the load's count, or gives Focus Target a duration: the run ends, nothing is added.
+		local changes = {
+			{ "rending_debuff", "duration", 1.5, "status: rending_debuff does not last longer than a visit's period of 2 s" },
+			{ "increase_damage_received_while_staggered", "max_stacks", 6,
+				"status: increase_damage_received_while_staggered does not stack to 8" },
+			{ "veteran_improved_tag_debuff", "duration", 10, "status: veteran_improved_tag_debuff is missing or has a duration" },
+		}
+
+		for _, change in ipairs(changes) do
+			game, reply = start({}, { s = { status = "free6" } })
+			game.buff_templates[change[1]][change[2]] = change[3]
+			game.status_frames(10)
+			t.eq(game.exec({ op = "results" }).run.error, "applying block 1: " .. change[4])
+
+			for _, ext in pairs(game.buff_ext) do
+				t.eq(#ext.calls, 0, "no buff call")
+			end
+
+			game.exec({ op = "remove" })
+		end
+
+		-- Swaps of the harness before R3, which count no status slots: refused until remove and install.
+		game, reply = start({})
+		game.exec({ op = "remove" })
+		game.exec({ op = "install" })
+		game.persistent.healthbars_bench.state.swaps[1].version = 3
+		refused(game.exec({ op = "start", pattern = { "s" }, conditions = { s = { status = "free2" } } }), "an older harness's")
+		game.exec({ op = "remove" })
+	end },
+
+	{ "status: free6 builds each enemy's stacks, then refreshes them before they end, spread out, outside the timed sections, with no owner", function(t)
+		local game = new_game(t, { path_r = true })
+
+		add_psykhanium(game, { strangers = { "s1" } })
+		add_status_world(game)
+		-- The player's unit in the harness's list is never a target, nor the stranger s1.
+		game.persistent.healthbars_bench.state.units = { "u1", "u2", "player", "u3", "u4" }
+		game.exec({ op = "install" })
+
+		local started = game.exec({
+			op = "start",
+			pattern = { "r", "m" },
+			conditions = {
+				r = { renderer = "r", visible = true, status = "free6" },
+				m = { renderer = "markers", visible = true, status = "free6" },
+			},
+			frames = 400,
+			drop = 10,
+		})
+
+		t.eq(started.started, 2)
+		collectgarbage("stop")
+		game.status_frames(830)
+		collectgarbage("restart")
+
+		local results = game.exec({ op = "results" })
+
+		t.eq(results.run.done, true)
+		t.eq(results.run.error, nil)
+		t.eq(#game.expired, 0, "nothing ran out while the load was on")
+		t.eq(#game.buff_ext.player.calls, 0, "nothing on the player")
+		t.eq(#game.buff_ext.s1.calls, 0, "nothing on an enemy the harness did not spawn")
+
+		local wanted = {
+			rending_debuff = 16,
+			ogryn_staggering_damage_taken_increase = 1,
+			increase_damage_received_while_staggered = 8,
+			increase_impact_received_while_staggered = 8,
+			psyker_force_staff_quick_attack_debuff = 5,
+		}
+		local per_frame = {}
+
+		for _, unit in ipairs({ "u1", "u2", "u3", "u4" }) do
+			local ext = game.buff_ext[unit]
+			local seen, visits, external = {}, {}, 0
+
+			for i = 1, #ext.calls do
+				local call = ext.calls[i]
+
+				t.eq(call.walking, false, "outside the HUD's walk")
+				t.eq(call.n_args, 0, "no owner unit")
+
+				if call.op == "add" then
+					-- Only below the count, never at it.
+					seen[call.name] = (seen[call.name] or 0) + 1
+					t.ok(seen[call.name] <= wanted[call.name], unit .. " " .. call.name .. " added past its count")
+				elseif call.op == "refresh" then
+					t.eq(seen[call.name], wanted[call.name], unit .. " " .. call.name .. " refreshed below its count")
+				elseif call.op == "add_external" then
+					t.eq(call.name, "veteran_improved_tag_debuff")
+					external = external + 1
+				end
+
+				if visits[#visits] ~= call.frame and call.op ~= "remove_external" then
+					visits[#visits + 1] = call.frame
+					per_frame[call.frame] = (per_frame[call.frame] or 0) + 1
+				end
+			end
+
+			t.eq(external, 1, unit .. ": Focus Target once")
+
+			-- Each enemy every 2 s (125 frames of 0.016 s), within a frame: 6 or 7 visits in the run's
+			-- 13 s.
+			t.ok(#visits >= 6, unit .. " visits " .. #visits)
+
+			for i = 2, #visits do
+				t.ok(math.abs((visits[i] - visits[i - 1]) * 0.016 - 2) <= 0.016 + 1e-9, unit .. " gap " .. visits[i] - visits[i - 1])
+			end
+
+			-- The stacks held, and Focus Target removed by its index at the run's end, the enemy alive.
+			for name, stacks in pairs(wanted) do
+				t.eq(ext.stacks[name], stacks, unit .. " " .. name)
+			end
+
+			local last = ext.calls[#ext.calls]
+
+			t.eq(last.op, "remove_external")
+			t.eq(last.name, "veteran_improved_tag_debuff")
+			t.eq(last.alive, true)
+			t.eq(ext.stacks.veteran_improved_tag_debuff, 0)
+			t.eq(next(ext.external), nil)
+		end
+
+		-- One enemy every 0.5 s: never two in a frame.
+		for frame, count in pairs(per_frame) do
+			t.eq(count, 1, "frame " .. frame)
+		end
+
+		-- Each block: 6.4 s recorded, 12 to 14 visits; the 4 x 38 stacks built and the 4 Focus
+		-- Targets added in the first 2 s, the first block's; refreshes after that, 5 a visit.
+		local adds, refreshes = 0, 0
+
+		for b = 1, 2 do
+			local load = results.blocks[b].status_load
+
+			t.eq(load.load, "free6")
+			t.ok(load.visits >= 12 and load.visits <= 14, "visits " .. load.visits)
+			t.eq(load.late, 0)
+			t.eq(load.skipped_gone, 0)
+			t.eq(load.health_changes, 0)
+			t.ok(load.kb > 0 and load.kb_per_visit > 0, "KB inside the visits")
+			adds, refreshes = adds + load.adds, refreshes + load.refreshes
+		end
+
+		-- u1's stacks are built in the first block's dropped frames, the others' in its recording.
+		t.eq(results.blocks[1].status_load.adds, 3 * 38)
+		t.eq(results.blocks[2].status_load.adds, 0)
+		t.eq(results.blocks[2].status_load.refreshes, 5 * results.blocks[2].status_load.visits)
+
+		local load = game.exec({ op = "status" }).status_load
+
+		t.eq(load.on, false, "the run's final condition turned it off")
+		t.eq(load.focus_added, 4)
+		t.eq(load.focus_removed, 4)
+		t.eq(load.adds, adds + 38)
+		t.eq(load.unkillable, 0)
+
+		-- Off: no more visits; the debuffs run out within their durations (Empyric Shock's 10 s).
+		local calls = #game.buff_ext.u1.calls
+
+		game.status_frames(640)
+		t.eq(#game.buff_ext.u1.calls, calls)
+
+		for _, unit in ipairs({ "u1", "u2", "u3", "u4" }) do
+			for name in pairs(wanted) do
+				t.eq(game.buff_ext[unit].stacks[name], 0, unit .. " " .. name)
+			end
+		end
+
+		game.exec({ op = "remove" })
+	end },
+
+	{ "status: a frame without a visit allocates nothing; a hitch restarts the schedule, a backlog takes at most 4 a frame", function(t)
+		local units = {}
+
+		for i = 1, 40 do
+			units[i] = "u" .. i
+		end
+
+		local game = new_game(t, { path_r = true })
+
+		add_psykhanium(game, { units = units })
+		add_status_world(game)
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "s" }, conditions = { s = { renderer = "r", status = "free2" } }, frames = 2000,
+			drop = 1 })
+		game.status_frames(300)
+
+		local state = game.persistent.healthbars_bench.state
+		local sl = state.status_load
+
+		t.eq(sl.on, true)
+		t.near(sl.interval, 2 / 40, 1e-12)
+
+		-- Frames before the next visit allocate nothing.
+		local due, visits = sl.next_t, sl.visits
+
+		collectgarbage("stop")
+
+		local before = collectgarbage("count")
+
+		for _ = 1, 1000 do
+			state.impl.frame_start(due - 0.001)
+		end
+
+		local after = collectgarbage("count")
+
+		collectgarbage("restart")
+		t.eq(after - before, 0, "no allocation")
+		t.eq(sl.visits, visits)
+
+		-- 0.5 s behind (less than the period): 4 visits in the frame, the rest in the next frames.
+		state.impl.frame_start(due + 0.5)
+		t.eq(sl.visits, visits + 4)
+		t.near(sl.next_t, due + 4 * 0.05, 1e-9)
+		t.eq(sl.late, 0)
+		state.impl.frame_start(due + 0.5)
+		t.eq(sl.visits, visits + 8)
+
+		-- More than a period behind: the schedule starts again from the frame, which counts as late.
+		visits = sl.visits
+
+		local hitch = sl.next_t + 5
+
+		state.impl.frame_start(hitch)
+		t.eq(sl.late, 1)
+		t.eq(sl.visits, visits + 1)
+		t.near(sl.next_t, hitch + 0.05, 1e-9)
+
+		local report = game.exec({ op = "remove" })
+		local off = false
+
+		for i = 1, #report do
+			off = off or report[i] == "status: off"
+		end
+
+		t.ok(off, "remove reports it")
+		t.eq(sl.on, false)
+		t.eq(sl.targets, false)
+	end },
+
+	{ "status: dots makes its enemies unkillable first and keeps 8 stacks; after it goes off each becomes killable once its DoTs ran out", function(t)
+		local game = new_game(t, { path_r = true })
+
+		add_psykhanium(game, { units = { "u1", "u2", "u3" }, health = 1000 })
+		add_status_world(game)
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "d", "d" }, conditions = { d = { renderer = "r", visible = true, status = "dots" } },
+			frames = 300, drop = 1 })
+
+		local state = game.persistent.healthbars_bench.state
+
+		while not state.run.done do
+			game.status_frames(1)
+		end
+
+		local results = game.exec({ op = "results" })
+		local wanted = { bleed = 8, bleed_long = 8, flamer_assault = 8, phosphor_burn = 1, warp_fire = 8,
+			neurotoxin_interval_buff = 8 }
+
+		t.eq(results.run.error, nil)
+		t.eq(#game.expired, 0, "nothing ran out while the load was on")
+		t.eq(next(game.killed), nil, "nothing killed")
+
+		for _, unit in ipairs({ "u1", "u2", "u3" }) do
+			local ext = game.buff_ext[unit]
+
+			-- Unkillable before its first DoT.
+			t.eq(game.unkillable_calls[1].unkillable, true)
+
+			for name, stacks in pairs(wanted) do
+				t.eq(ext.stacks[name], stacks, unit .. " " .. name)
+			end
+
+			for i = 1, #ext.calls do
+				t.eq(ext.calls[i].n_args, 0, "no owner unit")
+				t.ok(ext.calls[i].op == "add" or ext.calls[i].op == "refresh", ext.calls[i].op)
+			end
+
+			t.eq(game.health[unit].cur, 0, "down to 0 health, alive")
+		end
+
+		for i = 1, 3 do
+			t.eq(game.unkillable_calls[i].unkillable, true)
+			t.eq(game.unkillable_calls[i].dots, 0, "made unkillable before its first DoT")
+		end
+
+		-- The visits saw the health fall, then stay: the second block none.
+		t.ok(results.blocks[1].status_load.health_changes > 0, "health changes in the first block")
+		t.eq(results.blocks[2].status_load.health_changes, 0)
+		t.ok(game.exec({ op = "status" }).status_load.health_quiet_s > 2, "quiet for more than 2 s")
+
+		-- Off (the run's final condition, at the next frame's start): no more visits; unkillable while
+		-- any DoT runs, Phosphor Burn the longest (20 s), then killable again, one at a time.
+		game.status_frames(1)
+
+		local status = game.exec({ op = "status" }).status_load
+
+		t.eq(status.on, false)
+		t.eq(status.unkillable, 3)
+		game.status_frames(1000)
+
+		for _, unit in ipairs({ "u1", "u2", "u3" }) do
+			t.eq(game.unkillable[unit], true, unit .. " while Phosphor Burn runs")
+		end
+
+		game.status_frames(400)
+
+		for _, unit in ipairs({ "u1", "u2", "u3" }) do
+			t.eq(game.unkillable[unit], false, unit .. " killable again")
+
+			for name in pairs(wanted) do
+				t.eq(game.buff_ext[unit].stacks[name], 0)
+			end
+		end
+
+		for i = 4, #game.unkillable_calls do
+			local call = game.unkillable_calls[i]
+
+			t.eq(call.unkillable, false)
+			t.eq(call.dots, 0, call.unit .. " killable only without a DoT")
+		end
+
+		t.eq(#game.unkillable_calls, 6)
+		t.eq(next(game.killed), nil, "nothing killed")
+		status = game.exec({ op = "status" }).status_load
+		t.eq(status.unkillable, 0)
+		t.eq(status.made_killable, 3)
+		game.exec({ op = "remove" })
+	end },
+
+	{ "status: remove leaves the enemies with DoTs unkillable and says so; despawn stops it and the run, Focus Target removed first", function(t)
+		local game = new_game(t, { path_r = true })
+
+		add_psykhanium(game, { units = { "u1", "u2" } })
+		add_status_world(game)
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "d" }, conditions = { d = { renderer = "r", status = "dots" } }, frames = 2000,
+			drop = 1 })
+		game.status_frames(200)
+
+		-- u2's DoTs have run out (taken off here); u1's run on.
+		for name in pairs(game.buff_ext.u2.stacks) do
+			game.buff_ext.u2.stacks[name] = 0
+		end
+
+		local report = game.exec({ op = "remove" })
+		local said = {}
+
+		for i = 1, #report do
+			said[report[i]] = true
+		end
+
+		t.ok(said["status: off"], "off")
+		t.ok(said["status: enemies left unkillable while their DoTs run (despawn them): 1"], "unkillable")
+		t.eq(game.unkillable.u1, true)
+		t.eq(game.unkillable.u2, false, "killable again at remove")
+		t.eq(game.exec({ op = "results" }).run.error, "stopped by remove")
+
+		-- A later install's frames make u1 killable once its DoTs ran out.
+		game.exec({ op = "install" })
+		game.status_frames(1400)
+		t.eq(game.unkillable.u1, false)
+		t.eq(game.exec({ op = "status" }).status_load.unkillable, 0)
+		game.exec({ op = "remove" })
+
+		-- despawn and despawn_all: Focus Target removed while the enemy is there, then the run stops.
+		for _, op in ipairs({ "despawn", "despawn_all" }) do
+			game = new_game(t, { path_r = true })
+			add_psykhanium(game, { units = { "u1", "u2" } })
+			add_status_world(game)
+			game.exec({ op = "install" })
+			game.exec({ op = "start", pattern = { "s" }, conditions = { s = { renderer = "r", status = "free6" } }, frames = 2000,
+				drop = 1 })
+			game.status_frames(100)
+			game.exec({ op = op })
+
+			local text = "status: the harness's enemies were despawned; stopped"
+			local status = game.exec({ op = "status" }).status_load
+
+			t.eq(status.on, false, op)
+			t.eq(status.stopped, text, op)
+			t.eq(status.focus_removed, 2, op)
+			t.eq(game.exec({ op = "results" }).run.error, text, op)
+
+			for _, unit in ipairs({ "u1", "u2" }) do
+				local last = game.buff_ext[unit].calls[#game.buff_ext[unit].calls]
+
+				t.eq(last.op, "remove_external", op)
+				t.eq(last.alive, true, op .. ": removed before the despawn")
+			end
+
+			local calls = #game.buff_ext.u1.calls
+
+			game.status_frames(300)
+			t.eq(#game.buff_ext.u1.calls, calls, op .. ": no visit after")
+			game.exec({ op = "remove" })
+		end
+
+		-- The dots load's despawned enemies leave the unkillable list without a call.
+		game = new_game(t, { path_r = true })
+		add_psykhanium(game, { units = { "u1", "u2" } })
+		add_status_world(game)
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "d" }, conditions = { d = { renderer = "r", status = "dots" } }, frames = 2000,
+			drop = 1 })
+		game.status_frames(100)
+		game.exec({ op = "despawn" })
+		game.status_frames(5)
+		t.eq(game.exec({ op = "status" }).status_load.unkillable, 0)
+		t.eq(#game.unkillable_calls, 2, "only the two made unkillable")
+		game.exec({ op = "remove" })
+	end },
+
+	{ "status counters: Path R's and the world markers' slots after their timed draws in recorded frames, the engine through Path R's runtime", function(t)
+		local game = new_game(t, { path_r = true })
+		local runtime = game.runtime
+		local records = { n_lane = 0, n_gonly = 0 }
+		local snapshots = 0
+
+		-- Path R's counters follow the frame's number; its status events grow by the frame.
+		rawset(runtime, "records", records)
+		game.on_r_draw = function(r)
+			local frame = game.frames
+
+			rawset(r, "n_grid_records", frame % 3)
+			rawset(r, "n_grid_icons", frame % 5)
+			rawset(r, "n_grid_texts", frame % 4)
+			rawset(r, "n_grid_glyphs", 2 * (frame % 4))
+			records.n_lane = 10 + frame % 2
+			records.n_gonly = frame % 2
+		end
+
+		local snapshot = runtime.dev_snapshot
+
+		runtime.dev_snapshot = function(out)
+			snapshots = snapshots + 1
+			out = snapshot(out)
+			out.status_states, out.status_ticks, out.status_burns = game.frames, 3 * game.frames, 0
+			out.status_repacks, out.status_promotions, out.status_windows = game.frames, 0, 2 * game.frames
+			out.reports = 4 * game.frames
+
+			return out
+		end
+
+		-- The world markers: marker 1 visible with two icons and the texts "16" and "40%"; marker 2
+		-- transparent (alpha 0) and marker 3 hidden, both with slots, which draw nothing; marker 4 visible
+		-- with a text alone in slot 16.
+		local function fill_markers()
+			local markers = game.element._markers_by_type.custom_healthbar
+
+			for i = 1, #markers do
+				local widget = markers[i].widget
+
+				widget.alpha_multiplier = i == 2 and 0 or 1
+				widget.visible = i ~= 3
+				widget.content.status_icon_1 = "icon_a"
+				widget.content.status_stacks_1 = "16"
+				widget.content.status_icon_2 = "icon_b"
+				widget.content.status_stacks_2 = "40%"
+
+				for slot = 3, 16 do
+					widget.content["status_stacks_" .. slot] = ""
+				end
+
+				if i == 4 then
+					widget.content.status_icon_1 = nil
+					widget.content.status_icon_2 = nil
+					widget.content.status_stacks_1 = ""
+					widget.content.status_stacks_2 = ""
+					widget.content.status_stacks_16 = "5"
+				end
+			end
+		end
+
+		game.exec({ op = "install" })
+		game.exec({
+			op = "start",
+			pattern = { "r", "m" },
+			conditions = { r = { renderer = "r", visible = true }, m = { renderer = "markers", visible = true } },
+			frames = 5,
+			drop = 2,
+		})
+
+		for _ = 1, 9 do
+			game.frame()
+		end
+
+		-- The markers block's condition is applied at frame 10's start; its markers are new.
+		game.frame()
+		fill_markers()
+
+		for _ = 1, 10 do
+			game.frame()
+		end
+
+		local results = game.exec({ op = "results" })
+		local r, m = results.blocks[1], results.blocks[2]
+
+		t.eq(results.run.done, true)
+		-- Frames 4 to 8 recorded for Path R (see the text counters' test).
+		t.same(game.exec({ op = "raw", block = 1 }).series.r_grid_icons, { 4, 0, 1, 2, 3 })
+		t.same(game.exec({ op = "raw", block = 1 }).series.r_lane, { 10, 11, 10, 11, 10 })
+		t.same(r.grid_counters.r_grid_texts, { min = 0, median = 1, max = 3, mean = 1.2 })
+		t.same(r.grid_counters.r_grid_glyphs, { min = 0, median = 2, max = 6, mean = 2.4 })
+		t.same(r.grid_counters.r_grid_records, { min = 0, median = 1, max = 2, mean = 1.2 })
+		t.same(r.grid_counters.r_status_only, { min = 0, median = 0, max = 1, mean = 0.4 })
+		t.eq(r.grid_counters.m_grid_icons.max, 0, "no world markers in Path R's block")
+		-- Path R's status events: the counters grew by 5 frames' worth.
+		t.same(r.r_status_per_frame, { status_states = 1, status_ticks = 3, status_burns = 0, status_repacks = 1,
+			status_promotions = 0, status_windows = 2, reports = 4 })
+		-- The markers' block: markers 1 and 4 draw, 2 icons, 3 texts, 6 characters a frame.
+		t.same(m.grid_counters.m_grid_records, { min = 2, median = 2, max = 2, mean = 2 })
+		t.same(m.grid_counters.m_grid_icons, { min = 2, median = 2, max = 2, mean = 2 })
+		t.same(m.grid_counters.m_grid_texts, { min = 3, median = 3, max = 3, mean = 3 })
+		t.same(m.grid_counters.m_grid_glyphs, { min = 6, median = 6, max = 6, mean = 6 })
+		t.eq(m.grid_counters.r_grid_icons.max, 0, "no Path R draw in the markers' block")
+		t.eq(m.status_load, nil)
+
+		-- The reads allocate nothing.
+		local state = game.persistent.healthbars_bench.state
+		local run = state.run
+
+		state.run = { phase = "record", done = false }
+		collectgarbage("stop")
+
+		local before = collectgarbage("count")
+
+		for _ = 1, 1000 do
+			state.impl.sample_r_grid(runtime)
+			state.impl.sample_marker_slots(game.element)
+		end
+
+		local after = collectgarbage("count")
+
+		collectgarbage("restart")
+		state.run = run
+		t.eq(after - before, 0, "no allocation")
+		game.exec({ op = "remove" })
+
+		-- The engine through Path R's runtime while no marker template is registered.
+		local engine = { counters = { polls = 7, buffs_scanned = 21, fallbacks = 0, resolves = 2, percent_formats = 1 } }
+		local plain = new_game(t, { path_r = true })
+
+		plain.element._marker_templates.custom_healthbar = nil
+		plain.runtime.get_status = function()
+			return engine, {}
+		end
+		t.same(plain.exec({ op = "status" }).status_engine, { counters = engine.counters })
+		plain.on_r_draw = function()
+			engine.counters.polls = engine.counters.polls + 2
+		end
+		plain.exec({ op = "install" })
+		plain.exec({ op = "start", pattern = { "r" }, conditions = { r = { renderer = "r", visible = true } }, frames = 5,
+			drop = 2 })
+
+		for _ = 1, 20 do
+			plain.frame()
+		end
+
+		t.same(plain.exec({ op = "results" }).blocks[1].status_per_frame, { polls = 2, buffs_scanned = 0, fallbacks = 0 })
+		plain.exec({ op = "remove" })
 	end },
 }

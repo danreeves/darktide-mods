@@ -21,6 +21,11 @@
 --
 -- The condition { numbers = true } hits the harness's own enemies, one at a time, so that each bar
 -- keeps about one damage number (see numbers_tick). Host in the Psykhanium only.
+--
+-- The condition { status = "free2" | "free4" | "free6" | "dots" } keeps a load of DoTs or
+-- damage-free debuffs on the harness's own enemies (see status_tick), and every recorded frame
+-- counts the status slots each renderer drew (Path R's from its runtime, the world markers' from
+-- their widgets' content). Host in the Psykhanium only.
 
 local cmd = ... or {}
 local op = cmd.op or "status"
@@ -70,6 +75,18 @@ local PROBES = {
 	"r_numbered", -- numbered candidates (numbered_candidates)
 	"r_numbered_view", -- numbered candidates in view (numbered_in_view)
 	"r_dps", -- DPS reports drawn (dps_reports)
+	-- Path R's status counters after its draw (R3), only in recorded frames (sample_r_grid):
+	"r_grid_records", -- records whose status slots were drawn (dev_snapshot's grid_records)
+	"r_grid_icons", -- their icons (grid_icons)
+	"r_grid_texts", -- their texts (grid_texts)
+	"r_grid_glyphs", -- the texts' characters (grid_glyphs)
+	"r_lane", -- enemies whose status poll timers run (status_lane)
+	"r_status_only", -- records visible through an active indicator alone (status_only)
+	-- The world markers' status slots after their draw, only in recorded frames (sample_marker_slots):
+	"m_grid_records", -- visible Healthbars markers with a status slot that draws something
+	"m_grid_icons", -- their icons (status_icon_i not nil)
+	"m_grid_texts", -- their texts (status_stacks_i not "")
+	"m_grid_glyphs", -- the texts' characters
 }
 
 local acc = B.acc
@@ -80,8 +97,8 @@ end
 
 -- Swaps record the version of the harness that installed them: a wrapper from an older one runs
 -- that harness's own code (version 1 neither hits nor reads Path R's texts; version 2's hits raise
--- the character's procs), so start refuses it.
-local SWAP_VERSION = 3
+-- the character's procs; version 3 counts no status slots), so start refuses it.
+local SWAP_VERSION = 4
 
 -- The numbers condition's state (see numbers_tick). Its counters run over the life of the state;
 -- a block keeps them at its recording's start and end.
@@ -115,6 +132,49 @@ if not B.numbers then
 		skipped_aware = 0,
 		skipped_foreign = 0,
 		max_hit = 0,
+		stopped = false,
+	}
+end
+
+-- The status condition's state (see status_tick). Its counters run over the life of the state; a
+-- block keeps them at its recording's start and end.
+if not B.status_load then
+	B.status_load = {
+		on = false,
+		-- The load's name and its STATUS_LOADS entry while on.
+		load = false,
+		spec = false,
+		-- Set up when a condition turns it on: the enemies it keeps the load on; per enemy the local
+		-- index of its Focus Target (free6; false before its first visit) and its health at its last
+		-- visit (dots; false before it).
+		targets = false,
+		n_targets = 0,
+		focus = false,
+		last_health = false,
+		interval = 0,
+		next_t = false,
+		cursor = 0,
+		-- The enemies the dots load made unkillable, kept so until their DoTs ran out after the load
+		-- went off (status_ending), across runs and installs.
+		unkillable = {},
+		n_unkillable = 0,
+		ending_cursor = 0,
+		-- The main time of the last health change a visit saw (dots), or false.
+		health_changed_t = false,
+		-- Counters: enemies visited, stacks added, refreshes at the stack count, skipped visits, frames
+		-- that found the schedule more than a period behind, visits that saw a health change, Lua KB
+		-- allocated inside the visits, Focus Targets added and removed, enemies made killable again;
+		-- and why it stopped (false while it did not).
+		visits = 0,
+		adds = 0,
+		refreshes = 0,
+		skipped_gone = 0,
+		late = 0,
+		health_changes = 0,
+		kb = 0,
+		focus_added = 0,
+		focus_removed = 0,
+		made_killable = 0,
 		stopped = false,
 	}
 end
@@ -320,7 +380,8 @@ local NUMBERS_PROFILE = "knocked_down_tick"
 local NUMBERS_POWER_LEVEL = 100
 local NUMBERS_FLOOR = 0.5
 local NUMBERS_FIRST_BOUND = 0.1
-local NUMBERS_GAME_MODE = "shooting_range"
+-- The Psykhanium's game mode, where the numbers and status conditions run.
+local PSYKHANIUM_GAME_MODE = "shooting_range"
 local NUMBERS_COUNTERS = { "hits", "kb", "late", "skipped_guard", "skipped_gone", "skipped_aware", "skipped_foreign" }
 
 -- A live minion: never the player or another player's unit.
@@ -331,21 +392,21 @@ local function is_live_minion(unit)
 	return breed ~= nil and breed.breed_type == "minion"
 end
 
--- Why the numbers condition can't run here, or nil: the Psykhanium as host, with live minions the
--- harness spawned.
-local function numbers_refusal()
+-- Why the condition `what` (numbers or status) can't run here, or nil: the Psykhanium as host,
+-- with live minions the harness spawned.
+local function host_refusal(what)
 	local state = Managers.state
 	local game_mode = state and state.game_mode
 	local mode_name = game_mode and game_mode:game_mode_name()
 
-	if mode_name ~= NUMBERS_GAME_MODE then
-		return "numbers: only in the Psykhanium (game mode " .. tostring(mode_name) .. ")"
+	if mode_name ~= PSYKHANIUM_GAME_MODE then
+		return what .. ": only in the Psykhanium (game mode " .. tostring(mode_name) .. ")"
 	end
 
 	local game_session = state.game_session
 
 	if not (game_session and game_session:is_server()) then
-		return "numbers: only as host"
+		return what .. ": only as host"
 	end
 
 	for i = 1, #B.units do
@@ -354,7 +415,11 @@ local function numbers_refusal()
 		end
 	end
 
-	return "numbers: no live enemy the harness spawned (spawn first)"
+	return what .. ": no live enemy the harness spawned (spawn first)"
+end
+
+local function numbers_refusal()
+	return host_refusal("numbers")
 end
 
 -- Turns the condition on, set up once: a condition that keeps it on keeps its schedule. Errors
@@ -565,6 +630,463 @@ local function snapshot_numbers(out)
 	end
 end
 
+-- ---------------------------------------------------------------------------------------------
+-- The status condition: a load of damage-free debuffs or of DoTs kept on the harness's own
+-- enemies, for the status grid's rows (R-20 to R-26). Host in the Psykhanium only.
+--
+-- A load is a list of buff templates, each with a stack count. A visit gives one enemy each buff of
+-- its load up to that count, through its buff extension's add_internally_controlled_buff with no
+-- owner unit, as the game adds Empyric Shock
+-- (scripts/settings/buff/archetype_buff_templates/psyker_buff_templates.lua:3562). With no owner
+-- nothing reaches a player: a buff's events are raised on its owner's extension too
+-- (scripts/extension_systems/buff/buff_extension_base.lua:1426-1451), and a DoT's tick then has no
+-- attacker, Bleed's the enemy itself (scripts/settings/buff/weapon_buff_templates.lua:65-96,
+-- 119-252, 253-332, 1467-1492, 2482-2514). A buff already at its count gets
+-- refresh_duration_of_stacking_buff instead: its start time moves and no stack is added
+-- (buff_extension_base.lua:646-651), so the enemy's indicators keep their signature (no repack, no
+-- window). An add at the count would not do: Skullcrusher's, Thunderstrike's and Empyric Shock's
+-- templates have max_stacks but no max_stacks_cap, so each add adds a stack and a local index
+-- (buff_extension_base.lua:484-512, 614-631; weapon_buff_templates.lua:343-367;
+-- psyker_buff_templates.lua:3566-3575). A buff with a duration finishes on it however it was added
+-- (scripts/extension_systems/buff/buffs/buff.lua:28-61; buff_extension_base.lua:221-233), so each
+-- enemy is visited every `period` seconds, less than every timed buff's duration (checked when the
+-- load goes on). Focus Target
+-- (veteran_improved_tag_debuff) has no duration: it is added once per enemy as an externally
+-- controlled buff, kept by its local index, and removed by it when the load goes off
+-- (scripts/extension_systems/buff/minion_buff_extension.lua:285-335).
+--
+-- The visits run in the UIManager.update swap, at the start of the frame, outside every timed
+-- section, spread out: one enemy every period / N seconds, at most STATUS_VISITS_PER_FRAME in a
+-- frame; a frame that finds the schedule more than a period behind starts it again from there and
+-- counts as late. A frame without a visit allocates nothing.
+--
+-- Never kills, never staggers: the debuffs deal no damage. The DoTs deal theirs through the game's
+-- Attack.execute in their interval functions, with no impact power
+-- (scripts/settings/damage/damage_profiles/buff_damage_profile_templates.lua:301-356, 417-466,
+-- 652-683), so they add nothing to a stagger (scripts/utilities/attack/stagger_calculation.lua:
+-- 66-93, 127-159); the dots load makes its enemies unkillable first
+-- (scripts/extension_systems/health/health_extension.lua:208-218), and they stay so after it went
+-- off until their DoTs ran out (status_ending) or they are despawned. Never touches the player:
+-- only live minions the harness spawned, no owner unit, no attack of its own.
+-- ---------------------------------------------------------------------------------------------
+
+-- The most enemies one frame visits.
+local STATUS_VISITS_PER_FRAME = 4
+
+-- The loads: each buff as { template, stacks }, and n_buffs; `period`, the seconds between two
+-- visits of one enemy; Focus Target in free6; unkillable enemies in dots. The debuffs are held at
+-- their stack caps or max_stacks, the DoTs at 8 stacks (Phosphor Burn at its 1). Their indicators
+-- in the default display modes (Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua:
+-- 153-253): free2 2 icons and 1 text (Brittleness's centred "40%"; Melee damage taken an icon);
+-- free4 4 and 3 (Skullcrusher's and Thunderstrike's "8"); free6 6 and 5 (Increased damage taken's
+-- percent, Empyric Shock's "5"); dots 6 and 5 (every DoT's "8" but Phosphor Burn's icon).
+local STATUS_LOADS = {
+	free2 = {
+		period = 2,
+		buffs = { { "rending_debuff", 16 }, { "ogryn_staggering_damage_taken_increase", 1 } },
+	},
+	free4 = {
+		period = 2,
+		buffs = {
+			{ "rending_debuff", 16 }, { "ogryn_staggering_damage_taken_increase", 1 },
+			{ "increase_damage_received_while_staggered", 8 }, { "increase_impact_received_while_staggered", 8 },
+		},
+	},
+	free6 = {
+		period = 2,
+		buffs = {
+			{ "rending_debuff", 16 }, { "ogryn_staggering_damage_taken_increase", 1 },
+			{ "increase_damage_received_while_staggered", 8 }, { "increase_impact_received_while_staggered", 8 },
+			{ "psyker_force_staff_quick_attack_debuff", 5 },
+		},
+		focus = "veteran_improved_tag_debuff",
+	},
+	dots = {
+		period = 1,
+		buffs = {
+			{ "bleed", 8 }, { "bleed_long", 8 }, { "flamer_assault", 8 }, { "phosphor_burn", 1 }, { "warp_fire", 8 },
+			{ "neurotoxin_interval_buff", 8 },
+		},
+		unkillable = true,
+	},
+}
+
+for _, spec in pairs(STATUS_LOADS) do
+	spec.n_buffs = #spec.buffs
+end
+
+-- The condition's counters, which a block keeps at its recording's start and end.
+local STATUS_LOAD_COUNTERS = { "visits", "adds", "refreshes", "skipped_gone", "late", "health_changes", "kb",
+	"focus_added", "focus_removed", "made_killable" }
+
+-- Why the status condition can't run here, or nil (see host_refusal).
+local function status_refusal()
+	return host_refusal("status")
+end
+
+-- Removes enemy i's Focus Target by its local index, while the enemy still carries it.
+local function status_remove_focus(sl, i)
+	local index = sl.focus[i]
+	local unit = sl.targets[i]
+	local buff_extension = index and ALIVE[unit] and ScriptUnit.has_extension(unit, "buff_system")
+
+	if buff_extension and buff_extension:has_running_buff_with_index(index) then
+		buff_extension:remove_externally_controlled_buff(index)
+		sl.focus_removed = sl.focus_removed + 1
+	end
+
+	sl.focus[i] = false
+end
+
+-- Turns the condition off: no more visits, and every Focus Target removed by its index. The dots
+-- load's enemies stay unkillable until their DoTs ran out (status_ending). Returns the first error a
+-- removal raised, or nil.
+local function status_off()
+	local sl = B.status_load
+
+	if not sl.on then
+		return nil
+	end
+
+	sl.on = false
+
+	local failed
+
+	if sl.focus then
+		for i = 1, sl.n_targets do
+			local ok, err = pcall(status_remove_focus, sl, i)
+
+			if not ok and not failed then
+				failed = tostring(err)
+			end
+		end
+	end
+
+	sl.load, sl.spec, sl.targets, sl.n_targets, sl.focus, sl.last_health = false, false, false, 0, false, false
+	sl.next_t = false
+
+	return failed
+end
+
+-- Turns the condition on with load `name`, set up once: a condition that keeps the same load keeps
+-- its schedule. Errors (caught by apply_pending, which ends the run) where it can't run.
+local function status_on(name)
+	local sl = B.status_load
+
+	if sl.on then
+		if sl.load == name then
+			return
+		end
+
+		local failed = status_off()
+
+		if failed then
+			error("status: removing Focus Target failed: " .. failed, 0)
+		end
+	end
+
+	local spec = STATUS_LOADS[name]
+
+	if not spec then
+		error("status: no load " .. tostring(name) .. " (free2, free4, free6 or dots)", 0)
+	end
+
+	local refusal = status_refusal()
+
+	if refusal then
+		error(refusal, 0)
+	end
+
+	-- Each buff as the game defines it: stacking to at least the load's count, and timed longer than
+	-- a period; Focus Target without a duration. A game update that changes one stops here.
+	local templates = require("scripts/settings/buff/buff_templates")
+
+	for b = 1, spec.n_buffs do
+		local buff_name, stacks = spec.buffs[b][1], spec.buffs[b][2]
+		local template = templates[buff_name]
+
+		if not template then
+			error("status: no buff template " .. buff_name, 0)
+		elseif type(template.max_stacks) ~= "number" or template.max_stacks < stacks then
+			error("status: " .. buff_name .. " does not stack to " .. stacks, 0)
+		elseif type(template.duration) ~= "number" or template.duration <= spec.period then
+			error("status: " .. buff_name .. " does not last longer than a visit's period of " .. spec.period .. " s", 0)
+		end
+	end
+
+	if spec.focus then
+		local template = templates[spec.focus]
+
+		if not template or template.duration ~= nil then
+			error("status: " .. spec.focus .. " is missing or has a duration", 0)
+		end
+	end
+
+	-- The targets, fixed until the condition goes off; status_refusal found at least one live minion.
+	local targets = {}
+
+	for i = 1, #B.units do
+		local unit = B.units[i]
+
+		if is_live_minion(unit) and ScriptUnit.has_extension(unit, "buff_system") then
+			if spec.unkillable then
+				local health_extension = ScriptUnit.has_extension(unit, "health_system")
+
+				if not (health_extension and type(health_extension.set_unkillable) == "function") then
+					error("status: an enemy's health extension can't be made unkillable", 0)
+				end
+			end
+
+			targets[#targets + 1] = unit
+		end
+	end
+
+	local n = #targets
+
+	if n == 0 then
+		error("status: no live enemy the harness spawned has a buff extension", 0)
+	end
+
+	local focus, last_health = false, false
+
+	if spec.focus then
+		focus = {}
+
+		for i = 1, n do
+			focus[i] = false
+		end
+	end
+
+	-- The dots load: every target unkillable before its first DoT, and listed once for status_ending.
+	if spec.unkillable then
+		last_health = {}
+
+		local units = sl.unkillable
+
+		for i = 1, n do
+			local unit = targets[i]
+			local listed = false
+
+			last_health[i] = false
+			ScriptUnit.has_extension(unit, "health_system"):set_unkillable(true)
+
+			for k = 1, sl.n_unkillable do
+				if units[k] == unit then
+					listed = true
+
+					break
+				end
+			end
+
+			if not listed then
+				sl.n_unkillable = sl.n_unkillable + 1
+				units[sl.n_unkillable] = unit
+			end
+		end
+	end
+
+	-- The buffs' own clock, as the game's adds pass it.
+	sl.fixed_time = require("scripts/utilities/fixed_frame").get_latest_fixed_time
+	sl.load, sl.spec = name, spec
+	sl.targets, sl.n_targets, sl.focus, sl.last_health = targets, n, focus, last_health
+	sl.interval = spec.period / n
+	sl.next_t, sl.cursor, sl.health_changed_t, sl.stopped = false, 0, false, false
+	sl.on = true
+end
+
+-- Stops the condition and the run, whose remaining blocks would have no load: the run's final
+-- condition is applied at the next frame's start.
+local function status_stop(reason)
+	local failed = status_off()
+	local sl = B.status_load
+
+	sl.stopped = failed and reason .. "; removing Focus Target failed: " .. failed or reason
+
+	local run = B.run
+
+	if run and not run.done then
+		run.done = true
+		run.error = sl.stopped
+		queue_condition(run.final or {}, false)
+	end
+end
+
+-- One enemy's visit: each buff of the load up to its count, or its start time refreshed at the
+-- count; Focus Target once; the dots load also reads its health. An enemy that is gone or dead
+-- skips its turn.
+local function status_visit(sl, i, t)
+	local unit = sl.targets[i]
+	local buff_extension = HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, "buff_system")
+
+	if not buff_extension then
+		sl.skipped_gone = sl.skipped_gone + 1
+
+		return
+	end
+
+	local kb = collectgarbage("count")
+	local fixed_t = sl.fixed_time()
+	local spec = sl.spec
+	local buffs = spec.buffs
+
+	for b = 1, spec.n_buffs do
+		local buff = buffs[b]
+		local name, stacks = buff[1], buff[2]
+		local current = buff_extension:current_stacks(name)
+
+		if current < stacks then
+			for _ = current + 1, stacks do
+				buff_extension:add_internally_controlled_buff(name, fixed_t)
+			end
+
+			sl.adds = sl.adds + stacks - current
+		else
+			buff_extension:refresh_duration_of_stacking_buff(name, fixed_t)
+			sl.refreshes = sl.refreshes + 1
+		end
+	end
+
+	local focus = spec.focus
+
+	if focus and not sl.focus[i] then
+		local _, index = buff_extension:add_externally_controlled_buff(focus, fixed_t)
+
+		if not index then
+			error("no local index for " .. focus)
+		end
+
+		sl.focus[i] = index
+		sl.focus_added = sl.focus_added + 1
+	end
+
+	local last_health = sl.last_health
+
+	if last_health then
+		local health_extension = ScriptUnit.has_extension(unit, "health_system")
+		local health = health_extension and health_extension:current_health()
+
+		if health and health ~= last_health[i] then
+			last_health[i] = health
+			sl.health_changes = sl.health_changes + 1
+			sl.health_changed_t = t
+		end
+	end
+
+	sl.kb = sl.kb + collectgarbage("count") - kb
+	sl.visits = sl.visits + 1
+end
+
+-- Every frame while the condition is on, from the UIManager.update swap: the start of the frame,
+-- before the HUD's update, outside every timed section. The next enemies in turn get their visits
+-- while due, so each one every period, at most STATUS_VISITS_PER_FRAME a frame. A visit that
+-- raises stops the condition and the run.
+local function status_tick(sl, t)
+	local due = sl.next_t
+
+	if due and t < due then
+		return
+	end
+
+	if not due then
+		due = t
+	elseif t - due > sl.spec.period then
+		sl.late = sl.late + 1
+		due = t
+	end
+
+	local n, interval = sl.n_targets, sl.interval
+
+	for _ = 1, STATUS_VISITS_PER_FRAME do
+		local i = sl.cursor % n + 1
+
+		sl.cursor = i
+
+		local ok, err = pcall(status_visit, sl, i, t)
+
+		if not ok then
+			status_stop("status: a visit failed: " .. tostring(err))
+
+			return
+		end
+
+		due = due + interval
+
+		if t < due then
+			break
+		end
+	end
+
+	sl.next_t = due
+end
+
+-- Whether enemy i of the unkillable list is done: despawned, or killable again once none of the
+-- dots load's DoTs is left on it.
+local function status_end_unit(sl, i)
+	local unit = sl.unkillable[i]
+
+	if not ALIVE[unit] then
+		return true
+	end
+
+	local buff_extension = ScriptUnit.has_extension(unit, "buff_system")
+
+	if buff_extension then
+		local dots = STATUS_LOADS.dots
+
+		for b = 1, dots.n_buffs do
+			if buff_extension:has_buff_using_buff_template(dots.buffs[b][1]) then
+				return false
+			end
+		end
+	end
+
+	local health_extension = ScriptUnit.has_extension(unit, "health_system")
+
+	if health_extension then
+		health_extension:set_unkillable(false)
+		sl.made_killable = sl.made_killable + 1
+	end
+
+	return true
+end
+
+-- Every frame while the dots load is off and an enemy it made unkillable is left, from the
+-- UIManager.update swap: one enemy in turn, made killable again once its DoTs ran out. An enemy
+-- whose check raises leaves the list as it is, unkillable, and the reason is kept.
+local function status_ending(sl)
+	local n = sl.n_unkillable
+	local i = sl.ending_cursor % n + 1
+	local ok, done = pcall(status_end_unit, sl, i)
+
+	if not ok then
+		sl.stopped = "status: an enemy stays unkillable: " .. tostring(done)
+		done = true
+	end
+
+	if done then
+		local units = sl.unkillable
+
+		units[i] = units[n]
+		units[n] = nil
+		sl.n_unkillable = n - 1
+		sl.ending_cursor = i - 1
+	else
+		sl.ending_cursor = i
+	end
+end
+
+-- The status condition's counters into a table of the block's, which the run's start already gave
+-- every field.
+local function snapshot_status_load(out)
+	local sl = B.status_load
+
+	for i = 1, #STATUS_LOAD_COUNTERS do
+		local name = STATUS_LOAD_COUNTERS[i]
+
+		out[name] = sl[name]
+	end
+end
+
 local function apply_condition(condition)
 	set_healthbars_enabled(condition.enabled ~= false)
 
@@ -589,6 +1111,16 @@ local function apply_condition(condition)
 	else
 		numbers_off()
 	end
+
+	if condition.status ~= nil then
+		status_on(condition.status)
+	else
+		local failed = status_off()
+
+		if failed then
+			error("status: removing Focus Target failed: " .. failed, 0)
+		end
+	end
 end
 
 local function apply_pending()
@@ -607,8 +1139,9 @@ local function apply_pending()
 	local run = B.run
 
 	if not ok then
-		-- No hits under a condition that was not applied in full.
+		-- No hits and no load under a condition that was not applied in full.
 		numbers_off()
+		status_off()
 
 		if block_index and run and not run.done then
 			run.done = true
@@ -618,14 +1151,24 @@ local function apply_pending()
 end
 
 -- The UIManager.update swap's work at the start of every frame: a queued condition, then the
--- numbers condition's hit, if one is due.
+-- numbers condition's hit, if one is due, then the status condition's visits, or while no load is
+-- on, one of the dots load's unkillable enemies checked for its DoTs' end.
 local function frame_start(t)
+	B.last_frame_t = t
 	apply_pending()
 
 	local nb = B.numbers
 
 	if nb.on then
 		numbers_tick(nb, t)
+	end
+
+	local sl = B.status_load
+
+	if sl.on then
+		status_tick(sl, t)
+	elseif sl.n_unkillable > 0 then
+		status_ending(sl)
 	end
 end
 
@@ -697,11 +1240,100 @@ local function sample_r_texts(runtime)
 	acc.r_numbers = pool and pool.n_live or 0
 end
 
+-- Path R's status counters for the frame (R3), from the Path R draw swap after its timed section,
+-- like sample_r_texts: the status slots of its last draw (records with slots drawn, their icons,
+-- texts and the texts' characters), its poll lane and the records visible through an active
+-- indicator alone, the runtime's and its records' own fields, which dev_snapshot copies as
+-- grid_records, grid_icons, grid_texts, grid_glyphs, status_lane and status_only
+-- (Healthbars/scripts/mods/Healthbars/HealthbarsRuntime.lua:418-421, 453-456, 522-525, 562, 568).
+-- Reads only, so nothing is allocated; 0 for a Healthbars without them.
+local function sample_r_grid(runtime)
+	local run = B.run
+
+	if not run or run.done or run.phase ~= "record" then
+		return
+	end
+
+	acc.r_grid_records = runtime.n_grid_records or 0
+	acc.r_grid_icons = runtime.n_grid_icons or 0
+	acc.r_grid_texts = runtime.n_grid_texts or 0
+	acc.r_grid_glyphs = runtime.n_grid_glyphs or 0
+
+	local records = runtime.records
+
+	acc.r_lane = records and records.n_lane or 0
+	acc.r_status_only = records and records.n_gonly or 0
+end
+
+-- The content ids of a Healthbars marker's 16 status slots, each an icon (a texture pass, drawn
+-- while its value is not nil) and a text (a text pass, drawn while it is not "")
+-- (Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua:92-132;
+-- Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:330, 806-857). Made here, so a frame
+-- builds no string.
+local SLOT_ICON_IDS, SLOT_TEXT_IDS = {}, {}
+
+for i = 1, 16 do
+	SLOT_ICON_IDS[i] = "status_icon_" .. i
+	SLOT_TEXT_IDS[i] = "status_stacks_" .. i
+end
+
+-- The world markers' status slots for the frame, from the _draw_markers swap after its timed
+-- section, only while a block records: of each visible Healthbars marker (drawn, its widget visible
+-- with an alpha above 0, as marker_counts counts them), the icons and texts its slot passes draw,
+-- with the texts' characters. Reads only, so nothing is allocated.
+local function sample_marker_slots(element)
+	local run = B.run
+
+	if not run or run.done or run.phase ~= "record" then
+		return
+	end
+
+	local markers = healthbar_markers(element)
+	local records, icons, texts, glyphs = 0, 0, 0, 0
+
+	if markers then
+		local icon_ids, text_ids = SLOT_ICON_IDS, SLOT_TEXT_IDS
+
+		for i = 1, #markers do
+			local marker = markers[i]
+			local widget = marker.draw and marker.widget
+
+			if widget and widget.visible ~= false and (widget.alpha_multiplier or 1) > 0 then
+				local content = widget.content
+				local drawn = icons + texts
+
+				for slot = 1, 16 do
+					if content[icon_ids[slot]] ~= nil then
+						icons = icons + 1
+					end
+
+					local text = content[text_ids[slot]]
+
+					if type(text) == "string" and text ~= "" then
+						texts = texts + 1
+						glyphs = glyphs + #text
+					end
+				end
+
+				if icons + texts > drawn then
+					records = records + 1
+				end
+			end
+		end
+	end
+
+	acc.m_grid_records = records
+	acc.m_grid_icons = icons
+	acc.m_grid_texts = texts
+	acc.m_grid_glyphs = glyphs
+end
+
 -- The status engine of the DoT and debuff indicators (HealthbarsStatus.lua), through the function
 -- the marker template hands it out by (template.get_status): the registered template, or else a
--- live marker's copy. Nil for a Healthbars without the engine, or while no Healthbars marker
--- template is registered (Path R draws the bars, or Healthbars is off; boss bars poll it then too,
--- uncounted here).
+-- live marker's copy, or else, while no Healthbars marker template is registered (Path R draws the
+-- bars, or Healthbars is off), Path R's runtime's copy of that function (runtime.get_status,
+-- Healthbars/scripts/mods/Healthbars/HealthbarsRuntime.lua:141-143). One engine, so its counters go
+-- on across a renderer switch. Nil for a Healthbars without the engine.
 local function marker_get_status()
 	local element = world_markers()
 	local templates = element and element._marker_templates
@@ -714,6 +1346,12 @@ local function marker_get_status()
 	end
 
 	local get_status = template and template.get_status
+
+	if type(get_status) ~= "function" then
+		local runtime = path_r_runtime()
+
+		get_status = runtime and rawget(runtime, "get_status")
+	end
 
 	return type(get_status) == "function" and get_status or nil
 end
@@ -802,6 +1440,7 @@ local function advance(run, element)
 			snapshot_status(run.current.status_at_start)
 			snapshot_boss(run.current.boss_at_start)
 			snapshot_numbers(run.current.numbers_at_start)
+			snapshot_status_load(run.current.load_at_start)
 			run.phase = "record"
 			run.index = 1
 		end
@@ -813,6 +1452,7 @@ local function advance(run, element)
 		snapshot_status(current.status_at_end)
 		snapshot_boss(current.boss_at_end)
 		snapshot_numbers(current.numbers_at_end)
+		snapshot_status_load(current.load_at_end)
 		current.markers_at_end, current.drawn_at_end, current.visible_at_end = alive, drawn, visible
 		B.results[#B.results + 1] = current
 		run.current = nil
@@ -907,6 +1547,8 @@ B.impl = {
 	frame_start = frame_start,
 	apply_pending = apply_pending,
 	sample_r_texts = sample_r_texts,
+	sample_r_grid = sample_r_grid,
+	sample_marker_slots = sample_marker_slots,
 	force_boss_writes = force_boss_writes,
 }
 
@@ -1134,6 +1776,8 @@ local function install()
 			kb = collectgarbage("count") - kb
 			acc.drw = acc.drw + SINCE(h)
 			acc.kb = acc.kb + kb
+			-- After the timed section: the status slots drawn, while a block records.
+			B.impl.sample_marker_slots(self)
 		end
 	end)
 
@@ -1251,10 +1895,12 @@ local function install()
 				acc.r_drw = acc.r_drw + SINCE(h)
 				acc.kb = acc.kb + kb
 
-				-- After the timed section: the bars and, while a block records, the texts.
+				-- After the timed section: the bars and, while a block records, the texts and the
+				-- status counters.
 				if element == runtime.attached then
 					acc.r_drawn = runtime.n_drawn or 0
 					B.impl.sample_r_texts(runtime)
+					B.impl.sample_r_grid(runtime)
 				end
 			end
 		end)
@@ -1329,6 +1975,27 @@ local function remove()
 	end
 
 	numbers_off()
+
+	-- The status condition: no more visits, Focus Target removed. The dots load's enemies whose DoTs
+	-- ran out become killable again now; the others stay unkillable, as no frame checks them
+	-- without the swaps, until an install's frames do or they are despawned.
+	local sl = B.status_load
+
+	if sl.on then
+		local failed = status_off()
+
+		report[#report + 1] = failed and "status: off; removing Focus Target failed: " .. failed or "status: off"
+	end
+
+	sl.ending_cursor = 0
+
+	for _ = 1, sl.n_unkillable do
+		status_ending(sl)
+	end
+
+	if sl.n_unkillable > 0 then
+		report[#report + 1] = "status: enemies left unkillable while their DoTs run (despawn them): " .. sl.n_unkillable
+	end
 
 	if B.boss_force_writes then
 		report[#report + 1] = "boss_force_writes: off"
@@ -1438,6 +2105,8 @@ local SCALE = {
 	r_upd = 1000, r_drw = 1000, -- ms to µs
 	fn_calls = 1, kb = 1, boss_kb = 1, gc_ms = 1, frame_ms = 1, r_drawn = 1, ring = 1,
 	r_texts = 1, r_numbers = 1, r_numbered = 1, r_numbered_view = 1, r_dps = 1,
+	r_grid_records = 1, r_grid_icons = 1, r_grid_texts = 1, r_grid_glyphs = 1, r_lane = 1, r_status_only = 1,
+	m_grid_records = 1, m_grid_icons = 1, m_grid_texts = 1, m_grid_glyphs = 1,
 }
 
 -- Path R's text counters per recorded frame, by dev_snapshot's names: min, median and max (and the
@@ -1488,6 +2157,73 @@ local function numbers_summary(block, frames, frame_ms_mean)
 		skipped_gone = at_end.skipped_gone - at_start.skipped_gone,
 		skipped_aware = at_end.skipped_aware - at_start.skipped_aware,
 		skipped_foreign = at_end.skipped_foreign - at_start.skipped_foreign,
+	}
+end
+
+-- The status slots each renderer drew per recorded frame, and Path R's poll lane and records visible
+-- through an indicator alone: min, median, max and mean, from the block's stats. 0 for a renderer
+-- that did not draw the bars.
+local GRID_PROBES = { "r_grid_records", "r_grid_icons", "r_grid_texts", "r_grid_glyphs", "r_lane", "r_status_only",
+	"m_grid_records", "m_grid_icons", "m_grid_texts", "m_grid_glyphs" }
+
+local function grid_counters(stats)
+	local counters = {}
+
+	for i = 1, #GRID_PROBES do
+		local name = GRID_PROBES[i]
+		local s = stats[name]
+
+		counters[name] = { min = s.min, median = s.median, max = s.max, mean = s.mean }
+	end
+
+	return counters
+end
+
+-- Path R's status events per recorded frame, from its counters at the block's start and end: states
+-- made, due ticks, burns, slot writes, promotions and windows a poll made, and the attack reports
+-- it read. Nil without them (a Path R before R3, or none).
+local R_STATUS_COUNTERS = { "status_states", "status_ticks", "status_burns", "status_repacks", "status_promotions",
+	"status_windows", "reports" }
+
+local function r_status_per_frame(at_start, at_end, frames)
+	if not (at_start and at_end and at_start.status_ticks and at_end.status_ticks) or frames <= 0 then
+		return nil
+	end
+
+	local out = {}
+
+	for i = 1, #R_STATUS_COUNTERS do
+		local name = R_STATUS_COUNTERS[i]
+
+		out[name] = (at_end[name] - at_start[name]) / frames
+	end
+
+	return out
+end
+
+-- The status condition's work in the block's recorded frames: its load, enemies visited, stacks
+-- added, refreshes at the count, skipped visits, late frames, visits that saw a health change (dots:
+-- 0 once every enemy's health stays), and the Lua KB allocated inside the visits, in all and per
+-- visit. Nil for a block without the condition.
+local function status_load_summary(block)
+	local at_start, at_end = block.load_at_start, block.load_at_end
+
+	if not (block.status and at_start and at_end and at_start.visits and at_end.visits) then
+		return nil
+	end
+
+	local visits, kb = at_end.visits - at_start.visits, at_end.kb - at_start.kb
+
+	return {
+		load = block.status,
+		visits = visits,
+		adds = at_end.adds - at_start.adds,
+		refreshes = at_end.refreshes - at_start.refreshes,
+		skipped_gone = at_end.skipped_gone - at_start.skipped_gone,
+		late = at_end.late - at_start.late,
+		health_changes = at_end.health_changes - at_start.health_changes,
+		kb = kb,
+		kb_per_visit = visits > 0 and kb / visits or nil,
 	}
 end
 
@@ -1576,7 +2312,10 @@ local function block_summary(block)
 		r_us_per_drawn_bar = drawn > 0 and (stats.r_upd.mean + stats.r_drw.mean) / drawn or nil,
 		r_text_counters = path_r and r_text_counters(stats) or nil,
 		r_us_per_text = texts > 0 and stats.r_us.median / texts or nil,
+		r_status_per_frame = r_status_per_frame(block.r_at_start, block.r_at_end, n),
+		grid_counters = grid_counters(stats),
 		numbers = numbers_summary(block, n, stats.frame_ms.mean),
+		status_load = status_load_summary(block),
 		stats = stats,
 	}
 end
@@ -1719,10 +2458,15 @@ local function spawn(options)
 	return { queued = queued, skipped_off_navmesh = skipped, breed = breed, rows = rows, columns = columns }
 end
 
--- The numbers condition's targets go with the harness's enemies: it stops, and the run with it.
+-- The numbers and status conditions' targets go with the harness's enemies: they stop, and the run
+-- with them; the status condition removes its Focus Targets first, while the enemies are there.
 local function stop_numbers_at_despawn()
 	if B.numbers.on then
 		numbers_stop(B.numbers, "numbers: the harness's enemies were despawned; stopped")
+	end
+
+	if B.status_load.on then
+		status_stop("status: the harness's enemies were despawned; stopped")
 	end
 end
 
@@ -2884,6 +3628,26 @@ local function numbers_status()
 	return info
 end
 
+-- The status condition: on or not, its load, targets and period while on, its counters, why it
+-- stopped, the enemies the dots load left unkillable, and the seconds since a visit last saw an
+-- enemy's health change (dots: a warm-up is done once that passes 2).
+local function status_load_status()
+	local sl = B.status_load
+	local info = {
+		on = sl.on,
+		load = sl.on and sl.load or nil,
+		targets = sl.on and sl.n_targets or nil,
+		period_s = sl.on and sl.spec.period or nil,
+		unkillable = sl.n_unkillable,
+		stopped = sl.stopped or nil,
+		health_quiet_s = sl.health_changed_t and B.last_frame_t and B.last_frame_t - sl.health_changed_t or nil,
+	}
+
+	snapshot_status_load(info)
+
+	return info
+end
+
 local function status()
 	local swaps = {}
 
@@ -2927,6 +3691,7 @@ local function status()
 		path_r = path_r,
 		status_engine = status_info(),
 		numbers = protected(numbers_status),
+		status_load = protected(status_load_status),
 		boss = {
 			force_writes = B.boss_force_writes == true,
 			renderer_kept = B.boss_ui_renderer ~= nil,
@@ -2974,7 +3739,10 @@ end
 -- test (the counters frustum_checks and frustum_mismatches, split into frustum_draw_only,
 -- frustum_engine_only_screen and frustum_engine_only_near); numbers = true hits the harness's own
 -- enemies so that each bar keeps about one damage number (numbers_tick; refused outside the
--- Psykhanium as host, or without a live enemy the harness spawned).
+-- Psykhanium as host, or without a live enemy the harness spawned); status = "free2", "free4",
+-- "free6" or "dots" keeps that load of debuffs or DoTs on the harness's own enemies (status_tick;
+-- refused likewise, and in a run that names two loads, or the dots load and a numbers condition,
+-- whose hits the DoTs' damage would stop).
 local function start(options)
 	if #B.swaps == 0 then
 		return { error = "install first" }
@@ -3016,6 +3784,7 @@ local function start(options)
 
 	local plan = {}
 	local frames = options.frames or 300
+	local load, numbers
 
 	for i = 1, #pattern do
 		local name = pattern[i]
@@ -3023,6 +3792,32 @@ local function start(options)
 
 		if not condition then
 			return { error = "unknown condition " .. tostring(name) }
+		end
+
+		local status_load = condition.status
+
+		if status_load ~= nil then
+			if not STATUS_LOADS[status_load] then
+				return { error = "condition " .. tostring(name) .. ": status must be \"free2\", \"free4\", \"free6\" or \"dots\"" }
+			end
+
+			local refusal = status_refusal()
+
+			if refusal then
+				return { error = "condition " .. tostring(name) .. ": " .. refusal }
+			end
+
+			if load and load ~= status_load then
+				return { error = "status: one load per run, not " .. load .. " and " .. status_load }
+			end
+
+			load = status_load
+		end
+
+		numbers = numbers or condition.numbers == true
+
+		if load == "dots" and numbers then
+			return { error = "status: the dots load's damage would stop a numbers condition's hits: not in one run" }
 		end
 
 		if condition.renderer ~= nil and condition.renderer ~= "markers" and condition.renderer ~= "r" then
@@ -3075,6 +3870,12 @@ local function start(options)
 		snapshot_numbers(numbers_at_start)
 		snapshot_numbers(numbers_at_end)
 
+		-- The status condition's counters at the block's start and end, likewise.
+		local load_at_start, load_at_end = {}, {}
+
+		snapshot_status_load(load_at_start)
+		snapshot_status_load(load_at_end)
+
 		plan[i] = {
 			label = name,
 			enabled = condition.enabled,
@@ -3085,6 +3886,7 @@ local function start(options)
 			los_clear = condition.los_clear,
 			frustum_check = condition.frustum_check,
 			numbers = condition.numbers,
+			status = condition.status,
 			data = data,
 			r_at_start = r_at_start,
 			r_at_end = r_at_end,
@@ -3094,6 +3896,8 @@ local function start(options)
 			boss_at_end = boss_at_end,
 			numbers_at_start = numbers_at_start,
 			numbers_at_end = numbers_at_end,
+			load_at_start = load_at_start,
+			load_at_end = load_at_end,
 		}
 	end
 
