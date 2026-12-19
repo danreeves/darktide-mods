@@ -37,6 +37,33 @@ return {
 						default_value = true,
 					},
 					{
+						setting_id = "proportional_golden_health_bar",
+						type = "checkbox",
+						default_value = false,
+						sub_widgets = {
+							{
+								setting_id = "golden_health_bar_color",
+								type = "dropdown",
+								default_value = "warm",
+								options = {
+									{ text = "golden_health_bar_color_vanilla", value = "vanilla" },
+									{ text = "golden_health_bar_color_darker", value = "darker" },
+									{ text = "golden_health_bar_color_warm", value = "warm" },
+									{ text = "golden_health_bar_color_custom", value = "custom", show_widgets = { 1 } },
+								},
+								sub_widgets = {
+									{
+										-- no alpha, like the game's gold
+										setting_id = "golden_health_bar_custom_color",
+										type = "color",
+										default_value = { 255, 218, 165, 32 }, -- ARGB, golden_rod, the warm gold
+										has_alpha = false,
+									},
+								},
+							},
+						},
+					},
+					{
 						setting_id = "toughness_text",
 						type = "checkbox",
 						default_value = true,
