@@ -192,9 +192,9 @@ function Runtime.new(deps)
 			draws_dps = true,
 			draws_labels = true,
 			Localize = natives.Localize,
-			-- R3's DoT and debuff indicators: polled, not kept or drawn yet.
+			-- R3's DoT and debuff indicators: polled, and keeping records visible; not drawn yet.
 			polls_status = true,
-			draws_status = false,
+			draws_status = true,
 			draws_grid = false,
 		})
 		sight = Sight.new({

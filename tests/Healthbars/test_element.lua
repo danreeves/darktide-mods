@@ -1155,9 +1155,11 @@ test("dev_snapshot copies the counters into the caller's table", function(t)
 	t.eq(out.numbered_in_view, 1)
 end)
 
--- R3: the element's records poll the DoT and debuff indicators (polls_status), and draw nothing of
--- them yet: the bars are the same as with every indicator off.
-test("the element's records poll the indicators through the update and draw nothing of them yet", function(t)
+-- R3: the element's records poll the DoT and debuff indicators (polls_status), and the indicators
+-- keep records visible (draws_status): an enemy never hit with an active indicator becomes a record
+-- and its bar is drawn through the element, as its marker's widget shows. With the indicators off
+-- only the enemy hit has a bar.
+test("an enemy never hit with an active indicator becomes a record and draws its bar through the element", function(t)
 	local results = {}
 
 	for _, on in ipairs({ false, true }) do
@@ -1189,7 +1191,7 @@ test("the element's records poll the indicators through the update and draw noth
 		end
 
 		w.runtime.dev_snapshot(out)
-		results[on] = { drawn = drawn, gui = w.n_gui }
+		results[on] = drawn
 
 		if on then
 			t.eq(out.status_states, 6)
@@ -1197,17 +1199,22 @@ test("the element's records poll the indicators through the update and draw noth
 			t.ok(out.status_ticks >= 6 * 9, "due ticks: " .. out.status_ticks)
 			t.ok(out.status_repacks >= 6, "slot writes")
 			t.ok(out.status_polls - polls >= 6 * 9, "the engine's polls")
-			t.eq(w.st.recs[1].g_n, 1, "a record's slots are written")
+			t.eq(out.records, 6, "every enemy with an indicator is a record")
+			t.ok(out.status_promotions >= 5, "the enemies never hit promoted by a poll: " .. out.status_promotions)
+			t.ok(out.status_windows >= 6, "windows opened by a poll: " .. out.status_windows)
+			t.eq(out.status_only, 5, "visible through an indicator alone")
+			t.eq(w.runtime.n_drawn, 6, "every bar drawn")
 		else
 			t.eq(out.status_states, 0)
 			t.eq(out.status_polls - polls, 0, "no poll")
+			t.eq(out.records, 1, "the enemy hit")
+			t.eq(out.status_only + out.status_promotions + out.status_windows, 0, "nothing kept visible")
+			t.eq(w.runtime.n_drawn, 1, "its bar drawn")
 		end
-
-		t.eq(out.status_only + out.status_promotions + out.status_windows, 0, "nothing kept visible yet")
 	end
 
-	t.eq(results[true].drawn, results[false].drawn, "the same bars")
-	t.eq(results[true].gui, results[false].gui, "the same draw calls")
+	t.ok(results[true] >= 6 * 55 and results[false] <= 60, "bars drawn in the 60 frames: " .. results[true] ..
+		" with the indicators, " .. results[false] .. " without")
 end)
 
 return tests

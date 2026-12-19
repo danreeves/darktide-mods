@@ -250,8 +250,13 @@ local KILL = {}
 -- the records poll them (R3): due polls, slot
 -- writes at every countdown step, corpses polled through the post-kill time, the post-kill hide, and
 -- released entries' states and slot caches reused by the next spawn; every 500th frame a settings
--- revision rewrites every lane member's slots, and every 150th one enemy is staggered for 1 s.
+-- revision rewrites every lane member's slots, and every 150th one enemy is staggered for 1 s. The
+-- indicators keep records visible (draws_status): every third enemy loses its three buffs for 400
+-- frames in every 600, so its record fades, shows again and goes back to the candidates between its
+-- hits, and a poll promotes it when they come back. The buff extension makes new buff instances then,
+-- as the game's does at an add; churn.buff_bytes counts their bytes.
 local STATUS_REFRESH = { "bleed", "increase_damage_received_while_staggered", "veteran_improved_tag_debuff" }
+local STATUS_STACKS = { 16, 2, 1 }
 
 local function new_churn(w, units, shielded, revive, look_away, status)
 	local churn = {
@@ -271,10 +276,15 @@ local function new_churn(w, units, shielded, revive, look_away, status)
 		bars = 0,
 		texts = 0,
 		nc_view = 0,
+		-- With `status`: the enemies whose buffs are taken away now, and the bytes of the buff
+		-- instances made when they come back.
+		off = {},
+		buff_bytes = 0,
 	}
 
 	for i = 1, #units do
 		churn.dead_at[i] = false
+		churn.off[i] = false
 	end
 
 	return churn
@@ -327,17 +337,45 @@ local function churn_frame(churn)
 	end
 
 	if churn.status then
+		local off = churn.off
+
+		for i = 3, n, 3 do
+			local phase = (f + i * 37) % 600
+
+			if phase == 0 or phase == 400 then
+				local ext = w:buff_ext(units[i])
+
+				if phase == 0 then
+					for k = 1, 3 do
+						ext:remove(STATUS_REFRESH[k], STATUS_STACKS[k])
+					end
+				else
+					local before = collectgarbage("count")
+
+					for k = 1, 3 do
+						ext:add(STATUS_REFRESH[k], w.t, STATUS_STACKS[k])
+					end
+
+					churn.buff_bytes = churn.buff_bytes + (collectgarbage("count") - before) * 1024
+				end
+
+				off[i] = phase == 0
+			end
+		end
+
 		-- Bleed (1.5 s) is refreshed before it runs out, so no buff instance is made in the frames.
 		if f % 30 == 0 then
 			local t = w.t
 
 			for i = 1, n do
-				local ext = w:buff_ext(units[i])
+				if not off[i] then
+					local ext = w:buff_ext(units[i])
 
-				ext:add(STATUS_REFRESH[1], t, 1)
+					ext:add(STATUS_REFRESH[1], t, 1)
 
-				if f % 120 == 0 then
-					ext:set_progress(STATUS_REFRESH[2], 1, t)
+					if f % 120 == 0 then
+						ext:set_progress(STATUS_REFRESH[2], 1, t)
+					end
 				end
 			end
 		end
@@ -436,6 +474,7 @@ local function churn_world(t, is_server, element, numbers, status)
 		draws_labels = numbers == true,
 		localize = { loc_weapon_stats_display_armored = "Flak Armour" },
 		polls_status = status == true,
+		draws_status = status == true,
 		buffs = status == true,
 	}
 
@@ -607,6 +646,7 @@ local function measure_churn(t, is_server, element, numbers, status)
 	local added, merged, created = pool.n_added, pool.n_merged, pool.n_created
 	local numbered, nc_view, bars, texts = st.n_numbered, churn.nc_view, churn.bars, churn.texts
 	local polls, repacks, states, created_entries = st.n_sticks, st.n_repacks, st.n_states, st.n_created
+	local poll_promotions, poll_windows, buff_bytes = st.n_spromotions, st.n_swindows, churn.buff_bytes
 
 	churn_frames(churn, FRAMES)
 
@@ -615,6 +655,7 @@ local function measure_churn(t, is_server, element, numbers, status)
 	local made_bytes = number_bytes.bytes - numbers_before
 	local dps_bytes = dps.bytes - dps_before
 	local slot_bytes = slot_records.bytes - slots_before
+	local instance_bytes = churn.buff_bytes - buff_bytes
 
 	collectgarbage("restart")
 	restore()
@@ -662,6 +703,8 @@ local function measure_churn(t, is_server, element, numbers, status)
 		t.ok(st.n_repacks - repacks >= 1000, where .. ": slot writes")
 		t.ok(st.n_states - states >= 5, where .. ": states made again, from the spares")
 		t.eq(st.n_created, created_entries, where .. ": no entry made")
+		t.ok(st.n_spromotions - poll_promotions >= 5, where .. ": promotions by a poll")
+		t.ok(st.n_swindows - poll_windows >= 10, where .. ": windows opened by a poll")
 
 		-- Skullcrusher counts down in Time (s) on the live enemies.
 		local counting = 0
@@ -691,9 +734,11 @@ local function measure_churn(t, is_server, element, numbers, status)
 		t.eq(dps.calls, 0, where .. ": no DPS report made without the renderer's draws_dps")
 	end
 
-	t.eq(after - before - logic_bytes - made_bytes - dps_bytes - slot_bytes, 0, where .. ": bytes allocated in " ..
-		FRAMES .. " frames outside HudHealthBarLogic (" .. logic_bytes .. " inside it), the numbers the pool made (" ..
-		made_bytes .. "), the DPS reports' texts (" .. dps_bytes .. ") and the slot records made (" .. slot_bytes .. ")")
+	t.eq(after - before - logic_bytes - made_bytes - dps_bytes - slot_bytes - instance_bytes, 0, where ..
+		": bytes allocated in " .. FRAMES .. " frames outside HudHealthBarLogic (" .. logic_bytes .. " inside it), " ..
+		"the numbers the pool made (" .. made_bytes .. "), the DPS reports' texts (" .. dps_bytes .. "), the slot " ..
+		"records made (" .. slot_bytes .. ") and the buff instances of the test's buff extensions (" ..
+		instance_bytes .. ")")
 end
 
 return {

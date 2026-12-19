@@ -45,6 +45,7 @@ World.BREED = BREED
 --                through the environment's Localize (Env.new's localize), counted in world.n_localize
 --   localize   = { key = text }: what Localize returns
 --   polls_status = true: the records poll the DoT and debuff indicators (the runtime's polls_status)
+--   draws_status = true: the indicators keep records visible (the runtime's draws_status)
 --   next_phase = function(): the records' poll phases (Records.new's next_phase)
 --   buffs      = true: every spawned enemy gets a buff extension (support/fake_buff_extension.lua with
 --                the fixtures' templates), which World:frame updates before the records; a spawn with
@@ -193,6 +194,7 @@ function World.new(t, options)
 			return G.Localize(key)
 		end,
 		polls_status = options.polls_status == true,
+		draws_status = options.draws_status == true,
 		next_phase = options.next_phase,
 	}
 
@@ -720,6 +722,8 @@ end
 --   G7  a pooled entry: no state, no lane or birth index, no flags, no slot that draws, no slot record
 --       with a material or a text; its spare, if any, shows nothing and references no breed
 --   G8  combo == 0 and g_row == false once the post-kill UI is hidden
+--   G9  while the indicators keep records visible, a candidate has neither an active indicator nor
+--       had one: a poll that found one promoted it, and a record with one is not demoted
 function World:check_status(t, seen, after_update)
 	local st = self.st
 	local Status = st.Status
@@ -780,6 +784,10 @@ function World:check_status(t, seen, after_update)
 
 			if not e.pk_visible then
 				t.ok(combo == 0 and not e.g_row, "G8")
+			end
+
+			if where == "cand" and st.draws_status then
+				t.ok(not e.g_act and not e.had, "G9: a candidate with an active indicator")
 			end
 
 			if after_update then

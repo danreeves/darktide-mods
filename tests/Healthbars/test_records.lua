@@ -3065,7 +3065,8 @@ local function status_world(t, options)
 	end
 
 	return world(t, { settings = settings(over), features = features, polls_status = true, buffs = true,
-		is_server = options.is_server, next_phase = options.next_phase, draws_numbers = options.draws_numbers })
+		is_server = options.is_server, next_phase = options.next_phase, draws_numbers = options.draws_numbers,
+		draws_status = options.draws_status })
 end
 
 -- Runs frames until the state of `unit`'s entry polls in the next frame of `dt`.
@@ -3652,6 +3653,171 @@ end)
 -- Property test
 -- ---------------------------------------------------------------------------
 
+-- The indicators keep records visible (draws_status). An enemy never hit gets Focus Target (no
+-- duration): the poll that finds it promotes the candidate and opens the window, which stands while
+-- the debuff is active; the record stays, whatever the time. Its end: the poll opens the window
+-- again and the same frame starts the 0.35 s fade; then the bar shows for the window's rest, fades
+-- at its end, and after the quiet second the entry is a candidate again [src HM:1409-1412,
+-- 1651-1692].
+test("a debuff on an enemy never hit keeps a record; its end fades the bar, shows it again and fades it", function(t)
+	local w = status_world(t, { draws_status = true })
+	local Records, st = w.Records, w.st
+	local dt = 1 / 60
+	local unit = w:spawn()
+
+	w:run(0.5, dt)
+
+	local e = w:entry(unit)
+
+	t.eq(e.state, Records.CAND)
+	w:add_buff(unit, "veteran_improved_tag_debuff", 1)
+	until_due(t, w, unit, dt)
+	w:frame(dt)
+	t.eq(e.state, Records.REC, "the poll that found the debuff promoted it")
+	t.eq(st.n_spromotions, 1)
+	t.eq(st.n_swindows, 1)
+	t.eq(e.window, 5, "the window opened and stands")
+	t.eq(e.vis, 1)
+	t.eq(e.had, true)
+	t.eq(st.n_had, 1)
+	t.eq(st.n_gonly, 1, "visible through the debuff alone")
+	t.eq(e.damage_started, false)
+
+	w:run(8, dt)
+	t.eq(e.state, Records.REC, "kept while the debuff is active")
+	t.eq(e.window, 5)
+	t.eq(e.vis, 1)
+	t.eq(e.quiet_t, 0)
+
+	w:remove_buff(unit, "veteran_improved_tag_debuff", 1)
+	until_due(t, w, unit, dt)
+	w:frame(dt)
+
+	local t_end = w.t
+
+	t.eq(e.g_act, false)
+	t.eq(e.had, false)
+	t.eq(st.n_had, 0)
+	t.eq(st.n_gonly, 0)
+	t.eq(st.n_swindows, 2, "the end's poll opened the window")
+	t.ok(e.vis > 0.9 and e.vis < 1, "the fade started in the end's frame: " .. e.vis)
+
+	local back, fade2, gone
+
+	while e.state == Records.REC and w.t < t_end + 8 do
+		w:frame(dt)
+
+		if not back and e.vis == 1 then
+			back = w.t
+		elseif back and not fade2 and e.vis < 1 then
+			fade2 = w.t
+		elseif fade2 and not gone and e.vis == 0 then
+			gone = w.t
+		end
+	end
+
+	local tol = 2 * dt + 1e-9
+
+	t.ok(back and math.abs(back - t_end - 0.35) <= tol, "shown again 0.35 s after the end: " .. tostring(back and back - t_end))
+	t.ok(fade2 and math.abs(fade2 - t_end - 5) <= tol, "faded at the window's end: " .. tostring(fade2 and fade2 - t_end))
+	t.ok(gone and math.abs(gone - t_end - 5.35) <= tol, "gone 0.35 s later: " .. tostring(gone and gone - t_end))
+	t.eq(e.state, Records.CAND, "a candidate after the quiet second")
+	-- The quiet second counts from the frame the fade ended in.
+	t.ok(math.abs(w.t - gone + dt - 1) <= tol, "demoted after the quiet second: " .. (w.t - gone))
+	t.eq(st.n_demotions, 1)
+end)
+
+-- A category off and on with the same debuff: the clear kept the signature, so the debuff found again
+-- is no change. The clear empties the lane and still starts the fade. The poll promotes the
+-- candidate through the active debuff alone, with no window (as the marker opens none), and the
+-- record is not demoted while the debuff is active; a hit opens the window, which then stands.
+test("an active indicator alone keeps a record, with no window, and holds off its demotion", function(t)
+	local w = status_world(t, { draws_status = true, features = { show_dots = false } })
+	local Records, st = w.Records, w.st
+	local dt = 1 / 60
+	local unit = w:spawn()
+
+	w:add_buff(unit, "veteran_improved_tag_debuff", 1)
+	w:run(0.3, dt)
+
+	local e = w:entry(unit)
+
+	t.eq(e.state, Records.REC)
+	w.features.show_debuffs = false
+	w:set("show_bar", true)
+	w:run(0.2, dt)
+	t.eq(e.status.n, 0, "the categories' clear")
+	t.eq(e.status.sig_n, 1, "keeps the signature")
+	t.eq(st.n_lane, 0)
+	-- The lane is empty, and the record that had the debuff still starts its fade.
+	t.eq(e.had, false)
+	t.eq(st.n_had, 0)
+	t.ok(e.fade > 0, "the clear started the fade")
+
+	for _ = 1, 600 do
+		if e.state == Records.CAND then
+			break
+		end
+
+		w:frame(dt)
+	end
+
+	t.eq(e.state, Records.CAND)
+
+	w.features.show_debuffs = true
+	w:set("show_bar", true)
+	w:frame(dt)
+	until_due(t, w, unit, dt)
+	w:frame(dt)
+	t.eq(e.state, Records.REC, "the active debuff promoted it")
+	t.eq(st.n_spromotions, 2)
+	t.eq(st.n_swindows, 1, "no window")
+	t.eq(e.window, -1)
+	t.eq(e.vis, 1)
+	w:run(5, dt)
+	t.eq(e.state, Records.REC, "not demoted while the debuff is active")
+	t.eq(e.quiet_t, 0)
+	t.eq(st.n_demotions, 1)
+	t.eq(st.n_gonly, 1)
+	-- A hit: the record shows through the hit too, and its window stands while the debuff is active.
+	w:hit(unit, 10)
+	w:run(1, dt)
+	t.eq(st.n_gonly, 0, "no longer through the debuff alone")
+	t.eq(e.window, 5)
+end)
+
+-- A candidate killed with the bar, the numbers, the label and the DPS report off, while one of its
+-- categories has an indicator enabled: the marker polls the corpse and shows it for the post-kill
+-- time, so the candidate becomes a dying record (death_draws); with the indicators off it goes.
+test("a candidate killed with only its indicators to show is kept for the post-kill time", function(t)
+	for _, on in ipairs({ true, false }) do
+		local w = status_world(t, {
+			draws_status = true,
+			settings = { post_kill_display_duration = 2, show_dps = false, show_damage_numbers = false,
+				show_armour_type = false, bleed = on, skullcrusher = on, damage_taken = on, stagger = on },
+			features = { show_healthbar = false },
+		})
+		local unit = w:spawn()
+
+		w:run(0.3)
+		w:kill(unit)
+		w:frame()
+
+		local e = w:entry(unit)
+
+		if on then
+			t.ok(e and e.state == w.Records.REC and e.dying, "kept as a dying record")
+			w:add_buff(unit, "veteran_improved_tag_debuff", 1)
+			w:run(0.3)
+			t.eq(e.g_act, true, "the corpse is polled")
+			w:run(2)
+			t.eq(w:entry(unit), nil, "removed after the post-kill time")
+		else
+			t.eq(e, nil, "nothing to show: released")
+		end
+	end
+end)
+
 -- Random spawns, hits, heals, shield changes, deaths, deletions, HUD rebuilds, setting changes
 -- and reloads, with damage numbers on; the container invariants after every frame (numbered
 -- candidates and the numbers' pool included), every candidate visited within 0.25 s and every host
@@ -3660,8 +3826,9 @@ end)
 -- With `status`, the DoT and debuff indicators are polled too (R3), every enemy has a buff
 -- extension, and the fight also adds and removes buffs, switches the categories per breed, a kind
 -- and the label, turns full debug on and off, and on a client takes a unit's buff extension away
--- before its death; R3's invariants (records_world's check_status) hold after every frame, and no
--- removed buff extension is read.
+-- before its death; the indicators keep records visible (draws_status); R3's invariants
+-- (records_world's check_status, G9 among them) hold after every frame, and no removed buff
+-- extension is read.
 local BUFF_NAMES = { "bleed", "flamer_assault", "rending_debuff", "increase_damage_received_while_staggered",
 	"psyker_force_staff_quick_attack_debuff", "veteran_improved_tag_debuff", "warp_fire", "neurotoxin_interval_buff",
 	"ogryn_staggering_damage_taken_increase" }
@@ -3670,7 +3837,7 @@ local function property_run(t, seed, dt, is_server, status)
 	local w = world(t, { settings = settings({ show_damage_numbers = true, bleed = status, brittleness_indicator = status, skullcrusher = status, empyric_shock = status, damage_taken = status, burn = status,
 		warpfire = status, toxin = status, melee_damage_taken = status, show_armour_type = status }),
 		features = { show_damage_numbers = true, show_dots = status, show_debuffs = status, show_info_label = status },
-		is_server = is_server, draws_numbers = true, polls_status = status, buffs = status })
+		is_server = is_server, draws_numbers = true, polls_status = status, draws_status = status, buffs = status })
 	local rng = seed
 	local units = {}
 
@@ -3712,6 +3879,7 @@ local function property_run(t, seed, dt, is_server, status)
 
 	if status then
 		seen.states, seen.ticks, seen.repacks, seen.buffs, seen.extensions_removed = 0, 0, 0, 0, 0
+		seen.poll_promotions, seen.poll_windows, seen.status_only = 0, 0, 0
 	end
 
 	local function count_status()
@@ -3719,6 +3887,8 @@ local function property_run(t, seed, dt, is_server, status)
 			seen.states = seen.states + w.st.n_states
 			seen.ticks = seen.ticks + w.st.n_sticks
 			seen.repacks = seen.repacks + w.st.n_repacks
+			seen.poll_promotions = seen.poll_promotions + w.st.n_spromotions
+			seen.poll_windows = seen.poll_windows + w.st.n_swindows
 		end
 	end
 	local next_op = 0
@@ -3863,6 +4033,10 @@ local function property_run(t, seed, dt, is_server, status)
 
 		local live = w:check_invariants(t, { after_update = true })
 		local st = w.st
+
+		if status and st.n_gonly > 0 then
+			seen.status_only = seen.status_only + 1
+		end
 
 		t.eq(live + st.n_pool, st.n_created, "every entry is live or pooled")
 
@@ -4024,6 +4198,7 @@ for _, is_server in ipairs({ true, false }) do
 		local w = world(t, {
 			is_server = is_server,
 			polls_status = true,
+			draws_status = true,
 			buffs = true,
 			features = { show_dots = true, show_debuffs = true },
 			settings = settings({ show_dps = false }),

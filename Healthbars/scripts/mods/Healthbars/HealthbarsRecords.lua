@@ -1,6 +1,7 @@
 -- The enemies that Path R's healthbar HUD element tracks. Each one has a pooled entry, which is a
 -- candidate (tracked, nothing to show) or a record (a bar that may be visible). A candidate becomes
--- a record when its health or shield changes, and goes back after a second with nothing to show.
+-- a record when its health or shield changes, or a poll of its DoT and debuff indicators finds one
+-- or a change, and goes back after a second with nothing to show.
 --
 -- The rules a record follows are a port of the world-marker template's update function
 -- (HealthbarMarker.lua, template.update_function): when health is read, the 5 s visibility window
@@ -30,7 +31,9 @@
 -- The DoT and debuff indicators (R3): an entry whose marker would have a status state has one, made
 -- in the markers' order with their poll phases; its poll timer runs while the marker's would, in a
 -- lane of such states, and a due tick polls the buffs through the marker template's status engine
--- and writes the entry's slot cache as the marker's writer writes its widget (status_step).
+-- and writes the entry's slot cache as the marker's writer writes its widget (status_step). As on the
+-- marker, a poll whose indicators changed opens the visibility window, and an active indicator keeps
+-- the record visible and from going back to the candidates (poll_due, records_pass).
 --
 -- Nothing here requires a file or reads an engine global at load. Records.new gets the game's
 -- functions through `deps`, and ALIVE and HEALTH_ALIVE are read on every call, because the game
@@ -1081,10 +1084,11 @@ end
 -- Whether a dying candidate would draw anything as a record: for the post-kill time its bar while
 -- the bar is on [src HM:2271-2272, 2700-2708], its kill number while the numbers are on and its
 -- info label while the label is on (they show as long as the post-kill hide has not cleared them,
--- refresh_text [src HM:1326-1330, 372-378]); its DPS report for the report's time. The texts count
--- once the renderer draws them (st.draws_numbers, draws_labels, draws_dps). Without that, a record
--- kept for the report alone would run its bar logic, timers and fades for the report's time (3 s by
--- default) with nothing on screen, for every one-shot kill.
+-- refresh_text [src HM:1326-1330, 372-378]), and its DoT and debuff indicators while one is enabled
+-- in its categories; its DPS report for the report's time. The texts and the indicators count once
+-- the renderer draws or keeps them (st.draws_numbers, draws_labels, draws_status, draws_dps).
+-- Without that, a record kept for the report alone would run its bar logic, timers and fades for
+-- the report's time (3 s by default) with nothing on screen, for every one-shot kill.
 local function death_draws(st, e)
 	local cfg = st.cfg
 
@@ -1102,6 +1106,16 @@ local function death_draws(st, e)
 
 		if st.draws_labels and cfg.show_label and (full_debug or features.show_info_label == true) then
 			return true
+		end
+
+		-- The DoT and debuff indicators: the marker polls the corpse and shows what it finds while
+		-- its post-kill UI shows [src HM:1321-1324, 1385-1414].
+		if st.draws_status then
+			local combo = e.combo
+
+			if combo > 0 and st.ANY[combo] then
+				return true
+			end
 		end
 	end
 
@@ -1570,7 +1584,7 @@ function Records.new(deps)
 		n_had = 0,
 		n_gdraw = 0,
 		-- Counters: states made, due ticks, windows and promotions a poll made, slot writes, burns, and
-		-- records visible through an indicator alone.
+		-- the records the last records pass found visible through an indicator alone.
 		n_states = 0,
 		n_sticks = 0,
 		n_swindows = 0,
@@ -1977,6 +1991,15 @@ end
 -- provider calls Unit functions on the unit [src HM:959-966]. The buff extension is the unit's now,
 -- read in the poll's own statement and never kept [src HealthbarsStatus.lua:35-37]; without one
 -- the last result stays. Then the slots, under the writer's condition [src HM:1418-1421].
+--
+-- Once the indicators keep records visible (st.draws_status): a candidate whose poll changed the
+-- signature or found an indicator becomes a record, as its marker's widget shows then [src
+-- HM:1651-1664]: its numbers carry on as a record's, its label is taken if the settings moved, its
+-- bar logic is made at the first promotion (promote). A changed signature opens the 5 s window, as
+-- the marker's poll does [src HM:1409-1412], also when the last indicator went (the window the bar
+-- shows again after its 0.35 s fade) or a kind's toggle emptied the list. An indicator found again
+-- after a category came back is no change (the clear keeps the signature [src
+-- HealthbarsStatus.lua:2039-2047]) and opens none: the record shows through the indicator alone.
 local function poll_due(st, e, t, rev)
 	local unit = e.unit
 
@@ -1985,9 +2008,22 @@ local function poll_due(st, e, t, rev)
 	end
 
 	local status, combo = e.status, e.combo
+	local changed = st.Status.step(status, combo > 0 and st.has_extension(unit, "buff_system") or nil, unit, combo)
+	local act = status.n > 0
 
-	st.Status.step(status, combo > 0 and st.has_extension(unit, "buff_system") or nil, unit, combo)
-	e.g_act = status.n > 0
+	e.g_act = act
+
+	if st.draws_status and (changed or act) then
+		if e.state == CAND then
+			promote(st, e, t)
+			st.n_spromotions = st.n_spromotions + 1
+		end
+
+		if changed then
+			open_window(st, e, t)
+			st.n_swindows = st.n_swindows + 1
+		end
+	end
 
 	if status.dirty or status.applied_revision ~= rev or status.applied_label_row ~= e.g_row then
 		write_grid(st, e, status, rev)
@@ -2436,6 +2472,10 @@ local function records_pass(st, dt, t)
 	local show_bar = cfg.show_bar
 	-- Whether a text can show: without it no text field is read here.
 	local text = cfg.text
+	-- Whether an indicator can keep a record visible: one shows on some entry (its gate is open, so
+	-- it is in the lane) or a record still had one. Without it no R3 field is read here. Only this
+	-- pass's releases and hides change either count, and they only take indicators away.
+	local status_on = st.draws_status and (st.n_lane > 0 or st.n_had > 0)
 	local is_server = st.is_server
 	local force_visible = st.dev.force_visible
 	local W = st.W
@@ -2444,6 +2484,8 @@ local function records_pass(st, dt, t)
 	local health_alive = health_alive_lookup
 	local kept = 0
 	local want = 0
+	-- Records visible through an indicator alone: an active one, and no hit since the entry came.
+	local gonly = 0
 	-- The host's reads this pass, added to st.n_probes once at the end.
 	local host_probes = 0
 
@@ -2564,17 +2606,44 @@ local function records_pass(st, dt, t)
 			e.bar_on = bar_on
 			e.w_s = bar_on and shield_frac > 0 and W * math_clamp(shield_frac, 0, 1) or 0
 
-			-- Window and fade, a port of HM:2748-2794 without the debuff branch (R3).
+			-- Window and fade, a port of the marker's visibility rules with their DoT and debuff
+			-- indicators' branch [src HM:1643-1692]: while the post-kill or DPS timer runs, `had`
+			-- (the marker's _had_active_debuff) follows the indicators; else an active indicator
+			-- keeps the record visible, stops a fade and leaves the window as it is, not counted
+			-- down; when the last one went, `had` starts the 0.35 s fade, and the window its poll
+			-- opened shows the bar again once the fade ends. The death step's post-kill hide came
+			-- first, as the marker's death branch comes before its visibility [src HM:1590-1641].
 			if force_visible and e.window < 1 then
 				e.window = 1
 			end
 
+			local act = status_on and e.g_act
 			local vis
 
 			if e.pk_t > 0 or e.dps_t > 0 then
 				e.fade = -1
 				vis = 1
+
+				if status_on and e.had ~= act then
+					set_had(st, e, act)
+				end
+			elseif act then
+				e.fade = -1
+				vis = 1
+
+				if not e.had then
+					set_had(st, e, true)
+				end
+
+				if not e.damage_started then
+					gonly = gonly + 1
+				end
 			else
+				if status_on and e.had then
+					set_had(st, e, false)
+					e.fade = fade_duration
+				end
+
 				local window = e.window
 				local had_window = window >= 0
 
@@ -2613,8 +2682,9 @@ local function records_pass(st, dt, t)
 
 			-- Hysteresis: a second with nothing to show and nothing running, then back to the
 			-- candidates, in a frame that read it (on a client, lane A's next read), so the sweep
-			-- can count it as visited.
-			if e.window < 0 and e.fade < 0 and not e.dying and e.settled and t >= e.read_until then
+			-- can count it as visited. A record with an active indicator stays, as the marker's
+			-- widget stays visible, in view or not.
+			if e.window < 0 and e.fade < 0 and not e.dying and e.settled and t >= e.read_until and not act then
 				local quiet = e.quiet_t + dt
 
 				if quiet >= HYSTERESIS and e.probe_t == t then
@@ -2640,6 +2710,7 @@ local function records_pass(st, dt, t)
 
 	st.n_recs = kept
 	st.n_want = want
+	st.n_gonly = gonly
 	st.n_probes = st.n_probes + host_probes
 	st.in_pass = false
 end

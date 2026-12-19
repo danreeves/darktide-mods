@@ -28,6 +28,11 @@
 -- of the mod's hook (support/client_hook.lua) and Path R's through the ring, and its labels never
 -- name a zone; there every health change comes with its report in the same frame. The enemy's
 -- breed has flak armour, super armour on the head, and a name, all localized.
+--
+-- The DoT and debuff indicators (R3): with a buff extension both sides poll them through the
+-- template's status engine. Every frame the twin compares the record's status state and slot cache
+-- with the marker's, and whether an indicator is active and was (has_active_debuff,
+-- _had_active_debuff), which keep the marker's widget visible as they keep the record.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local HEALTH_BAR_LOGIC = "scripts/ui/hud/elements/hud_health_bar_logic"
@@ -86,9 +91,10 @@ end
 -- records and colours), sources (Env.new's: text that runs instead of a mod file), breed (default
 -- BREED), fake (a buff extension, support/fake_buff_extension.lua, the unit's on both sides; it
 -- updates at the start of every frame), mode ("state": only the DoT and debuff indicators' states and
--- slots are compared, not the visibility and the texts, which they change on the marker's side
--- alone until Path R shows them), no_buffs (the unit starts without the fake), damage (taken before
--- the marker exists), max_health
+-- slots are compared, not the visibility and the texts, for a twin whose extra markers the draw
+-- stand-ins do not place), no_buffs (the unit starts without the fake), damage (taken before the
+-- marker exists), max_health. The records poll the indicators and keep records visible through them,
+-- as the runtime's do (polls_status, draws_status).
 local function new_twin(t, options)
 	t.need_game_source()
 
@@ -159,6 +165,7 @@ local function new_twin(t, options)
 		draws_labels = true,
 		Localize = G.Localize,
 		polls_status = true,
+		draws_status = true,
 		next_phase = phase_counter(d.module.get_status()),
 	})
 
@@ -211,8 +218,12 @@ local function new_twin(t, options)
 		-- What the status comparison covered: frames with a state on both sides, with an indicator,
 		-- with slots, due polls of the record, and frames in which the marker had a state and Path R no
 		-- entry (I2: Path R let a one-shot kill go; or the marker's last update after its breed went
-		-- off, whose entry the revision step let go in that frame).
-		status = { frames = 0, shown = 0, slots = 0, polls = 0, apart = 0 },
+		-- off, whose entry the revision step let go in that frame). Then what the indicators did to
+		-- the visibility: frames with a record visible through an indicator alone (no hit since it
+		-- came) and those of them with a label, fades an indicator's end started, and Path R's
+		-- promotions and windows by a poll (run_status_scenario).
+		status = { frames = 0, shown = 0, slots = 0, polls = 0, apart = 0, only = 0, fades = 0, labels = 0,
+			promotions = 0, windows = 0 },
 		frame_count = 0,
 		removed_frame = nil,
 		promotions = 0,
@@ -429,7 +440,30 @@ function Twin:compare_status()
 			counts.apart = counts.apart + 1
 		end
 
+		self.last_had = false
+
 		return
+	end
+
+	-- The indicators' part of the visibility (HealthbarMarker.lua:1651-1670): the marker's
+	-- has_active_debuff and _had_active_debuff.
+	if self.mode == "full" then
+		t.eq(e.g_act, d.content.has_active_debuff == true, where .. ": g_act against has_active_debuff")
+		t.eq(e.had, d.marker._had_active_debuff == true, where .. ": had")
+
+		if self.last_had and not e.had and e.fade >= 0 then
+			counts.fades = counts.fades + 1
+		end
+
+		self.last_had = e.had
+
+		if e.state == self.Records.REC and e.vis > 0 and e.g_act and not e.damage_started then
+			counts.only = counts.only + 1
+
+			if e.label then
+				counts.labels = counts.labels + 1
+			end
+		end
 	end
 
 	local s = e.status
@@ -514,10 +548,15 @@ function Twin:frame(dt)
 	Records.update(self.st, dt, t)
 
 	if self.gone then
-		-- The marker's unit left ALIVE, or the marker was removed (state mode): the world-marker element
-		-- runs no update of it (hud_element_world_markers.lua:296-330).
+		-- The marker's unit left ALIVE, or the marker was removed: the world-marker element runs no
+		-- update of it (hud_element_world_markers.lua:296-330). A removed marker's record went in the
+		-- update after the marker's last.
 		d.t = t
 		self.frame_count = self.frame_count + 1
+
+		if d.marker.remove then
+			self.t_.eq(self:entry(), nil, string.format("frame %d: the record of a removed marker", self.frame_count))
+		end
 
 		return
 	end
@@ -568,6 +607,7 @@ function Twin:frame(dt)
 
 	if d.marker.remove and not self.removed_frame then
 		self.removed_frame = self.frame_count
+		self.gone = true
 	end
 end
 
@@ -631,6 +671,7 @@ function Twin:resync()
 		d:renew()
 		d.env.mod._custom_marker_units[d.unit] = true
 		self.removed_frame = nil
+		self.gone = false
 	end
 
 	if not self.Records.has(self.st, d.unit) then
@@ -1851,7 +1892,7 @@ tests[#tests + 1] = { "random fights with numbers frozen, numbered candidates an
 end }
 
 -- ---------------------------------------------------------------------------
--- R3: the DoT and debuff indicators' states and slots (state mode)
+-- R3: the DoT and debuff indicators' states and slots, and the visibility they give
 -- ---------------------------------------------------------------------------
 
 local Fake, Fixture, Parity, Scenarios
@@ -1867,10 +1908,11 @@ end
 local SCENARIO_FEATURES = { enabled = true, show_healthbar = true, show_damage_numbers = false, show_dps = false,
 	show_info_label = false, info_label_content = "armour_type", show_dots = true, show_debuffs = true }
 
--- A twin in state mode for the options of a status scenario (support/status_parity.lua's Pair.new):
--- the mod's defaults with the scenario's settings, its features over the pair's, its breed (the
--- pair's Flak-armoured executor by default), its buff extension's options and first buffs, and its
--- phases handed out first on both sides.
+-- A twin for the options of a status scenario (support/status_parity.lua's Pair.new): the mod's
+-- defaults with the scenario's settings, its features over the pair's, its breed (the pair's
+-- Flak-armoured executor by default), its buff extension's options and first buffs, and its phases
+-- handed out first on both sides. In full mode (the default) it compares the visibility and the
+-- texts as well as the states and slots; options.mode = "state" compares the states and slots alone.
 local function status_twin(t, options, client, sources)
 	status_support(t)
 	options = options or {}
@@ -1921,7 +1963,7 @@ local function status_twin(t, options, client, sources)
 		damage = options.damage,
 		shield = options.shield,
 		client = client,
-		mode = "state",
+		mode = options.mode or "full",
 		seed = 5,
 		sources = sources,
 	})
@@ -1971,7 +2013,10 @@ local function apply_status_event(twin, event, now)
 	elseif kind == "stagger" then
 		d:stagger(event[2], event[3])
 	elseif kind == "damage" then
+		-- With its attack report, as a hit has one: a client reads a health change at a report or
+		-- every 0.1 s, the sweep a candidate's every 0.2 s (differences I3 and I4).
 		d:damage(event[2])
+		twin:report(event[2])
 	elseif kind == "shield" then
 		twin:shield(event[2])
 	elseif kind == "kill" then
@@ -2026,6 +2071,9 @@ local function run_status_scenario(t, scenario, client, sources)
 			(client and " (client)" or " (host)") .. ": " .. tostring(err), 0)
 	end
 
+	twin.status.promotions = twin.st.n_spromotions
+	twin.status.windows = twin.st.n_swindows
+
 	return twin
 end
 
@@ -2070,7 +2118,7 @@ end }
 for _, client in ipairs({ false, true }) do
 	local where = client and "client" or "host"
 
-	tests[#tests + 1] = { "R3 state twin: the records' status states and slots match the marker's over the status scenarios (" ..
+	tests[#tests + 1] = { "R3 twin: the records' status states, slots and visibility match the marker's over the status scenarios (" ..
 		where .. ")", function(t)
 		t.need_game_source()
 		status_support(t)
@@ -2098,9 +2146,15 @@ for _, client in ipairs({ false, true }) do
 		t.ok(totals.frames > 20000 and totals.shown > 10000 and totals.slots > 8000 and totals.polls > 3000,
 			string.format("frames with a state %d, with an indicator %d, with slots %d, with a poll %d", totals.frames,
 				totals.shown, totals.slots, totals.polls))
+		-- The indicators' part of the visibility: records visible through an indicator alone (with a
+		-- label among them), fades an indicator's end started, Path R's promotions and windows by a poll.
+		t.ok(totals.only > 10000 and totals.labels > 3000 and totals.fades > 100 and totals.promotions > 50 and
+			totals.windows > 500, string.format("frames visible through an indicator alone %d, with a label %d; " ..
+			"fades %d, poll promotions %d, poll windows %d", totals.only, totals.labels, totals.fades, totals.promotions,
+			totals.windows))
 	end }
 
-	tests[#tests + 1] = { "R3 state twin: random status fights match the marker (" .. where .. ")", function(t)
+	tests[#tests + 1] = { "R3 twin: random status fights match the marker (" .. where .. ")", function(t)
 		t.need_game_source()
 		status_support(t)
 
@@ -2116,13 +2170,17 @@ for _, client in ipairs({ false, true }) do
 		t.eq(totals.apart, 0, "frames of a marker state with no entry on Path R's side")
 		t.ok(totals.shown > 5000 and totals.polls > 1500, string.format("frames with an indicator %d, with a poll %d",
 			totals.shown, totals.polls))
+		t.ok(totals.only > 1000 and totals.labels > 500 and totals.fades > 0 and totals.promotions > 20 and
+			totals.windows > 1000, string.format("frames visible through an indicator alone %d, with a label %d; " ..
+			"fades %d, poll promotions %d, poll windows %d", totals.only, totals.labels, totals.fades, totals.promotions,
+			totals.windows))
 	end }
 end
 
 -- The label's row with indicators showing (the global switch, the feature, full debug without a
 -- settings revision), a hidden HUD (neither side updates; the timers stand), off-screen stretches, and
 -- the buff extension taken away and given back, on a host and a client.
-tests[#tests + 1] = { "R3 state twin: the label row, full debug, a hidden HUD, off screen and no buff extension", function(t)
+tests[#tests + 1] = { "R3 twin: the label row, full debug, a hidden HUD, off screen and no buff extension", function(t)
 	t.need_game_source()
 
 	for _, client in ipairs({ false, true }) do
@@ -2170,7 +2228,7 @@ tests[#tests + 1] = { "R3 state twin: births and burns give Path R's states thei
 	t.need_game_source()
 
 	for _, schedule in ipairs({ "staggered", "legacy" }) do
-		local twin = status_twin(t, { settings = { bleed = true } }, false)
+		local twin = status_twin(t, { settings = { bleed = true }, mode = "state" }, false)
 		local d, G, Records, st = twin.d, twin.G, twin.Records, twin.st
 		local extra = {}
 		local compared = 0
@@ -2238,6 +2296,387 @@ tests[#tests + 1] = { "R3 state twin: births and burns give Path R's states thei
 
 		t.eq(st.n_burns, 2, schedule .. ": the two deaths before a first update")
 		t.ok(compared >= 500, schedule .. ": states compared: " .. compared)
+	end
+end }
+
+-- ---------------------------------------------------------------------------
+-- R3: debuffs and Stagger keep records visible
+-- ---------------------------------------------------------------------------
+
+-- A full-mode status twin whose buffs last until the case removes them (the fake's expire = false),
+-- with Bleed (a DoT), Skullcrusher (a debuff) and the info label (the armour type) on; options.settings
+-- and options.features are added.
+local VIS_DEBUFF = "increase_damage_received_while_staggered"
+
+local function vis_twin(t, client, sources, options)
+	options = options or {}
+
+	local settings, features = { bleed = true, skullcrusher = true, show_armour_type = true }, { show_info_label = true }
+
+	for k, v in pairs(options.settings or {}) do
+		settings[k] = v
+	end
+
+	for k, v in pairs(options.features or {}) do
+		features[k] = v
+	end
+
+	return status_twin(t, { settings = settings, features = features, fake = { expire = false } }, client, sources)
+end
+
+local function run_until_candidate(twin, max_seconds)
+	twin:run_until(function(tw)
+		return tw:entry().state == tw.Records.CAND
+	end, max_seconds or 9)
+end
+
+-- The cases, each run on the host and a client; a planted defect runs one of them again
+-- (VIS_DEFECTS). Every frame the twin compares both sides (Twin:compare_status, Twin:compare).
+local VIS = {}
+
+-- A debuff on an enemy never hit: its first poll promotes the candidate and opens the window, which
+-- stands while the debuff is active; a DoT that comes opens it again. The end (HealthbarMarker.lua's
+-- visibility, 1651-1692): the 0.35 s fade, the bar again for the rest of the window the end's poll
+-- opened, the window's own fade, then the quiet second and the candidates.
+VIS.appear_change_end = function(t, client, sources)
+	local twin = vis_twin(t, client, sources)
+	local fake, Records, st = twin.fake, twin.Records, twin.st
+
+	twin:run(0.3)
+	t.eq(twin:entry().state, Records.CAND, "an enemy never hit is a candidate")
+	fake:add(VIS_DEBUFF, twin.d.t, 2)
+	twin:run(0.3)
+
+	local e = twin:entry()
+
+	t.eq(e.state, Records.REC, "the poll that found the debuff promoted it")
+	t.eq(st.n_spromotions, 1)
+	t.eq(st.n_swindows, 1)
+	twin:run(2)
+	t.eq(e.window, 5, "the window stands while the debuff is active")
+	fake:add("bleed", twin.d.t, 3)
+	twin:run(1)
+	t.eq(st.n_swindows, 2, "a DoT came: the window opened again")
+	fake:remove(VIS_DEBUFF, 2)
+	fake:remove("bleed", 3)
+
+	local fade, back, last = 0, 0, 0
+
+	twin:run_until(function(tw)
+		local x = tw:entry()
+
+		if x.state ~= Records.REC then
+			return true
+		end
+
+		if not x.g_act then
+			if x.fade >= 0 and x.window >= 0 then
+				fade = fade + 1
+			elseif x.window >= 0 then
+				back = back + 1
+			elseif x.fade >= 0 then
+				last = last + 1
+			end
+		end
+
+		return false
+	end, 9)
+	t.ok(fade > 0 and back > fade and last > 0, string.format("fade %d, back %d, last fade %d frames", fade, back, last))
+	t.eq(st.n_swindows, 3, "the end's poll opened the window")
+	t.eq(st.n_demotions, 1)
+
+	return twin
+end
+
+-- A category off and on with the same debuff: the clear keeps the signature, so the debuff found
+-- again is no change. The record comes back through the active indicator alone, without a window,
+-- and stays while it is active; a stack more opens the window, which stands while the debuff is
+-- active (the one way to see a window opened while it stands: a change opens it at 5, and it does
+-- not count down), and its end opens the window again.
+VIS.category_off_on = function(t, client, sources)
+	local twin = vis_twin(t, client, sources, { features = { show_dots = false } })
+	local fake, Records, st = twin.fake, twin.Records, twin.st
+
+	fake:add(VIS_DEBUFF, 0, 2)
+	twin:run(0.5)
+	t.eq(twin:entry().state, Records.REC)
+	twin:set_feature("show_debuffs", false)
+	twin:run(0.15)
+	t.eq(st.n_lane, 0, "no category: the clear closed the gate")
+	t.ok(twin:entry().fade > 0, "and started the fade")
+	run_until_candidate(twin)
+	t.eq(st.n_swindows, 1, "the clear is no change")
+
+	twin:set_feature("show_debuffs", true)
+	twin:run(0.3)
+
+	local e = twin:entry()
+
+	t.eq(e.state, Records.REC, "the active debuff promoted it")
+	t.eq(st.n_spromotions, 2)
+	t.eq(st.n_swindows, 1, "no window: the same debuff is no change")
+	t.eq(e.window, -1)
+	twin:run(2.5)
+	t.eq(e.state, Records.REC, "kept while the debuff is active")
+	t.eq(st.n_gonly, 1, "visible through the debuff alone")
+	-- A stack more while it is active: a change, which opens the window, and the window stands.
+	fake:add(VIS_DEBUFF, twin.d.t, 1)
+	twin:run(0.3)
+	t.eq(st.n_swindows, 2, "the stack change opened the window")
+	twin:run(1)
+	t.eq(e.window, 5, "and it stands while the debuff is active")
+	fake:remove(VIS_DEBUFF, 3)
+	twin:run(0.3)
+	t.eq(st.n_swindows, 3, "its end opened the window")
+	run_until_candidate(twin)
+
+	return twin
+end
+
+-- A kind's toggle with indicators showing: the next poll finds the list without it, against a
+-- signature with it, and opens the window; the last one off empties the list, which starts the
+-- fade. The kind back on finds its debuff again: a change.
+VIS.kind_toggle = function(t, client, sources)
+	local twin = vis_twin(t, client, sources)
+	local fake, Records, st = twin.fake, twin.Records, twin.st
+
+	fake:add(VIS_DEBUFF, 0, 2)
+	fake:add("bleed", 0, 2)
+	twin:run(1)
+	t.eq(st.n_swindows, 1)
+	twin:set("skullcrusher", false)
+	twin:run(0.3)
+	t.eq(st.n_swindows, 2, "Skullcrusher off: a change")
+	twin:set("bleed", false)
+	twin:run(0.3)
+	t.eq(st.n_swindows, 3, "Bleed off: a change")
+	t.eq(twin:entry().g_act, false)
+	run_until_candidate(twin)
+	twin:set("skullcrusher", true)
+	twin:run(0.3)
+	t.eq(twin:entry().state, Records.REC, "promoted again")
+	t.eq(st.n_swindows, 4)
+
+	return twin
+end
+
+-- A debuffed record killed at a post-kill time and DPS report: the corpse is polled while its post-kill
+-- UI shows; a debuff that comes and one that goes in that time set `had` as the marker does. Without
+-- either the marker goes once its bar has emptied, the debuff keeping it visible until then.
+local function vis_death(t, client, sources, post_kill, dps)
+	local twin = vis_twin(t, client, sources, {
+		settings = { post_kill_display_duration = post_kill, show_dps = dps, dps_report_duration = 3 },
+		features = { show_dps = dps },
+	})
+	local fake = twin.fake
+
+	local function run(seconds)
+		local stop = twin.d.t + seconds
+
+		while twin.d.t < stop and not twin.removed_frame do
+			twin:frame()
+		end
+	end
+
+	fake:add(VIS_DEBUFF, 0, 2)
+	twin:run(0.5)
+	twin:hit(300)
+	twin:run(0.5)
+	twin:kill()
+	run(0.4)
+	fake:add("bleed", twin.d.t, 2)
+	run(0.4)
+	fake:remove(VIS_DEBUFF, 2)
+	fake:remove("bleed", 2)
+
+	if twin.removed_frame then
+		t.ok(post_kill == 0 and not dps, "removed before the post-kill and DPS times")
+		twin:frame()
+	else
+		twin:run_to_removal(8)
+	end
+
+	return twin
+end
+
+VIS.death_pk2_dps = function(t, client, sources)
+	return vis_death(t, client, sources, 2, true)
+end
+
+VIS.death_pk2 = function(t, client, sources)
+	return vis_death(t, client, sources, 2, false)
+end
+
+VIS.death_pk0_dps = function(t, client, sources)
+	return vis_death(t, client, sources, 0, true)
+end
+
+VIS.death_pk0 = function(t, client, sources)
+	return vis_death(t, client, sources, 0, false)
+end
+
+-- An enemy never hit, with the bar, the numbers, the label and the DPS report off, killed: the
+-- marker shows its corpse for the post-kill time, which can show its indicators, so the candidate is
+-- kept as a dying record (death_draws). A debuff comes on the corpse.
+VIS.corpse = function(t, client, sources)
+	local twin = vis_twin(t, client, sources, {
+		settings = { post_kill_display_duration = 2, show_dps = false, show_armour_type = false },
+		features = { show_healthbar = false, show_info_label = false },
+	})
+	local fake, Records = twin.fake, twin.Records
+
+	twin:run(0.3)
+	t.eq(twin:entry().state, Records.CAND)
+	twin:kill()
+	twin:frame()
+	t.eq(twin:entry().state, Records.REC, "kept for its indicators")
+	twin:run(0.3)
+	fake:add(VIS_DEBUFF, twin.d.t, 2)
+	twin:run(0.5)
+	t.eq(twin:entry().g_act, true)
+	twin:run_to_removal(5)
+
+	return twin
+end
+
+-- A numbered candidate (its numbers kept off the screen) that a debuff makes a record again: its
+-- numbers carry on as the record's and are drawn again.
+VIS.numbered = function(t, client, sources)
+	local twin = vis_twin(t, client, sources, {
+		settings = { show_damage_numbers = true },
+		features = { show_damage_numbers = true },
+	})
+	local Records = twin.Records
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.3)
+	demote_off_screen(twin)
+
+	local drawn = twin.numbers.drawn
+
+	twin.fake:add(VIS_DEBUFF, twin.d.t, 2)
+	twin:run(0.3)
+	t.eq(twin:entry().state, Records.REC, "promoted by the poll")
+	t.eq(twin:entry().ni, 0, "no longer a numbered candidate")
+	t.ok(twin.numbers.drawn > drawn, "its numbers drawn again")
+	twin:run(1)
+
+	return twin
+end
+
+-- Stagger on an enemy never hit: the host's end time, then the blackboard's count alone; each
+-- promotes the candidate, and its end opens the window.
+VIS.stagger = function(t, client, sources)
+	local twin = vis_twin(t, client, sources, { settings = { stagger = true } })
+	local d, Records, st = twin.d, twin.Records, twin.st
+
+	twin:run(0.3)
+
+	if not client then
+		d:stagger("end", 1.2)
+		twin:run(0.4)
+		t.eq(twin:entry().state, Records.REC, "the host's stagger promoted it")
+		run_until_candidate(twin)
+	end
+
+	d:stagger("blackboard", 1)
+	twin:run(0.4)
+	t.eq(twin:entry().state, Records.REC, "the blackboard's stagger promoted it")
+	twin:run(0.6)
+	d:stagger("blackboard", false)
+	run_until_candidate(twin)
+	t.eq(st.n_spromotions, client and 1 or 2)
+
+	return twin
+end
+
+local VIS_ORDER = { "appear_change_end", "category_off_on", "kind_toggle", "death_pk2_dps", "death_pk2", "death_pk0_dps",
+	"death_pk0", "corpse", "numbered", "stagger" }
+
+for _, client in ipairs({ false, true }) do
+	tests[#tests + 1] = { "R3 twin: debuffs and Stagger keep records visible as the markers keep their widgets (" ..
+		(client and "client" or "host") .. ")", function(t)
+		t.need_game_source()
+
+		local totals = {}
+
+		for _, name in ipairs(VIS_ORDER) do
+			local ok, twin = pcall(VIS[name], t, client)
+
+			if ok then
+				twin.status.promotions = twin.st.n_spromotions
+				twin.status.windows = twin.st.n_swindows
+				status_totals(totals, twin)
+			else
+				t.fail(name .. ": " .. tostring(twin))
+			end
+		end
+
+		t.ok(totals.only > 400 and totals.fades >= 5 and totals.labels > 400 and totals.promotions >= 10,
+			string.format("frames visible through an indicator alone %d, fades %d, label frames %d, poll promotions %d",
+				totals.only or 0, totals.fades or 0, totals.labels or 0, totals.promotions or 0))
+	end }
+end
+
+-- Planted defects of the indicators' part of the visibility: each { name, text, planted text, case }
+-- in HealthbarsRecords.lua must make its case fail on the host, in the twin's comparison of a frame.
+local VIS_DEFECTS = {
+	{ "the window counted down while an indicator is active",
+		"\t\t\t\tif not e.had then\n\t\t\t\t\tset_had(st, e, true)\n",
+		"\t\t\t\te.window = e.window >= 0 and e.window - dt or e.window\n\n\t\t\t\tif not e.had then\n" ..
+		"\t\t\t\t\tset_had(st, e, true)\n", "appear_change_end" },
+	{ "no fade when the last indicator goes",
+		"\t\t\t\t\tset_had(st, e, false)\n\t\t\t\t\te.fade = fade_duration\n", "\t\t\t\t\tset_had(st, e, false)\n",
+		"appear_change_end" },
+	{ "had not followed while the post-kill time runs",
+		"\t\t\t\tif status_on and e.had ~= act then\n\t\t\t\t\tset_had(st, e, act)\n",
+		"\t\t\t\tif false then\n\t\t\t\t\tset_had(st, e, act)\n", "death_pk2" },
+	{ "no window on a changed signature",
+		"\t\tif changed then\n\t\t\topen_window(st, e, t)\n", "\t\tif false then\n\t\t\topen_window(st, e, t)\n",
+		"appear_change_end" },
+	{ "a window opened for a promotion by an active indicator alone",
+		"\t\t\tpromote(st, e, t)\n\t\t\tst.n_spromotions = st.n_spromotions + 1\n",
+		"\t\t\tpromote(st, e, t)\n\t\t\topen_window(st, e, t)\n\t\t\tst.n_spromotions = st.n_spromotions + 1\n",
+		"category_off_on" },
+	{ "no promotion by an active indicator without a change",
+		"\t\tif e.state == CAND then\n\t\t\tpromote(st, e, t)\n\t\t\tst.n_spromotions",
+		"\t\tif changed and e.state == CAND then\n\t\t\tpromote(st, e, t)\n\t\t\tst.n_spromotions", "category_off_on" },
+	{ "demotion not held off while an indicator is active",
+		"and t >= e.read_until and not act then", "and t >= e.read_until then", "category_off_on" },
+	{ "death_draws without the indicators' term",
+		"\t\t\tif combo > 0 and st.ANY[combo] then\n\t\t\t\treturn true\n",
+		"\t\t\tif false then\n\t\t\t\treturn true\n", "corpse" },
+	{ "the pass's status switch without the records that had an indicator",
+		"st.draws_status and (st.n_lane > 0 or st.n_had > 0)", "st.draws_status and st.n_lane > 0", "category_off_on" },
+	{ "a poll that promotes without the switch",
+		"\tif st.draws_status and (changed or act) then\n", "\tif false and (changed or act) then\n", "numbered" },
+}
+
+tests[#tests + 1] = { "the R3 twin fails for each planted defect of the indicators' part of the visibility", function(t)
+	t.need_game_source()
+
+	local path = MOD_DIR .. "HealthbarsRecords.lua"
+	local file = assert(io.open(t.root .. path, "rb"))
+	local text = file:read("*a"):gsub("\r\n", "\n")
+
+	file:close()
+
+	for i = 1, #VIS_DEFECTS do
+		local name, old, new, case = VIS_DEFECTS[i][1], VIS_DEFECTS[i][2], VIS_DEFECTS[i][3], VIS_DEFECTS[i][4]
+		local first = text:find(old, 1, true)
+
+		t.ok(first and not text:find(old, first + 1, true), name .. ": the defect's text is in the file once")
+
+		if first then
+			local planted = text:sub(1, first - 1) .. new .. text:sub(first + #old)
+			local ok, err = pcall(VIS[case], t, false, { [path] = planted })
+
+			-- Caught by the twin's comparison of a frame with the marker, not by the case's own
+			-- checks of Path R's counters.
+			t.ok(not ok and tostring(err):find(": frame %d+ %(t = ") ~= nil, name .. ": the " .. case ..
+				" case fails in the twin's comparison: " .. tostring(err))
+		end
 	end
 end }
 
