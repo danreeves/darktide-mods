@@ -13,6 +13,9 @@
 -- alone (Mutants.probe); there a mutant with `check = function(t, sources) -> problem or nil` is
 -- caught by that check instead of by its scenarios. Mutants.MARKER change the current marker file's
 -- use of the engine, and Mutants.BOSS the boss bar indicators; only the pair runs those.
+-- Mutants.QUIET change the poll's short path for an enemy with nothing on it (D2); quiet_check
+-- catches them on the engine alone (test_status.lua), the twin those marked `twin` on both
+-- renderers (test_r_parity.lua).
 
 local Mutants = {}
 
@@ -435,6 +438,262 @@ Mutants.ENGINE = {
 		scenarios = named("C mode switches between polls"),
 	},
 }
+
+-- A poll's short path for an enemy with nothing on it (D2; HealthbarsStatus.lua's poll) on an engine
+-- loaded with `sources` (nil: the real one), through each of its guards: what the full path gives,
+-- with the same calls and counters. Returns nil or the first problem; an error is a problem too.
+function Mutants.quiet_check(t, sources)
+	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+	local problem
+
+	local function new(settings, options)
+		options = options or {}
+		options.sources = sources
+		options.settings = settings
+
+		return Engine.new(t, options)
+	end
+
+	local function expect(what, actual, expected)
+		if problem == nil and actual ~= expected then
+			problem = string.format("%s: expected %s, got %s", what, tostring(expected), tostring(actual))
+		end
+	end
+
+	local function active(engine, st)
+		return table.concat(engine:active(st), ",")
+	end
+
+	local function counted(Status, where, polls, fallbacks, scanned)
+		local c = Status.counters
+
+		expect(where .. ": polls counted", c.polls, polls)
+		expect(where .. ": fallbacks counted", c.fallbacks, fallbacks)
+		expect(where .. ": buffs scanned", c.buffs_scanned, scanned)
+	end
+
+	local ok, err = pcall(function()
+		-- 1. The first poll of a load checks the extension's fields, also with nothing on the enemy;
+		-- without the _buffs field each poll reads the list through buffs(), one fallback. A buff
+		-- without keywords (Skullcrusher's) is found at the next poll, which checks the buff's fields,
+		-- and its end at the poll after it; with the keyword entries on and off.
+		for _, keyword_entries in ipairs({ true, false }) do
+			local where = keyword_entries and "keyword entries on" or "keyword entries off"
+			local engine = new({ stagger = true, electrocuted = keyword_entries, weapon_malfunction = keyword_entries })
+			local Status, fake, st = engine.Status, engine:fake(), engine:state(engine.BREEDS.gunner)
+
+			fake._buffs = nil
+			expect(where .. ": an empty poll's result", engine:poll(st, fake), false)
+			expect(where .. ": the extension checked at the first poll", Status.field_check().extension, true)
+			expect(where .. ": the check's log", engine.logs[1],
+				"Healthbars: the buff extension has no _buffs field; the status indicators call buffs() instead")
+			expect(where .. ": no buff checked without a buff", Status.field_check().buff, false)
+			expect(where .. ": buffs() calls", fake.calls.buffs, 1)
+			counted(Status, where .. ", empty", 1, 1, 0)
+			fake:add("increase_damage_received_while_staggered", 0, 2)
+			fake:update(0.1)
+			expect(where .. ": a buff appears", engine:poll(st, fake), true)
+			expect(where .. ": its indicator", active(engine, st), "skullcrusher")
+			expect(where .. ": the buff checked at the poll that found it", Status.field_check().buff, true)
+			counted(Status, where .. ", a buff", 2, 2, 1)
+			fake:remove("increase_damage_received_while_staggered", 2)
+			expect(where .. ": the buff ends", engine:poll(st, fake), true)
+			expect(where .. ": nothing left", st.n + st.sig_n, 0)
+			counted(Status, where .. ", the end", 3, 3, 1)
+		end
+
+		-- 2. A keyword without a buff (the extension's keywords, read in every poll): Electrocuted,
+		-- without a name, also right after a buff had named it; then without the _keywords field,
+		-- through has_any_keyword(), one fallback per keyword entry read (a gunner: both).
+		do
+			local engine = new({ stagger = true })
+			local fake, st = engine:fake(), engine:state(engine.BREEDS.gunner)
+			local electrocuted = engine.index.electrocuted
+
+			fake:add("shock_effect", 0)
+			fake:update(0.1)
+			engine:poll(st, fake)
+			expect("a named keyword", st.name[electrocuted], "shock_effect")
+			fake:remove("shock_effect")
+			fake.__keywords.electrocuted = true
+			expect("a keyword without a buff, after a named one", engine:poll(st, fake), true)
+			expect("its indicator", active(engine, st), "electrocuted")
+			expect("its name", st.name[electrocuted], false)
+			fake.__keywords.electrocuted = nil
+			expect("the keyword ends", engine:poll(st, fake), true)
+			expect("nothing left", st.n + st.sig_n, 0)
+
+			engine = new({ stagger = true })
+			fake, st = engine:fake(), engine:state(engine.BREEDS.gunner)
+			fake._keywords = nil
+			engine:poll(st, fake)
+			expect("without _keywords: has_any_keyword() calls", fake.calls.has_any_keyword, 2)
+			counted(engine.Status, "without _keywords, empty", 1, 2, 0)
+			fake.__keywords.electrocuted = true
+			expect("without _keywords: a keyword without a buff", engine:poll(st, fake), true)
+			expect("without _keywords: its indicator", active(engine, st), "electrocuted")
+			counted(engine.Status, "without _keywords, a keyword", 2, 4, 0)
+		end
+
+		-- 3. Stagger without buffs in each combo (only the debuffs show it), its time, its end; and
+		-- each due poll asks the provider once while the debuffs show.
+		do
+			local engine = new({ stagger = true })
+			local stagger = engine.index.stagger
+
+			for combo = 1, 3 do
+				local where = "Stagger, combo " .. combo
+				local shown = combo ~= 2
+				local fake, st = engine:fake(), engine:state()
+				local calls = engine.stagger_calls
+
+				engine.stagger_active, engine.stagger_left = true, 1.5
+				expect(where .. ": the result", engine:poll(st, fake, combo), shown)
+				expect(where .. ": the indicators", active(engine, st), shown and "stagger" or "")
+				expect(where .. ": provider calls", engine.stagger_calls - calls, shown and 1 or 0)
+
+				if shown then
+					expect(where .. ": its time", st.time[stagger], 1.5)
+					engine.stagger_left = 0.5
+					expect(where .. ": another time is no visibility change", engine:poll(st, fake, combo), false)
+					expect(where .. ": the new time", st.time[stagger], 0.5)
+				end
+
+				engine.stagger_active = false
+				expect(where .. ": its end", engine:poll(st, fake, combo), shown)
+				expect(where .. ": nothing left", st.n + st.sig_n, 0)
+			end
+
+			-- 4. A poll that finds nothing marks slots that still show something (commit's rule), here
+			-- after the flag was cleared without a write.
+			local fake, st = engine:fake(), engine:state()
+
+			engine.stagger_active = true
+			engine:poll(st, fake)
+			engine.Status.mark_shown(st)
+			engine.stagger_active = false
+			engine:poll(st, fake)
+			st.dirty = false
+			engine:poll(st, fake)
+			expect("the slots still show Stagger: marked", st.dirty, true)
+		end
+
+		-- 5. A provider entry that applies to armoured breeds only (a registry of the tests'): asked
+		-- for those only.
+		do
+			local registry = {}
+
+			for i, entry in ipairs(new({}).Status.DEFAULT_REGISTRY) do
+				registry[i] = entry
+			end
+
+			registry[#registry + 1] = { id = "stagger_armoured", category = "debuff", toggle = "stagger",
+				relevance = "armoured", rule = "provider", provider = "stagger", text = { _ = "none" },
+				color = { 255, 95, 152, 180 } }
+
+			local engine = new({ stagger = true }, { registry = registry })
+
+			engine.stagger_active = true
+
+			for _, case in ipairs({ { "poxwalker", "stagger", 1 }, { "executor", "stagger,stagger_armoured", 2 } }) do
+				local st, calls = engine:state(engine.BREEDS[case[1]]), engine.stagger_calls
+
+				engine:poll(st, engine:fake())
+				expect(case[1] .. ": the indicators", active(engine, st), case[2])
+				expect(case[1] .. ": provider calls", engine.stagger_calls - calls, case[3])
+			end
+		end
+
+		-- 6. Without a buff list and its getter the buff indicators go off at the first poll, and no
+		-- poll reads the list again; Stagger and the keywords still work. A buff without its name
+		-- turns them off too, and later polls read no buff.
+		do
+			local engine = new({ stagger = true })
+			local fake, st = engine:fake(), engine:state(engine.BREEDS.gunner)
+
+			fake._buffs, fake.buffs = nil, false
+			engine:poll(st, fake)
+			expect("no buff list: buffs off", engine.Status.field_check().buffs_off, true)
+			engine.stagger_active = true
+			engine:poll(st, fake)
+			fake.__keywords.electrocuted = true
+			engine:poll(st, fake)
+			expect("no buff list: Stagger and a keyword", active(engine, st), "stagger,electrocuted")
+			engine.stagger_active = false
+			fake.__keywords.electrocuted = nil
+			engine:poll(st, fake)
+			expect("no buff list: their end", st.n + st.sig_n, 0)
+
+			engine = new({ stagger = true })
+			fake, st = engine:fake(), engine:state(engine.BREEDS.gunner)
+			fake:add("bleed", 0, 3)
+			fake:update(0.1)
+			fake._buffs[1]._template_name, fake._buffs[1].template_name = nil, false
+			engine:poll(st, fake)
+			expect("a buff without its name: buffs off", engine.Status.field_check().buffs_off, true)
+			engine.stagger_active = true
+
+			for _ = 1, 3 do
+				engine:poll(st, fake)
+			end
+
+			expect("a buff without its name: Stagger alone", active(engine, st), "stagger")
+			counted(engine.Status, "a buff without its name", 4, 0, 0)
+		end
+	end)
+
+	if problem == nil and not ok then
+		return "raised: " .. tostring(err)
+	end
+
+	return problem
+end
+
+-- Mutants of a poll's short path for an enemy with nothing on it (D2): each of its guards dropped
+-- or turned, and the parts of the poll the short path moved. quiet_check catches every one on the
+-- engine alone; `twin` marks those the R3 twin (tests/Healthbars/test_r_parity.lua) catches too:
+-- "both" in each renderer's states, "counters" in the engine's counters, which they share.
+Mutants.QUIET = {
+	{ name = "short path: taken with a buff on the enemy", twin = "both",
+		edits = { { "\tif buff == nil then\n\t\tlocal quiet = true\n", "\tif true then\n\t\tlocal quiet = true\n" } } },
+	{ name = "short path: the keywords are not looked at", twin = "both",
+		edits = { { "\t\tif WANT_NAMES[combo] then\n\t\t\tlocal keywords = ext._keywords\n",
+			"\t\tif false then\n\t\t\tlocal keywords = ext._keywords\n" } } },
+	{ name = "short path: an extension without the _keywords field counts as without keywords", twin = "both",
+		edits = { { "quiet = keywords ~= nil and next(keywords) == nil", "quiet = keywords == nil or next(keywords) == nil" } } },
+	{ name = "short path: the providers do not run", twin = "both",
+		edits = { { "for k = 1, P_N[combo] do", "for k = 1, 0 do" } } },
+	{ name = "short path: a provider entry's relevance is ignored",
+		edits = { { "\t\t\t\tif relevance[i] then\n\t\t\t\t\tlocal active, seconds_left = E_PROVIDER[i](unit)\n",
+			"\t\t\t\tdo\n\t\t\t\t\tlocal active, seconds_left = E_PROVIDER[i](unit)\n" } } },
+	{ name = "short path: the provider lists are not the combo's own", twin = "both",
+		edits = { { "ROUTE_NEXT[combo], P_LIST[combo]", "ROUTE_NEXT[combo], P_LIST[1]" } } },
+	{ name = "short path: an effect's end is not committed", twin = "both",
+		edits = { { "if n > 0 or st.sig_n > 0 then", "if n > 0 then" } } },
+	{ name = "short path: slots that still show something are not marked",
+		edits = { { "\t\t\tif st.shown_n ~= 0 then\n\t\t\t\tst.dirty = true\n\t\t\tend\n", "" } } },
+	{ name = "short path: the poll is not counted", twin = "counters",
+		edits = { { "\t\t\tc.polls = c.polls + 1\n\t\t\tc.fallbacks = c.fallbacks + fallbacks\n",
+			"\t\t\tc.fallbacks = c.fallbacks + fallbacks\n" } } },
+	{ name = "short path: the getter's read of the buff list is not counted", twin = "counters",
+		edits = { { "\t\t\tc.fallbacks = c.fallbacks + fallbacks\n\n\t\t\tif n > 0", "\n\t\t\tif n > 0" } } },
+	{ name = "short path: before the extension's field check",
+		edits = {
+			{ "\tif not EXT_CHECKED then\n\t\tcheck_extension(ext)\n\tend\n\n\t-- Added to the counters once, at the end.\n",
+				"\t-- Added to the counters once, at the end.\n" },
+			{ "\tlocal g_name = G_NAME\n\n\tfor g = 1, NUM_GROUPS do",
+				"\tif not EXT_CHECKED then\n\t\tcheck_extension(ext)\n\tend\n\n\tlocal g_name = G_NAME\n\n\tfor g = 1, NUM_GROUPS do" },
+		} },
+	{ name = "the buff list is read with the buff indicators off",
+		edits = { { "\tif not BUFFS_OFF then\n\t\tbuffs = ext._buffs\n", "\tif true then\n\t\tbuffs = ext._buffs\n" } } },
+	{ name = "the keyword names are not reset without a buff", twin = "both",
+		edits = { { "\tlocal g_name = G_NAME\n\n\tfor g = 1, NUM_GROUPS do\n\t\tg_name[g] = false\n\tend\n\n\tif buff ~= nil then\n",
+			"\tlocal g_name = G_NAME\n\n\tif buff ~= nil then\n\t\tfor g = 1, NUM_GROUPS do\n\t\t\tg_name[g] = false\n\t\tend\n\n" } } },
+}
+
+for _, mutant in ipairs(Mutants.QUIET) do
+	mutant.path, mutant.engine, mutant.check = STATUS, true, Mutants.quiet_check
+end
 
 -- Mutants of the marker file's use of the engine and the writers: the slots of a new marker, the
 -- rewrite when the info label moves the rows, the poll gate that reports a stale signature as gone,

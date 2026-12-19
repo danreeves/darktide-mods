@@ -348,7 +348,10 @@ local S_WANT = {}
 -- Per combo 1 to 3: the enabled entries of its categories in registry order, the routes (template
 -- name -> its first source among them, then ROUTE_NEXT[source] -> the next source with the same
 -- name, or false), and whether a keyword entry is among them (the scan then names keyword buffs).
+-- P_LIST[combo][1..P_N[combo]]: its provider entries (Stagger), in the same order, the only ones
+-- a poll of an enemy with nothing on it can find (see poll).
 local LIST, LIST_N, ROUTE, ROUTE_NEXT, WANT_NAMES = {}, {}, {}, {}, {}
+local P_LIST, P_N = {}, {}
 local ROUTE_TAIL = {}
 local DOT_FONT, DEBUFF_FONT, NUMBERS_ONLY = DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE, false
 
@@ -893,6 +896,7 @@ local function new_scratch(count)
 
 	for c = 1, 3 do
 		LIST[c], LIST_N[c] = filled(count, 0), 0
+		P_LIST[c], P_N[c] = filled(count, 0), 0
 		ROUTE[c], ROUTE_NEXT[c] = {}, filled(sources, false)
 		WANT_NAMES[c] = false
 		ANY[c] = false
@@ -1077,8 +1081,8 @@ function Status.refresh(revision, full_debug)
 
 	for combo = 1, 3 do
 		local dots, debuffs = combo >= 2, combo ~= 2
-		local list, route, route_next = LIST[combo], ROUTE[combo], ROUTE_NEXT[combo]
-		local n, want_names = 0, false
+		local list, route, route_next, p_list = LIST[combo], ROUTE[combo], ROUTE_NEXT[combo], P_LIST[combo]
+		local n, want_names, p_n = 0, false, 0
 
 		table_clear(route)
 		table_clear(tail)
@@ -1088,8 +1092,13 @@ function Status.refresh(revision, full_debug)
 				n = n + 1
 				list[n] = i
 
-				if E_RULE[i] == R_KEYWORD then
+				local rule = E_RULE[i]
+
+				if rule == R_KEYWORD then
 					want_names = true
+				elseif rule > R_KEYWORD then
+					p_n = p_n + 1
+					p_list[p_n] = i
 				end
 
 				-- A source that does not count is never routed, so a poll never stamps it.
@@ -1113,6 +1122,7 @@ function Status.refresh(revision, full_debug)
 		end
 
 		LIST_N[combo] = n
+		P_N[combo] = p_n
 		WANT_NAMES[combo] = want_names
 		ANY[combo] = n > 0
 	end
@@ -1829,6 +1839,13 @@ end
 -- from its template's function, called with the buff's data and context (on the host the Icon of
 -- Purity's distance test, two Unit.world_position calls, for enemies that carry it). The first poll
 -- of a load checks the fields (see the field check above).
+--
+-- An enemy with nothing on it (no buff, and no keyword while a keyword entry is enabled in the
+-- combo) takes a short path: no buff entry can be on without a buff and no keyword entry without a
+-- keyword, so only the provider entries (Stagger) run, in the order the entry loop runs them. Its
+-- result, its calls (the field check, the getters, the providers) and the counters are the full
+-- path's; it only leaves out the reads that would find nothing. An extension without the _keywords
+-- field takes the full path, which asks has_any_keyword().
 local function poll(st, ext, unit, combo)
 	local gen = GEN + 1
 
@@ -1838,26 +1855,78 @@ local function poll(st, ext, unit, combo)
 		check_extension(ext)
 	end
 
-	local g_name = G_NAME
-
-	for g = 1, NUM_GROUPS do
-		g_name[g] = false
-	end
-
 	-- Added to the counters once, at the end.
 	local scanned, fallbacks = 0, 0
+	local buffs, buff
 
 	if not BUFFS_OFF then
-		local buffs = ext._buffs
+		buffs = ext._buffs
 
 		if buffs == nil then
 			buffs = ext:buffs()
 			fallbacks = fallbacks + 1
 		end
 
-		local buff = buffs[1]
+		buff = buffs[1]
+	end
 
-		if buff ~= nil and not BUFF_CHECKED then
+	if buff == nil then
+		local quiet = true
+
+		if WANT_NAMES[combo] then
+			local keywords = ext._keywords
+
+			quiet = keywords ~= nil and next(keywords) == nil
+		end
+
+		if quiet then
+			local p_list, relevance = P_LIST[combo], st.relevance
+			local n = 0
+
+			-- The entry loop's provider branch.
+			for k = 1, P_N[combo] do
+				local i = p_list[k]
+
+				if relevance[i] then
+					local active, seconds_left = E_PROVIDER[i](unit)
+
+					if active then
+						NEW_STACKS[i], NEW_PERCENT[i], NEW_NAME[i] = false, false, false
+						NEW_TIME[i] = seconds_left or false
+						n = n + 1
+						NEW_LIST[n] = i
+					end
+				end
+			end
+
+			local c = counters
+
+			c.polls = c.polls + 1
+			c.fallbacks = c.fallbacks + fallbacks
+
+			if n > 0 or st.sig_n > 0 then
+				return commit(st, n)
+			end
+
+			-- commit(st, 0) with an empty signature: nothing changed, and st.n is 0 already (commit
+			-- leaves it at sig_n, clear and reset_state set it to 0), so only the shown baseline can
+			-- move.
+			if st.shown_n ~= 0 then
+				st.dirty = true
+			end
+
+			return false
+		end
+	end
+
+	local g_name = G_NAME
+
+	for g = 1, NUM_GROUPS do
+		g_name[g] = false
+	end
+
+	if buff ~= nil then
+		if not BUFF_CHECKED then
 			check_buff(buff)
 
 			if BUFFS_OFF then
@@ -2171,17 +2240,16 @@ end
 --   switch for comparisons (Healthbars.lua's dev flag status_schedule, the offline bench's
 --   schedule=legacy).
 -- Boss states start at POLL_INTERVAL, so they poll in their first update with either schedule. The
--- schedule's state sits in a block: the main chunk is close to Lua's 200 locals.
+-- schedule's state sits in a block, with its constants as literals: the main chunk is at Lua's
+-- limit of 200 locals there.
 do
-	local PHASE_STEP = 0.6180339887498949
-	local SCHEDULES = { legacy = true, staggered = true }
 	local schedule = "staggered"
 	-- Phases handed out by next_phase in this load (the staggered schedule only).
 	local phases_given = 0
 
 	-- A development switch, never saved. Returns false for an unknown schedule, which is ignored.
 	function Status.set_schedule(name)
-		if SCHEDULES[name] ~= true then
+		if name ~= "staggered" and name ~= "legacy" then
 			return false
 		end
 
@@ -2205,7 +2273,8 @@ do
 
 		phases_given = k + 1
 
-		return k * PHASE_STEP % 1 * POLL_INTERVAL
+		-- The golden ratio's fractional part.
+		return k * 0.6180339887498949 % 1 * POLL_INTERVAL
 	end
 
 	-- The timer after a due tick (the timer has reached POLL_INTERVAL).

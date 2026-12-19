@@ -2299,6 +2299,171 @@ tests[#tests + 1] = { "R3 state twin: births and burns give Path R's states thei
 	end
 end }
 
+-- D2: the status engine's short path for an enemy with nothing on it (HealthbarsStatus.lua's poll),
+-- on both renderers. From an untouched enemy: Stagger without buffs and its end, a keyword buff that
+-- names Electrocuted, then the keyword without a buff (as the extension's keywords are read in every
+-- poll) and its end, and a buff without keywords and its end. `variant`: "default" (the extension's
+-- raw fields), "no_buffs_field" (the list through buffs()) or "hidden" (no extension field: the
+-- getters). Each renderer's state is checked against what it must show, on top of the twin's own
+-- comparison of the two in every frame, and the engine's counters, which both share, against their
+-- due ticks. Returns the problems found ({ marker = {...}, record = {...}, counters = {...} }) and
+-- the twin.
+local function quiet_twin(t, variant, sources)
+	local twin = status_twin(t, { settings = { stagger = true }, mode = "state",
+		fake = variant == "hidden" and { hide_fields = true } or nil }, false, sources)
+	local d, fake = twin.d, twin.fake
+	local Status = d.module.get_status()
+	local counters = Status.counters
+	local polls, fallbacks = counters.polls, counters.fallbacks
+	local problems = { marker = {}, record = {}, counters = {} }
+	local electrocuted
+	local extra = {}
+	local rebuild = fake.rebuild_keywords
+
+	for i = 1, Status.COUNT do
+		if Status.IDS[i] == "electrocuted" then
+			electrocuted = i
+		end
+	end
+
+	if variant == "no_buffs_field" then
+		fake._buffs = nil
+	end
+
+	-- Keywords no buff of the fake gives, kept through its updates.
+	fake.rebuild_keywords = function(self)
+		rebuild(self)
+
+		for keyword in pairs(extra) do
+			self.__keywords[keyword] = true
+		end
+	end
+
+	local function expect(label, ids, name)
+		local e = twin:entry()
+		local states = { marker = d.marker.healthbars_status, record = e and e.status }
+
+		for _, side in ipairs({ "marker", "record" }) do
+			local s, list = states[side], problems[side]
+
+			if not s then
+				list[#list + 1] = label .. ": no state"
+			else
+				local active = {}
+
+				for k = 1, s.n do
+					active[k] = Status.IDS[s.list[k]]
+				end
+
+				active = table.concat(active, ",")
+
+				if active ~= ids then
+					list[#list + 1] = string.format("%s: %q instead of %q", label, active, ids)
+				elseif s.n == 0 and s.sig_n ~= 0 then
+					list[#list + 1] = label .. ": the signature still holds " .. s.sig_n
+				elseif name ~= nil and s.name[electrocuted] ~= name then
+					list[#list + 1] = string.format("%s: named %s instead of %s", label, tostring(s.name[electrocuted]),
+						tostring(name))
+				end
+			end
+		end
+	end
+
+	twin:run(0.5)
+	expect("untouched", "")
+	d:stagger("end", 1)
+	twin:run(0.2)
+	expect("Stagger", "stagger")
+	twin:run(1)
+	expect("Stagger ended", "")
+	fake:add("shock_effect", d.t)
+	twin:run(0.2)
+	expect("a keyword buff", "electrocuted", "shock_effect")
+	fake:remove("shock_effect")
+	extra.electrocuted = true
+	fake:rebuild_keywords()
+	twin:run(0.2)
+	expect("the keyword without a buff", "electrocuted", false)
+	extra.electrocuted = nil
+	fake:rebuild_keywords()
+	twin:run(0.2)
+	expect("the keyword ended", "")
+	fake:add("increase_damage_received_while_staggered", d.t, 2)
+	twin:run(0.2)
+	expect("a buff without keywords", "skullcrusher")
+	fake:remove("increase_damage_received_while_staggered", 2)
+	twin:run(0.2)
+	expect("the buff ended", "")
+
+	-- Every due tick of either renderer polls (the unit has its buff extension throughout); each
+	-- poll reads the list through buffs() without the _buffs field, and also the keywords through
+	-- has_any_keyword() without the _keywords field (the executor: Electrocuted alone).
+	local e = twin:entry()
+	local ticks = d.marker.healthbars_status.polls + (e and e.status and e.status.polls or 0)
+	local polled = counters.polls - polls
+	local per_poll = variant == "hidden" and 2 or variant == "no_buffs_field" and 1 or 0
+
+	if polled ~= ticks then
+		problems.counters[#problems.counters + 1] = string.format("%d polls counted for %d due ticks", polled, ticks)
+	end
+
+	if counters.fallbacks - fallbacks ~= per_poll * ticks then
+		problems.counters[#problems.counters + 1] = string.format("%d fallbacks counted for %d due ticks",
+			counters.fallbacks - fallbacks, ticks)
+	end
+
+	return problems, twin
+end
+
+tests[#tests + 1] = { "R3 state twin: an enemy with nothing on it, through the engine's short path on both renderers (D2)",
+	function(t)
+	t.need_game_source()
+
+	for _, variant in ipairs({ "default", "no_buffs_field", "hidden" }) do
+		local problems, twin = quiet_twin(t, variant)
+
+		for _, side in ipairs({ "marker", "record", "counters" }) do
+			t.eq(problems[side][1], nil, variant .. ", " .. side)
+		end
+
+		t.ok(twin.status.polls > 20 and twin.status.shown > 50, string.format("%s: frames with a poll %d, with an indicator %d",
+			variant, twin.status.polls, twin.status.shown))
+	end
+end }
+
+tests[#tests + 1] = { "the R3 state twin catches the planted defects of the engine's short path on both renderers (D2)",
+	function(t)
+	t.need_game_source()
+
+	local Mutants = dofile(t.root .. "tests/Healthbars/support/status_mutants.lua")
+	local runs = 0
+
+	for _, mutant in ipairs(Mutants.QUIET) do
+		if mutant.twin then
+			local sources = Mutants.sources(t, mutant)
+			local found = {}
+
+			for _, variant in ipairs({ "default", "no_buffs_field", "hidden" }) do
+				local problems = quiet_twin(t, variant, sources)
+
+				for side, list in pairs(problems) do
+					found[side] = found[side] or #list > 0
+				end
+			end
+
+			if mutant.twin == "both" then
+				t.ok(found.marker and found.record, mutant.name .. ": caught on both renderers")
+			else
+				t.ok(found.counters, mutant.name .. ": caught in the counters")
+			end
+
+			runs = runs + 1
+		end
+	end
+
+	t.ok(runs >= 9, "mutants run: " .. runs)
+end }
+
 -- ---------------------------------------------------------------------------
 -- R3: debuffs and Stagger keep records visible
 -- ---------------------------------------------------------------------------

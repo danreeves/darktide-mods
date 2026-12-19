@@ -4,11 +4,12 @@
 -- The registry against the buff template fixture and the settings (UT-09), values worked out by
 -- hand (UT-10), how a poll reads the buff list and what it allocates and keeps (UT-11), the cached
 -- texts (UT-15), the signature's percent guard over every reachable Increased damage taken value,
--- the change detection's two baselines, settings resolution, state reuse, Status.step, the
--- schedule helpers (also through the marker file, support/marker_driver.lua), the marker file's
--- indicators on 30 markers and 3 boss bars allocating nothing over 1,000 frames (its poll ticks,
--- slot writes and boss bar indicators, which the engine's own allocation test does not run), and
--- the marker template's function fields that hand out the engine. Then the
+-- the change detection's two baselines, settings resolution, state reuse, Status.step, the poll's
+-- short path for an enemy with nothing on it (D2: its guards with planted defects, and against the
+-- full path), the schedule helpers (also through the marker file, support/marker_driver.lua), the
+-- marker file's indicators on 30 markers and 3 boss bars allocating nothing over 1,000 frames (its
+-- poll ticks, slot writes and boss bar indicators, which the engine's own allocation test does not
+-- run), and the marker template's function fields that hand out the engine. Then the
 -- engine polled in the oracle's poll frames over the parity scenarios
 -- (the oracle's entries, signature changes and slot contents), and planted defects in the engine
 -- (support/status_mutants.lua, Mutants.ENGINE) that this must catch.
@@ -1880,6 +1881,125 @@ return {
 		t.eq(engine:poll(st, fake), true)
 		t.eq(st.sig_n, 0)
 		t.eq(engine:poll(st, fake), false)
+	end },
+
+	{ "an enemy with nothing on it: the short path through each of its guards, and every planted defect caught (D2)",
+		function(t)
+		local Mutants = support(t, "status_mutants")
+
+		t.eq(Mutants.quiet_check(t), nil)
+		t.ok(#Mutants.QUIET >= 13)
+
+		for _, mutant in ipairs(Mutants.QUIET) do
+			t.ok(mutant.check(t, Mutants.sources(t, mutant)), "survived: " .. mutant.name)
+		end
+	end },
+
+	-- Engine A's enemy carries nothing, so its polls take the short path; engine B's carries a buff no
+	-- entry reads, with a keyword no keyword entry reads (taunted), so its polls run the scan and the
+	-- entry loop to the same result. Two breeds, Stagger and two provider entries of the tests' (a
+	-- DoT, and one for armoured breeds only) coming and going, settings that turn the keyword and
+	-- provider entries on and off, every combo (0 through Status.step's clear), writers that mark what
+	-- they wrote or not, and now and then a flag cleared without a write.
+	{ "an enemy with nothing on it: its polls give the full path's states, results, provider calls and counters (D2)",
+		function(t)
+		local Scenarios = scenarios_of(t)
+		local registry = {}
+
+		for i, entry in ipairs(new_engine(t).Status.DEFAULT_REGISTRY) do
+			registry[i] = entry
+		end
+
+		registry[#registry + 1] = { id = "stagger_dot", category = "dot", toggle = "stagger", rule = "provider",
+			provider = "stagger", text = { _ = "none" }, color = { 255, 95, 152, 180 } }
+		registry[#registry + 1] = { id = "stagger_armoured", category = "debuff", toggle = "stagger",
+			relevance = "armoured", rule = "provider", provider = "stagger", text = { _ = "none" },
+			color = { 255, 95, 152, 180 } }
+
+		local a, b = new_engine(t, { registry = registry }), new_engine(t, { registry = registry })
+		local fake_a, fake_b = a:fake(), b:fake({ expire = false })
+		local breeds = { a.BREEDS.gunner, a.BREEDS.poxwalker }
+		local states_a, states_b = {}, {}
+		local rnd = Scenarios.lcg(2219)
+		local combo, shown, steps, changes = 3, 0, 0, 0
+
+		fake_b:add("taunted", 0)
+		fake_b:update(0.1)
+
+		for k = 1, #breeds do
+			states_a[k], states_b[k] = a:state(breeds[k]), b:state(breeds[k])
+			-- Each engine stamps its states with its own version.
+			states_b[k].version = states_a[k].version
+		end
+
+		for step = 1, 3000 do
+			local roll = rnd(20)
+
+			if roll == 0 then
+				local id = ({ "electrocuted", "weapon_malfunction", "stagger" })[1 + rnd(3)]
+				local value = rnd(2) == 0
+
+				a:set(id, value)
+				b:set(id, value)
+			elseif roll == 1 then
+				combo = rnd(4)
+			end
+
+			if rnd(3) == 0 then
+				a.stagger_active = not a.stagger_active
+			end
+
+			a.stagger_left = rnd(4) > 0 and rnd(30) / 10 or nil
+			b.stagger_active, b.stagger_left = a.stagger_active, a.stagger_left
+			a:refresh()
+			b:refresh()
+
+			for k = 1, #breeds do
+				local sa, sb = states_a[k], states_b[k]
+				local where = string.format("step %d, %s, combo %d", step, breeds[k].name, combo)
+				local ra = a.Status.step(sa, fake_a, "unit", combo)
+				local rb = b.Status.step(sb, fake_b, "unit", combo)
+
+				t.eq(ra, rb, where .. ": the result")
+				t.eq(states_differ(sa, sb), nil, where .. ": the state")
+
+				if rnd(2) == 0 then
+					a.Status.mark_shown(sa)
+					b.Status.mark_shown(sb)
+				elseif rnd(25) == 0 then
+					sa.dirty, sb.dirty = false, false
+				end
+
+				shown = shown + (sa.n > 0 and 1 or 0)
+				changes = changes + (ra and 1 or 0)
+				steps = steps + 1
+			end
+
+			t.eq(a.stagger_calls, b.stagger_calls, "step " .. step .. ": provider calls")
+		end
+
+		local ca, cb = a.Status.counters, b.Status.counters
+
+		t.eq(ca.polls, cb.polls, "polls")
+		t.eq(ca.fallbacks, cb.fallbacks, "fallbacks")
+		t.eq(ca.buffs_scanned, 0, "A's polls scan no buff")
+		t.eq(cb.buffs_scanned, cb.polls, "B's polls scan its one buff")
+		t.ok(ca.polls > 3000 and shown > 1000 and changes > 300 and a.stagger_calls > 1500, string.format(
+			"polls %d, states with an indicator %d of %d, changes %d, provider calls %d", ca.polls, shown, steps, changes,
+			a.stagger_calls))
+
+		-- The short path allocates nothing, Stagger coming and going with its commits and writes.
+		local st = states_a[1]
+
+		a:refresh()
+		t.eq(allocated(function()
+			for k = 1, 1000 do
+				a.stagger_active, a.stagger_left = k % 7 < 3, k % 5 * 0.3
+				a.Status.step(st, fake_a, "unit", 3)
+				a.Status.mark_shown(st)
+			end
+		end), 0, "KB allocated by 1,000 polls on the short path")
+		t.eq(ca.buffs_scanned, 0, "all of them on the short path")
 	end },
 
 	{ "the cached texts equal tostring and string.format over their ranges (UT-15)", function(t)
