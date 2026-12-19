@@ -32,6 +32,11 @@ return {
 						default_value = true,
 					},
 					{
+						setting_id = "golden_health_text",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
 						setting_id = "toughness_text",
 						type = "checkbox",
 						default_value = true,

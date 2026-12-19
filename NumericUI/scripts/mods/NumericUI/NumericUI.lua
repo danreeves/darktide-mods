@@ -10,7 +10,7 @@ local next = next
 local pairs = pairs
 
 local SETTINGS_SCHEMA_VERSION_ID = "settings_schema_version"
-local SETTINGS_SCHEMA_VERSION = 1
+local SETTINGS_SCHEMA_VERSION = 2
 
 -- The Blitz timer used to time the Hive Scum's Stimm as well, until the Stimm got settings of its own
 local STIMM_SETTINGS_FROM_BLITZ = {
@@ -22,7 +22,8 @@ local STIMM_SETTINGS_FROM_BLITZ = {
 }
 
 -- Settings a release moved are copied over once, so the HUD looks the same after updating. DMF has saved the new
--- settings' defaults by now, and the Stimm defaults match the Blitz ones, so a fresh install keeps its defaults.
+-- settings' defaults by now. The Stimm defaults match the Blitz ones and golden health text's default matches health
+-- text's, so a fresh install keeps its defaults.
 local function migrate_settings()
 	local schema_version = mod:get(SETTINGS_SCHEMA_VERSION_ID)
 
@@ -39,6 +40,15 @@ local function migrate_settings()
 			if value ~= nil then
 				mod:set(stimm_setting_id, value, false)
 			end
+		end
+	end
+
+	-- the team panels' golden health text came with the health text until it got a setting of its own
+	if schema_version < 2 then
+		local health_text = mod:get("health_text")
+
+		if health_text ~= nil then
+			mod:set("golden_health_text", health_text, false)
 		end
 	end
 

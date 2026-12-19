@@ -5,6 +5,10 @@ local MasterItems = require("scripts/backend/master_items")
 
 local backups = mod:persistent_table("team_hud_backups")
 backups.team_hud_definitions = backups.team_hud_definitions or mod:original_require(TEAM_HUD_DEF_PATH)
+-- The definitions are the very table the require hook below edits, so vanilla's coherency icon is kept on its own
+-- before the hook first replaces it, to put back while health and toughness text are both off
+backups.coherency_indicator = backups.coherency_indicator
+	or backups.team_hud_definitions.widget_definitions.coherency_indicator
 
 local UIWidget = require("scripts/managers/ui/ui_widget")
 local HudElementTeamPlayerPanelSettings =
@@ -206,13 +210,27 @@ local POCKETABLE_UPGRADE_ICON_X = BLITZ_CHARGES_RIGHT_X - 0.5 - POCKETABLE_UPGRA
 local POCKETABLE_UPGRADE_ICON_Y = 6
 local POCKETABLE_UPGRADE_ICON_OUTLINE_COLOR = { 120, 0, 0, 0 }
 
--- Golden health ("+N") sits on the health number's row, past the coherency icon, which ends 54px past the bar while
--- health text is on. Vanilla fills it in, and on every change moves its number to 68 (below 10) or 76 (10 and up) past
--- the end of the bar. Centred in a fixed box, that step keeps the number's left edge within half a digit from 1 to 100,
--- so it never runs into the "+". The whole widget is shifted, since vanilla owns the number's offset
+-- NumericUI's coherency icon ends 54px past the bar, clear of the health and toughness numbers. With neither shown,
+-- vanilla's icon stays, 20px closer to the bar
+local COHERENCY_INDICATOR_X = 54
+
+-- Golden health ("+N") sits on the health text's row, just past the coherency icon. Next to NumericUI's icon the whole
+-- widget is shifted GOLDEN_HEALTH_TEXT_X, and next to vanilla's that much less as the icon sits closer, so the gap stays
+-- the same. Vanilla fills it in, and on every change moves its number to 68 (below 10) or 76 (10 and up) past the end
+-- of the bar. Centred in a fixed box, that step keeps the number's left edge within half a digit from 1 to 100, so it
+-- never runs into the "+". The whole widget is shifted, since vanilla owns the number's offset
 local GOLDEN_HEALTH_TEXT_X = 24
 local GOLDEN_HEALTH_NUMBER_WIDTH = 40
 local GOLDEN_HEALTH_PLUS_X = 42
+
+-- The x offset of the coherency icon a panel draws, which the golden health follows. Falls back to NumericUI's own,
+-- where golden health has always sat, should a game update change vanilla's icon
+local function coherency_indicator_x(definition)
+	local style = definition and definition.style and definition.style.texture
+	local offset = style and style.offset
+
+	return offset and offset[1] or COHERENCY_INDICATOR_X
+end
 
 -- Copies a colour's channels from first_channel on (1 with alpha, 2 without), returning whether any changed
 local function set_color_channels(target, color, first_channel)
@@ -243,14 +261,13 @@ mod:hook_require(TEAM_HUD_DEF_PATH, function(instance)
 					vertical_alignment = "bottom",
 					horizontal_alignment = "right",
 					size = { 24, 24 },
-					offset = { 54, 0, 8 },
+					offset = { COHERENCY_INDICATOR_X, 0, 8 },
 					color = UIHudSettings.color_tint_main_1,
 				},
 			},
 		}, "bar")
 	else
-		instance.widget_definitions.coherency_indicator =
-			backups.team_hud_definitions.widget_definitions.coherency_indicator
+		instance.widget_definitions.coherency_indicator = backups.coherency_indicator
 	end
 
 	if mod.setting("ability_cd_text") then
@@ -618,10 +635,18 @@ mod:hook_require(TEAM_HUD_DEF_PATH, function(instance)
 				}),
 			},
 		}, "bar")
+	else
+		instance.widget_definitions.health_text = nil
+	end
 
+	if mod.setting("golden_health_text") then
 		-- Vanilla shows a teammate's golden health only by colouring the bar. Its own panel's widget is filled in for
 		-- team panels too once they support the feature: it writes text_1 and plus_sign, and rewrites the offset of
 		-- the text_1 style
+		local golden_health_x = GOLDEN_HEALTH_TEXT_X
+			+ coherency_indicator_x(instance.widget_definitions.coherency_indicator)
+			- COHERENCY_INDICATOR_X
+
 		instance.widget_definitions.golden_health_text = UIWidget.create_definition(
 			{
 				{
@@ -652,10 +677,9 @@ mod:hook_require(TEAM_HUD_DEF_PATH, function(instance)
 			{ visible = false },
 			nil,
 			nil,
-			{ offset = { GOLDEN_HEALTH_TEXT_X, 0, 0 } }
+			{ offset = { golden_health_x, 0, 0 } }
 		)
 	else
-		instance.widget_definitions.health_text = nil
 		instance.widget_definitions.golden_health_text = nil
 	end
 
@@ -1669,8 +1693,7 @@ end)
 
 mod:hook("HudElementTeamPlayerPanel", "init", function(func, self, _parent, _draw_layer, _start_scale, data)
 	HudElementTeamPlayerPanelSettings.feature_list.health_text = mod.setting("health_text")
-	-- the golden health number comes with the health number
-	HudElementTeamPlayerPanelSettings.feature_list.golden_health_text = mod.setting("health_text")
+	HudElementTeamPlayerPanelSettings.feature_list.golden_health_text = mod.setting("golden_health_text")
 	HudElementTeamPlayerPanelSettings.feature_list.toughness_text = mod.setting("toughness_text")
 	HudElementTeamPlayerPanelSettings.feature_list.level = mod.setting("level")
 
