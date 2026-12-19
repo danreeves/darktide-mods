@@ -99,7 +99,7 @@ Path R's knobs live in its runtime's `dev` table; every block sets all four from
 - **Never kills, never staggers:** the debuffs deal no damage. The DoTs deal theirs through the game's `Attack.execute`, with damage profiles of no impact power (`scripts/settings/damage/damage_profiles/buff_damage_profile_templates.lua:301-356, 417-466, 652-683`), so nothing staggers (`scripts/utilities/attack/stagger_calculation.lua:66-93, 127-159`). The `dots` load makes its enemies unkillable first (`set_unkillable(true)`, `scripts/extension_systems/health/health_extension.lua:208-218`): their health falls to 0 and stays there, and from then on each tick's attack result is a death the enemy does not die (`scripts/utilities/attack/damage_taken_calculation.lua:566-576`). After the load goes off its enemies stay unkillable until each one's DoTs ran out (about 21 s at most: Phosphor Burn's 20 s and its last tick), checked one enemy a frame while no load is on, then `set_unkillable(false)`; a despawned enemy just leaves the list. `remove` makes those whose DoTs ran out killable at once and reports how many others stay unkillable, until a later install's frames or a despawn.
 - **Refused** outside the Psykhanium (game mode `shooting_range`), as a client, and without a live minion the harness spawned, as the numbers condition is; also for a load other than the four, for two loads in one run, and for the `dots` load in a run with a numbers condition, whose hits its damage would stop (the guard skips an enemy hurt by something else). A block whose condition is applied where it can't run, or whose templates changed, ends the run; so does a visit that raises (`run.error`, `status`'s `status_load.stopped`).
 - **Allocation:** none in a frame without a visit. A visit allocates what the game's buff code allocates: a buff instance at a first add, little or nothing at a refresh; a block's `status_load.kb_per_visit` measures it in the game.
-- **The `dots` warm-up:** the enemies' health falls for a few seconds. `status`'s `status_load.health_quiet_s` is the time since a visit last saw an enemy's health change; a block's `status_load.health_changes` is 0 once every enemy stays at 0.
+- **The `dots` warm-up:** the enemies' health falls until it is 0; how long that takes was not measured. `status`'s `status_load.health_quiet_s` is the time since a visit last saw an enemy's health change: the warm-up is done once it is above 2 s. A block's `status_load.health_changes` is 0 once every enemy stays at 0. An unkillable enemy's damage still adds up (`health_extension.lua:208-218`), so its health stays at 0 after the load goes off; a later `dots` load makes it unkillable again before its first DoT and counts one health change per enemy at the first visits. Once its 1.5 s ran out, Bleed loses a stack at each 0.5 s tick (`scripts/settings/buff/weapon_buff_templates.lua:253-261`, `scripts/extension_systems/buff/buffs/interval_buff.lua:42-44, 55-62`), so a hitch that delays an enemy's 1 s visit by more than 0.5 s can cost it a stack, which the next visit adds back: it shows only as `adds` in that block.
 
 `wrap_fn` adds about `qpc_mark_and_read_us` (from `probe`) to `upd` and `calc` per Healthbars marker. Run the
 comparison numbers without it, and use it only for the split of `calc`.
@@ -414,28 +414,42 @@ Settings change with `settings_apply` between runs, never during a measured one.
    `stats.total_us`, `stats.r_us` and `grid_counters` (`r_grid_*` for Path R, `m_grid_*` for the world markers).
 5. **R-23, visibility:** the defaults (`settings_restore`, then R-20's indicators on), 80 fresh Ragers, neither forced
    visible nor hit:
-   `{ op = "start", pattern = { "on", "on", "end" }, drop = D, frames = 600, conditions = { on = { renderer = "r", status = "free2" }, ["end"] = { renderer = "r" } } }`,
+   `{ op = "start", pattern = { "on", "on", "end", "end" }, drop = D, frames = 600, conditions = { on = { renderer = "r", status = "free2" }, ["end"] = { renderer = "r" } } }`,
    then the same with `renderer = "markers"`. In the `on` blocks every Rager in view shows its bar, label and grid
-   (`grid_counters.r_status_only`); record the screen through the `end` block: fade, shown again, fade.
+   (`grid_counters.r_status_only`); record the screen through both `end` blocks (about 13.5 s at 160 fps): fade, shown
+   again, fade. The visits refresh the 5 s debuffs every 2 s, so each Rager's indicators end 3-5 s after the load
+   stops, and its second fade ends about 5.35 s later (0.35 s fade, the rest of the 5 s window, 0.35 s fade): 8.4-10.4 s
+   after the load stops, past the first `end` block (about 6.8 s at 160 fps).
 6. **R-24, indicators off:** `free4` on fresh Ragers as in R-21 with `r` alone (`pattern = { "r", "r" }`), then the
    same with each category off alone (`renegade_berzerker_show_dots`, then `renegade_berzerker_show_debuffs`), then with
    both on and every kind's toggle off (`bleed`, `chordclaw_bleed`, `burn`, `phosphor_burn`, `warpfire`, `toxin`,
    `brittleness_indicator`, `melee_damage_taken`, `skullcrusher`, `thunderstrike`, `damage_taken`, `empyric_shock`,
    `electrocuted`, `weapon_malfunction`, `stagger`): `grid_counters.r_lane` 0 and `status_per_frame.polls` 0 with every
    indicator off, and Path R's time as R-20's with the indicators off.
-7. **R-22, DoTs:** R2 off, indicators on, 80 fresh Ragers. One run whose first block, not used, brings their health to
-   0 under the load (once the load goes off its Bleed ends within 1.5 s, so the warm-up can't be a run of its own):
+7. **R-22, DoTs:** R2 off, indicators on, 80 fresh Ragers. First a warm-up run, whose blocks are not used, brings their
+   health to 0 under the load:
 
    ```lua
-   { op = "start", pattern = { "warm", "r", "m", "m", "r", "r", "m", "m", "r" }, drop = D,
-     conditions = { warm = { renderer = "r", visible = true, status = "dots" },
-                    r = { renderer = "r", visible = true, status = "dots" },
+   { op = "start", pattern = { "warm", "warm", "warm", "warm" }, drop = D,
+     conditions = { warm = { renderer = "r", visible = true, status = "dots" } } }
+   ```
+
+   During its last block `status`'s `status_load.health_quiet_s` must be above 2 (no Rager's health changed for 2 s);
+   if it is not, run it again. The measured run follows as a run of its own: the health the DoTs took stays taken, and
+   its load makes every Rager unkillable again before its first DoT (see "The `dots` warm-up" above); its first visits
+   put back the Bleed stacks that ran out in between and count one health change per Rager, all in its first block's
+   drop:
+
+   ```lua
+   { op = "start", pattern = { "r", "m", "m", "r", "r", "m", "m", "r" }, drop = D,
+     conditions = { r = { renderer = "r", visible = true, status = "dots" },
                     m = { renderer = "markers", visible = true, status = "dots" } } }
    ```
 
-   A block counts with `status_load.health_changes` 0. Keep `r_status_per_frame.reports` and `stats.ring` (the ticks'
-   death reports) apart from the grid's time, against R-21 (c). Again with `dot_numbers_only = true`. End with
-   `despawn`: the Ragers stay unkillable until their DoTs ran out.
+   A block counts with `status_load.health_changes` 0 and, after the first, `adds` 0 (a hitch can cost a Bleed stack).
+   Keep `r_status_per_frame.reports` and `stats.ring` (the ticks' death reports) apart from the grid's time, against
+   R-21 (c). Again with `dot_numbers_only = true`, a measured run on the same Ragers. End with `despawn`: the Ragers
+   stay unkillable until their DoTs ran out.
 8. **R-25, allocation and toggles:** `free6` on 30 fresh Ragers,
    `{ op = "start", repeats = 4, a = "r", drop = D, conditions = { r = { renderer = "r", status = "free6" }, off = { enabled = false } } }`:
    `stats.kb.median` 0 in every block. Then a run whose blocks are not used,

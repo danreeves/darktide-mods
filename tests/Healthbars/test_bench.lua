@@ -1180,13 +1180,22 @@ local STATUS_TEMPLATES = {
 -- local indexes of externally controlled buffs, and every call (op, template, extra arguments,
 -- frame, whether the HUD was walking, whether the unit was alive). An add at max_stacks_cap only
 -- moves the start time, below it adds a stack; a template without a cap stacks on, as the game's
--- (scripts/extension_systems/buff/buff_extension_base.lua:484-512, 614-645).
+-- (scripts/extension_systems/buff/buff_extension_base.lua:484-512, 614-645). A removal is recorded
+-- before its index is checked. The Focus Target calls on a unit outside ALIVE (deleted) raise and
+-- are listed in game.outside_alive.
 local function new_buff_extension(game, unit)
 	local ext = { unit = unit, stacks = {}, start = {}, external = {}, n_index = 0, calls = {} }
 
 	local function record(op, name, n_args)
 		ext.calls[#ext.calls + 1] = { op = op, name = name, n_args = n_args, frame = game.frames,
 			walking = game.walking == true, alive = game.globals.ALIVE[unit] ~= nil }
+	end
+
+	local function check_alive(op)
+		if not game.globals.ALIVE[unit] then
+			game.outside_alive[#game.outside_alive + 1] = { unit = unit, op = op, frame = game.frames }
+			error(op .. " on " .. unit .. ", a unit outside ALIVE", 2)
+		end
 	end
 
 	function ext:current_stacks(name)
@@ -1223,13 +1232,17 @@ local function new_buff_extension(game, unit)
 	end
 
 	function ext:has_running_buff_with_index(index)
+		check_alive("has_running_buff_with_index")
+
 		return self.external[index] ~= nil
 	end
 
 	function ext:remove_externally_controlled_buff(index)
+		check_alive("remove_externally_controlled_buff")
+		record("remove_external", self.external[index] or false, 0)
+
 		local name = assert(self.external[index], "no buff at that index")
 
-		record("remove_external", name, 0)
 		self.external[index] = nil
 		self.stacks[name] = self.stacks[name] - 1
 	end
@@ -1260,6 +1273,7 @@ local function add_status_world(game)
 	local exts = {}
 
 	game.buff_ext, game.unkillable, game.unkillable_calls, game.expired, game.killed = exts, {}, {}, {}, {}
+	game.outside_alive = {}
 
 	for i = 1, #units do
 		local unit = units[i]
@@ -4124,6 +4138,115 @@ return {
 		game.exec({ op = "remove" })
 	end },
 
+	{ "status: a dead enemy gets no visit, and no Focus Target removal as a corpse or once deleted; a block that fails to apply turns the load off", function(t)
+		local game = new_game(t, { path_r = true })
+		local G = game.globals
+
+		add_psykhanium(game, {})
+		add_status_world(game)
+		game.exec({ op = "install" })
+		game.exec({ op = "start", pattern = { "s" }, conditions = { s = { renderer = "r", status = "free6" } }, frames = 600,
+			drop = 1 })
+		game.status_frames(200)
+		t.eq(game.exec({ op = "status" }).status_load.focus_added, 4)
+
+		-- u2 and u3 die while the load is on: out of HEALTH_ALIVE, each keeping its buff extension with
+		-- its buffs removed, as a minion's death does (scripts/managers/minion/minion_death_manager.lua:
+		-- 151-159, 231-243; scripts/extension_systems/buff/buff_extension_base.lua:165-190).
+		local dead, calls = { "u2", "u3" }, {}
+
+		for _, unit in ipairs(dead) do
+			local ext = game.buff_ext[unit]
+
+			G.HEALTH_ALIVE[unit] = nil
+			ext.stacks, ext.external = {}, {}
+			calls[unit] = #ext.calls
+		end
+
+		-- 4.8 s: each dead enemy's turn comes at least twice, and is skipped.
+		game.status_frames(300)
+
+		for _, unit in ipairs(dead) do
+			t.eq(#game.buff_ext[unit].calls, calls[unit], unit .. ": no visit after its death")
+		end
+
+		local gone = game.exec({ op = "status" }).status_load.skipped_gone
+
+		t.ok(gone >= 4, "skipped_gone " .. gone)
+
+		-- u3's unit is deleted, u2's corpse stays; the run ends. Focus Target is removed from u1 and u4
+		-- alone: no call on the deleted unit, and no removal of the Focus Target u2's death took off.
+		G.ALIVE.u3 = nil
+
+		local state = game.persistent.healthbars_bench.state
+
+		while not state.run.done do
+			game.status_frames(1)
+		end
+
+		game.status_frames(1)
+
+		local load = game.exec({ op = "status" }).status_load
+
+		t.eq(game.exec({ op = "results" }).run.error, nil)
+		t.eq(load.on, false)
+		t.eq(load.stopped, nil)
+		t.eq(load.focus_removed, 2)
+		t.eq(#game.outside_alive, 0, "no call on a deleted unit")
+
+		for _, unit in ipairs(dead) do
+			t.eq(#game.buff_ext[unit].calls, calls[unit], unit .. ": no removal")
+		end
+
+		for _, unit in ipairs({ "u1", "u4" }) do
+			local ext = game.buff_ext[unit]
+
+			t.eq(ext.calls[#ext.calls].op, "remove_external", unit)
+			t.eq(next(ext.external), nil, unit)
+		end
+
+		game.exec({ op = "remove" })
+
+		-- Block x fails to apply while block s's load is on: its numbers find no live local player unit
+		-- before its status is applied. The run ends without a final condition, and the load goes off
+		-- with it.
+		game = new_game(t, { path_r = true })
+		add_psykhanium(game, {})
+		add_status_world(game)
+		game.exec({ op = "install" })
+		t.eq(game.exec({
+			op = "start",
+			pattern = { "s", "x" },
+			conditions = { s = { renderer = "r", status = "free2" }, x = { renderer = "r", status = "free2", numbers = true } },
+			frames = 50,
+			drop = 1,
+		}).started, 2)
+		game.globals.ALIVE.player = nil
+		game.status_frames(150)
+		t.eq(game.exec({ op = "results" }).run.error, "applying block 2: numbers: no live local player unit")
+
+		load = game.exec({ op = "status" }).status_load
+		t.eq(load.on, false)
+		t.ok(load.visits > 0, "visits under block s")
+
+		local function count_calls()
+			local n = 0
+
+			for _, ext in pairs(game.buff_ext) do
+				n = n + #ext.calls
+			end
+
+			return n
+		end
+
+		local before = count_calls()
+
+		game.status_frames(300)
+		t.eq(count_calls(), before, "no visit after the run ended")
+		t.eq(game.exec({ op = "status" }).status_load.visits, load.visits)
+		game.exec({ op = "remove" })
+	end },
+
 	{ "status counters: Path R's and the world markers' slots after their timed draws in recorded frames, the engine through Path R's runtime", function(t)
 		local game = new_game(t, { path_r = true })
 		local runtime = game.runtime
@@ -4156,10 +4279,14 @@ return {
 		end
 
 		-- The world markers: marker 1 visible with two icons and the texts "16" and "40%"; marker 2
-		-- transparent (alpha 0) and marker 3 hidden, both with slots, which draw nothing; marker 4 visible
-		-- with a text alone in slot 16.
+		-- transparent (alpha 0), marker 3 hidden and marker 5 not drawn (beyond its template's distance,
+		-- so its draw flag is false from the next frame's _calculate_markers), each with slots, which
+		-- draw nothing; marker 4 visible with a text alone in slot 16.
 		local function fill_markers()
 			local markers = game.element._markers_by_type.custom_healthbar
+
+			t.eq(#markers, 5)
+			markers[5].template.max_distance = -1
 
 			for i = 1, #markers do
 				local widget = markers[i].widget
@@ -4198,7 +4325,9 @@ return {
 			game.frame()
 		end
 
-		-- The markers block's condition is applied at frame 10's start; its markers are new.
+		-- The markers block's condition is applied at frame 10's start; its markers are new, five of
+		-- them.
+		game.unit_count = 5
 		game.frame()
 		fill_markers()
 
