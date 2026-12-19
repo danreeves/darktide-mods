@@ -425,7 +425,8 @@ Settings change with `settings_apply` between runs, never during a measured one.
    both on and every kind's toggle off (`bleed`, `chordclaw_bleed`, `burn`, `phosphor_burn`, `warpfire`, `toxin`,
    `brittleness_indicator`, `melee_damage_taken`, `skullcrusher`, `thunderstrike`, `damage_taken`, `empyric_shock`,
    `electrocuted`, `weapon_malfunction`, `stagger`): `grid_counters.r_lane` 0 and `status_per_frame.polls` 0 with every
-   indicator off, and Path R's time as R-20's with the indicators off.
+   indicator off, and Path R's time R1's for the same forced-visible bars (R-03, about 231-232 µs at 80 Ragers), not
+   R-20's idle time.
 7. **R-22, DoTs:** R2 off, indicators on, 80 fresh Ragers. First a warm-up run, whose blocks are not used, brings their
    health to 0 under the load:
 
@@ -457,9 +458,15 @@ Settings change with `settings_apply` between runs, never during a measured one.
    turn each of these off and on again with `settings_apply`, reading `status` 1.5 to 3 s after each: each kind's
    toggle; each category for the Ragers; `dot_numbers_only`; `dot_text_font_size` and `debuff_text_font_size`;
    `renegade_berzerker_show_info_label` (the rows move); `psykhanium_healthbar_behavior` to `"full_debug"` and back.
-   Drag the **DoT text font size** slider by hand. R-07: with texts on, kill a few Ragers by hand (the `free*` loads
+   Drag the **DOT stack number size** slider by hand. R-07: with texts on, kill a few Ragers by hand (the `free*` loads
    leave them killable) and check the kill's number and the DPS report; drag **DPS report duration** by hand. Watch the
-   log (`dt-cli logs`).
+   log (`dt-cli logs`). For the frame data of a round by hand, on fresh Ragers, start its run, for example
+   `{ op = "start", pattern = { "h", "h", "h", "h", "h", "h", "h", "h" }, frames = 9000, drop = 60, conditions = { h = { renderer = "r", status = "free6" } } }`
+   (`renderer = "markers"` for the world markers' round), only once the tester is in the game and says they are
+   ready, not at setup, and with blocks enough to cover everything the tester does. In R3's session a run started at
+   setup had ended before the tester played, so its round has no data; the later rounds, each started on the tester's
+   word, fell within the first of their eight blocks of 9,000 frames (about 9-15 minutes in all at that session's
+   frame times).
 9. **R-26, the look:** screenshots of each renderer at HUD scale 100 % and 75 %, with `visible = true` and `free6`,
    then with `dots`: the icons, stacks bottom right, centred percents, numbers only in colour (`dot_numbers_only`), two
    rows, the label's row (label on and off), Stagger with seconds (Stagger on, a shove by hand). With texts on, R-16's
@@ -470,7 +477,7 @@ Settings change with `settings_apply` between runs, never during a measured one.
 
 ## Reading the numbers
 
-- **Healthbars' cost:** `conditions.on.total_us_median_of_medians - conditions.off.total_us_median_of_medians`, the median metric of the performance report; the same difference of `total_us_mean`, with both `total_us_stderr`, shows how stable the run was.
+- **Healthbars' cost:** `conditions.on.total_us_median_of_medians - conditions.off.total_us_median_of_medians` (`total_us_median_of_medians` is, despite its name, the mean of the blocks' medians; the performance report's 7.17 takes the median of the blocks' `stats.total_us.median`, and of `stats.r_us.median`, per condition instead); the same difference of `total_us_mean`, with both `total_us_stderr`, shows how stable the run was.
 - **Forced-visible cost:** the same with `vis`.
 - **Path R per bar:** `r_us_per_drawn_bar` of a block, Path R's update and draw (block means) over the bars it drew.
   `total_us` already holds `r_upd` and `r_drw`, so `on - off` compares the two renderers the same way.
