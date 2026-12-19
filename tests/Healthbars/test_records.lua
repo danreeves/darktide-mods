@@ -4190,8 +4190,11 @@ local R3_FIELDS = { status = true, spare = true, grid = true, g_n = true, g_act 
 	g_row = true, li = true, bi = true }
 local R3_EVENT_READS = { combo = true, status = true, bi = true, li = true, had = true, g_n = true, grid = true }
 
-for _, is_server in ipairs({ true, false }) do
-	local where = is_server and "host" or "client"
+for _, case in ipairs({ { true, true }, { false, true }, { true, false }, { false, false } }) do
+	local is_server, bar = case[1], case[2]
+	-- With the bar off, the entry's damage numbers keep it visible, so the records pass reaches the
+	-- grid's term of what the draw has to see.
+	local where = (is_server and "host" or "client") .. (bar and "" or ", bar off, numbers")
 
 	test("with the indicators polled but every one off, no frame without an event reads R3's fields (" ..
 		where .. ")", function(t)
@@ -4199,8 +4202,10 @@ for _, is_server in ipairs({ true, false }) do
 			is_server = is_server,
 			polls_status = true,
 			draws_status = true,
+			draws_grid = true,
+			draws_numbers = not bar,
 			buffs = true,
-			features = { show_dots = true, show_debuffs = true },
+			features = { show_dots = true, show_debuffs = true, show_healthbar = bar },
 			settings = settings({ show_dps = false }),
 		})
 		local others = {}

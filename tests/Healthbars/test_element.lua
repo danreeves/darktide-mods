@@ -1162,7 +1162,8 @@ end)
 -- R3: the element's records poll the DoT and debuff indicators (polls_status), the indicators keep
 -- records visible (draws_status) and their slots are drawn (draws_grid): an enemy never hit with an
 -- active indicator becomes a record and its bar and slots are drawn through the element, as its
--- marker's widget shows. With the indicators off only the enemy hit has a bar, and no slot is drawn.
+-- marker's widget shows. With the indicators off only the enemy hit has a bar, no slot is drawn and
+-- the draw is not given the grid.
 test("an enemy never hit with an active indicator becomes a record and draws its bar and slots through the element", function(t)
 	local results = {}
 
@@ -1194,9 +1195,15 @@ test("an enemy never hit with an active indicator becomes a record and draws its
 			drawn = drawn + w.runtime.n_drawn
 		end
 
-		-- The last frame's calls: the status icons (bitmaps other than the end cap) and texts.
+		-- The last frame's calls: the status icons (bitmaps other than the end cap) and texts. With
+		-- every indicator off the draw is not given the grid, so the frame's keys of its text options
+		-- (Draw.begin_frame) are left alone.
+		local g_opts = w.runtime.drawing.g_opts_rb
+
+		g_opts.flags = "untouched"
 		w:clear_counts()
 		w:frame()
+		t.eq(g_opts.flags == "untouched", not on, "the grid's per-frame keys left alone only with the indicators off")
 
 		local icons, texts = 0, 0
 
@@ -1245,8 +1252,10 @@ end)
 
 -- R3: an enemy whose breed shows no bar but its indicators is a record while they are active, wanted
 -- by the draw for its slots alone, which are drawn with no bar, as its marker's widget draws them.
+-- Bleed's slot has an icon and a text, Phosphor Burn's (icon_only by default) an icon alone, so the
+-- grid's counters tell icons from texts; a frame that draws nothing sets them back to 0.
 test("an enemy that shows only its slots is a record wanted and drawn for them", function(t)
-	local w = world(t, { buffs = true, settings = { bleed = true },
+	local w = world(t, { buffs = true, settings = { bleed = true, phosphor_burn = true },
 		features = { show_healthbar = false, show_dots = true, show_debuffs = true } })
 	local unit = w:spawn()
 	local out = {}
@@ -1255,6 +1264,7 @@ test("an enemy that shows only its slots is a record wanted and drawn for them",
 	w:frames(2)
 	t.eq(w.st.n_want, 0, "nothing to show yet")
 	w:add_buff(unit, "bleed", 3)
+	w:add_buff(unit, "phosphor_burn", 1)
 	w:frames(10)
 	w:clear_counts()
 	w:frame()
@@ -1277,8 +1287,9 @@ test("an enemy that shows only its slots is a record wanted and drawn for them",
 	t.eq(out.wanted, 1, "wanted for its slots")
 	t.eq(out.bars_drawn, 0, "no bar")
 	t.eq(out.grid_records, 1)
-	t.same({ icons, texts, others }, { 1, 1, 0 }, "Bleed's icon and stacks, nothing else")
+	t.same({ icons, texts, others }, { 2, 1, 0 }, "Bleed's icon and stacks, Phosphor Burn's icon, nothing else")
 	t.eq(w.draws[2].text, "3")
+	t.same({ out.grid_icons, out.grid_texts, out.grid_glyphs }, { 2, 1, 1 })
 
 	-- Without the grid drawn (the runtime's records not drawing it), the record shows nothing.
 	w.st.draws_grid = false
@@ -1286,6 +1297,8 @@ test("an enemy that shows only its slots is a record wanted and drawn for them",
 	w:frame()
 	t.eq(w.st.n_want, 0, "not wanted without the grid")
 	t.eq(#w.draws, 0)
+	w.runtime.dev_snapshot(out)
+	t.same({ out.grid_records, out.grid_icons, out.grid_texts, out.grid_glyphs }, { 0, 0, 0, 0 }, "nothing drawn")
 	w.st.draws_grid = true
 end)
 

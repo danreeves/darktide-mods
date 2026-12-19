@@ -1663,6 +1663,8 @@ test("the grid at the HUD scale: places and the 25 x 25 size scaled with the 1-p
 		t.eq(text.font_size, 14 * P)
 		t.eq(text2.font_size, 9 * P)
 		t.eq(text2.pos[1], ((xb + -12.5) + -18.5) * P)
+		-- One icon, two texts, "16" and "100%".
+		t.same({ st.n_grid_records, st.n_grid_icons, st.n_grid_texts, st.n_grid_glyphs }, { 1, 1, 2, 6 })
 	end
 
 	-- At 0.05: the font sizes below 1 become 1, the size 1.25 stays; a place less than a pixel into

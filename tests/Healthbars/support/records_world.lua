@@ -46,6 +46,7 @@ World.BREED = BREED
 --   localize   = { key = text }: what Localize returns
 --   polls_status = true: the records poll the DoT and debuff indicators (the runtime's polls_status)
 --   draws_status = true: the indicators keep records visible (the runtime's draws_status)
+--   draws_grid = true: the records are wanted for their status slots (the runtime's draws_grid)
 --   next_phase = function(): the records' poll phases (Records.new's next_phase)
 --   buffs      = true: every spawned enemy gets a buff extension (support/fake_buff_extension.lua with
 --                the fixtures' templates), which World:frame updates before the records; a spawn with
@@ -195,6 +196,7 @@ function World.new(t, options)
 		end,
 		polls_status = options.polls_status == true,
 		draws_status = options.draws_status == true,
+		draws_grid = options.draws_grid == true,
 		next_phase = options.next_phase,
 	}
 
