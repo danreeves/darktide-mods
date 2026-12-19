@@ -475,6 +475,22 @@ Settings change with `settings_apply` between runs, never during a measured one.
     from before the run. Then a save of the mod settings, and the settings file checked against the maintainer's own
     values.
 
+## Profiling in the game
+
+The harness times whole spans. To see where inside a span the time goes, LuaJIT's sampling profiler, `jit.profile`,
+works in the game as well (`probe` reports whether it loads); with the JIT off it samples the interpreter. D2's check
+(performance report 7.19) ran it through `dt-cli exec` during a harness run, with nothing added to the harness:
+
+- `jit.profile.start("li1", callback)`: samples at line level, one every 1 ms. The callback dumps the stack with
+  `jit.profile.dumpstack(thread, fmt, depth)`.
+- Mod files run as chunks without a file name, so a mod frame dumped with `l` reads `[string]:LINE` whatever its
+  file. Dump the names too (`f`) and place a line in its file by the function it sits in.
+- Count samples per function anywhere on the stack (inclusive) and per line of the sample's own frame (self), and set
+  a function's share of the samples against the span the harness timed in the same run.
+- In 7.19 the hot lines were those at or right after a first read of a per-enemy table, a cost that the offline
+  bench, with every table in the cache, does not show.
+- The callback runs inside the timed spans; in 7.19 `r_us` was about the same with the profiler on as without it.
+
 ## Reading the numbers
 
 - **Healthbars' cost:** `conditions.on.total_us_median_of_medians - conditions.off.total_us_median_of_medians` (`total_us_median_of_medians` is, despite its name, the mean of the blocks' medians; the performance report's 7.17 takes the median of the blocks' `stats.total_us.median`, and of `stats.r_us.median`, per condition instead); the same difference of `total_us_mean`, with both `total_us_stderr`, shows how stable the run was.
