@@ -390,6 +390,8 @@ function RWorld.new(t, options)
 	end
 	natives.new_array = w.deps.new_array
 	natives.new_map = w.deps.new_map
+	-- A status slot's text options (draw_stubs.lua's, Healthbars.lua's native written out).
+	natives.status_text_options = dofile(t.root .. "tests/Healthbars/support/draw_stubs.lua").status_text_options
 	w.natives = natives
 
 	w.runtime = w.Runtime.new({

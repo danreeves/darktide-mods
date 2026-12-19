@@ -272,9 +272,10 @@ local function new_churn(w, units, shielded, revive, look_away, status)
 		fading = 0,
 		dying = 0,
 		animating = 0,
-		-- Bars and texts drawn and numbered candidates advanced in view, over the frames.
+		-- Bars, texts and status slots drawn and numbered candidates advanced in view, over the frames.
 		bars = 0,
 		texts = 0,
+		slots = 0,
 		nc_view = 0,
 		-- With `status`: the enemies whose buffs are taken away now, and the bytes of the buff
 		-- instances made when they come back.
@@ -448,6 +449,7 @@ local function churn_frame(churn)
 	if runtime then
 		churn.bars = churn.bars + runtime.n_drawn
 		churn.texts = churn.texts + runtime.n_texts
+		churn.slots = churn.slots + runtime.n_grid_icons + runtime.n_grid_texts
 		churn.nc_view = churn.nc_view + runtime.n_nc_view
 	end
 end
@@ -644,7 +646,7 @@ local function measure_churn(t, is_server, element, numbers, status)
 	local promotions, demotions, releases = st.n_promotions, st.n_demotions, st.n_releases
 	local fading, dying, animating = churn.fading, churn.dying, churn.animating
 	local added, merged, created = pool.n_added, pool.n_merged, pool.n_created
-	local numbered, nc_view, bars, texts = st.n_numbered, churn.nc_view, churn.bars, churn.texts
+	local numbered, nc_view, bars, texts, slots = st.n_numbered, churn.nc_view, churn.bars, churn.texts, churn.slots
 	local polls, repacks, states, created_entries = st.n_sticks, st.n_repacks, st.n_states, st.n_created
 	local poll_promotions, poll_windows, buff_bytes = st.n_spromotions, st.n_swindows, churn.buff_bytes
 
@@ -705,6 +707,10 @@ local function measure_churn(t, is_server, element, numbers, status)
 		t.eq(st.n_created, created_entries, where .. ": no entry made")
 		t.ok(st.n_spromotions - poll_promotions >= 5, where .. ": promotions by a poll")
 		t.ok(st.n_swindows - poll_windows >= 10, where .. ": windows opened by a poll")
+
+		if element then
+			t.ok(churn.slots - slots >= FRAMES, where .. ": status slots drawn in the measured frames")
+		end
 
 		-- Skullcrusher counts down in Time (s) on the live enemies.
 		local counting = 0
@@ -798,11 +804,11 @@ return {
 		measure_churn(t, false, false, false, true)
 	end },
 
-	{ "element: the churn with R3's polls allocates nothing of its own (host)", function(t)
+	{ "element: the churn with R3's polls and drawn slots allocates nothing of its own (host)", function(t)
 		measure_churn(t, true, true, false, true)
 	end },
 
-	{ "element: the churn with R3's polls allocates nothing of its own (client)", function(t)
+	{ "element: the churn with R3's polls and drawn slots allocates nothing of its own (client)", function(t)
 		measure_churn(t, false, true, false, true)
 	end },
 }

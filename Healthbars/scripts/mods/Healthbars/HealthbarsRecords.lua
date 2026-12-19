@@ -2477,6 +2477,8 @@ local function records_pass(st, dt, t)
 	-- it is in the lane) or a record still had one. Without it no R3 field is read here. Only this
 	-- pass's releases and hides change either count, and they only take indicators away.
 	local status_on = st.draws_status and (st.n_lane > 0 or st.n_had > 0)
+	-- Whether a slot cache draws something: without it no grid field is read here.
+	local grid = st.draws_grid and st.n_gdraw > 0
 	local is_server = st.is_server
 	local force_visible = st.dev.force_visible
 	local W = st.W
@@ -2676,9 +2678,11 @@ local function records_pass(st, dt, t)
 			e.vis = vis
 			e.alpha = e.los * vis
 
-			-- What the draw has to see: a visible bar, DPS report or label, or damage numbers, whose
-			-- timers advance while the record is in view whatever it shows (HealthbarsDraw.lua).
-			if vis > 0 and (bar_on or text and (e.dps_text or e.label)) or text and e.n_num > 0 then
+			-- What the draw has to see: a visible bar, DPS report, label or status slot, or damage
+			-- numbers, whose timers advance while the record is in view whatever it shows
+			-- (HealthbarsDraw.lua).
+			if vis > 0 and (bar_on or text and (e.dps_text or e.label) or grid and e.g_n > 0) or
+				text and e.n_num > 0 then
 				want = want + 1
 			end
 

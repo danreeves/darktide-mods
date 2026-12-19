@@ -29,24 +29,32 @@
 -- with the render settings, RESOLUTION_LOOKUP's scale and the frame time varied, and the number
 -- lists compared after the draw as well. The last line is then "parity-texts: ...".
 --
--- Usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts]
+-- With --grid it runs the DoT and debuff slots instead (see "The status grid" below): 300 frames
+-- of markers whose status the template's own update polls from buff extensions and writes into
+-- the widget, against Path R's draw of slot caches written from the same states. The last line is
+-- then "parity-grid: ...".
+--
+-- Usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid]
 --   frames: the number of render-setting cells to run, from the first (default: all)
 -- The last line is "parity: ..." with the counts; the exit code is 1 on any difference.
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 local TEXTS = false
+local GRID = false
 local MAX_FRAMES
 
 for i = 3, #arg do
 	if arg[i] == "--texts" then
 		TEXTS = true
+	elseif arg[i] == "--grid" then
+		GRID = true
 	else
 		MAX_FRAMES = tonumber(arg[i])
 	end
 end
 
 if not SOURCE_ROOT or not MOD_ROOT then
-	io.stderr:write("usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts]\n")
+	io.stderr:write("usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid]\n")
 	os.exit(1)
 end
 
@@ -172,9 +180,17 @@ package.preload["scripts/managers/ui/ui_sequence_animator"] = function()
 end
 package.preload["scripts/managers/input/input_device"] = function() return { gamepad_active = false } end
 package.preload["scripts/managers/ui/ui_passes_testify"] = function() return nil end
--- No buff templates: the draws compared here show no DoT or debuff indicator, so every status source
--- is off.
-package.preload["scripts/settings/buff/buff_templates"] = function() return {} end
+-- The repository's test fixtures, for --grid: the buff templates the status indicators read and a
+-- minion's buff extension built from them (tests/Healthbars/fixtures/buff_templates.lua,
+-- tests/Healthbars/support/fake_buff_extension.lua).
+local TESTS_DIR = BENCH_DIR .. "/../../../tests/Healthbars/"
+local BUFF_FIXTURES = GRID and dofile(TESTS_DIR .. "fixtures/buff_templates.lua") or false
+
+-- No buff templates for the bars and the texts: the draws they compare show no DoT or debuff
+-- indicator, so every status source is off. --grid reads the fixtures' templates.
+package.preload["scripts/settings/buff/buff_templates"] = function()
+	return BUFF_FIXTURES and BUFF_FIXTURES.templates or {}
+end
 
 local objects_by_id = {}
 
@@ -275,6 +291,19 @@ local Records = dofile(MOD_DIR .. "HealthbarsRecords.lua")
 
 Numbers.configure(template.damage_number_settings)
 
+-- Healthbars.lua's status_text_options native, as it runs in the game: the text pass's style is
+-- DefaultPassStyles.text with the slot's alignments merged over a clone, its options what
+-- UIFonts.get_font_options_by_style gives for it, here from the game's own files.
+local function status_text_options(horizontal, vertical)
+	local style = table.clone(require("scripts/ui/default_pass_styles").text)
+	local UIFonts = require("scripts/managers/ui/ui_fonts")
+
+	style.text_horizontal_alignment = horizontal
+	style.text_vertical_alignment = vertical
+
+	return UIFonts.get_font_options_by_style(style, Script.new_map(16)), style
+end
+
 local number_pool = Numbers.new_pool(64)
 local draw_state = Draw.new({
 	template = template,
@@ -300,6 +329,7 @@ local draw_state = Draw.new({
 	Gui_RenderPass = Gui.RenderPass,
 	Numbers = Numbers,
 	num_pool = number_pool,
+	status_text_options = status_text_options,
 })
 
 Draw.attach_text(draw_state, Managers.font:data_by_type(template.get_text_style().font_type))
@@ -1072,6 +1102,587 @@ end
 
 if TEXTS then
 	run_texts()
+end
+
+-- The status grid --------------------------------------------------------------------------------
+-- With --grid: the DoT and debuff slots, which the world markers draw after the bar as the
+-- widget's texture and text passes (HealthbarMarker.lua:806-857), and Path R after the record's bar
+-- from its slot cache (HealthbarsDraw.lua's grid_slots). The same 40 markers, each with a buff
+-- extension of its own (the test fixtures') and a role fixed by its place in the list, j:
+-- - 1 to 32, (j - 1) % 8:
+--   - 0: DoTs only, 1 to 6 kinds;
+--   - 1: DoTs and debuffs, the info label's row on with an empty label (an unarmoured breed's armour
+--     type localizes to ""), so the rows sit lower and no label is drawn;
+--   - 2: nine debuffs on a gunner (armoured, so Brittleness applies, and a gun, so Weapon
+--     Malfunction does): the eight debuffs of the buffs and Stagger from its end time; the ninth gets
+--     no slot. DoTs in every second frame, so the debuffs take the row nearest the bar and the DoTs
+--     the next;
+--   - 3: the bar off: the slots alone;
+--   - 4: debuffs with the info label drawn ("Flak Armour"), before the bar, as R2's texts;
+--   - 5: debuffs only;
+--   - 6: no buff;
+--   - 7: DoTs and debuffs, dead in every second frame, in the post-kill time with its bar and slots;
+-- - 33 to 36: DoTs and debuffs, dead, with a DPS report: in every second frame the post-kill hide
+--   is applied by this update, which takes the bar and the slots and leaves the report; in the
+--   others the post-kill time shows them all again;
+-- - 37 to 40: DoTs and debuffs at line of sight 0 in every second frame (alpha 0, nothing drawn).
+-- The world markers count every marker in view for the layers, Path R only the records it draws, so
+-- the markers that draw nothing come last.
+-- Each frame every buff extension is emptied and filled again, each kind with a number of stacks of
+-- its own and, in some frames, a duration progress of 1, 0.5, 0.01 or 0 (Time (s): "0" at the end).
+-- Every marker's poll timer is set just under the interval before each update, so that every
+-- update polls and the template's writer writes the slots that changed; one update before the first
+-- frame makes the markers' states. The icons are the mod's (Healthbars.lua's mod.textures), the
+-- DoTs' colours too.
+--
+-- The display settings change with the frame, in four groups that cycle: the defaults; DoT numbers
+-- only (no DoT icon, the number centred in the effect's colour) with fonts 10 and the percent
+-- modes; fonts 24 with the time modes; DoT numbers only with fonts 14 and 24 and the icon-only
+-- modes. Each change is a settings revision (template.on_settings_changed), so the slots are written
+-- again.
+--
+-- The cells: HUD scale {1, 1.3333, 0.75} x render settings' alpha {1, 0.5} x renderer alpha
+-- {1, 0.5} x colour intensity {none, 0.8} x pixel snap {none, on} x render pass {none, "rp", "rp"
+-- with hdr} x start layer {0, 7} (288 frames), with the material flags and the render pass flag
+-- alternating from frame to frame, then 12 frames at a HUD scale of 0.05, where the slots' places
+-- and font sizes reach the 1-px floor. Line of sight 0 makes some markers transparent (alpha 0).
+--
+-- Path R's record gets, after the update, the bar each widget got (as in the bars' run), the label
+-- the records would give it (as in the texts' run), and a slot cache written by
+-- HealthbarsLayout.lua's Layout.write_overhead from the marker's own status state, with the
+-- template's settings revision and the label row the update chose (content.healthbars_show_info_label).
+-- That the records' own polls give the same states is test_r_parity.lua's job.
+--
+-- Compared: the call lists, in order (texts, bar, then each slot's icon and text), and whether each
+-- marker Path R projects is in view.
+local function run_grid()
+	local Status, Layout = template.get_status()
+	local Fake = dofile(TESTS_DIR .. "support/fake_buff_extension.lua")
+	local templates = BUFF_FIXTURES.templates
+	local grid_geom = Layout.overhead_grid(template.size[1], template.size[2])
+	local breed_features = mod._healthbar_breed_features
+	local IS_DOT = Status.IS_DOT
+	local LOC = {
+		loc_weapon_stats_display_armored = "Flak Armour",
+		loc_weapon_stats_display_unarmored = "",
+	}
+
+	Localize = function(key)
+		return LOC[key] or "<unlocalized " .. tostring(key) .. ">"
+	end
+
+	local function breed(name, armor_type)
+		return { name = name, display_name = "loc_breed_display_name_" .. name, tags = { minion = true, elite = true },
+			hit_zone_weakspot_types = {}, armor_type = armor_type }
+	end
+
+	-- The roles' breeds, each with its features.
+	local B_ARMOURED = breed("renegade_berzerker", "armored")
+	local B_EMPTY = breed("cultist_berzerker", "unarmored")
+	local B_GUNNER = breed("renegade_gunner", "armored")
+	local B_NO_BAR = breed("renegade_executor", "armored")
+	local B_LABEL = breed("chaos_ogryn_executor", "armored")
+	local B_REPORT = breed("renegade_captain", "armored")
+
+	local function grid_features(bar, label)
+		local f = features(bar)
+
+		f.show_dots = true
+		f.show_debuffs = true
+		f.show_info_label = label
+
+		return f
+	end
+
+	breed_features[B_ARMOURED.name] = grid_features(true, false)
+	breed_features[B_EMPTY.name] = grid_features(true, true)
+	breed_features[B_GUNNER.name] = grid_features(true, false)
+	breed_features[B_NO_BAR.name] = grid_features(false, false)
+	breed_features[B_LABEL.name] = grid_features(true, true)
+	breed_features[B_REPORT.name] = grid_features(true, false)
+	breed_features[B_REPORT.name].show_dps = true
+
+	-- The roles (7: no buff).
+	local DOTS_ONLY, BOTH, NINE, NO_BAR, LABELLED, DEBUFFS_ONLY, DEAD, HIDDEN, TRANSPARENT = 1, 2, 3, 4, 5, 6, 8, 9, 10
+	local BREED_OF = { B_ARMOURED, B_EMPTY, B_GUNNER, B_NO_BAR, B_LABEL, B_ARMOURED, B_ARMOURED, B_ARMOURED, B_REPORT,
+		B_ARMOURED }
+
+	-- Healthbars.lua's icons and the DoTs' colours (mod.textures, refresh_colors).
+	mod.textures = {
+		bleed = "content/ui/materials/icons/presets/preset_13",
+		chordclaw_bleed = "content/ui/materials/icons/item_types/scars",
+		burn = "content/ui/materials/icons/presets/preset_20",
+		phosphor_burn = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_rotten_armor",
+		warpfire = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_ember",
+		toxin = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_nurgle",
+		electrocuted = "content/ui/materials/icons/presets/preset_11",
+		weapon_malfunction = "content/ui/materials/icons/circumstances/darkness_01",
+		brittleness = "content/ui/materials/icons/presets/preset_04",
+		stagger = "content/ui/materials/icons/throwables/hud/small/party_psyker",
+		skullcrusher = "content/ui/materials/icons/presets/preset_05",
+		thunderstrike = "content/ui/materials/icons/presets/preset_18",
+		melee_damage_taken = "content/ui/materials/icons/presets/preset_01",
+		damage_taken = "content/ui/materials/icons/presets/preset_14",
+		empyric_shock = "content/ui/materials/icons/presets/preset_12",
+	}
+	mod.colors = {
+		bleed = { 255, 255, 0, 0 },
+		chordclaw_bleed = { 255, 255, 0, 0 },
+		burn = { 255, 255, 102, 0 },
+		phosphor_burn = { 255, 255, 130, 20 },
+		warpfire = { 255, 80, 160, 255 },
+		toxin = { 255, 0, 255, 0 },
+		electrocuted = { 255, 255, 235, 245 },
+		weapon_malfunction = { 255, 255, 245, 80 },
+	}
+	-- The DoTs and the debuffs the buffs show, each with its stack cap here.
+	local DOTS = { { "bleed", 16 }, { "bleed_long", 18 }, { "flamer_assault", 31 }, { "phosphor_burn", 1 },
+		{ "warp_fire", 1 }, { "neurotoxin_interval_buff", 1 } }
+	local DEBUFFS = { { "rending_debuff", 16 }, { "shock_effect", 1 }, { "minion_weapon_malfunction", 1 },
+		{ "increase_damage_received_while_staggered", 8 }, { "increase_impact_received_while_staggered", 8 },
+		{ "ogryn_staggering_damage_taken_increase", 1 }, { "increase_damage_taken", 1 },
+		{ "psyker_force_staff_quick_attack_debuff", 5 } }
+	local PROGRESS = { 1, 0.5, 0.01, 0 }
+	-- The display settings of the four groups (unset: the template's default).
+	local GROUPS = {
+		{},
+		{ dot_numbers_only = true, dot_text_font_size = 10, debuff_text_font_size = 10,
+			brittleness_indicator_display = "stacks", skullcrusher_display = "percent",
+			thunderstrike_display = "percent", empyric_shock_display = "percent",
+			melee_damage_taken_display = "icon_text" },
+		{ dot_text_font_size = 24, debuff_text_font_size = 24, chordclaw_bleed_display = "time",
+			phosphor_burn_display = "time", brittleness_indicator_display = "time", skullcrusher_display = "time",
+			thunderstrike_display = "time", empyric_shock_display = "time", bleed_display = "icon_only" },
+		{ dot_numbers_only = true, dot_text_font_size = 14, debuff_text_font_size = 24, burn_display = "icon_only",
+			toxin_display = "icon_only", brittleness_indicator_display = "icon_only",
+			damage_taken_display = "icon_only",
+			stagger_display = "icon_only", warpfire_color_option = "warpfire_color_option_five" },
+	}
+	local GROUP_KEYS = {}
+
+	for g = 1, #GROUPS do
+		for key in pairs(GROUPS[g]) do
+			GROUP_KEYS[key] = true
+		end
+	end
+
+	for _, toggle in ipairs({ "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "warpfire", "toxin",
+		"brittleness_indicator", "electrocuted", "weapon_malfunction", "stagger", "skullcrusher", "thunderstrike",
+		"melee_damage_taken", "damage_taken", "empyric_shock" }) do
+		settings[toggle] = true
+	end
+
+	settings.show_armour_type = true
+	settings.show_dps = true
+
+	-- The records' label texts, as in the texts' run.
+	local label_state = Records.new({
+		HudHealthBarLogic = {},
+		template = template,
+		cfg = {},
+		dev = {},
+		has_extension = ScriptUnit.has_extension,
+		game_object_field = GameSession.game_object_field,
+		new_array = function() return {} end,
+		new_map = function() return {} end,
+		Numbers = Numbers,
+		draws_labels = true,
+		Localize = function(key)
+			return Localize(key)
+		end,
+	})
+	local label_entry = { breed = false, features = false, zone = false }
+	local roles, exts = {}, {}
+
+	for j = 1, MARKERS do
+		roles[j] = j <= 32 and (j - 1) % 8 + 1 or j <= 36 and HIDDEN or TRANSPARENT
+		exts[j] = Fake.new({ templates = templates })
+		units[j].extensions.buff_system = exts[j]
+		entries[j].grid = false
+		entries[j].g_n = 0
+	end
+
+	local cells = {}
+
+	for _, scale in ipairs({ 1, 1.3333, 0.75 }) do
+		for _, rs_alpha in ipairs({ 1, 0.5 }) do
+			for _, renderer_alpha in ipairs({ 1, 0.5 }) do
+				for _, intensity in ipairs({ false, 0.8 }) do
+					for _, snap in ipairs({ false, true }) do
+						for _, pass in ipairs({ false, "rp", "rp_hdr" }) do
+							for _, start_layer in ipairs({ 0, 7 }) do
+								cells[#cells + 1] = {
+									scale = scale, rs_alpha = rs_alpha, renderer_alpha = renderer_alpha,
+									intensity = intensity, snap = snap, pass = pass, start_layer = start_layer,
+								}
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- The 1-px floor: a HUD scale of 0.05, with the first cells' other values.
+	for i = 1, 12 do
+		local cell = {}
+
+		for key, value in pairs(cells[i]) do
+			cell[key] = value
+		end
+
+		cell.scale = 0.05
+		cells[#cells + 1] = cell
+	end
+
+	local function describe(cell, f)
+		return format("scale=%s alpha=%s/%s intensity=%s snap=%s pass=%s start_layer=%s frame=%d",
+			tostring(cell.scale), tostring(cell.rs_alpha), tostring(cell.renderer_alpha), tostring(cell.intensity),
+			tostring(cell.snap), tostring(cell.pass), tostring(cell.start_layer), f)
+	end
+
+	local input_service = setmetatable({}, { __index = function() return function() return false end end })
+	local frames = MAX_FRAMES and math.min(MAX_FRAMES, #cells) or #cells
+	local counts = {
+		frames = 0, icons = 0, texts = 0, centred = 0, numbers_only = 0, label_row = 0, labels = 0, two_rows = 0,
+		ninth = 0, grid_only = 0, floor = 0, font_floor = 0, dead = 0, transparent = 0, capped = 0, calls = 0,
+		differences = 0, view_differences = 0,
+	}
+	local reported = 0
+
+	local function report(text)
+		if reported < 20 then
+			reported = reported + 1
+			print(text)
+		end
+	end
+
+	local DT = 1 / 60
+	local t = 0
+	local group = 0
+
+	-- Frame 0 only updates: the markers make their states.
+	for f = 0, frames do
+		local cell = cells[f > 0 and f or 1]
+		local ui_renderer = {
+			name = "ui_hud_renderer",
+			gui = { hud_gui = true },
+			gui_retained = { hud_gui = true },
+			ui_scenegraph_queue = {},
+			alpha_multiplier = cell.renderer_alpha,
+			color_intensity_multiplier = 1,
+			base_render_pass = cell.pass and "rp" or nil,
+			render_pass_flag = f % 2 == 1 and "render_pass" or nil,
+			scale = 1,
+			inverse_scale = 1,
+			dt = 0,
+		}
+		local render_settings = {
+			scale = cell.scale,
+			inverse_scale = 1 / cell.scale,
+			alpha_multiplier = cell.rs_alpha,
+			color_intensity_multiplier = cell.intensity or nil,
+			snap_pixel_positions = cell.snap or nil,
+			material_flags = f % 4 >= 2 and 4 or nil,
+			hdr = cell.pass == "rp_hdr" or nil,
+		}
+
+		t = t + DT
+		world_markers._draw_layer = cell.start_layer
+
+		-- The frame's display settings: a settings revision when the group changes.
+		local g = (math.floor((f - 1) / 3)) % #GROUPS + 1
+
+		if g ~= group then
+			group = g
+
+			for key in pairs(GROUP_KEYS) do
+				settings[key] = GROUPS[g][key]
+			end
+
+			template.on_settings_changed()
+		end
+
+		for j = 1, MARKERS do
+			local marker = markers[j]
+			local content = marker.widget.content
+			local state = STATES[(f * MARKERS + j) % #STATES + 1]
+			local unit = units[j]
+			local role = roles[j]
+			local ext = exts[j]
+
+			content.breed = BREED_OF[role]
+			marker.bar_logic.health = state[1]
+			marker.bar_logic.ghost = state[2]
+			unit.extensions.shield_system = state[3] and {} or nil
+			objects_by_id[j].shield_health = state[3] and state[3] * 100 or 0
+			-- Line of sight 0: the widget is drawn at alpha 0.
+			content.line_of_sight_progress = role == TRANSPARENT and f % 2 == 0 and 0 or state[4]
+			content.visibility_delay = 5
+			content.fade_delay = nil
+			unit.x, unit.y, unit.z = place(f, j, cell.scale)
+
+			-- Alive, or dead in the post-kill time (its timers one dt above what this update leaves),
+			-- with the DPS report's, the hide applied by this update.
+			if role == DEAD and f % 2 == 0 or role == HIDDEN then
+				HEALTH_ALIVE[unit] = nil
+				unit.dead = true
+				content.dead = true
+				content.remove_timer = 5
+				content.damage_has_started = true
+				content.damage_has_started_timer = 1
+				content.damage_taken_at_enter = 0
+				content.damage_taken = 1000
+				content.post_kill_ui_visible = true
+				content.post_kill_display_timer = role == HIDDEN and f % 2 == 0 and DT * 0.5 or 2 + DT
+				content.dps_report_timer = role == HIDDEN and 1.5 + DT or 0
+			else
+				HEALTH_ALIVE[unit] = true
+				unit.dead = false
+				content.dead = nil
+				content.remove_timer = nil
+				content.post_kill_display_timer = nil
+				content.dps_report_timer = nil
+				content.post_kill_ui_visible = true
+				content.damage_taken = 0
+			end
+
+			-- The buffs of this frame.
+			ext:clear()
+
+			local function add(list, k, every)
+				local spec = list[k]
+				local stacks = 1 + (f * 7 + j * 3 + k * 5) % spec[2]
+
+				ext:add(spec[1], 0, stacks)
+
+				if every and (f + j + k) % every == 0 then
+					ext:set_progress(spec[1], PROGRESS[(f + k) % #PROGRESS + 1], 0)
+				end
+			end
+
+			if role == DOTS_ONLY or role == BOTH or role == NINE and f % 2 == 0 or role == NO_BAR or role >= DEAD then
+				local n = role == NINE and 2 or 1 + (f + j) % #DOTS
+
+				for k = 1, n do
+					add(DOTS, (f + j + k) % #DOTS + 1, 3)
+				end
+			end
+
+			if role == NINE then
+				for k = 1, #DEBUFFS do
+					add(DEBUFFS, k, 4)
+				end
+			elseif role == BOTH or role == NO_BAR or role == LABELLED or role == DEBUFFS_ONLY or role >= DEAD then
+				local n = 1 + (f * 3 + j) % 5
+
+				for k = 1, n do
+					add(DEBUFFS, (f + j * 2 + k) % #DEBUFFS + 1, 3)
+				end
+			end
+
+			-- The keywords of the buffs added, as the minion's buff extension rebuilds them in its update
+			-- (fake_buff_extension.lua).
+			ext:rebuild_keywords()
+
+			-- Stagger from the host's end time (HealthbarMarker.lua's _stagger_status; Managers.time
+			-- answers 0).
+			mod._stagger_end_times[unit] = role == NINE and 2.5 + (f % 3) or nil
+
+			-- Every update polls.
+			local status = marker.healthbars_status
+
+			if status then
+				status.timer = Status.POLL_INTERVAL - DT * 0.5
+			end
+		end
+
+		world_markers:begin_update(DT, t, ui_renderer, render_settings, input_service)
+		world_markers:update(DT, t, ui_renderer, render_settings, input_service)
+		world_markers:end_update(DT, t, ui_renderer, render_settings, input_service)
+
+		local revision = template.get_settings_revision()
+
+		-- The records: the bar each widget got, the label, and the slots from the marker's state.
+		for j = 1, MARKERS do
+			local marker = markers[j]
+			local widget = marker.widget
+			local style = widget.style
+			local content = widget.content
+			local e = entries[j]
+
+			e.alpha = widget.alpha_multiplier
+			e.vis = widget.visible and 1 or 0
+			e.bar_on = style.bar.visible == true
+			e.w_h = style.bar.size[1]
+			e.w_g = style.ghost_bar.size[1]
+			e.off_g = style.ghost_bar.offset[1]
+			e.w_b = style.background.size[1]
+			e.off_b = style.background.offset[1]
+			e.off_cap = style.bar_end.offset[1]
+			e.w_s = style.shield_bar.visible and style.shield_bar.size[1] or 0
+
+			-- The DPS report while its timer runs, as the records make it.
+			local dps_timer = content.dps_report_timer
+
+			if content.dead and dps_timer and dps_timer > 0 then
+				e.dps_text = Records.dps_text_of(Records.format_dps, content.damage_has_started_timer,
+					math.max(content.damage_taken - content.damage_taken_at_enter, 0))
+			else
+				e.dps_text = false
+			end
+
+			if content.healthbars_show_info_label == true and content.post_kill_ui_visible ~= false then
+				local b = content.breed
+
+				label_entry.breed = b
+				label_entry.features = breed_features[b.name]
+				label_entry.zone = content.last_hit_zone_name or false
+				e.label = Records.label_text(label_state, label_entry, false)
+			else
+				e.label = false
+			end
+
+			local status = marker.healthbars_status
+
+			if status then
+				if not e.grid and status.n > 0 then
+					e.grid = Layout.new_overhead_cache()
+				end
+
+				e.g_n = Layout.write_overhead(e.grid, status, grid_geom, content.healthbars_show_info_label == true,
+					revision)
+			else
+				e.g_n = 0
+			end
+		end
+
+		if f > 0 then
+			local marker_calls = {}
+
+			capture = marker_calls
+			world_markers:draw(DT, t, ui_renderer, render_settings, input_service)
+
+			local draw_calls = {}
+
+			render_settings.start_layer = cell.start_layer
+			capture = draw_calls
+			Draw.draw(draw_state, entries, MARKERS, camera, ui_renderer, render_settings, DT, true, nil, 0, true)
+			capture = false
+			counts.frames = counts.frames + 1
+			counts.calls = counts.calls + #marker_calls
+
+			if draw_state.n_drawn > 31 then
+				counts.capped = counts.capped + 1
+			end
+
+			local count = math.max(#marker_calls, #draw_calls)
+
+			for i = 1, count do
+				if marker_calls[i] ~= draw_calls[i] then
+					counts.differences = counts.differences + 1
+					report(format("frame %d (%s) call %d:\n  marker: %s\n  draw:   %s", f, describe(cell, f), i,
+						tostring(marker_calls[i]), tostring(draw_calls[i])))
+
+					break
+				end
+			end
+
+			-- The world markers' slot calls: icons (a bitmap other than the end cap) and texts (with the
+			-- text pass's alignment keys), the centred ones, and the 1-px floor of a place or a font size.
+			for i = 1, #marker_calls do
+				local call = marker_calls[i]
+				local slot_call = false
+
+				if call:sub(1, 7) == "bitmap " and not call:find(template.get_bar_style().cap_material, 1, true) then
+					counts.icons = counts.icons + 1
+					slot_call = true
+				elseif call:sub(1, 10) == "slug_text " and call:find("horizontal_alignment=", 1, true) then
+					counts.texts = counts.texts + 1
+					slot_call = true
+
+					if call:find("vertical_alignment=" .. Gui.VerticalAlignCenter .. "}", 1, true) then
+						counts.centred = counts.centred + 1
+					end
+
+					-- The font size, after the font's path array.
+					if call:find("} 1 {1=", 1, true) then
+						counts.font_floor = counts.font_floor + 1
+					end
+				end
+
+				if slot_call and (call:find(" {1=1,", 1, true) or call:find(",2=1,3=", 1, true)) then
+					counts.floor = counts.floor + 1
+				end
+			end
+
+			for j = 1, MARKERS do
+				local marker = markers[j]
+				local widget = marker.widget
+				local e = entries[j]
+				local role = roles[j]
+				local projected = e.vis > 0 and (e.bar_on or e.dps_text or e.label or e.g_n > 0)
+
+				-- A transparent marker in view: nothing drawn by either.
+				if role == TRANSPARENT and f % 2 == 0 and marker.draw then
+					counts.transparent = counts.transparent + 1
+				end
+
+				if projected and marker.draw ~= e.in_view then
+					counts.view_differences = counts.view_differences + 1
+					report(format("frame %d marker %d: in view %s, world marker drawn %s", f, j, tostring(e.in_view),
+						tostring(marker.draw)))
+				end
+
+				-- The slot states drawn this frame.
+				if marker.draw and widget.visible and e.g_n > 0 and widget.alpha_multiplier > 0 then
+					local cache = e.grid
+					local status = marker.healthbars_status
+					local two_rows, numbers_only = false, false
+
+					for k = 1, e.g_n do
+						local s = cache.slots[k]
+
+						two_rows = two_rows or s.slot > 8
+						numbers_only = numbers_only or s.txt and not s.mat
+					end
+
+					counts.two_rows = counts.two_rows + (two_rows and 1 or 0)
+					counts.numbers_only = counts.numbers_only + (numbers_only and 1 or 0)
+					counts.label_row = counts.label_row + (widget.content.healthbars_show_info_label == true and 1 or 0)
+					counts.labels = counts.labels + (e.label and 1 or 0)
+					counts.grid_only = counts.grid_only + (e.bar_on and 0 or 1)
+					counts.dead = counts.dead + (widget.content.dead and 1 or 0)
+
+					local debuffs = 0
+
+					for k = 1, status.n do
+						if not IS_DOT[status.list[k]] then
+							debuffs = debuffs + 1
+						end
+					end
+
+					counts.ninth = counts.ninth + (debuffs >= 9 and 1 or 0)
+				end
+			end
+		end
+	end
+
+	local text = format(
+		"parity-grid: frames=%d icons=%d texts=%d centred=%d numbers_only=%d label_row=%d labels=%d two_rows=%d " ..
+		"ninth=%d grid_only=%d dead=%d transparent=%d floor=%d font_floor=%d capped_frames=%d calls=%d " ..
+		"differences=%d view_differences=%d",
+		counts.frames, counts.icons, counts.texts, counts.centred, counts.numbers_only, counts.label_row, counts.labels,
+		counts.two_rows, counts.ninth, counts.grid_only, counts.dead, counts.transparent, counts.floor,
+		counts.font_floor, counts.capped, counts.calls, counts.differences, counts.view_differences)
+
+	print(text)
+	os.exit((counts.differences == 0 and counts.view_differences == 0 and counts.icons > 0 and counts.texts > 0) and
+		0 or 1)
+end
+
+if GRID then
+	run_grid()
 end
 
 -- The render settings cells.

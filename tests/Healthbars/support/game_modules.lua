@@ -173,6 +173,39 @@ return {
 		end)
 	end,
 
+	-- DefaultPassStyles.text, with the keys UIFonts.get_font_options_by_style and the text pass's
+	-- optional branches read (scripts/ui/default_pass_styles.lua:237-256, the body font settings'
+	-- line spacing).
+	["scripts/ui/default_pass_styles"] = function()
+		return {
+			text = {
+				font_size = 24,
+				font_type = "proxima_nova_bold",
+				line_spacing = 1.2,
+				drop_shadow = true,
+				text_horizontal_alignment = "left",
+				text_vertical_alignment = "top",
+				debug_draw_box = false,
+			},
+		}
+	end,
+
+	-- UIFonts.get_font_options_by_style into the caller's map (scripts/managers/ui/ui_fonts.lua:
+	-- 44-79), with Gui's alignments as "h_" and "v_" names, as support/draw_stubs.lua has them.
+	["scripts/managers/ui/ui_fonts"] = function()
+		return {
+			get_font_options_by_style = function(style, destination)
+				destination.line_spacing = style.line_spacing
+				destination.character_spacing = style.character_spacing
+				destination.horizontal_alignment = "h_" .. style.text_horizontal_alignment
+				destination.vertical_alignment = "v_" .. style.text_vertical_alignment
+				destination.shadow = style.drop_shadow
+
+				return destination
+			end,
+		}
+	end,
+
 	["scripts/settings/ui/ui_hud_settings"] = function()
 		return defaults(function()
 			return { 255, 255, 255, 255 }

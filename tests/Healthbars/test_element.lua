@@ -1125,6 +1125,10 @@ test("dev_snapshot copies the counters into the caller's table", function(t)
 	t.eq(out.status_only, 0)
 	t.eq(type(out.status_polls), "number")
 	t.eq(type(out.status_buffs), "number")
+	t.eq(out.grid_records, 0)
+	t.eq(out.grid_icons, 0)
+	t.eq(out.grid_texts, 0)
+	t.eq(out.grid_glyphs, 0)
 
 	-- The first ray in the first frame, a refresh ray in each frame after its result.
 	t.eq(out.first_rays, 1)
@@ -1155,11 +1159,11 @@ test("dev_snapshot copies the counters into the caller's table", function(t)
 	t.eq(out.numbered_in_view, 1)
 end)
 
--- R3: the element's records poll the DoT and debuff indicators (polls_status), and the indicators
--- keep records visible (draws_status): an enemy never hit with an active indicator becomes a record
--- and its bar is drawn through the element, as its marker's widget shows. With the indicators off
--- only the enemy hit has a bar.
-test("an enemy never hit with an active indicator becomes a record and draws its bar through the element", function(t)
+-- R3: the element's records poll the DoT and debuff indicators (polls_status), the indicators keep
+-- records visible (draws_status) and their slots are drawn (draws_grid): an enemy never hit with an
+-- active indicator becomes a record and its bar and slots are drawn through the element, as its
+-- marker's widget shows. With the indicators off only the enemy hit has a bar, and no slot is drawn.
+test("an enemy never hit with an active indicator becomes a record and draws its bar and slots through the element", function(t)
 	local results = {}
 
 	for _, on in ipairs({ false, true }) do
@@ -1190,6 +1194,20 @@ test("an enemy never hit with an active indicator becomes a record and draws its
 			drawn = drawn + w.runtime.n_drawn
 		end
 
+		-- The last frame's calls: the status icons (bitmaps other than the end cap) and texts.
+		w:clear_counts()
+		w:frame()
+
+		local icons, texts = 0, 0
+
+		for _, d in ipairs(w.draws) do
+			if d.kind == "bitmap" and d.material ~= w.template.get_bar_style().cap_material then
+				icons = icons + 1
+			elseif d.kind == "text" then
+				texts = texts + 1
+			end
+		end
+
 		w.runtime.dev_snapshot(out)
 		results[on] = drawn
 
@@ -1204,17 +1222,71 @@ test("an enemy never hit with an active indicator becomes a record and draws its
 			t.ok(out.status_windows >= 6, "windows opened by a poll: " .. out.status_windows)
 			t.eq(out.status_only, 5, "visible through an indicator alone")
 			t.eq(w.runtime.n_drawn, 6, "every bar drawn")
+			-- Bleed's stacks and Skullcrusher's (or a second Bleed's) on each: an icon and a text per slot.
+			t.eq(out.grid_records, 6, "every record's slots drawn")
+			t.eq(out.grid_icons, icons)
+			t.eq(out.grid_texts, texts)
+			t.ok(icons >= 9 and texts >= 9, "slots drawn: " .. icons .. " icons, " .. texts .. " texts")
+			t.ok(out.grid_glyphs >= out.grid_texts, "the texts' characters")
 		else
 			t.eq(out.status_states, 0)
 			t.eq(out.status_polls - polls, 0, "no poll")
 			t.eq(out.records, 1, "the enemy hit")
 			t.eq(out.status_only + out.status_promotions + out.status_windows, 0, "nothing kept visible")
 			t.eq(w.runtime.n_drawn, 1, "its bar drawn")
+			t.eq(out.grid_records + out.grid_icons + out.grid_texts, 0, "no slot drawn")
+			t.eq(icons + texts, 0)
 		end
 	end
 
 	t.ok(results[true] >= 6 * 55 and results[false] <= 60, "bars drawn in the 60 frames: " .. results[true] ..
 		" with the indicators, " .. results[false] .. " without")
+end)
+
+-- R3: an enemy whose breed shows no bar but its indicators is a record while they are active, wanted
+-- by the draw for its slots alone, which are drawn with no bar, as its marker's widget draws them.
+test("an enemy that shows only its slots is a record wanted and drawn for them", function(t)
+	local w = world(t, { buffs = true, settings = { bleed = true },
+		features = { show_healthbar = false, show_dots = true, show_debuffs = true } })
+	local unit = w:spawn()
+	local out = {}
+
+	w:create_hud()
+	w:frames(2)
+	t.eq(w.st.n_want, 0, "nothing to show yet")
+	w:add_buff(unit, "bleed", 3)
+	w:frames(10)
+	w:clear_counts()
+	w:frame()
+	w.runtime.dev_snapshot(out)
+
+	local cap = w.template.get_bar_style().cap_material
+	local icons, texts, others = 0, 0, 0
+
+	for _, d in ipairs(w.draws) do
+		if d.kind == "bitmap" and d.material ~= cap then
+			icons = icons + 1
+		elseif d.kind == "text" then
+			texts = texts + 1
+		else
+			others = others + 1
+		end
+	end
+
+	t.eq(out.records, 1)
+	t.eq(out.wanted, 1, "wanted for its slots")
+	t.eq(out.bars_drawn, 0, "no bar")
+	t.eq(out.grid_records, 1)
+	t.same({ icons, texts, others }, { 1, 1, 0 }, "Bleed's icon and stacks, nothing else")
+	t.eq(w.draws[2].text, "3")
+
+	-- Without the grid drawn (the runtime's records not drawing it), the record shows nothing.
+	w.st.draws_grid = false
+	w:clear_counts()
+	w:frame()
+	t.eq(w.st.n_want, 0, "not wanted without the grid")
+	t.eq(#w.draws, 0)
+	w.st.draws_grid = true
 end)
 
 return tests

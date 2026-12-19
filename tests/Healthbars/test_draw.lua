@@ -78,7 +78,7 @@ local function record(env, x, y, z, fields)
 
 	local rec = geometry({
 		unit = unit, node = 0, vis = 1, alpha = 1, bar_on = true, w_s = 0, in_view = false, ax = 0, ay = 0, az = 0,
-		d2 = 0, num_head = false, n_num = 0, num_next = false,
+		d2 = 0, num_head = false, n_num = 0, num_next = false, grid = false, g_n = 0,
 	}, 1, 1)
 
 	for k, v in pairs(fields or {}) do
@@ -1480,6 +1480,494 @@ test("a numbered candidate's last number goes back to the pool in the frame it r
 end)
 
 -- ---------------------------------------------------------------------------
+-- The status grid
+-- ---------------------------------------------------------------------------
+
+local ICON = "content/ui/materials/icons/presets/preset_13"
+local ICON_2 = "content/ui/materials/icons/presets/preset_04"
+
+-- A slot cache as HealthbarsLayout.lua's Layout.write_overhead fills it, at the overhead grid's
+-- places (row 1 from slot 1, row 2 from slot 9; `label` for the label's row): each spec's slot,
+-- icon (mat) and colour (ia, ir, ig, ib), text (txt), font size (fs), alignment (cen) and text
+-- colour (ta, tr, tg, tb), by name.
+local function grid_cache(template, specs, label)
+	local _, Layout = template.get_status()
+	local geom = Layout.overhead_grid(template.size[1], template.size[2])
+	local ys = label and geom.y_label or geom.y
+	local slots, ni, nt, gl = {}, 0, 0, 0
+
+	for i = 1, #specs do
+		local s = specs[i]
+		local slot = s.slot or i
+
+		slots[i] = {
+			slot = slot, x = geom.x[slot], y = ys[slot], mat = s.mat or false, ia = s.ia or 255, ir = s.ir or 255,
+			ig = s.ig or 255, ib = s.ib or 255, txt = s.txt or false, fs = s.fs or 14, cen = s.cen == true,
+			ty = false, ta = s.ta or 255, tr = s.tr or 255, tg = s.tg or 255, tb = s.tb or 0,
+		}
+		ni = ni + (s.mat and 1 or 0)
+		nt = nt + (s.txt and 1 or 0)
+		gl = gl + (s.txt and #s.txt or 0)
+	end
+
+	return { slots = slots, made = #specs, n = #specs, ni = ni, nt = nt, gl = gl }
+end
+
+-- `rec` with the slot cache of `specs`.
+local function give_grid(template, rec, specs, label)
+	rec.grid = grid_cache(template, specs, label)
+	rec.g_n = #specs
+
+	return rec
+end
+
+-- One frame with the grid (and the texts when `text`).
+local function draw_grid(Draw, st, e, recs, ui_renderer, render_settings, text)
+	e.draws = {}
+
+	return Draw.draw(st, recs, #recs, e.camera, ui_renderer or renderer(), render_settings or settings(), 0.01, text,
+		nil, 0, true)
+end
+
+-- A status slot's text options as the draw hands them over: the native's four keys (draw_stubs.lua)
+-- and script_draw_text's five, render_pass only with a base render pass.
+local function slot_options(centred, color_, fields)
+	local o = {
+		line_spacing = 1.2,
+		horizontal_alignment = centred and "h_center" or "h_right",
+		vertical_alignment = centred and "v_center" or "v_bottom",
+		shadow = true,
+		material_flags = 0,
+		flags = FONT_DATA.render_flags,
+		color = color_,
+		snap_pixel_positions = false,
+	}
+
+	for k, v in pairs(fields or {}) do
+		o[k] = v
+	end
+
+	return o
+end
+
+test("the grid: after the bar, each slot's icon then its text, in slot order, where the marker widget's passes put them", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local rec = give_grid(template, record(env, 0, 10, 2), {
+		{ slot = 1, mat = ICON, ia = 255, ir = 255, ig = 0, ib = 0, txt = "16", fs = 14 },
+		{ slot = 2, mat = ICON_2, txt = "35%", fs = 11, cen = true },
+		{ slot = 9, mat = ICON, ir = 255, ig = 102, ib = 0 },
+		{ slot = 10, txt = "3", fs = 10, cen = true, ta = 255, tr = 0, tg = 255, tb = 0 },
+	})
+
+	t.eq(draw_grid(Draw, st, e, { rec }), 1, "one bar")
+
+	local d = e.draws
+	local kinds = {}
+
+	for i = 1, #d do
+		kinds[i] = d[i].kind
+	end
+
+	t.same(kinds, { "rect", "bitmap", "bitmap", "text", "bitmap", "text", "bitmap", "text" })
+	-- Pixel (960, 540), layer 3. A slot's pass: the 25 x 25 box centred on the pivot (-12.5), moved
+	-- by the slot's offset: x -60 + 12.5 + 29 per column, y -(3 + 5 + 12.5) and 29 up per row.
+	t.eq(d[3].material, ICON)
+	t.same(d[3].pos, { 900, 507, 13 })
+	t.same(d[3].size, { 25, 25, 0 })
+	t.same(d[3].color, { 255, 255, 0, 0 })
+	t.eq(d[3].flags, 0, "the bars' material flags")
+	t.eq(d[4].text, "16")
+	t.same(d[4].pos, { 900, 507, 14 })
+	t.same(d[4].size, { 25, 25, 0 })
+	t.eq(d[4].font_size, 14)
+	t.eq(d[4].font, FONT_DATA.path, "the logic pass's font, nameplates")
+	t.same(d[4].options, slot_options(false, { 255, 255, 255, 0 }))
+	t.same(d[5].pos, { 929, 507, 13 })
+	t.eq(d[6].text, "35%")
+	t.eq(d[6].font_size, 11)
+	t.same(d[6].options, slot_options(true, { 255, 255, 255, 0 }))
+	t.same(d[7].pos, { 900, 478, 13 }, "slot 9: the second row")
+	t.same(d[7].color, { 255, 255, 102, 0 })
+	t.same(d[8].pos, { 929, 478, 14 }, "slot 10, a text without an icon")
+	t.same(d[8].color, { 255, 0, 255, 0 })
+	t.eq(st.n_grid_records, 1)
+	t.eq(st.n_grid_icons, 3)
+	t.eq(st.n_grid_texts, 3)
+	t.eq(st.n_grid_glyphs, 2 + 3 + 1)
+
+	-- The label's row: the cache's places, 20 lower.
+	give_grid(template, rec, { { slot = 1, mat = ICON } }, true)
+	draw_grid(Draw, st, e, { rec })
+	t.same(calls_of(e, "bitmap")[2].pos, { 900, 487, 13 })
+end)
+
+test("the grid after a record's texts and bar; a record with only slots takes a layer and its rays", function(t)
+	local Draw, st, e, env, template = new_text_draw(t)
+	local labelled = give_grid(template, record(env, -1, 10, 2, { label = "Flak Armour" }), { { mat = ICON, txt = "2" } })
+	local slots_only = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), { { mat = ICON } })
+	local closed = give_grid(template, record(env, 0.5, 10, 2, { bar_on = false, vis = 0, alpha = 0 }), { { mat = ICON } })
+	local bar = record(env, 1, 10, 2)
+
+	t.eq(draw_grid(Draw, st, e, { labelled, slots_only, closed, bar }, nil, nil, true), 2)
+
+	local kinds = {}
+
+	for i = 1, #e.draws do
+		kinds[i] = e.draws[i].kind .. ":" .. e.draws[i].pos[3]
+	end
+
+	-- The label (layer 3 + 2), the bar, the slot; the slots-only record one layer later; the bar
+	-- two later.
+	t.same(kinds, { "text:5", "rect:6", "bitmap:7", "bitmap:13", "text:14", "bitmap:23", "rect:26", "bitmap:27" })
+	t.eq(st.n_drawn, 3)
+	t.eq(st.n_seen, 3)
+	t.eq(st.seen[2], slots_only)
+	t.eq(closed.in_view, false, "a closed window is not projected")
+	t.eq(st.n_grid_records, 2)
+
+	-- Without the grid nothing of it: the slots-only record is skipped, the bar is the second.
+	e.draws = {}
+	Draw.draw(st, { labelled, slots_only, closed, bar }, 4, e.camera, renderer(), settings(), 0.01, true, nil, 0)
+	t.eq(#calls_of(e, "bitmap"), 2, "the end caps")
+	t.eq(st.n_drawn, 2)
+	t.eq(st.n_grid_records, 0)
+	t.eq(slots_only.in_view, false)
+
+	-- A record with an empty cache shows nothing through it.
+	slots_only.g_n = 0
+	draw_grid(Draw, st, e, { slots_only, bar })
+	t.eq(st.n_drawn, 1)
+end)
+
+test("the grid at the HUD scale: places and the 25 x 25 size scaled with the 1-px floor, the font size too", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local rec = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), {
+		{ slot = 1, mat = ICON, txt = "16", fs = 14 }, { slot = 2, txt = "100%", fs = 9, cen = true },
+	})
+
+	for _, P in ipairs({ 1, 1.3333, 0.75 }) do
+		-- RESOLUTION_LOOKUP's scale is not the font's: the text pass takes the renderer's.
+		st.resolution.scale = 1.5
+		draw_grid(Draw, st, e, { rec }, nil, settings({ scale = P, inverse_scale = 1 / P }))
+		st.resolution.scale = 1
+
+		local icon, text, text2 = e.draws[1], e.draws[2], e.draws[3]
+		local xb, yb = 960 * (1 / P), 540 * (1 / P)
+
+		t.eq(icon.pos[1], ((xb + -12.5) + -47.5) * P, "x at " .. P)
+		t.eq(icon.pos[2], ((yb + -12.5) + -20.5) * P, "y at " .. P)
+		t.eq(icon.pos[3], 13)
+		t.same(icon.size, { 25 * P, 25 * P, 0 })
+		t.same(text.pos, { icon.pos[1], icon.pos[2], 14 })
+		t.same(text.size, icon.size)
+		t.eq(text.font_size, 14 * P)
+		t.eq(text2.font_size, 9 * P)
+		t.eq(text2.pos[1], ((xb + -12.5) + -18.5) * P)
+	end
+
+	-- At 0.05: the font sizes below 1 become 1, the size 1.25 stays; a place less than a pixel into
+	-- the screen becomes 1.
+	draw_grid(Draw, st, e, { rec }, nil, settings({ scale = 0.05, inverse_scale = 20 }))
+	t.eq(e.draws[2].font_size, 1)
+	t.eq(e.draws[3].font_size, 1)
+	t.same(e.draws[1].size, { 1.25, 1.25, 0 })
+
+	-- A pixel that puts slot 1's box 0.5 units into the screen at scale 1: x and y become 1.
+	local corner = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), { { slot = 1, mat = ICON, txt = "1" } })
+	local X, Y = 60.5, 33.5
+
+	-- The pinhole camera's pixel for an anchor at depth 10: 960 + 96 * x, 540 + 96 * (z - 2).
+	corner.unit.x = (X - 960) / 96
+	corner.unit.z = (Y - 540) / 96 + 2 - 2
+
+	draw_grid(Draw, st, e, { corner })
+	t.eq(e.draws[1].pos[1], 1, "x on the floor")
+	t.eq(e.draws[1].pos[2], 1, "y on the floor")
+	t.eq(e.draws[2].pos[1], 1)
+	t.eq(e.draws[2].pos[2], 1)
+
+	-- At a scale below 0.04 the size is 1 x 1.
+	draw_grid(Draw, st, e, { rec }, nil, settings({ scale = 0.02, inverse_scale = 50 }))
+	t.same(e.draws[1].size, { 1, 1, 0 })
+end)
+
+test("the grid's colours: alpha times the record's, the HUD's and the distance fade's, RGB times the intensity, per call", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local rec = give_grid(template, record(env, 0, 10, 2, { bar_on = false, alpha = 0.4 }), {
+		{ mat = ICON, ia = 200, ir = 100, ig = 50, ib = 25, txt = "3", ta = 255, tr = 255, tg = 255, tb = 0 },
+	})
+
+	draw_grid(Draw, st, e, { rec }, renderer({ alpha_multiplier = 0.5, color_intensity_multiplier = 0.5 }),
+		settings({ alpha_multiplier = 0.8, color_intensity_multiplier = 0.8 }))
+
+	-- 10 m: inside the fade's near distance, so its value is 1.
+	local A = 0.5 * 0.8 * 0.4
+	local I = 0.8 * 0.5
+
+	t.same(e.draws[1].color, { 200 * A, 100 * I, 50 * I, 25 * I })
+	t.same(e.draws[2].color, { 255 * A, 255 * I, 255 * I, 0 * I })
+
+	-- Alpha 0: nothing, as for bars and texts.
+	rec.alpha = 0
+	draw_grid(Draw, st, e, { rec })
+	t.eq(#e.draws, 0)
+	t.eq(st.n_grid_records, 0)
+end)
+
+test("the grid's options: the bars' for an icon, 8 keys for a text, 9 with a render pass, with the per-frame values", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local rec = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), {
+		{ mat = ICON, txt = "16" }, { slot = 2, txt = "35%", cen = true },
+	})
+	local white = { 255, 255, 255, 0 }
+
+	draw_grid(Draw, st, e, { rec })
+	t.same(e.draws[2].options, slot_options(false, white))
+	t.same(e.draws[3].options, slot_options(true, white))
+
+	local count = 0
+
+	for _ in pairs(e.draws[2].options) do
+		count = count + 1
+	end
+
+	t.eq(count, 8, "without a render pass")
+
+	-- A render pass with hdr, its flag, the render settings' flags and snap: the icon takes the bars'
+	-- options ("_hdr", the render pass layer), a text the base pass, the flags and Gui.RenderPass.
+	draw_grid(Draw, st, e, { rec }, renderer({ base_render_pass = "rp", render_pass_flag = "flag" }),
+		settings({ hdr = true, material_flags = 4, snap_pixel_positions = true }))
+
+	local icon, text, centred = e.draws[1], e.draws[2], e.draws[3]
+
+	t.eq(icon.render_pass, "rp_hdr")
+	t.eq(icon.flags, 4 + RENDER_PASS_LAYER)
+	t.eq(icon.snap, true)
+	t.eq(icon.options, st.options, "the bars' options table")
+	t.same(text.options, slot_options(false, white, {
+		render_pass = "rp", material_flags = 4 + RENDER_PASS_LAYER, flags = FONT_DATA.render_flags + 0x10000,
+		snap_pixel_positions = true,
+	}))
+	t.eq(centred.options.render_pass, "rp")
+	count = 0
+
+	for _ in pairs(text.options) do
+		count = count + 1
+	end
+
+	t.eq(count, 9, "with a render pass")
+
+	-- Snap needs a scale of 1 or more; the next frame without a render pass has none.
+	draw_grid(Draw, st, e, { rec }, renderer(), settings({ snap_pixel_positions = true, scale = 0.75, inverse_scale = 4 / 3 }))
+	t.eq(e.draws[2].options.snap_pixel_positions, false)
+	t.eq(e.draws[2].options.render_pass, nil)
+end)
+
+test("the grid's layers: the start layer once, 10 per record drawn before, the cap at 300", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local recs = {}
+
+	for i = 1, 34 do
+		recs[i] = give_grid(template, record(env, (i - 17) * 0.1, 10, 2, { bar_on = i % 2 == 0 }), {
+			{ mat = ICON, txt = "1" },
+		})
+	end
+
+	draw_grid(Draw, st, e, recs, nil, settings({ start_layer = 7 }))
+
+	local icons, texts = {}, {}
+
+	for i = 1, #e.draws do
+		local d = e.draws[i]
+
+		if d.kind == "bitmap" and d.material == ICON then
+			icons[#icons + 1] = d.pos[3]
+		elseif d.kind == "text" then
+			texts[#texts + 1] = d.pos[3]
+		end
+	end
+
+	t.eq(#icons, 34)
+	t.eq(icons[1], 7 + 3 + 10)
+	t.eq(texts[1], 7 + 3 + 11)
+	t.eq(icons[2], 7 + 13 + 10)
+	t.eq(icons[31], 7 + 303 + 10, "the 31st: 300")
+	t.eq(icons[34], 7 + 303 + 10, "the cap")
+	t.eq(texts[34], 7 + 303 + 11)
+	t.eq(st.n_drawn, 34)
+
+	-- Without a start layer.
+	recs[1].bar_on = false
+	draw_grid(Draw, st, e, { recs[1] }, nil, { scale = 1, inverse_scale = 1 })
+	t.same({ e.draws[1].pos[3], e.draws[2].pos[3] }, { 13, 14 })
+end)
+
+test("the grid: 3 engine calls per icon and per text, the size once per frame; without a font only the icons", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local counts = e.counts
+	local recs = {}
+
+	for i = 1, 3 do
+		recs[i] = give_grid(template, record(env, i - 2, 10, 2, { bar_on = false }), {
+			{ mat = ICON, txt = "4" }, { slot = 2, mat = ICON_2 }, { slot = 3, txt = "40%", cen = true },
+		})
+	end
+
+	local function frame()
+		for name in pairs(counts) do
+			counts[name] = nil
+		end
+
+		draw_grid(Draw, st, e, recs)
+
+		local total = 0
+
+		for _, n in pairs(counts) do
+			total = total + n
+		end
+
+		return total
+	end
+
+	frame()
+	-- 6 for the camera, 5 per record to place it; per icon and per text a position, a colour and the
+	-- call; once per frame the slots' size.
+	t.eq(frame(), 6 + 3 * 5 + 3 * (2 + 2) * 3 + 1)
+	t.eq(counts["Color.create"], 12)
+	t.eq(counts["Gui2.bitmap"], 6)
+	t.eq(counts["Gui2.slug_text"], 6)
+
+	-- Without the font's data: the icons, not the texts.
+	Draw.attach_text(st, nil)
+	t.eq(frame(), 6 + 3 * 5 + 3 * 2 * 3 + 1)
+	t.eq(counts["Gui2.slug_text"], nil)
+	Draw.attach_text(st, FONT_DATA)
+
+	-- Without the native's options no grid at all.
+	local deps = {}
+
+	for k, v in pairs(e.deps) do
+		deps[k] = v
+	end
+
+	deps.status_text_options = nil
+	st = Draw.new(deps)
+	Draw.attach_text(st, FONT_DATA)
+	draw_grid(Draw, st, e, recs)
+	t.eq(#e.draws, 0)
+	t.eq(st.n_drawn, 0)
+end)
+
+test("without the grid nothing reads a record's slots, and the calls are R2's", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local GRID_FIELDS = { grid = true, g_n = true, g_act = true, had = true, status = true, combo = true, g_row = true }
+	local reads = 0
+
+	local function proxy(rec)
+		return setmetatable({}, {
+			__index = function(_, key)
+				if GRID_FIELDS[key] then
+					reads = reads + 1
+				end
+
+				return rec[key]
+			end,
+			__newindex = function(_, key, value)
+				rec[key] = value
+			end,
+		})
+	end
+
+	local plain = { record(env, -1, 10, 2), record(env, 0, 10, 2, { vis = 0 }), record(env, 1, 10, 2, { bar_on = false }) }
+	local gridded = {}
+
+	for i = 1, 3 do
+		local rec = record(env, i - 2, 10, 2)
+
+		for k, v in pairs(plain[i]) do
+			rec[k] = v
+		end
+
+		gridded[i] = proxy(give_grid(template, rec, { { mat = ICON, txt = "1" } }))
+	end
+
+	draw(Draw, st, e, plain)
+
+	local expected = e.draws
+
+	for _, grid in ipairs({ false, nil }) do
+		e.draws = {}
+		Draw.draw(st, gridded, 3, e.camera, renderer(), settings(), 0.01, nil, nil, 0, grid)
+		t.same(e.draws, expected, "the same calls as records without slots")
+	end
+
+	t.eq(reads, 0, "no grid field read")
+	t.eq(st.n_grid_records, 0)
+end)
+
+test("Draw.new checks the slots' literals and the text style; the template's slot passes are what grid_slots draws", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local _, Layout = template.get_status()
+
+	-- A changed layer or size.
+	for _, case in ipairs({ { "ICON_Z", 9 }, { "TEXT_Z", 12 }, { "ICON_SIZE", 24 } }) do
+		local old = Layout[case[1]]
+
+		Layout[case[1]] = case[2]
+		t.raises(function()
+			Draw.new(e.deps)
+		end, "status slots' size or layers", case[1])
+		Layout[case[1]] = old
+	end
+
+	-- A text style that takes one of the text pass's optional branches.
+	for _, case in ipairs({ { "material", "m" }, { "text_fit_with", true }, { "box_color", { 1, 2, 3, 4 } },
+		{ "debug_draw_box", true } }) do
+		local deps = {}
+
+		for k, v in pairs(e.deps) do
+			deps[k] = v
+		end
+
+		deps.status_text_options = function(h, v)
+			local options, style = e.deps.status_text_options(h, v)
+
+			style[case[1]] = case[2]
+
+			return options, style
+		end
+
+		t.raises(function()
+			Draw.new(deps)
+		end, "optional branch", case[1])
+	end
+
+	-- The marker widget's slot passes: 25 x 25, centred on the pivot, the icons at z 10, the texts
+	-- at 11 with the logic pass's font, right and bottom by default (HealthbarMarker.lua's
+	-- create_widget_defintion).
+	local definition = template.create_widget_defintion(template, "pivot")
+	local style = definition.style
+	local font_type = template.get_text_style().font_type
+	local passes = 0
+
+	for i = 1, Layout.SLOTS do
+		local icon, text = style[Layout.ICON_IDS[i]], style[Layout.TEXT_IDS[i]]
+
+		t.same(icon.size, { 25, 25 })
+		t.eq(icon.offset[3], 10)
+		t.same({ icon.horizontal_alignment, icon.vertical_alignment }, { "center", "center" })
+		t.same(text.size, { 25, 25 })
+		t.eq(text.offset[3], 11)
+		t.same({ text.horizontal_alignment, text.vertical_alignment }, { "center", "center" })
+		t.same({ text.text_horizontal_alignment, text.text_vertical_alignment }, { "right", "bottom" })
+		t.eq(text.font_type, font_type, "the logic pass's font")
+		passes = passes + 2
+	end
+
+	t.eq(passes, 32)
+end)
+
+-- ---------------------------------------------------------------------------
 -- Engine calls and allocation
 -- ---------------------------------------------------------------------------
 
@@ -1714,6 +2202,50 @@ test("drawing allocates nothing per frame", function(t)
 	t.eq(st.n_nc_view, 20, "the candidates in front of the camera")
 	t.eq(e.pool.n_created, created, "no number made in the measured frames")
 	t.eq((after - before) * 1024, 0, "bytes allocated in 1,000 frames with texts")
+
+	-- With the grid too: every second record has slots, 1 to 12 of them, icons and texts, centred
+	-- and not, a third of those records at another alpha.
+	local template = deps.template
+
+	for i = 1, 80 do
+		if i % 2 == 0 then
+			local specs = {}
+
+			for k = 1, (i % 12) + 1 do
+				specs[k] = { slot = k, mat = k % 3 ~= 0 and ICON or false,
+					txt = k % 4 ~= 0 and tostring(k) or false, cen = k % 2 == 0 }
+			end
+
+			give_grid(template, recs[i], specs)
+		else
+			recs[i].g_n = 0
+		end
+	end
+
+	local function grid_frames(count)
+		for _ = 1, count do
+			for i = 1, 80 do
+				if recs[i].n_num == 0 then
+					give(e, recs[i], specs)
+				end
+			end
+
+			Draw.draw(st, recs, 80, e.camera, ui_renderer, render_settings, 1 / 60, true, numc, 40, true)
+		end
+	end
+
+	grid_frames(400)
+	collectgarbage("collect")
+	collectgarbage("stop")
+	grow_stack(200)
+	grid_frames(10)
+	before = collectgarbage("count")
+	grid_frames(1000)
+	after = collectgarbage("count")
+	collectgarbage("restart")
+	t.ok(st.n_grid_records > 20, "records with slots drawn: " .. st.n_grid_records)
+	t.ok(st.n_grid_icons > 100 and st.n_grid_texts > 100, "slots drawn")
+	t.eq((after - before) * 1024, 0, "bytes allocated in 1,000 frames with the grid")
 end)
 
 -- ---------------------------------------------------------------------------
@@ -1756,6 +2288,42 @@ test("parity.lua: the bars are the world-marker element's, call for call, over t
 	t.eq(frames, 1152, "every render settings cell")
 	t.ok(bars > frames * 10, "bars were drawn: " .. line)
 	t.ok(capped > 0, "frames past the last layer: " .. line)
+end)
+
+test("parity.lua --grid: the DoT and debuff slots are the world-marker element's, call for call", function(t)
+	t.need_game_source()
+
+	local source = t.Env.game_source():gsub("[/\\]+$", "")
+	local command = string.format("%s -joff %s %s %s --grid 2>&1", quote(t.interpreter), quote(t.root ..
+		"scripts/bench/healthbars/parity.lua"), quote(source), quote(t.root .. "Healthbars"))
+
+	-- cmd.exe drops the outer quotes of a command line that starts with one.
+	if package.config:sub(1, 1) == "\\" then
+		command = '"' .. command .. '"'
+	end
+
+	local pipe = assert(io.popen(command, "r"))
+	local output = pipe:read("*a")
+
+	pipe:close()
+
+	local line = output:match("parity%-grid: [^\n]*")
+
+	t.ok(line, "parity.lua printed no result:\n" .. output)
+
+	local function count(name)
+		return tonumber(line:match(" " .. name .. "=(%d+)")) or tonumber(line:match("^parity%-grid: " .. name .. "=(%d+)"))
+	end
+
+	t.eq(count("differences"), 0, output)
+	t.eq(count("view_differences"), 0, output)
+	t.eq(count("frames"), 300, "every cell and the floor's frames")
+
+	-- Every counted state was reached.
+	for _, name in ipairs({ "icons", "texts", "centred", "numbers_only", "label_row", "labels", "two_rows", "ninth",
+		"grid_only", "dead", "transparent", "floor", "font_floor", "capped_frames" }) do
+		t.ok(count(name) > 0, name .. ": " .. line)
+	end
 end)
 
 test("parity.lua --texts: the damage numbers, DPS reports and labels are the world-marker element's, call for call", function(t)

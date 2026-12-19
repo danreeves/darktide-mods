@@ -5,7 +5,8 @@
 -- node (index 7) is 1.6 m above the root, and without a head only the root (index 1) exists; an index
 -- the unit has no node for is an error, as is any unit call on a unit that is not ALIVE. Every call is
 -- counted by name, and the draw calls are kept with copies of their arguments: `kind` "rect",
--- "bitmap" or "text".
+-- "bitmap" or "text". `status_text_options` is Healthbars.lua's native with the game's answer
+-- written out (test_load.lua checks the native against the game's UIFonts).
 
 local DrawStubs = {}
 
@@ -15,6 +16,23 @@ local GUI_RENDER_PASS = 0x10000
 
 DrawStubs.RENDER_PASS_LAYER = RENDER_PASS_LAYER
 DrawStubs.GUI_RENDER_PASS = GUI_RENDER_PASS
+
+-- Healthbars.lua's status_text_options: what UIFonts.get_font_options_by_style gives for the text
+-- pass's style, DefaultPassStyles.text with the slot's alignments merged over a clone (line spacing
+-- 1.2, the drop shadow, character_spacing nil; scripts/managers/ui/ui_fonts.lua:55-61), a new map
+-- per call, and that style's keys the draw checks.
+function DrawStubs.status_text_options(horizontal, vertical)
+	return {
+		line_spacing = 1.2,
+		horizontal_alignment = "h_" .. horizontal,
+		vertical_alignment = "v_" .. vertical,
+		shadow = true,
+	}, {
+		text_horizontal_alignment = horizontal,
+		text_vertical_alignment = vertical,
+		debug_draw_box = false,
+	}
+end
 
 -- G: the test environment's globals (ALIVE, bit, table); positions: unit -> { x, y, z, head }.
 function DrawStubs.new(G, positions)
@@ -142,6 +160,7 @@ function DrawStubs.new(G, positions)
 		new_array = function(n)
 			return G.table.new(n, 0)
 		end,
+		status_text_options = DrawStubs.status_text_options,
 	}
 
 	return e

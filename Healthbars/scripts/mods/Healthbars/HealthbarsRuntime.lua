@@ -10,7 +10,8 @@
 -- - intake: the health extension's init hook (Healthbars.lua), the resync's ensure and drop, and the
 --   unit_died event the element registers;
 -- - per frame: the attack report ring and the records in the element's update, the bars, the
---   damage numbers, the DPS reports, the info labels and the rays in its draw;
+--   damage numbers, the DPS reports, the info labels, the DoT and debuff slots and the rays in its
+--   draw;
 -- - the settings snapshot, the development knobs and the counters.
 --
 -- The element forwards to the functions of the runtime table, read at every call, so a harness can
@@ -124,14 +125,19 @@ function Runtime.new(deps)
 		listening = false,
 		warned_attach = false,
 		hud_warned = false,
-		-- Counters, for the harness and the tests: bars, texts and DPS reports drawn and numbered
-		-- candidates in view in the last draw.
+		-- Counters, for the harness and the tests: bars, texts and DPS reports drawn, numbered
+		-- candidates in view, and records with status slots, their icons, texts and the texts'
+		-- characters drawn, in the last draw.
 		n_attaches = 0,
 		n_detaches = 0,
 		n_drawn = 0,
 		n_texts = 0,
 		n_dps = 0,
 		n_nc_view = 0,
+		n_grid_records = 0,
+		n_grid_icons = 0,
+		n_grid_texts = 0,
+		n_grid_glyphs = 0,
 		-- The status engine and the slot layout of the marker template, for the harness while Path R
 		-- draws (no marker to ask then).
 		get_status = deps.template.get_status,
@@ -192,10 +198,10 @@ function Runtime.new(deps)
 			draws_dps = true,
 			draws_labels = true,
 			Localize = natives.Localize,
-			-- R3's DoT and debuff indicators: polled, and keeping records visible; not drawn yet.
+			-- R3's DoT and debuff indicators: polled, keeping records visible, and drawn.
 			polls_status = true,
 			draws_status = true,
-			draws_grid = false,
+			draws_grid = true,
 		})
 		sight = Sight.new({
 			Actor_unit = natives.Actor_unit,
@@ -229,6 +235,7 @@ function Runtime.new(deps)
 			new_array = natives.new_array,
 			Numbers = deps.Numbers,
 			num_pool = records.num_pool,
+			status_text_options = natives.status_text_options,
 		})
 		R.records = records
 		R.sight = sight
@@ -402,37 +409,40 @@ function Runtime.new(deps)
 		Records_update(records, dt, t)
 	end
 
-	-- The element's draw: the bars and texts, then the rays for the records in view. The element has
-	-- set the render settings' start layer. Nothing to show costs two comparisons; numbered
-	-- candidates alone still need the draw, whose projection advances their numbers in view.
+	-- Nothing drawn: the counters of the last draw are 0.
+	local function drew_nothing()
+		R.n_drawn = 0
+		R.n_texts = 0
+		R.n_dps = 0
+		R.n_nc_view = 0
+		R.n_grid_records = 0
+		R.n_grid_icons = 0
+		R.n_grid_texts = 0
+		R.n_grid_glyphs = 0
+	end
+
+	-- The element's draw: the bars, texts and status slots, then the rays for the records in view.
+	-- The element has set the render settings' start layer. Nothing to show costs two comparisons;
+	-- numbered candidates alone still need the draw, whose projection advances their numbers in view.
+	-- The slots are drawn while some record's slot cache draws something.
 	function R.draw(element, dt, t, ui_renderer, render_settings)
 		if element ~= R.attached then
 			return
 		end
 
 		if not cfg.active or dev.sleep or records.n_want == 0 and records.n_numc == 0 then
-			R.n_drawn = 0
-			R.n_texts = 0
-			R.n_dps = 0
-			R.n_nc_view = 0
-
-			return
+			return drew_nothing()
 		end
 
 		-- UIHud keeps the camera [src ui_hud.lua:149-158].
 		local camera = R.parent:player_camera()
 
 		if not camera then
-			R.n_drawn = 0
-			R.n_texts = 0
-			R.n_dps = 0
-			R.n_nc_view = 0
-
-			return
+			return drew_nothing()
 		end
 
 		local drawn = Draw_draw(drawing, records.recs, records.n_recs, camera, ui_renderer, render_settings, dt,
-			cfg.text, records.numc, records.n_numc)
+			cfg.text, records.numc, records.n_numc, records.draws_grid and records.n_gdraw > 0)
 
 		Sight_dispatch(sight, drawing.seen, drawing.n_seen, drawing.camera_position, drawing.cx, drawing.cy,
 			drawing.cz)
@@ -440,6 +450,10 @@ function Runtime.new(deps)
 		R.n_texts = drawing.n_texts
 		R.n_dps = drawing.n_dps
 		R.n_nc_view = drawing.n_nc_view
+		R.n_grid_records = drawing.n_grid_records
+		R.n_grid_icons = drawing.n_grid_icons
+		R.n_grid_texts = drawing.n_grid_texts
+		R.n_grid_glyphs = drawing.n_grid_glyphs
 	end
 
 	-- The HUD-created check. If a player HUD that should have the element has none attached (its
@@ -503,6 +517,12 @@ function Runtime.new(deps)
 		out.texts_drawn = R.n_texts
 		out.dps_reports = R.n_dps
 		out.numbered_in_view = R.n_nc_view
+		-- The status slots of the last draw: records with slots drawn, their icons, their texts and
+		-- the texts' characters.
+		out.grid_records = R.n_grid_records
+		out.grid_icons = R.n_grid_icons
+		out.grid_texts = R.n_grid_texts
+		out.grid_glyphs = R.n_grid_glyphs
 		out.frustum_checks = drawing and drawing.n_frustum_checks or 0
 		out.frustum_mismatches = drawing and drawing.n_frustum_mismatches or 0
 		out.frustum_draw_only = drawing and drawing.n_frustum_draw_only or 0

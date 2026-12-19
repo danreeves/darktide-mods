@@ -51,11 +51,22 @@
 -- way and, in view, their numbers advance without being drawn, as a transparent marker's: they get
 -- no ray and no layer.
 --
+-- The status grid, when Draw.draw is given `grid` (some record's slot cache draws something): after
+-- its bar, a record's DoT and debuff slots in slot order, each an icon then a text, as the marker
+-- widget's texture and text passes draw them after its bar passes [src HealthbarMarker.lua:806-857;
+-- ui_widget.lua:240-256, 614-622, 655; ui_passes.lua:83-151, 744-818]. The slots come from the
+-- record's slot cache, which HealthbarsLayout.lua's Layout.write_overhead fills as the marker's
+-- writer fills its widget (grid_slots says how they are placed). Unlike the logic pass's texts, a
+-- slot's text has the HUD scale for its font size and the text pass's options: its alignments, line
+-- spacing and shadow, as UIFonts.get_font_options_by_style gives them for the pass's style, then
+-- script_draw_text's five keys [src ui_passes.lua:744-747, 783; ui_fonts.lua:55-79].
+--
 -- Left out, as they cannot put a pixel on screen: rects 0 wide (the marker draws its background,
--- ghost and max-health passes 0 wide most of the time), and bars and texts whose alpha is 0. The
--- marker counts every marker in view for its layers, also transparent ones and other marker types;
--- here only the records drawn count (a bar, or a record's texts alone), so the layers are the
--- marker's in a scene of visible healthbars only [inferred hud_element_world_markers.lua:536-616].
+-- ghost and max-health passes 0 wide most of the time), and bars, texts and slots whose alpha is 0.
+-- The marker counts every marker in view for its layers, also transparent ones and other marker
+-- types; here only the records drawn count (a bar, or a record's texts or slots alone), so the
+-- layers are the marker's in a scene of visible healthbars only [inferred
+-- hud_element_world_markers.lua:536-616].
 --
 -- Per frame, Vector3 sizes and Color values that many bars share (the end cap's size, a full
 -- fill or shield line, the colours at the frame's own alpha) are made once [inferred: the engine
@@ -66,7 +77,11 @@
 -- when full). A bar in view at alpha 0 costs 4 (placed, no pixel). The head node's lookup (1 or 2)
 -- runs once per record, and in every frame of a dying one. A text costs 3: its position, its
 -- colour and Gui2.slug_text, 2 with the frame's shared colour; a frame with texts makes their box
--- once. A numbered candidate costs 2 (its position), 5 within reach and in front of the camera; the
+-- once. A slot's icon costs 3 (its position, its colour and Gui2.bitmap) and its text 3 (its
+-- position, its colour and Gui2.slug_text); a frame with slots makes their 25 x 25 size once. The
+-- world-marker element spends 6 on each: a Vector3, a Vector2, two Gui.scale_vector3, the colour and
+-- the call [src ui_widget.lua:655; ui_passes.lua:132-133, 787-792; ui_renderer.lua:227, 256, 411,
+-- 439]. A numbered candidate costs 2 (its position), 5 within reach and in front of the camera; the
 -- advance of its numbers costs none.
 --
 -- The records in view with something to show are listed, in spawn order, with their anchor and
@@ -167,6 +182,12 @@ local f_pool = false
 local f_num_drop = false
 local f_n_texts = 0
 local f_n_dps = 0
+-- The status grid's (Draw.begin_frame with `grid`): the font (false without one: icons only), the
+-- text options for right and bottom and for centred texts, and the slots' size (made on first use).
+local f_gfont = false
+local f_g_rb = false
+local f_g_cc = false
+local f_gsize = false
 
 -- deps:
 --   template            HealthbarMarker.lua's template: get_bar_style, fade_settings, max_distance,
@@ -184,6 +205,9 @@ local f_n_dps = 0
 --   Gui2_slug_text, Gui_RenderPass  Gui2.slug_text and Gui.RenderPass, for the texts
 --   Numbers             HealthbarsNumbers.lua (configured), whose drop takes an expired number back
 --   num_pool            the records' number pool (HealthbarsRecords.lua's num_pool)
+--   status_text_options optional, function(horizontal, vertical): a status slot's text options for
+--                       those alignments, a new map, and its pass style (Healthbars.lua's native);
+--                       without it no grid is drawn
 function Draw.new(deps)
 	local template = deps.template
 	local style = template.get_bar_style()
@@ -242,6 +266,41 @@ function Draw.new(deps)
 		and Numbers.BONUS == 30 and Numbers.FIRST_SCALE == 1.2 and Numbers.CRIT_SCALE == 1.5
 		and default_color[1] == 255 and dns.dps_y_offset == -24 and dns.has_taken_damage_timer_y_offset == 34,
 		"HealthbarsDraw: the template's text settings differ from texts()'s literals")
+
+	-- The status grid's text options: for a slot's text at right and bottom (stacks and the like)
+	-- and centred (numbers only and centred modes) [src HealthbarsLayout.lua's write_text_style],
+	-- each the native's map with the text pass's own keys, then shaped once with script_draw_text's
+	-- five, render_pass taken out again as t_opts's [src ui_renderer.lua:427-431].
+	local status_text_options = deps.status_text_options
+	local g_opts_rb, g_opts_cc = false, false
+
+	if status_text_options then
+		local _, Layout = template.get_status()
+
+		-- grid_slots has the slots' size and layers as literal operands.
+		assert(Layout.ICON_SIZE == 25 and Layout.ICON_Z == 10 and Layout.TEXT_Z == 11,
+			"HealthbarsDraw: the status slots' size or layers differ from grid_slots()'s literals")
+
+		local function options_for(horizontal, vertical)
+			local o, pass_style = status_text_options(horizontal, vertical)
+
+			-- The text pass's optional branches stay off, as they are for the marker's slots: no
+			-- material, no fit to width, no box [src ui_passes.lua:763-779, 791-795, 809-816].
+			assert(pass_style.material == nil and pass_style.text_fit_with == nil and pass_style.box_color == nil and
+				pass_style.debug_draw_box == false, "HealthbarsDraw: the status text style takes an optional branch")
+			o.material_flags = 0
+			o.flags = 0
+			o.color = false
+			o.render_pass = false
+			o.snap_pixel_positions = false
+			o.render_pass = nil
+
+			return o
+		end
+
+		g_opts_rb = options_for("right", "bottom")
+		g_opts_cc = options_for("center", "center")
+	end
 
 	return {
 		Gui2_rect = deps.Gui2_rect,
@@ -312,6 +371,9 @@ function Draw.new(deps)
 		num_colors = { default_color, named_color(dns.weakspot_color), named_color(dns.crit_color) },
 		text_color = text_style.text_color,
 		num_slots = { { 0, 0, 0, false }, { 0, 0, 0, false }, { 0, 0, 0, false } },
+		-- The status grid's text options (false without the native: no grid).
+		g_opts_rb = g_opts_rb,
+		g_opts_cc = g_opts_cc,
 		-- This frame's constants (Draw.begin_frame).
 		gui = false,
 		P = 1,
@@ -339,12 +401,17 @@ function Draw.new(deps)
 		seen = deps.new_array(128),
 		n_seen = 0,
 		-- In the last frame: records drawn (each takes a layer), bars, texts and DPS reports drawn,
-		-- and the numbered candidates in view.
+		-- the numbered candidates in view, and the records with slots drawn, their icons, their texts
+		-- and the texts' characters.
 		n_drawn = 0,
 		n_bars = 0,
 		n_texts = 0,
 		n_dps = 0,
 		n_nc_view = 0,
+		n_grid_records = 0,
+		n_grid_icons = 0,
+		n_grid_texts = 0,
+		n_grid_glyphs = 0,
 	}
 end
 
@@ -357,11 +424,32 @@ function Draw.attach_text(st, font_data)
 	st.font_flags = font_data and font_data.render_flags or 0
 end
 
+-- The status grid's part of Draw.begin_frame, a function of its own (LuaJIT allows a function 60
+-- upvalues): script_draw_text's per-frame keys into both text options, and the font, which is the
+-- logic pass's, nameplates (Draw.attach_text) [src HealthbarMarker.lua:208-213, 701, 843].
+local function begin_grid(st, text_flags, font_flags, render_pass, snap)
+	local o = st.g_opts_rb
+
+	o.material_flags = text_flags
+	o.flags = font_flags
+	o.render_pass = render_pass
+	o.snap_pixel_positions = snap
+	f_g_rb = o
+	o = st.g_opts_cc
+	o.material_flags = text_flags
+	o.flags = font_flags
+	o.render_pass = render_pass
+	o.snap_pixel_positions = snap
+	f_g_cc = o
+	f_gfont = st.font_path
+end
+
 -- The frame's constants from the renderer and the render settings, as UIRenderer.begin_pass,
 -- UIWidget.draw and UIRenderer's draw functions read them [src ui_renderer.lua:33-43, 195-247,
--- 544-559, 832-890; ui_widget.lua:336-367]. With `text` also the texts', as script_draw_text
--- reads them [src ui_renderer.lua:387-443; HealthbarMarker.lua:510-513].
-function Draw.begin_frame(st, ui_renderer, render_settings, text)
+-- 544-559, 832-890; ui_widget.lua:336-367]. With `text` also the texts', and with `grid` the status
+-- slots' texts', as script_draw_text reads them [src ui_renderer.lua:387-443; HealthbarMarker.lua:
+-- 510-513]: the same five option keys for both, made once.
+function Draw.begin_frame(st, ui_renderer, render_settings, text, grid)
 	local resolution = st.resolution
 	local P = render_settings.scale or resolution.scale
 	local options = st.options
@@ -451,68 +539,94 @@ function Draw.begin_frame(st, ui_renderer, render_settings, text)
 	f_cap_y = st.cap_y
 	f_cap_material = st.cap_material
 
-	if text then
-		local t_opts = st.t_opts
+	if text or grid then
+		-- script_draw_text's per-frame keys: the render settings' material flags or-ed into 0, with
+		-- the render pass layer under a render pass flag; the font's render flags, plus
+		-- Gui.RenderPass added with +; the base render pass (never "_hdr"); the bars' pixel snap.
 		local bor = st.bor
 		local text_flags = bor(0, render_settings.material_flags or 0)
 		local font_flags = st.font_flags
-		local RS = resolution.scale
-		local I = st.I
-		local num_colors = st.num_colors
-		local slots = st.num_slots
-		local text_color = st.text_color
+		local text_snap = options.snap_pixel_positions
 
 		if ui_renderer.render_pass_flag then
 			text_flags = bor(text_flags, st.RENDER_PASS_LAYER)
 			font_flags = font_flags + st.Gui_RenderPass
 		end
 
-		t_opts.material_flags = text_flags
-		t_opts.flags = font_flags
-		t_opts.render_pass = render_pass
-		t_opts.snap_pixel_positions = options.snap_pixel_positions
+		f_slug_text = st.Gui2_slug_text
 
-		-- The RGB of each colour times the intensity, as script_draw_text multiplies it per text,
-		-- made once per frame: the same products.
-		for i = 1, 3 do
-			local c = num_colors[i]
-			local slot = slots[i]
+		if text then
+			local t_opts = st.t_opts
+			local RS = resolution.scale
+			local I = st.I
+			local num_colors = st.num_colors
+			local slots = st.num_slots
+			local text_color = st.text_color
 
-			slot[1] = c[2] * I
-			slot[2] = c[3] * I
-			slot[3] = c[4] * I
-			slot[4] = false
+			t_opts.material_flags = text_flags
+			t_opts.flags = font_flags
+			t_opts.render_pass = render_pass
+			t_opts.snap_pixel_positions = text_snap
+
+			-- The RGB of each colour times the intensity, as script_draw_text multiplies it per
+			-- text, made once per frame: the same products.
+			for i = 1, 3 do
+				local c = num_colors[i]
+				local slot = slots[i]
+
+				slot[1] = c[2] * I
+				slot[2] = c[3] * I
+				slot[3] = c[4] * I
+				slot[4] = false
+			end
+
+			f_font = st.font_path
+			f_t_opts = t_opts
+			f_sl = st.start_layer or 0
+			f_fs_default = N_DEFAULT_FS * RS
+			f_fs_hundreds = N_HUNDREDS_FS * RS
+			f_fs_dps = N_DPS_FS * RS
+			f_box = false
+			f_white = slots[1]
+			f_yellow = slots[2]
+			f_orange = slots[3]
+			f_tca = text_color[1]
+			f_tr = text_color[2] * I
+			f_tg = text_color[3] * I
+			f_tb = text_color[4] * I
+			f_tc = false
+			f_pool = st.num_pool
+			f_num_drop = st.Numbers.drop
 		end
 
-		f_slug_text = st.Gui2_slug_text
-		f_font = st.font_path
-		f_t_opts = t_opts
-		f_sl = st.start_layer or 0
-		f_fs_default = N_DEFAULT_FS * RS
-		f_fs_hundreds = N_HUNDREDS_FS * RS
-		f_fs_dps = N_DPS_FS * RS
-		f_box = false
-		f_white = slots[1]
-		f_yellow = slots[2]
-		f_orange = slots[3]
-		f_tca = text_color[1]
-		f_tr = text_color[2] * I
-		f_tg = text_color[3] * I
-		f_tb = text_color[4] * I
-		f_tc = false
-		f_pool = st.num_pool
-		f_num_drop = st.Numbers.drop
+		if grid then
+			begin_grid(st, text_flags, font_flags, render_pass, text_snap)
+		end
 	end
 
 	f_n_texts = 0
 	f_n_dps = 0
+	f_gsize = false
 end
 
--- The HUD is destroyed: its renderer's gui and the last frame's camera position are let go, here
--- and in the frame's upvalues. The next draw sets both again (Draw.begin_frame, Draw.draw).
+-- The HUD is destroyed: its renderer's gui, the last frame's camera position and the engine values
+-- kept for the frame are let go, here and in the frame's upvalues. The next draw sets them again
+-- (Draw.begin_frame, Draw.draw).
 function Draw.detach(st)
 	st.gui = false
 	st.camera_position = false
+
+	local o = st.g_opts_rb
+
+	if o then
+		o.color = false
+		st.g_opts_cc.color = false
+	end
+
+	f_gfont = false
+	f_g_rb = false
+	f_g_cc = false
+	f_gsize = false
 	f_gui = false
 	f_options = false
 	f_shared = false
@@ -1100,6 +1214,106 @@ end
 
 Draw.texts = texts
 
+-- The status slots' size: the passes' 25 x 25, scaled as the texture and text passes scale it
+-- (Gui.scale_vector3: the 1-px floor), made by the frame's first slot [src ui_passes.lua:132-133,
+-- 787-792].
+local function make_gsize()
+	local s = 25 * f_P
+	local size
+
+	if s < 1 then
+		size = f_Vector3(1, 1, 0)
+	else
+		size = f_Vector3(s, s, 0)
+	end
+
+	f_gsize = size
+
+	return size
+end
+
+-- The status grid of record `e` on its pivot (xb, yb) in UI units at layer z (Draw.draw), at alpha
+-- A > 0: the slots of its slot cache (HealthbarsLayout.lua's Layout.write_overhead), in slot order,
+-- each its icon then its text, as the marker widget's texture and text passes draw them after its
+-- bar [src HealthbarMarker.lua:806-857; ui_widget.lua:240-256, 614-622, 655; ui_passes.lua:83-151,
+-- 744-818; ui_renderer.lua:201-258, 387-443].
+--
+-- Both passes are 25 x 25 and centred on the pivot of size 0, (0 - 25) / 2 = -12.5, then moved by
+-- the slot's offset (times the widget's scale of 1), in UIWidget's float order; the icon sits at
+-- layer z + 10, the text at z + 11, both plus the start layer. Position and size are scaled as
+-- Gui.scale_vector3 scales them (the HUD scale, x and y above 0 at least 1 px, z as it is). A text's
+-- font size is its style's times the HUD scale, at least 1 [src ui_passes.lua:781-783]. Each colour
+-- is its style's with the alpha times A and the RGB times the intensity, as script_draw_bitmap and
+-- script_draw_text make it: a new Color per call. The icon takes the bars' options and material
+-- flags, the text the slot's alignment options with script_draw_text's keys (Draw.begin_frame).
+-- Draw.new checks the literals against the layout.
+local function grid_slots(e, xb, yb, z, A)
+	local cache = e.grid
+	local slots = cache.slots
+	local P, I = f_P, f_I
+	local xc = xb + -12.5
+	local yc = yb + -12.5
+	local zi = z + 10
+	local zt = z + 11
+	local sl = f_start_layer
+	local font = f_gfont
+	local size = f_gsize
+
+	if sl then
+		zi = sl + zi
+		zt = sl + zt
+	end
+
+	if not size then
+		size = make_gsize()
+	end
+
+	for j = 1, e.g_n do
+		local s = slots[j]
+		local x = xc + s.x
+		local y = yc + s.y
+		local px = x * P
+		local py = y * P
+
+		if px < 1 and x > 0 then
+			px = 1
+		end
+
+		if py < 1 and y > 0 then
+			py = 1
+		end
+
+		local mat = s.mat
+
+		if mat then
+			local options = f_options
+
+			options.color = f_Color_create(s.ia * A, s.ir * I, s.ig * I, s.ib * I)
+			f_Gui2_bitmap(f_gui, mat, f_flags, f_Vector3(px, py, zi), size, options)
+		end
+
+		local txt = s.txt
+
+		if txt and font then
+			local fs = s.fs * P
+			local o = f_g_rb
+
+			if fs < 1 then
+				fs = 1
+			end
+
+			if s.cen then
+				o = f_g_cc
+			end
+
+			o.color = f_Color_create(s.ta * A, s.tr * I, s.tg * I, s.tb * I)
+			f_slug_text(f_gui, txt, font, fs, f_Vector3(px, py, zt), size, o)
+		end
+	end
+end
+
+Draw.grid_slots = grid_slots
+
 -- The frustum_check knob, for a record or numbered candidate in reach: Camera.inside_frustum's
 -- answer for `anchor` against the draw's own, `in_view`. `by_depth` is whether the draw's depth
 -- test already said no (behind the camera or not in front of its near plane), so an engine "inside"
@@ -1137,6 +1351,11 @@ end
 -- advance their numbers in view (st.n_nc_view counts them). Without `text` (R1's callers pass none
 -- of the four) only bars are drawn, and no text field of a record is read.
 --
+-- With `grid` (some record's slot cache draws something) a record's status slots (e.g_n of them,
+-- in e.grid) are drawn after its bar, and a record with slots and nothing else to show is drawn
+-- too: it takes a layer and its rays, as a marker that shows only its grid. Without `grid` (R1's
+-- and R2's callers pass none) no grid field of a record is read.
+--
 -- In view, as the world-marker element decides it for a marker of this template: in reach, not
 -- behind the camera, and inside the frustum [src hud_element_world_markers.lua:339-431]. The
 -- frustum test is made here on the pixel Camera.world_to_screen returns, which the bar needs
@@ -1146,13 +1365,17 @@ end
 -- (0.23 µs, R-00). The development knob frustum_check also asks Camera.inside_frustum for every
 -- record and numbered candidate in reach, before the depth test as well as after it, and counts the
 -- ones on which the two disagree (check_frustum), to check the equivalence in the game.
-function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, numc, n_numc)
-	-- No font, no text.
+function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, numc, n_numc, grid)
+	-- No font, no text; no options, no grid (without a font only its icons).
 	if text and not st.font_path then
 		text = false
 	end
 
-	Draw.begin_frame(st, ui_renderer, render_settings, text)
+	if grid and not st.g_opts_rb then
+		grid = false
+	end
+
+	Draw.begin_frame(st, ui_renderer, render_settings, text, grid)
 
 	local to_elements = st.Vector3_to_elements
 	local Vector3 = st.Vector3
@@ -1174,9 +1397,12 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 	local inv = f_inv
 	local seen = st.seen
 	local n_seen = 0
-	-- Records drawn, each of which takes a layer, and bars drawn.
+	-- Records drawn, each of which takes a layer, and bars drawn; records with slots drawn, their
+	-- icons, texts and the texts' characters (counted per record from its slot cache, in locals, which
+	-- cost less than upvalues).
 	local k = 0
 	local bars = 0
+	local gr, gi, gt, gg = 0, 0, 0, 0
 
 	st.camera_position = camera_position
 	st.cx, st.cy, st.cz = cx, cy, cz
@@ -1186,7 +1412,8 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 		local in_view = false
 		local n_num = text and e.n_num or 0
 		-- Something to draw at an alpha above 0; numbers are projected for their timers anyway.
-		local shows = e.vis > 0 and (e.bar_on or n_num > 0 or text and (e.dps_text or e.label))
+		local shows = e.vis > 0 and
+			(e.bar_on or n_num > 0 or text and (e.dps_text or e.label) or grid and e.g_n > 0)
 
 		if shows or n_num > 0 then
 			local unit = e.unit
@@ -1258,12 +1485,12 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 							end
 						end
 
-						-- bar() draws exactly when A > 0 and the bar is on, so without texts k counts
-						-- the bars drawn, as before.
+						-- bar() draws exactly when A > 0 and the bar is on, so without texts and
+						-- slots k counts the bars drawn, as before.
 						if A > 0 then
-							-- The record's pivot in UI units and its layer, for its texts and its bar:
-							-- 3 (screen 2 + pivot 1) + 10 per record drawn before it, that part at most
-							-- 300; texts() and bar() add the start layer [src
+							-- The record's pivot in UI units and its layer, for its texts, its bar and
+							-- its slots: 3 (screen 2 + pivot 1) + 10 per record drawn before it, that
+							-- part at most 300; texts(), bar() and grid_slots() add the start layer [src
 							-- hud_element_world_markers.lua:603-606;
 							-- hud_element_world_markers_settings.lua:4-5;
 							-- hud_element_world_markers_definitions.lua:4-20].
@@ -1283,6 +1510,18 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 
 							if bar(st, e, xb, yb, z, A) then
 								bars = bars + 1
+							end
+
+							-- After the bar, as the marker widget's slot passes follow its bar passes.
+							if grid and e.g_n > 0 then
+								grid_slots(e, xb, yb, z, A)
+
+								local cache = e.grid
+
+								gr = gr + 1
+								gi = gi + cache.ni
+								gt = gt + cache.nt
+								gg = gg + cache.gl
 							end
 
 							k = k + 1
@@ -1363,6 +1602,10 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 	st.n_texts = f_n_texts + f_n_dps
 	st.n_dps = f_n_dps
 	st.n_nc_view = n_nc_view
+	st.n_grid_records = gr
+	st.n_grid_icons = gi
+	st.n_grid_texts = gt
+	st.n_grid_glyphs = gg
 
 	return bars
 end
