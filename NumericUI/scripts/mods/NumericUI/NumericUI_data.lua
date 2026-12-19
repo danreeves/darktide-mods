@@ -330,6 +330,11 @@ return {
 						default_value = true,
 					},
 					{
+						setting_id = "hide_empty_faith_abilities",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
 						setting_id = "ability_cooldown_font_size",
 						type = "numeric",
 						default_value = 30,

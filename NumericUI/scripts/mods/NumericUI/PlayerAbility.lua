@@ -679,3 +679,83 @@ mod:hook_safe("HudElementPlayerAbility", "_set_widget_state_colors", function(se
 	_update_paused_ready_progress(self)
 	_update_cooldown_text(self)
 end)
+
+-- A Sister Novitiate's Ability or Blitz slot without an Act of Faith holds a stand-in ability that vanilla draws as an
+-- empty icon. Vanilla only calls _set_empty from init, before the icon's first draw, and replaces the icon when the
+-- slot gets an Act, so taking all its widgets off the drawn list here leaves no retained frame or text behind. After a
+-- draw it would. The widgets stay in _widgets_by_name, where vanilla and other mods still write to them. The mark goes
+-- on the handler's data for the slot, which the alignment below reads.
+mod:hook_safe("HudElementPlayerAbility", "_set_empty", function(self)
+	if not mod.setting("hide_empty_faith_abilities") then
+		return
+	end
+
+	self._data._numericui_hidden = true
+
+	table_clear(self._widgets)
+end)
+
+-- The ability icons the handler lays out while an empty one is hidden, filled for one alignment at a time
+local shown_instance_data_tables = {}
+
+-- The handler lays out every ability icon, a hidden empty one too: centred under the Faith bar at the bottom of the
+-- screen, or each at its slot's place with the Faith bar at the crosshair. While one is hidden it lays out the others
+-- only, and a lone Act by the crosshair bar takes the Ability's place, where every class has its ability icon.
+mod:hook("HudElementPlayerAbilityHandler", "_align_abilities", function(func, self)
+	local instance_data_tables = self._instance_data_tables
+	local has_hidden = false
+
+	for _, data in pairs(instance_data_tables) do
+		if data._numericui_hidden then
+			has_hidden = true
+
+			break
+		end
+	end
+
+	if not has_hidden then
+		return func(self)
+	end
+
+	local num_shown = 0
+	local shown_data
+
+	for id, data in pairs(instance_data_tables) do
+		if not data._numericui_hidden then
+			shown_instance_data_tables[id] = data
+			num_shown = num_shown + 1
+			shown_data = data
+		end
+	end
+
+	self._instance_data_tables = shown_instance_data_tables
+
+	func(self)
+
+	self._instance_data_tables = instance_data_tables
+
+	table_clear(shown_instance_data_tables)
+
+	if
+		num_shown ~= 1
+		or shown_data.scenegraph_id == "slot_combat_ability"
+		or self:_is_showing_bottom_resource_bar()
+	then
+		return
+	end
+
+	local scenegraph = self._ui_scenegraph.slot_combat_ability
+
+	if scenegraph then
+		local position = scenegraph.position
+
+		shown_data.instance:set_scenegraph_position(
+			"slot",
+			position[1],
+			position[2],
+			nil,
+			scenegraph.horizontal_alignment,
+			scenegraph.vertical_alignment
+		)
+	end
+end)
