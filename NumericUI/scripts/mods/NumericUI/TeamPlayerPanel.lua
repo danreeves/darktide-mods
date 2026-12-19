@@ -108,7 +108,7 @@ local peril_color_high = UIHudSettings.color_tint_ammo_medium
 local peril_color_critical = UIHudSettings.color_tint_ammo_high
 
 -- mod.setting keeps one copy of a colour setting until settings change, so the update can compare colours by table
-local function peril_setting_color(setting_id, fallback_color)
+local function setting_color(setting_id, fallback_color)
 	local color = mod.setting(setting_id)
 
 	if type(color) ~= "table" then
@@ -232,6 +232,137 @@ local function coherency_indicator_x(definition)
 	return offset and offset[1] or COHERENCY_INDICATOR_X
 end
 
+-- With proportional_golden_health_bar on, golden health on your own and your teammates' panels is a gold strip over the
+-- top half of the health bar instead of vanilla's gold fill. It is split like vanilla's wound segments, at most 10 of
+-- them 4 apart, and sits above all of their passes (up to z 5)
+local PERSONAL_HUD_DEF_PATH =
+	"scripts/ui/hud/elements/personal_player_panel/hud_element_personal_player_panel_definitions"
+local GOLDEN_HEALTH_COLOR = UIHudSettings.color_tint_10
+-- vanilla's normal health fill colour
+local HEALTH_FILL_COLOR = UIHudSettings.color_tint_main_1
+local GOLDEN_HEALTH_BAR_MAX_SEGMENTS = 10
+local GOLDEN_HEALTH_BAR_SEGMENT_SPACING = 4
+local GOLDEN_HEALTH_BAR_Z = 6
+-- vanilla treats any golden health above 0 as present, so a positive amount never rounds to nothing
+local GOLDEN_HEALTH_BAR_MIN_WIDTH = 2
+local golden_health_bar_segment_ids = {}
+
+for i = 1, GOLDEN_HEALTH_BAR_MAX_SEGMENTS do
+	golden_health_bar_segment_ids[i] = "segment_" .. i
+end
+
+-- The colours golden_health_bar_color offers for the strip and the "+N" golden health text. The game's gold is about as
+-- bright as the white health fill, so the warm gold, the game's golden_rod, is the default. A custom colour that isn't
+-- an ARGB table falls back to it
+local GOLDEN_HEALTH_BAR_COLORS = {
+	vanilla = GOLDEN_HEALTH_COLOR,
+	darker = { 255, 147, 146, 81 },
+	warm = { 255, 218, 165, 32 },
+}
+
+local function golden_health_bar_color()
+	local choice = mod.setting("golden_health_bar_color")
+
+	if choice == "custom" then
+		return setting_color("golden_health_bar_custom_color", GOLDEN_HEALTH_BAR_COLORS.warm)
+	end
+
+	return GOLDEN_HEALTH_BAR_COLORS[choice] or GOLDEN_HEALTH_BAR_COLORS.warm
+end
+
+-- The strip's definition for a panel's definitions, hidden until the update shows it. One pass per possible wound
+-- segment, half as tall as the panel's health bar, in the chosen colour; the update lays out as many as the player has.
+-- Built here, as the team definitions hook is close to LuaJIT's limit of 60 upvalues
+local function golden_health_bar_definition(definitions)
+	local height = definitions.scenegraph_definition.bar.size[2] / 2
+	local color = golden_health_bar_color()
+	local passes = {}
+
+	for i = 1, GOLDEN_HEALTH_BAR_MAX_SEGMENTS do
+		passes[i] = {
+			value = "content/ui/materials/backgrounds/default_square",
+			style_id = golden_health_bar_segment_ids[i],
+			pass_type = "texture",
+			style = {
+				vertical_alignment = "top",
+				horizontal_alignment = "left",
+				offset = { 0, 0, GOLDEN_HEALTH_BAR_Z },
+				size = { 0, height },
+				color = color,
+				visible = i == 1,
+			},
+		}
+	end
+
+	return UIWidget.create_definition(passes, "bar", { visible = false })
+end
+
+-- Vanilla colours a player's health fill gold on every segment redraw while they have golden health, passing this very
+-- table. A panel with the strip gets this in place of the class's method: it costs nothing between redraws and leaves
+-- vanilla's golden health value alone for the "+N" text and other mods. Gold goes through while NumericUI is disabled,
+-- and on a panel that ended up without the strip
+local function apply_color_values_without_golden_health(self, destination_color, target_color, include_alpha)
+	if target_color == GOLDEN_HEALTH_COLOR and self._numericui_golden_health_bar and mod:is_enabled() then
+		target_color = HEALTH_FILL_COLOR
+	end
+
+	return getmetatable(self)._apply_color_values(self, destination_color, target_color, include_alpha)
+end
+
+-- Before a panel's init: decided once per panel, like the strip's widget, as a settings change recreates the HUD. A
+-- panel created while NumericUI is disabled has the widget but not this, and keeps vanilla's gold fill. Before init, so
+-- a mod hooking the instance in init wraps it, and another mod's own instance method is left alone
+local function take_over_golden_health_fill(self)
+	if mod.setting("proportional_golden_health_bar") and rawget(self, "_apply_color_values") == nil then
+		self._apply_color_values = apply_color_values_without_golden_health
+		self._numericui_golden_health_bar = true
+		self._numericui_golden_health_color = golden_health_bar_color()
+	end
+end
+
+-- After a panel's init. After a mods reload DMF stops rebuilding the definitions, so the strip's widget can be missing
+-- although the setting is on, and then the panel keeps vanilla's gold fill. For the same reason the strip takes the
+-- panel's colour here rather than the one its definition was built with. The "+N" text's plus sign is found by its
+-- value, as vanilla's own panel gives its style a generated id
+local function set_up_golden_health_bar(self)
+	if not self._numericui_golden_health_bar then
+		return
+	end
+
+	local widgets_by_name = self._widgets_by_name
+	local widget = widgets_by_name.numeric_ui_golden_health_bar
+
+	if not widget then
+		self._numericui_golden_health_bar = nil
+
+		if rawget(self, "_apply_color_values") == apply_color_values_without_golden_health then
+			self._apply_color_values = nil
+		end
+
+		return
+	end
+
+	local color = self._numericui_golden_health_color
+	local style = widget.style
+
+	for i = 1, GOLDEN_HEALTH_BAR_MAX_SEGMENTS do
+		style[golden_health_bar_segment_ids[i]].color = color
+	end
+
+	local text_widget = widgets_by_name.golden_health_text
+	local passes = text_widget and text_widget.passes
+
+	if passes then
+		for i = 1, #passes do
+			local pass = passes[i]
+
+			if pass.value_id == "plus_sign" then
+				self._numericui_golden_health_plus_style = text_widget.style[pass.style_id]
+			end
+		end
+	end
+end
+
 -- Copies a colour's channels from first_channel on (1 with alpha, 2 without), returning whether any changed
 local function set_color_channels(target, color, first_channel)
 	local changed = false
@@ -329,10 +460,10 @@ mod:hook_require(TEAM_HUD_DEF_PATH, function(instance)
 	end
 
 	if mod.setting("peril_text") or mod.setting("peril_icon") then
-		peril_color_low = peril_setting_color("peril_color_low", UIHudSettings.color_tint_main_2)
-		peril_color_moderate = peril_setting_color("peril_color_moderate", UIHudSettings.color_tint_ammo_low)
-		peril_color_high = peril_setting_color("peril_color_high", UIHudSettings.color_tint_ammo_medium)
-		peril_color_critical = peril_setting_color("peril_color_critical", UIHudSettings.color_tint_ammo_high)
+		peril_color_low = setting_color("peril_color_low", UIHudSettings.color_tint_main_2)
+		peril_color_moderate = setting_color("peril_color_moderate", UIHudSettings.color_tint_ammo_low)
+		peril_color_high = setting_color("peril_color_high", UIHudSettings.color_tint_ammo_medium)
+		peril_color_critical = setting_color("peril_color_critical", UIHudSettings.color_tint_ammo_high)
 
 		local peril_icon_style = {
 			font_size = 18,
@@ -683,6 +814,12 @@ mod:hook_require(TEAM_HUD_DEF_PATH, function(instance)
 		instance.widget_definitions.golden_health_text = nil
 	end
 
+	if mod.setting("proportional_golden_health_bar") then
+		instance.widget_definitions.numeric_ui_golden_health_bar = golden_health_bar_definition(instance)
+	else
+		instance.widget_definitions.numeric_ui_golden_health_bar = nil
+	end
+
 	if mod.setting("toughness_text") then
 		instance.widget_definitions.toughness_text = UIWidget.create_definition({
 			{
@@ -730,6 +867,14 @@ mod:hook_require(TEAM_HUD_DEF_PATH, function(instance)
 	end
 end)
 
+mod:hook_require(PERSONAL_HUD_DEF_PATH, function(instance)
+	if mod.setting("proportional_golden_health_bar") then
+		instance.widget_definitions.numeric_ui_golden_health_bar = golden_health_bar_definition(instance)
+	else
+		instance.widget_definitions.numeric_ui_golden_health_bar = nil
+	end
+end)
+
 local function hide_numericui_ability_cd(ability_bar_widget, ability_text_widget, show_ability_text, show_ability_bar)
 	if show_ability_text then
 		ability_text_widget.dirty = ability_text_widget.visible
@@ -764,6 +909,107 @@ local function layout_numericui_ability_bar(ability_bar_widget, num_segments)
 	content._numericui_num_segments = num_segments
 	content._numericui_segment_width = segment_width
 	ability_bar_widget.dirty = true
+end
+
+-- Puts the strip's segments where vanilla's _draw_health_bar puts the wound segments, on the bar's current width
+local function layout_numericui_golden_health_bar(self, widget, num_segments)
+	local style = widget.style
+	local bar_width = self:scenegraph_size("bar")[1]
+	local segment_width = (bar_width - (num_segments - 1) * GOLDEN_HEALTH_BAR_SEGMENT_SPACING) / num_segments
+
+	for i = 1, GOLDEN_HEALTH_BAR_MAX_SEGMENTS do
+		local segment_style = style[golden_health_bar_segment_ids[i]]
+
+		segment_style.visible = i <= num_segments
+		segment_style.offset[1] = (i - 1) * (segment_width + GOLDEN_HEALTH_BAR_SEGMENT_SPACING)
+		segment_style.size[1] = 0
+	end
+
+	local content = widget.content
+
+	content._numericui_num_segments = num_segments
+	content._numericui_segment_width = segment_width
+	content._numericui_fraction = nil
+	widget.dirty = true
+end
+
+-- The share of their maximum golden health a teammate has left, filled across the wound segments the way vanilla fills
+-- health. Hidden while dead or hogtied (vanilla draws no bar) or knocked down (vanilla's bar is red), and without
+-- golden health, a health extension or a synced maximum
+local function update_numericui_golden_health_bar(self, health_extension, widget, ui_renderer)
+	local golden_health = health_extension and health_extension:golden_health() or 0
+	local fraction = 0
+
+	if golden_health > 0 and not (self._dead or self._show_as_dead or self._hogtied or self._knocked_down) then
+		local max_golden_health = health_extension:max_golden_health()
+
+		if max_golden_health and max_golden_health > 0 then
+			fraction = math_clamp(golden_health / max_golden_health, 0, 1)
+		end
+	end
+
+	local visible = fraction > 0
+	local content = widget.content
+
+	if visible then
+		-- vanilla's wound count, which its segments are laid out with
+		local num_segments = self._health_max_wounds or 1
+
+		if num_segments < 1 or num_segments > GOLDEN_HEALTH_BAR_MAX_SEGMENTS then
+			num_segments = 1
+		end
+
+		if content._numericui_num_segments ~= num_segments then
+			layout_numericui_golden_health_bar(self, widget, num_segments)
+		end
+
+		if content._numericui_fraction ~= fraction then
+			local style = widget.style
+			local segment_width = content._numericui_segment_width
+			local filled = fraction * num_segments
+
+			content._numericui_fraction = fraction
+
+			for i = 1, num_segments do
+				local segment_fill = math_clamp(filled - (i - 1), 0, 1)
+				-- whole units, so the retained strip only re-renders when it visibly changes
+				local width = segment_fill >= 1 and segment_width or math_floor(segment_width * segment_fill + 0.5)
+
+				if i == 1 and width < GOLDEN_HEALTH_BAR_MIN_WIDTH then
+					width = GOLDEN_HEALTH_BAR_MIN_WIDTH
+				end
+
+				local size = style[golden_health_bar_segment_ids[i]].size
+
+				if size[1] ~= width then
+					size[1] = width
+					widget.dirty = true
+				end
+			end
+		end
+	end
+
+	if content.visible ~= visible then
+		self:_set_widget_visible(widget, visible, ui_renderer)
+	end
+end
+
+-- The "+N" golden health text takes the strip's colour. Vanilla sets the number's colour again whenever the amount
+-- changes, so it's put back after vanilla's update, before the panel draws
+local function update_numericui_golden_health_text_color(self, widget)
+	local color = self._numericui_golden_health_color
+	local number_style = widget.style.text_1
+	local plus_style = self._numericui_golden_health_plus_style
+
+	if number_style and number_style.text_color ~= color then
+		number_style.text_color = color
+		widget.dirty = true
+	end
+
+	if plus_style and plus_style.text_color ~= color then
+		plus_style.text_color = color
+		widget.dirty = true
+	end
 end
 
 local function update_numericui_ability_bar(ability_bar_widget, max_charges, remaining_charges, charge_progress)
@@ -1668,6 +1914,20 @@ local function update_numericui_player_features(func, self, dt, t, player, ui_re
 	if pocketable_upgrade_widget or self._numericui_tint_improved_pocketable then
 		update_numericui_improved_pocketable(self, extensions, pocketable_upgrade_widget, t, ui_renderer)
 	end
+
+	-- only panels created with proportional_golden_health_bar on have the strip, and only those that also took over the
+	-- health bar's colour show it
+	local golden_health_bar_widget = widgets_by_name.numeric_ui_golden_health_bar
+
+	if golden_health_bar_widget and self._numericui_golden_health_bar then
+		update_numericui_golden_health_bar(self, extensions and extensions.health, golden_health_bar_widget, ui_renderer)
+
+		local golden_health_text_widget = widgets_by_name.golden_health_text
+
+		if golden_health_text_widget then
+			update_numericui_golden_health_text_color(self, golden_health_text_widget)
+		end
+	end
 end
 
 mod:hook("HudElementPersonalPlayerPanel", "_update_player_features", update_numericui_player_features)
@@ -1697,7 +1957,11 @@ mod:hook("HudElementTeamPlayerPanel", "init", function(func, self, _parent, _dra
 	HudElementTeamPlayerPanelSettings.feature_list.toughness_text = mod.setting("toughness_text")
 	HudElementTeamPlayerPanelSettings.feature_list.level = mod.setting("level")
 
+	take_over_golden_health_fill(self)
+
 	func(self, _parent, _draw_layer, _start_scale, data)
+
+	set_up_golden_health_bar(self)
 
 	-- every panel's style is its own copy, so the shift can't add up. Bots get it too, keeping all rows aligned
 	if mod.setting("blitz_charges_text") then
@@ -1714,4 +1978,12 @@ mod:hook("HudElementTeamPlayerPanel", "init", function(func, self, _parent, _dra
 			and mod.setting("improved_deployables_team_panels")
 			and mod.setting("improved_deployables_recolor")
 		or false
+end)
+
+mod:hook("HudElementPersonalPlayerPanel", "init", function(func, self, parent, draw_layer, start_scale, data)
+	take_over_golden_health_fill(self)
+
+	func(self, parent, draw_layer, start_scale, data)
+
+	set_up_golden_health_bar(self)
 end)
