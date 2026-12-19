@@ -486,6 +486,10 @@ Settings change with `settings_apply` between runs, never during a measured one.
 - **R2's added time per text** (R-17): Δ = `num - off` (`total_us_median_of_medians`) of each run;
   (Δ texts on − Δ R2 off) over the texts-on `num` blocks' median `texts_drawn` (`r_text_counters`), minus S. The world
   markers' per text the same with step 6's Δ, over the same texts.
+- **A number's own part** (R-17; at most about 1.3 µs since 2026-12-19): the median of the texts-on `num` blocks'
+  `stats.r_us.median` less the label-only run's, over the numbers drawn (the two runs' difference in median
+  `texts_drawn` while no DPS report shows), minus the probe's `text_number_17`, as R-17b took it (performance report
+  7.17).
 - **The grid's parts per slot** (R-21): per renderer, Δ = `total_us_median_of_medians` of a block with a load minus
   that of the same scene's run without one, fitted over the loads and Rager counts as
   `a × icons + b × texts + c × glyphs` with the block's `grid_counters` means (Path R's `r_grid_icons`, `r_grid_texts`,
