@@ -166,7 +166,8 @@ left out for a Healthbars without the counters, and while the status engine is.
 
 `probe` also measures what single engine calls cost in the running game: the unit costs of a HUD element that draws
 healthbars with `Gui2` itself instead of through world markers (Path R of the modernization plan). The performance
-report keeps them (row R-00 of the regression tests); B0 below is the first in-game run of these calls, recorded there.
+report keeps them (row R-00 of the regression tests, R-00b for the status grid's calls); B0 below is the first in-game
+run of these calls, recorded there.
 
 `call_costs.us` holds µs per call, net of an empty loop of the same length. Each loop makes 2,000 calls (`calls`)
 inside the one frame of the exec, a `text_*`, `status_text_*` or `status_icon_*` loop 125 (`text_calls`); all loops run
