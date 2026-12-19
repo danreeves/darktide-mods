@@ -128,7 +128,23 @@ left out for a Healthbars without the counters, and while the status engine is.
 - Never in a public mission. In a private Mission Board mission, only a passive capture as a client: no `spawn`, `despawn`, `despawn_all`, boss-bar or enemy-loop commands. Spawning and despawning work only as host, in the Psykhanium.
 - Use a minimal load order: DMF, Healthbars, LuaExec. UIThrottle throttles marker updates, and other mods hook the
   world markers. Run one extra set with UIThrottle on if real-world numbers are wanted.
-- Turn frame generation off and keep the resolution fixed.
+- Turn frame generation off and keep the resolution fixed. Frame generation changes the game's own frame rate, the `dt`
+  that `frame_ms` gives: with frame generation on it was about 79 fps here, against about 157 with it off
+  (performance report 7.21) [measured]. Every per-frame cost that scales with time then doubles per frame: each
+  enemy's status poll comes every 0.1 s, so 80 idle Ragers had about 10 due polls a frame instead of 5. Check
+  `frame_ms` with a short run before the timed ones, for example
+  `{ op = "start", pattern = { "idle" }, frames = 600, conditions = { idle = { renderer = "r" } } }` on the spawned
+  Ragers, and compare its `stats.frame_ms.median` with the sessions in the performance report (about 6.4-6.8 ms with
+  80 idle Ragers).
+- From `dt-cli exec`, call `Application.render_config` only with keys the game's own Lua reads: `"settings"` with
+  `"nv_framerate_cap"`, `"upscaling_mode"`, `"ffx_frame_gen_enabled"` or `"rt_reflections_enabled"` [src
+  `scripts/managers/frame_rate/frame_rate_manager.lua:39`, `scripts/settings/options/render_settings.lua:643, 722, 1173`].
+  With a key the render config lacks (`"settings", "dlss_g_enabled"`) it crashed the game: a native access violation,
+  which `pcall` does not catch [runtime]. Read the user's settings with `Application.user_setting` instead, as the game
+  does (`Application.user_setting("render_settings", "vertical_fov")`, `scripts/managers/camera/camera_manager.lua:91`):
+  the game's two frame-generation options, `dlss_g` and `ffx_frame_gen` under `master_render_settings`, write
+  `dlss_g_enabled` and `ffx_frame_gen_enabled` under `render_settings` [src
+  `scripts/settings/options/render_settings.lua:219-288, 665-694`].
 - The harness counts frames in the world-marker element's update. A second HUD, such as a spectator HUD, would count
   twice; the Psykhanium has one. Path R's element has the world-marker element's visibility groups, so it updates and
   draws in exactly those frames.
@@ -248,7 +264,8 @@ by 0.03 µs or less [measured].
 
 ## Protocol: the acceptance scene
 
-1. Start the game with the build under test and the minimal load order, and enter the Psykhanium. Face an open area.
+1. Start the game with the build under test, the minimal load order and frame generation off (see Rules), and enter
+   the Psykhanium. Face an open area.
 2. `{ op = "probe" }`, and keep the reply with the results.
 3. Clear the range:
    - `{ op = "stop_enemies_loop" }`;
