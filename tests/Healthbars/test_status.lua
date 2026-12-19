@@ -1900,7 +1900,9 @@ return {
 	-- entry loop to the same result. Two breeds, Stagger and two provider entries of the tests' (a
 	-- DoT, and one for armoured breeds only) coming and going, settings that turn the keyword and
 	-- provider entries on and off, every combo (0 through Status.step's clear), writers that mark what
-	-- they wrote or not, and now and then a flag cleared without a write.
+	-- they wrote or not, and now and then a flag cleared without a write. Which path a poll took shows
+	-- in its reads of keywords the enemy lacks: the full path's keyword entries index _keywords, the
+	-- short path only calls next() on it, which reads no metamethod.
 	{ "an enemy with nothing on it: its polls give the full path's states, results, provider calls and counters (D2)",
 		function(t)
 		local Scenarios = scenarios_of(t)
@@ -1925,6 +1927,16 @@ return {
 
 		fake_b:add("taunted", 0)
 		fake_b:update(0.1)
+
+		-- Reads of a keyword the enemy lacks, per engine.
+		local misses = { 0, 0 }
+
+		setmetatable(fake_a._keywords, { __index = function()
+			misses[1] = misses[1] + 1
+		end })
+		setmetatable(fake_b._keywords, { __index = function()
+			misses[2] = misses[2] + 1
+		end })
 
 		for k = 1, #breeds do
 			states_a[k], states_b[k] = a:state(breeds[k]), b:state(breeds[k])
@@ -1984,13 +1996,17 @@ return {
 		t.eq(ca.fallbacks, cb.fallbacks, "fallbacks")
 		t.eq(ca.buffs_scanned, 0, "A's polls scan no buff")
 		t.eq(cb.buffs_scanned, cb.polls, "B's polls scan its one buff")
+		t.eq(misses[1], 0, "A's polls read no keyword: all of them on the short path")
+		t.ok(misses[2] > 0, "B's polls read keywords: the full path")
 		t.ok(ca.polls > 3000 and shown > 1000 and changes > 300 and a.stagger_calls > 1500, string.format(
 			"polls %d, states with an indicator %d of %d, changes %d, provider calls %d", ca.polls, shown, steps, changes,
 			a.stagger_calls))
 
-		-- The short path allocates nothing, Stagger coming and going with its commits and writes.
+		-- The short path allocates nothing, Stagger coming and going with its commits and writes; with
+		-- Electrocuted on, the full path would read the keywords.
 		local st = states_a[1]
 
+		a:set("electrocuted", true)
 		a:refresh()
 		t.eq(allocated(function()
 			for k = 1, 1000 do
@@ -1999,7 +2015,7 @@ return {
 				a.Status.mark_shown(st)
 			end
 		end), 0, "KB allocated by 1,000 polls on the short path")
-		t.eq(ca.buffs_scanned, 0, "all of them on the short path")
+		t.eq(misses[1], 0, "no keyword read: all of them on the short path")
 	end },
 
 	{ "the cached texts equal tostring and string.format over their ranges (UT-15)", function(t)
