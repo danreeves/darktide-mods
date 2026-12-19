@@ -167,11 +167,16 @@ Vector3Box = setmetatable({
 	unbox = boxmt.unbox,
 	store = boxmt.store,
 }, {
+	-- The constructor's own store is part of the one call: its count is taken back. Without a value
+	-- nothing is stored, as for the box the world markers' element makes for every unit marker it
+	-- adds (scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:113).
 	__call = function(_, x, y, z)
 		if M.counting then counts["Vector3Box()"] = (counts["Vector3Box()"] or 0) + 1 end
 		local box = setmetatable({ 0, 0, 0 }, boxmt)
-		if x then boxmt.store(box, x, y, z) end
-		if M.counting then counts["Vector3Box.store"] = counts["Vector3Box.store"] - (x and 1 or 0) end
+		if x then
+			boxmt.store(box, x, y, z)
+			if M.counting then counts["Vector3Box.store"] = counts["Vector3Box.store"] - 1 end
+		end
 		return box
 	end,
 })

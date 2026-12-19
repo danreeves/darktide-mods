@@ -1,6 +1,7 @@
 -- The offline bench's compare.lua, which compares two recordings of record.lua --compare frame by
 -- frame (scripts/bench/healthbars/README.md): on small recordings written here, and on the bench's
--- own fight drawn by the world markers and by Path R (needs the game source).
+-- own fight drawn by the world markers and by Path R (needs the game source). Last, the bench's
+-- natives.lua and its count mode.
 
 local function quote(text)
 	return '"' .. text:gsub('"', '\\"') .. '"'
@@ -939,5 +940,65 @@ return {
 
 		t.eq(lines[1]:match("config=(%S+)"), "status")
 		t.ok(kinds.yellow > 0 and kinds.orange > 0, kinds.yellow .. " " .. kinds.orange)
+	end },
+
+	-- natives.lua's globals go into an environment of their own, so the tests' stand-ins stay.
+	{ "the bench's natives count a Vector3Box made without a value, and no store of the constructor's own", function(t)
+		local env = setmetatable({}, { __index = _G })
+		local chunk = assert(loadfile(t.root .. "scripts/bench/healthbars/natives.lua"))
+
+		setfenv(chunk, env)
+
+		local N = chunk()
+		local counts = N.counts
+
+		N.counting = true
+
+		local empty = env.Vector3Box()
+
+		t.eq(counts["Vector3Box()"], 1)
+		t.eq(counts["Vector3Box.store"], nil, "nothing stored")
+		t.eq(empty[1] + empty[2] + empty[3], 0)
+
+		local box = env.Vector3Box(1, 2, 3)
+
+		t.eq(counts["Vector3Box()"], 2)
+		t.eq(counts["Vector3Box.store"], 0, "the constructor's store is part of its call")
+		t.eq(box[1] .. " " .. box[2] .. " " .. box[3], "1 2 3")
+		box:store(4, 5, 6)
+		t.eq(counts["Vector3Box.store"], 1)
+		N.counting = false
+		env.Vector3Box()
+		t.eq(counts["Vector3Box()"], 2, "nothing counted with counting off")
+	end },
+
+	-- The world markers' element makes a Vector3Box without a value for every unit marker it adds
+	-- (hud_element_world_markers.lua:113), which the status configs' fight does in the measured frames.
+	-- Both renderers draw the same end caps, status icons and status texts there.
+	{ "the bench's count mode runs the status configs with either renderer: the same draw calls per frame", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source():gsub("[/\\]+$", "")
+
+		for _, config in ipairs({ "status", "status_alt" }) do
+			local results = {}
+
+			for _, renderer in ipairs({ "markers", "r" }) do
+				local output, ok = run(t, "scripts/bench/healthbars/bench.lua", source, t.root .. "Healthbars", "heavy",
+					config, "60", "count", "renderer=" .. renderer, "los=assume_clear")
+				local line = output:match("mod=Healthbars[^\n]*")
+
+				t.ok(ok and line, "bench.lua, " .. config .. ", " .. renderer .. ":\n" .. output)
+				t.ok(tonumber(line:match("natives_per_frame=([%d%.]+)")) > 100, line)
+				results[renderer] = line
+			end
+
+			for _, key in ipairs({ "bars_shown", "Gui2%.bitmap", "Gui2%.slug_text", "status_polls" }) do
+				local markers = results.markers:match("[\t ]" .. key .. "=([%d%.]+)")
+
+				t.ok(tonumber(markers) > 0, config .. ", " .. key)
+				t.eq(results.r:match("[\t ]" .. key .. "=([%d%.]+)"), markers, config .. ", " .. key)
+			end
+		end
 	end },
 }
