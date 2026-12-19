@@ -171,7 +171,7 @@ What to expect [measured offline, heavy, 1,500 frames after 600 warm-up]:
 
 ### The indicators' polls
 
-Path R polls the DoT and debuff indicators of every tracked enemy in the frames its world marker would (R3). `polls.lua` runs `bench.lua` with the same arguments as `record.lua` and writes, before every frame, warm-up included, the status engine's poll count so far and every tracked enemy's status state by its game object id: its poll timer (`%.17g`), due ticks, active indicators and signature's count. The world markers' states are their markers', Path R's its records' and candidates'.
+Path R polls the DoT and debuff indicators of every tracked enemy in the frames its world marker would (R3). `polls.lua` runs `bench.lua` with the same arguments as `record.lua` and writes, before every frame, warm-up included, the status engine's poll count so far and every tracked enemy's status state by its game object id: its poll timer (`%.17g`), due ticks, active indicators and signature's count. The world markers' states are their markers', Path R's its records' and candidates', whose timer is read from Path R's poll lane while the state is in it (`HealthbarsRecords.lua`'s `Records.status_timer`).
 
 ```sh
 luajit -joff scripts/bench/healthbars/polls.lua m.txt ../Darktide-Source-Code Healthbars heavy status 600 los=assume_clear

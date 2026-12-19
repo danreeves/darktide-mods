@@ -4,8 +4,9 @@
 -- hands out), then one line per tracked enemy with a status state, by its game object id:
 -- "<id> <timer> <polls> <n> <sig_n>", the state's poll timer (%.17g), its due ticks, its active
 -- indicators and its signature's. The world markers' states are their markers' (healthbars_status),
--- Path R's its records' and candidates'. Two runs of the same scenario and config with the two
--- renderers poll alike when their states agree enemy for enemy (see README.md).
+-- Path R's its records' and candidates', whose timer is the poll lane's while the state is in it
+-- (HealthbarsRecords.lua's Records.status_timer). Two runs of the same scenario and config with
+-- the two renderers poll alike when their states agree enemy for enemy (see README.md).
 -- Usage: luajit -joff polls.lua <out file> <game source> <Healthbars folder> [scenario] [config] [frames] [options]
 -- The options are bench.lua's (renderer=, schedule=, ...) and go to it as they are.
 local out_path = arg[1]
@@ -42,24 +43,31 @@ N.frame_hook = function(frame)
 		lines[i] = nil
 	end
 
-	local function add(unit, state)
+	local function add(unit, state, timer)
 		if state and type(unit) == "table" and unit.go_id then
-			lines[#lines + 1] = format("%d %.17g %d %d %d", unit.go_id, state.timer, state.polls, state.n, state.sig_n)
+			lines[#lines + 1] = format("%d %.17g %d %d %d", unit.go_id, timer, state.polls, state.n, state.sig_n)
 		end
 	end
 
 	local records = runtime and runtime.records
 
 	if records then
+		-- Builds before the lane's timer array have no lane_t.
+		local lane_t = records.lane_t
+
 		for unit, e in pairs(records.by_unit) do
-			add(unit, e.status or nil)
+			local state = e.status or nil
+
+			add(unit, state, state and (lane_t and e.li > 0 and lane_t[e.li] or state.timer))
 		end
 	end
 
 	local world_markers = mod and mod._world_markers
 
 	for _, marker in ipairs(world_markers and world_markers._markers or {}) do
-		add(marker.unit, marker.healthbars_status)
+		local state = marker.healthbars_status
+
+		add(marker.unit, state, state and state.timer)
 	end
 
 	sort(lines, function(a, b)

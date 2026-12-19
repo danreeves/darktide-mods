@@ -482,31 +482,42 @@ local function remove_rec(st, e)
 end
 
 -- R3's poll lane: the entries whose state's poll timer runs, that is whose marker's gate is open
--- (lane_sync), with their states beside them, so the tick reads no entry. Dense, swap-remove.
+-- (lane_sync), with their states and the states' timers beside them. Dense, swap-remove. While a
+-- state is in the lane its timer is lane_t's, not its `timer` field's, so a tick that is not due
+-- reads one array and no entry or state: in the game a state's first read in a frame misses the
+-- CPU's caches [inferred: performance report 7.19]. A timer joins with the state's field and goes
+-- back into it when it leaves, where it stands still, as the marker's timer does while its gate is
+-- closed: the same floats either way. Records.status_timer reads the current one.
 local function lane_add(st, e)
 	local n = st.n_lane + 1
+	local status = e.status
 
 	st.lane_e[n] = e
-	st.lane_s[n] = e.status
+	st.lane_s[n] = status
+	st.lane_t[n] = status.timer
 	st.n_lane = n
 	e.li = n
 end
 
 local function lane_remove(st, e)
-	local lane_e, lane_s = st.lane_e, st.lane_s
+	local lane_e, lane_s, lane_t = st.lane_e, st.lane_s, st.lane_t
 	local i = e.li
 	local n = st.n_lane
+
+	e.status.timer = lane_t[i]
 
 	if i ~= n then
 		local moved = lane_e[n]
 
 		lane_e[i] = moved
 		lane_s[i] = lane_s[n]
+		lane_t[i] = lane_t[n]
 		moved.li = i
 	end
 
 	lane_e[n] = false
 	lane_s[n] = false
+	lane_t[n] = 0
 	st.n_lane = n - 1
 	e.li = 0
 end
@@ -1566,11 +1577,13 @@ function Records.new(deps)
 		polls_status = deps.polls_status == true,
 		draws_status = deps.draws_status == true,
 		draws_grid = deps.draws_grid == true,
-		-- The poll lane: the entries whose state's poll timer runs (lane_e, e.li) and their states
-		-- (lane_s), dense with swap-remove; the due ticks of a frame (s_due). The births: entries
-		-- (false for a burn), their seq and their combo, to be given a state in seq order.
+		-- The poll lane: the entries whose state's poll timer runs (lane_e, e.li), their states
+		-- (lane_s) and those states' poll timers (lane_t), dense with swap-remove; the due ticks of a
+		-- frame (s_due). The births: entries (false for a burn), their seq and their combo, to be given
+		-- a state in seq order.
 		lane_e = new_array(64),
 		lane_s = new_array(64),
+		lane_t = new_array(64),
 		n_lane = 0,
 		s_due = new_array(64),
 		born_e = new_array(64),
@@ -1781,6 +1794,18 @@ end
 
 function Records.entry(st, unit)
 	return st.by_unit[unit]
+end
+
+-- An entry's status state's poll timer: the lane's while the state is in it (lane_add), the state's
+-- own field otherwise. For the tests and the bench; nothing per frame calls it.
+function Records.status_timer(st, e)
+	local li = e.li
+
+	if li > 0 then
+		return st.lane_t[li]
+	end
+
+	return e.status.timer
 end
 
 -- The unit_died event. HEALTH_ALIVE is cleared right after it [src health_extension.lua:240-242;
@@ -2076,19 +2101,22 @@ local function status_step(st, t, dt)
 		return
 	end
 
-	local lane_e, lane_s, due = st.lane_e, st.lane_s, st.s_due
+	local lane_e, lane_s, lane_t, due = st.lane_e, st.lane_s, st.lane_t, st.s_due
 	local wrap_timer = st.wrap_timer
 	local k = 0
 
+	-- The timers are in lane_t (lane_add): a tick that is not due reads no state.
 	for i = 1, n do
-		local s = lane_s[i]
-		local timer = s.timer + dt
+		local timer = lane_t[i] + dt
 
 		-- Status.POLL_INTERVAL, asserted at Records.new.
 		if timer < 0.1 then
-			s.timer = timer
+			lane_t[i] = timer
 		else
-			s.timer = wrap_timer(timer)
+			lane_t[i] = wrap_timer(timer)
+
+			local s = lane_s[i]
+
 			s.polls = s.polls + 1
 			k = k + 1
 			due[k] = lane_e[i]

@@ -715,7 +715,8 @@ end
 
 -- R3's invariants (HealthbarsRecords.lua's status states, poll lane and births), over the entries
 -- check_invariants has seen (entry -> "pool", "cand" or "rec"):
---   G1  li > 0 exactly for the lane's entries, lane_e[li] == e and lane_s[li] == e.status; n_lane exact
+--   G1  li > 0 exactly for the lane's entries, lane_e[li] == e, lane_s[li] == e.status and lane_t[li]
+--       a number (its timer); n_lane exact; nothing past n_lane (lane_t: 0)
 --   G2  li > 0 exactly for an entry with a state whose marker's gate is open
 --   G3  g_act == (the state shows an indicator)
 --   G4  g_n == the cache's count <= its slot records <= 14; slots[1..g_n] in slot order, each drawing
@@ -778,6 +779,7 @@ function World:check_status(t, seen, after_update)
 				lane = lane + 1
 				t.eq(st.lane_e[e.li], e, "G1: the lane's entry")
 				t.eq(st.lane_s[e.li], status, "G1: the lane's state")
+				t.eq(type(st.lane_t[e.li]), "number", "G1: the lane's timer")
 			end
 
 			t.eq(e.li > 0, open, "G2: in the lane exactly while the marker's gate is open")
@@ -809,7 +811,8 @@ function World:check_status(t, seen, after_update)
 	t.eq(lane, st.n_lane, "G1: n_lane")
 	t.eq(gdraw, st.n_gdraw, "G5: n_gdraw")
 	t.eq(had, st.n_had, "G5: n_had")
-	t.ok(not st.lane_e[st.n_lane + 1] and not st.lane_s[st.n_lane + 1], "G1: nothing past the lane")
+	t.ok(not st.lane_e[st.n_lane + 1] and not st.lane_s[st.n_lane + 1] and (st.lane_t[st.n_lane + 1] or 0) == 0,
+		"G1: nothing past the lane")
 
 	if after_update then
 		t.eq(st.n_born, 0, "G6: n_born")

@@ -3069,12 +3069,15 @@ local function status_world(t, options)
 		draws_status = options.draws_status })
 end
 
+-- The poll timer of `unit`'s state, the poll lane's while the state is in it.
+local function timer_of(w, unit)
+	return w.Records.status_timer(w.st, w:entry(unit))
+end
+
 -- Runs frames until the state of `unit`'s entry polls in the next frame of `dt`.
 local function until_due(t, w, unit, dt)
 	for _ = 1, 100 do
-		local status = w:entry(unit).status
-
-		if status.timer + dt >= 0.1 then
+		if timer_of(w, unit) + dt >= 0.1 then
 			return
 		end
 
@@ -3138,12 +3141,12 @@ test("states are born in seq order with the markers' phases: spawn and revision 
 
 		if e then
 			t.ok(e.seq > last_seq)
-			t.ok(e.status and e.status.timer > last_timer, "enemy " .. i .. ": its phase after the earlier ones'")
-			last_seq, last_timer = e.seq, e.status.timer
+			t.ok(e.status and timer_of(w, units[i]) > last_timer, "enemy " .. i .. ": its phase after the earlier ones'")
+			last_seq, last_timer = e.seq, timer_of(w, units[i])
 		end
 	end
 
-	t.eq(w:entry(units[1]).status.timer, 1e-3 + dt, "the first enemy's phase, ticked in its birth frame")
+	t.eq(timer_of(w, units[1]), 1e-3 + dt, "the first enemy's phase, ticked in its birth frame")
 
 	-- Burns: in one frame A, B and C spawn, B dies before its first read (its marker made its state at
 	-- its first update, before its death branch), D is deleted (no marker update), E's breed goes off
@@ -3161,8 +3164,8 @@ test("states are born in seq order with the markers' phases: spawn and revision 
 	t.eq(w:entry(ue), nil)
 	t.eq(w.st.n_burns, 1, "B's burn")
 	t.eq(phases, 40, "A, B's burn and C")
-	t.eq(w:entry(ua).status.timer, 38e-3 + dt)
-	t.eq(w:entry(uc).status.timer, 40e-3 + dt, "C after B's burn")
+	t.eq(timer_of(w, ua), 38e-3 + dt)
+	t.eq(timer_of(w, uc), 40e-3 + dt, "C after B's burn")
 	w:check_invariants(t, { after_update = true })
 
 	-- The resync takes a marker away before its first update (Records.drop): the marker made no state,
@@ -3365,6 +3368,175 @@ test("the poll lane follows the marker's gate: a kind off, the categories off, a
 	t.eq(e.spare, status, "kept for the entry's next life")
 	t.eq(status.n + status.sig_n + status.polls, 0)
 	w:check_invariants(t, { after_update = true })
+end)
+
+-- The lane keeps its members' timers in st.lane_t. Against the marker's arithmetic on a timer of
+-- the test's own: each timer joins with its state's value, runs in the array while the state's
+-- field stands, moves with its entry when a swap-remove fills a gap, and goes back into the field
+-- when it leaves, where it stands until it joins again.
+test("the lane's timers: seeded at the join, ticked as the marker's, moved by a swap-remove, written back", function(t)
+	local phases = 0
+	local w = status_world(t, {
+		next_phase = function()
+			phases = phases + 1
+
+			return phases * 7 % 100 * 1e-3
+		end,
+	})
+	local st, Status = w.st, w.st.Status
+	-- Every third enemy is of breed B, so B's leaving takes entries out of the lane's middle.
+	local a = { enabled = true, show_healthbar = true, show_dots = true, show_debuffs = true }
+	local b = { enabled = true, show_healthbar = true, show_dots = true, show_debuffs = true }
+	local n = 12
+	local units, entries, joined, ref = {}, {}, {}, {}
+
+	for i = 1, n do
+		units[i] = w:spawn({ features = i % 3 == 0 and b or a })
+	end
+
+	-- Frame times with hitches, two of them past two poll intervals (the wrap's second branch).
+	local dts = { 1 / 60, 1 / 144, 0.05, 1 / 30, 0.23, 1 / 165, 0.27, 1 / 60, 0.1 }
+	local step = 0
+
+	local function all()
+		return true
+	end
+
+	local function in_a(i)
+		return i % 3 ~= 0
+	end
+
+	-- One frame; the test's timers of the enemies in the lane during its tick follow.
+	local function frame(in_lane)
+		step = step % #dts + 1
+
+		local dt = dts[step]
+
+		w:frame(dt)
+
+		for i = 1, n do
+			if ref[i] and in_lane(i) then
+				local timer = ref[i] + dt
+
+				if timer < Status.POLL_INTERVAL then
+					ref[i] = timer
+				else
+					ref[i] = Status.wrap_timer(timer)
+				end
+			end
+		end
+	end
+
+	local function check(where, in_lane)
+		for i = 1, n do
+			local e = entries[i]
+
+			if w:entry(units[i]) == e then
+				local at = where .. ", enemy " .. i
+
+				t.eq(w.Records.status_timer(st, e), ref[i], at .. ": the timer")
+				t.eq(e.li > 0, in_lane(i), at .. ": in the lane")
+
+				if e.li > 0 then
+					t.eq(e.status.timer, joined[i], at .. ": the state's field stands while it is in the lane")
+				else
+					t.eq(e.status.timer, ref[i], at .. ": written back to the state")
+				end
+			end
+		end
+
+		t.eq(st.lane_t[st.n_lane + 1] or 0, 0, where .. ": nothing past the lane")
+		w:check_invariants(t, { after_update = true })
+	end
+
+	-- The births, in seq order: each state takes its phase, joins and ticks in its birth frame.
+	for i = 1, n do
+		ref[i] = i * 7 % 100 * 1e-3
+		joined[i] = ref[i]
+	end
+
+	frame(all)
+	t.eq(phases, n)
+
+	for i = 1, n do
+		entries[i] = w:entry(units[i])
+	end
+
+	check("births", all)
+
+	for f = 1, 20 do
+		frame(all)
+		check("frame " .. f, all)
+	end
+
+	-- B's categories off: B leaves in the revision step, before the tick. A's entries that filled
+	-- the gaps took their timers along.
+	local li = {}
+
+	for i = 1, n do
+		li[i] = entries[i].li
+	end
+
+	b.show_dots, b.show_debuffs = false, false
+	w:set("show_bar", true)
+	frame(in_a)
+
+	local moved = 0
+
+	for i = 1, n do
+		if in_a(i) and entries[i].li ~= li[i] then
+			moved = moved + 1
+		end
+	end
+
+	t.ok(moved > 0, "a swap-remove moved an entry of A")
+	check("B left", in_a)
+
+	for f = 1, 15 do
+		frame(in_a)
+		check("B out, frame " .. f, in_a)
+	end
+
+	-- B again: it joins with the timer it left with.
+	for i = 1, n do
+		if not in_a(i) then
+			joined[i] = ref[i]
+		end
+	end
+
+	b.show_dots, b.show_debuffs = true, true
+	w:set("show_bar", true)
+	frame(all)
+	check("B back", all)
+
+	for f = 1, 15 do
+		frame(all)
+		check("B back, frame " .. f, all)
+	end
+
+	-- A release from the lane's front (the sweep finds the unit gone): the last member fills its
+	-- slot.
+	local last = st.lane_e[st.n_lane]
+
+	t.eq(entries[1].li, 1, "the first enemy at the lane's front")
+	w:delete(units[1])
+
+	for f = 1, 60 do
+		frame(all)
+		check("deleted, frame " .. f, all)
+
+		if not w:entry(units[1]) then
+			break
+		end
+	end
+
+	t.eq(w:entry(units[1]), nil, "released")
+	t.eq(last.li, 1, "the last member in the front slot")
+
+	for f = 1, 10 do
+		frame(all)
+		check("after the release, frame " .. f, all)
+	end
 end)
 
 test("a reused entry takes its spare state and slot cache again; a detach trims the pool", function(t)

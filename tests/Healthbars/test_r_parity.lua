@@ -488,7 +488,10 @@ function Twin:compare_status()
 
 	self.last_polls = s.polls
 
-	for _, field in ipairs({ "timer", "polls", "n", "sig_n", "shown_n" }) do
+	-- The timer through Records.status_timer: the poll lane keeps it apart while the state is in it.
+	t.eq(self.Records.status_timer(self.st, e), hm.timer, where .. ": the state's timer")
+
+	for _, field in ipairs({ "polls", "n", "sig_n", "shown_n" }) do
 		t.eq(s[field], hm[field], where .. ": the state's " .. field)
 	end
 
@@ -2259,7 +2262,7 @@ tests[#tests + 1] = { "R3 state twin: births and burns give Path R's states thei
 						local where = schedule .. ", frame " .. twin.frame_count .. ", " .. x.unit
 
 						t.ok(e.status, where .. ": a state")
-						t.eq(e.status.timer, hm.timer, where .. ": timer")
+						t.eq(Records.status_timer(st, e), hm.timer, where .. ": timer")
 						t.eq(e.status.polls, hm.polls, where .. ": polls")
 						t.eq(e.status.n, hm.n, where .. ": n")
 						compared = compared + 1
