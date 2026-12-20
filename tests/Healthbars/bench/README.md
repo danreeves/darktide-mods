@@ -127,6 +127,10 @@ left out for a Healthbars without the counters, and while the status engine is.
 - Run `{ op = "remove" }` before any mod reload. A swapped field left in place during a reload confuses DMF's hook
   records.
 - Never in a public mission. In a private Mission Board mission, only a passive capture as a client: no `spawn`, `despawn`, `despawn_all`, boss-bar or enemy-loop commands. Spawning and despawning work only as host, in the Psykhanium.
+  A match through the Mission Board's queue is a public mission on a dedicated server, also for a tester alone: R4's
+  session's first mission was one, and a passive capture ran there by mistake; its numbers were not used. A private
+  mission needs a strike team of at least two players, so a client run needs a second player; alone, a solo-play mod
+  makes the tester the host (2026-12-20).
 - Use a minimal load order: DMF, Healthbars, LuaExec. UIThrottle throttles marker updates, and other mods hook the
   world markers. Run one extra set with UIThrottle on if real-world numbers are wanted.
 - Turn frame generation off and keep the resolution fixed. Frame generation changes the game's own frame rate, the `dt`
@@ -156,6 +160,16 @@ left out for a Healthbars without the counters, and while the status engine is.
   field, which the harness's instance wrapper calls through. The conditions change no setting. A block that records
   across a change mixes two configurations, so measured runs change settings only between runs (R-17); during a run,
   only in one whose blocks are not used (R-19's toggles).
+- A DMF reload and a game-state change (into or out of a mission, the Psykhanium or the Mourningstar) both save the
+  mod settings, so `settings_restore` comes before either, and the settings file is checked afterwards. In R4's
+  session a mission's text settings were still on when the tester left it, and the game saved them; they were
+  restored and saved again about a minute later.
+- Hits, kills and buffs run inside the frame. A hit through `Attack.execute` straight from `dt-cli exec` runs outside
+  it and fails in the game's backstab check with `Vector3 expected, got userdata` [runtime]: the positions it reads
+  from `POSITION_LOOKUP` [src `scripts/utilities/attack/attack_positioning.lua:18-21`] are the frame's Vector3
+  temporaries [inferred]. Use the numbers condition, or a test-only scheduler that runs the call inside the frame
+  (R4's session hooked one on `GameplayStateRun.update` through LuaExec's mod, for buffs, HUD rebuilds, setting
+  changes mid-fight, the death and the rescue).
 
 ## Commands
 
@@ -168,7 +182,7 @@ left out for a Healthbars without the counters, and while the status engine is.
 | `start` | Start a run: `pattern` (condition names in order) or `a`, `b` and `repeats` for ABBA, plus `conditions`, `frames` (300), `drop` (60) and `clear_results` (true). Refuses a `numbers` or `status` condition outside the Psykhanium, as a client, or without a live minion the harness spawned; a `status` other than the four loads, two loads in one run, and the `dots` load in a run with a numbers condition |
 | `results`, `raw`, `clear` | Per-block summaries (mean, median, P95, P99, min, max; with Path R also its counters when the block's recording started and ended, `r_at_start` and `r_at_end`, `r_us_per_drawn_bar`, its text counters per recorded frame (`r_text_counters`: `texts_drawn` min, median, max and mean, `numbers_live`, `numbered_candidates`, `numbered_in_view` and `dps_reports` min, median and max) and `r_us_per_text`, the median of `r_upd + r_drw` over the median of `texts_drawn` where that is above 0; the status engine's counters at the same two points, `status_at_start` and `status_at_end`, and `status_per_frame`; with the numbers condition its hits in the recorded frames, `numbers`: `hits`, `hits_per_s`, `kb` and `kb_per_hit` (Lua KB allocated inside the hits, outside every timed section; a GC step inside one lowers it), `late` (frames that found the schedule more than an interval behind) and the skips by reason; `grid_counters`: min, median, max and mean per recorded frame of `r_grid_records`, `r_grid_icons`, `r_grid_texts`, `r_grid_glyphs`, `r_lane`, `r_status_only`, `m_grid_records`, `m_grid_icons`, `m_grid_texts` and `m_grid_glyphs`; with Path R since R3 `r_status_per_frame`, its status events per recorded frame from its counters at the block's start and end: `status_states` (states made), `status_ticks` (due poll ticks), `status_burns`, `status_repacks` (slot writes), `status_promotions` and `status_windows` (by a poll), and `reports` (the attack reports it read); with the status condition its work in the recorded frames, `status_load`: `load`, `visits`, `adds`, `refreshes`, `skipped_gone`, `late`, `health_changes`, `kb` and `kb_per_visit`, the Lua KB allocated inside the visits, outside every timed section) and per-condition means with standard errors, with Path R's bars drawn (`r_drawn_mean`, and `r_drawn_min`, the fewest in any frame) and texts drawn (`r_texts_mean`); one block's raw series (`block = n`); forget the results |
 | `spawn` | Queue `count` enemies of `breed`, passive with perception off, on a grid `min_distance` to `max_distance` m (10-20) ahead of the camera, `spacing` m apart (1.5) |
-| `despawn`, `despawn_all` | Despawn the harness's enemies, or every minion. Either stops the numbers and status conditions while they are on (the status condition removes its Focus Targets first), and a run with them (`run.error`) |
+| `despawn`, `despawn_all` | Despawn the harness's enemies, or every minion. Either stops the numbers and status conditions while they are on (the status condition removes its Focus Targets first), and a run with them (`run.error`). A run with neither condition goes on after them and records the next enemies: end it with `remove`, then `install` again (R4's session) |
 | `show_boss_bars`, `hide_boss_bars` | Start or end a boss health bar for each spawned enemy that has one. The boss HUD ignores encounters in the Psykhanium, so the harness hides the game mode from that check during the call only. |
 | `boss_dump` | Per boss health element (the HUD's and the spectator HUD's): its bars (group, unit, breed, encounter, alive, the indicators its state holds, and `name_width`: the boss name's width Healthbars measured for a top bar's layout, -1 when it could not, absent before it measured) and every group (its widgets, and Healthbars' indicator widget, in the group or, while it shows nothing, parked out of it (`parked`): name, node, `healthbars_dynamic`, `visible`, active flag, slot count, offset, and each placed slot's icon, text, position, `size` (its icon box's width: 25, or smaller in a row shrunk to fit its bar) and `font` (its number's font size), listed only while the widget holds a complete write: a widget never written has the engine's placeholder material in every icon; `node`, its health widget's node: `health_bar` for the top line, `extra_anchor_center` for bars 3 to 6). On the top line also the name and the marks as Healthbars left them (8i): `name_y` (the name's offset y: -48 where vanilla puts it, 8 below the bar), `under` (Healthbars put the group in the layout with the name below the bar), `marks` (each grudge mark label and Literal Blight Marks icon the widget has: `id`, offset `y`, `dy` (the move Healthbars applied), `written` (the y it wrote), a label's `text`, an icon's `shown`) and `marks_bottom` (the bottom of Literal Blight Marks' lines the mover recorded). On bars 3 to 6, `push`: the push below the top bar above (8h; 0 without one), only from a Healthbars with the records below. Per element, `push`: the move of the whole boss HUD from Healthbars' record of the element (`mod._boss_push_records`): `applied` (UI px), `target`, `blocked`, `top_rel` (the reserved rows' top relative to the bar's centre; absent while nothing is reserved), `under`, the `occupants` the record found in the element's HUD (`compass` with `show` and `visible`, `progress` with `active`, `banner` with `visible`; `false` for one that HUD does not have) and `bottom`, B now, from Healthbars' own reader (`mod._boss_occupant_bottom`) at the HUD scale (`render_scale`); `{ recorded = false }` before the element's first update, absent for a Healthbars before 8i. Also which element Healthbars tracks, and `boss_force_writes`. Reads only. |
 | `progress_bar` | `{ open = true }` shows the large objective progress bar, one of the three things the boss HUD moves down for (8i): the own HUD's `HudElementObjectiveProgressBar` gets a stand-in objective through its `event_objective_progress_bar_open`, as a mission's objective with a large progress bar opens it, but for that element only. The stand-in has what the element calls on it (`header()`, the bar's title "Healthbars bench"; `progression()`, `progress` from the command, 0 to 1, default 0.5; `ui_state()`, `"default"`). One at a time: a second `open` is refused while the first is shown. `{ open = false }` closes it, and so does `remove`. A stand-in left in an element that a new HUD replaced goes with that element. For FT-25 in the Psykhanium, which has no objective with a progress bar; an error without the element. |
@@ -500,6 +514,11 @@ Settings change with `settings_apply` between runs, never during a measured one.
 
 ## Protocol: R4, the default renderer
 
+Run on 2026-12-20 on `f902fb5`'s mod files with the harness at `f902fb5` (regression tests, "R4's session";
+performance report 7.23): every step of part 1; part 2 as host, in missions with a solo-play mod, as a private mission needs
+a second player (see "Rules"), so its client rows wait for the plan's session D2. The lessons of the run are at the
+end of this protocol.
+
 R4 makes Path R the only renderer. From the R4 commit that removes the renderer switch on, Healthbars has its runtime
 (`_hb_runtime`) and neither `_renderer` nor `dev_set_renderer`. The harness counts such a Healthbars as Path R:
 `{ renderer = "r" }` holds without a switch, so the conditions above keep working as written; `start` refuses
@@ -573,7 +592,10 @@ is wanted. The regression tests' rows give what each must show.
 12. **R-15, R-16, R-26, Path R's side, at 1920×1080 and HUD scale 75 %** (H sets the resolution and the scale, A forces
     the bars visible): R3's R-26 step above with Path R alone (a fixed camera; full, damaged, animating and shielded
     bars; `free6`, then `dots`; R-16's hits and its Scab Mauler), with screenshots; then back to the maintainer's own
-    resolution and scale. Expected: R3's screenshots at 2560×1440 and 100 %, scaled.
+    resolution and scale. Expected: R3's screenshots at 2560×1440 and 100 %, scaled: bars and grid by the HUD scale,
+    within a pixel; the damage numbers', DPS report's and label's places by the HUD scale, their font sizes by
+    `RESOLUTION_LOOKUP.scale`, the world markers' rule (corrected after the run, regression tests, "R4's
+    session").
 13. **I15** (H): ping a Rager whose bar shows; a screenshot: which is on top is recorded, nothing else expected.
 14. **R-10, LC-11, MEM-02, MEM-03** (A): 100 spawn-and-kill cycles, then Path R's caches and the HUD's
     `_widgets_by_name` read; then, asked first, `remove` and 10 reloads 20 s apart with 8 Ragers (minimal load order):
@@ -582,7 +604,8 @@ is wanted. The regression tests' rows give what each must show.
 Between the parts, **LC-09** (A sets, H looks): the full debug display in the Psykhanium, then the Mourningstar, then
 the mission: the debug display only inside the Psykhanium.
 
-**Part 2, a private Mission Board mission as a client** (all H; the harness passive, see "Rules"):
+**Part 2, a private Mission Board mission as a client** (all H; the harness passive, see "Rules"; on 2026-12-20 it ran
+as host, in missions with a solo-play mod, see the lessons below):
 
 15. **R-04, PF-16:** a 10-minute fight with bots: no error, no ring warning; bars follow damage from every source;
     the client's cost per bar reported.
@@ -596,6 +619,37 @@ the mission: the debug display only inside the Psykhanium.
 
 Optional, if the maintainer wants them: R-05 and CMP-08 (UIThrottle, after a restart). Clean up as in R3's protocol:
 `remove`, `settings_restore`, `despawn`, `start_enemies_loop`, then the settings file checked.
+
+**Lessons of the run** (2026-12-20):
+
+- A run with neither the numbers nor the status condition outlives `despawn`: end it with `remove`, then `install`
+  again (see "Commands").
+- Hits, kills and buffs only from inside the frame (see "Rules").
+- `settings_restore` before every DMF reload and every game-state change, which both save the settings (see "Rules").
+- A Mission Board queue match is a public mission: no harness there. A private mission needs a second player; with a
+  solo-play mod the tester hosts, and the rows run there are host results (see "Rules").
+- Spectating as host in a mission, as the 2026-12-16 session did it in a solo Expedition (regression tests,
+  "Host: a solo Expedition"), with the tester's agreement and each step from inside the frame:
+  - the game mode's failure check replaced on the running instance, not on its class, so that the mission does not
+    end when the last human player dies, and put back afterwards; it returns three values [src
+    `scripts/managers/game_mode/game_modes/game_mode_coop_complete_objective.lua:91, 230`]:
+
+    ```lua
+    local gm = rawget(Managers.state.game_mode, "_game_mode")
+    local had_own = rawget(gm, "_failure_conditions_met")
+    gm._failure_conditions_met = function () return false, false, false end
+    -- afterwards: rawset(gm, "_failure_conditions_met", had_own)
+    ```
+
+  - the death through `PlayerDeath.die(unit, nil, nil, "damage")` (`scripts/utilities/player_death.lua`): with any
+    other reason the function calls the telemetry first, which fails from an exec chunk;
+  - the rescue of the hogtied player through the assist's forced path:
+    `ScriptUnit.extension(unit, "unit_data_system"):write_component("assisted_state_input").force_assist = true`.
+
+  The player was hogtied and spectating 21-27 s after the death.
+- For screenshots against a reference, set every display mode the reference used, not only its load: step 12's first
+  round missed the six-debuff scene with the label on, through a fault of the test driver and a label setting left
+  off, and ran with the tester's display modes; the retakes set R3's.
 
 ## Profiling in the game
 
