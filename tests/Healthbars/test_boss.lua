@@ -27,7 +27,9 @@
 --
 -- Nothing left out (8f): check_bars also checks that the fresh write placed every indicator of the
 -- state and that the bar's rows fit it (check_rows): every icon within the bar's width, none on
--- another, full size while a row fits, else shrunk just enough; slot 1 where the definition has it.
+-- another, full size while a row fits, else shrunk just enough; the bar's left end, which the widget
+-- keeps from its first write (increment 13), at the definition's slot 1 x, and slot 1 there while it
+-- is empty.
 --
 -- Two rows on bars 3-6 (8g): an on-demand bar's fresh write uses the row key dynamic_row gives from
 -- vanilla's data (the two rows on the centre anchor, one row off it), and check_rows also checks that
@@ -903,18 +905,24 @@ install_oracles = function(world)
 	end)
 end
 
--- A boss indicator widget's occupied slots against its bar: each icon's box within the bar, from its
--- left end L (the definition's slot 1 x - 12.5) to L + W (the widget's healthbars_row_width, the bar's
--- width; 228 without one, the writer's default); no two boxes of a row (the occupied slots on one y)
--- overlapping; a row of c boxes 25 exactly while c icons fit W at full size (29 c - 4 <= W), else
--- 25 W / (29 c - 4); and slot 1 where the definition has it, empty or not. On an on-demand bar on the
--- centre anchor (group: its widget group), every box ends 2 or more above the background of the
--- group's toughness bar, which vanilla places 14 above the health bar on the same node
--- (hud_element_boss_health.lua:479-480), both centred on it, whether the boss has toughness or not.
+-- A boss indicator widget's occupied slots against its bar: the bar's left end the widget keeps from
+-- its first write (content.healthbars_left_x, Layout.apply_boss) the definition's slot 1 x; each
+-- icon's box within the bar, from its left end L (that x - 12.5) to L + W (the widget's
+-- healthbars_row_width, the bar's width; 228 without one, the writer's default); no two boxes of a row
+-- (the occupied slots on one y) overlapping; a row of c boxes 25 exactly while c icons fit W at full
+-- size (29 c - 4 <= W), else 25 W / (29 c - 4); and slot 1, while empty, where the definition has it
+-- (a row may start at slot 1). On an on-demand bar on the centre anchor (group: its widget group),
+-- every box ends 2 or more above the background of the group's toughness bar, which vanilla places
+-- 14 above the health bar on the same node (hud_element_boss_health.lua:479-480), both centred on it,
+-- whether the boss has toughness or not.
 local function check_rows(t, world, widget, where, group)
 	local style = widget.style
 	local x1 = world.definition_of[widget].style.boss_status_icon_1.offset[1]
-	local left, width = x1 - 12.5, widget.content.healthbars_row_width or 228
+	local left_x = widget.content.healthbars_left_x
+
+	t.eq(left_x, x1, where .. ": the bar's left end kept at the definition's slot 1 x")
+
+	local left, width = left_x - 12.5, widget.content.healthbars_row_width or 228
 	local rows, ys = {}, {}
 	local toughness = group and widget.content.healthbars_dynamic == true and
 		widget.scenegraph_id == "extra_anchor_center" and group.toughness
@@ -929,7 +937,9 @@ local function check_rows(t, world, widget, where, group)
 		t.eq(style.boss_status_icon_1.vertical_alignment, "center", where .. ": the slots' alignment")
 	end
 
-	t.eq(style.boss_status_icon_1.offset[1], x1, where .. ": slot 1 where the definition has it")
+	if not occupied(widget, 1) then
+		t.eq(style.boss_status_icon_1.offset[1], x1, where .. ": slot 1, empty, where the definition has it")
+	end
 
 	for slot = 1, 16 do
 		if occupied(widget, slot) then
@@ -2582,7 +2592,7 @@ local function fifteen_test(t, classic)
 	end
 
 	-- (a) Seven, six bars and one queued: the double bars in the two rows at full size (9 fit 305) with
-	-- the names under them (8i), or in the fallback above the wide name, shrunk to 305 from slot 2;
+	-- the names under them (8i), or in the fallback above the wide name, shrunk to 305 from slot 1;
 	-- bars 3-6 in the two rows, the 9 debuffs by the bar shrunk to 228.
 	local function options(o)
 		if not classic then
@@ -2608,7 +2618,7 @@ local function fifteen_test(t, classic)
 		if i <= 2 and classic then
 			holds_two(world, bar, 1, "seven, bar " .. i .. " two rows above the bar")
 		elseif i <= 2 then
-			holds(world, bar, 2, -77, 305 / 431, "seven, bar " .. i .. " above the name")
+			holds(world, bar, 1, -77, 305 / 431, "seven, bar " .. i .. " above the name")
 		else
 			holds_two(world, bar, 228 / 257, "seven, bar " .. i .. " two rows")
 		end
@@ -2709,7 +2719,7 @@ local function fifteen_test(t, classic)
 
 		if widget.offset[2] == 0 then
 			top = top + 1
-			holds(world, bar, 2, -77, 305 / 431, "Recolor bar " .. i .. " above the name")
+			holds(world, bar, 1, -77, 305 / 431, "Recolor bar " .. i .. " above the name")
 		else
 			lower = lower + 1
 			holds(world, bar, 2, -32, 305 / 431, "Recolor bar " .. i .. " by the bar")
@@ -3292,6 +3302,172 @@ local function spectator_garbage(t, strong)
 	collectgarbage("collect")
 
 	return held.element ~= nil, other_records(world)
+end
+
+-- ---------------------------------------------------------------------------------------------------
+-- Increment 13: the bar's left end, which the boss writer keeps from a widget's first write.
+-- ---------------------------------------------------------------------------------------------------
+
+-- Every kind of boss indicator widget keeps its definition's slot 1 x as the bar's left end from its
+-- first write on (content.healthbars_left_x, Layout.apply_boss), also when that write is a row of 16,
+-- which starts at slot 1 and moves it: the top bars' widgets (groups 1-3), bars 3-6's own
+-- (made by the update hook) and, with `recolor`, Recolor-like copies of the double bars' definitions.
+-- The registry has 15 kinds, so the rows of 16 come from a stand-in status engine with 7 DoTs and 9
+-- debuffs, which the layout's writer takes for those writes only (its upvalue STATUS); no frame runs
+-- meanwhile.
+-- * Before the first frame, each widget the element made gets its first write from the stand-in: one
+--   row of 16 by the bar.
+-- * Then the bosses, and frames with check_bars (check_rows: the kept left end).
+-- * Then each drawn bar's widget, bars 3-6's included, as a load before this rule leaves it (no left
+--   end kept, slot 1 where the definition has it), gets a row of 16 by the bar, above the name and by
+--   the bar again, and a fresh widget from its definition (UIWidget.init, as the element makes them)
+--   its first write; then frames again.
+local function left_end_test(t, recolor)
+	local world = world_of(t, { recolor = recolor and { lines = 3, columns = 4 } or nil,
+		settings = { stagger = true } })
+	local element = world.element
+	local UIWidget = world.G.require("scripts/managers/ui/ui_widget")
+	local _, Layout = world:status()
+	local apply_boss = Layout.apply_boss
+	local index, original
+
+	for i = 1, 255 do
+		local name, value = debug.getupvalue(apply_boss, i)
+
+		if name == nil then
+			break
+		elseif name == "STATUS" then
+			index, original = i, value
+		end
+	end
+
+	t.ok(index, "the writer's status engine")
+
+	-- The stand-in: ids 1-7 DoTs, 8-16 debuffs, each showing its id.
+	local record = { color = { 255, 1, 2, 3 }, text_color = { 255, 255, 255, 0 }, font_size = 14, centered = false }
+	local is_dot, list = {}, {}
+
+	for id = 1, 16 do
+		is_dot[id], list[id] = id <= 7, id
+	end
+
+	local stand_in = {
+		IS_DOT = is_dot,
+		present = function(_, id)
+			record.icon, record.text = "icon_" .. id, tostring(id)
+
+			return record
+		end,
+		mark_shown = function(st)
+			st.dirty = false
+		end,
+	}
+
+	-- A row of 16 written into `widget` with the row key `row`, through the stand-in.
+	local function write16(widget, row)
+		local state = { n = 16, list = list, dirty = true, boss_stamp = 0, applied_revision = -1 }
+
+		debug.setupvalue(apply_boss, index, stand_in)
+
+		local ok, placed = pcall(apply_boss, widget, state, row, -1)
+
+		debug.setupvalue(apply_boss, index, original)
+
+		if not ok then
+			error(placed, 0)
+		end
+
+		return placed
+	end
+
+	-- The widget holds the 16 in slots 1-16 at y, from the bar's left end x1 (the widget keeps it),
+	-- shrunk to the widget's width where 16 do not fit it (29 * 16 - 4 = 460).
+	local function holds16(widget, x1, y, label)
+		local width = widget.content.healthbars_row_width or 228
+		local f = width >= 460 and 1 or width / 460
+
+		t.eq(widget.content.healthbars_left_x, x1, label .. ": the bar's left end")
+
+		for slot = 1, 16 do
+			local icon = widget.style["boss_status_icon_" .. slot]
+			local x = f == 1 and x1 + 29 * (slot - 1) or x1 - 12.5 + (29 * (slot - 1) + 12.5) * f
+
+			t.eq(widget.content["boss_status_icon_" .. slot], "icon_" .. slot, label .. ", slot " .. slot)
+			t.ok(math.abs(icon.offset[1] - x) < 1e-9 and icon.offset[2] == y and math.abs(icon.size[1] - 25 * f) < 1e-12,
+				string.format("%s, slot %d: at %s, %s size %s; expected %s, %s, %s", label, slot, icon.offset[1],
+					icon.offset[2], icon.size[1], x, y, 25 * f))
+		end
+	end
+
+	-- Before the first frame: each widget the element made, its first write a row of 16 by the bar.
+	local made = 0
+
+	for group_index, group in pairs(element._widget_groups) do
+		local widget = world:indicator(group)
+
+		if widget then
+			local label = "group " .. group_index .. " before the first frame"
+
+			t.eq(widget.content.healthbars_left_x, nil, label .. ": no left end before the first write")
+			t.eq(write16(widget, true), 16, label)
+			holds16(widget, world.definition_of[widget].style.boss_status_icon_1.offset[1], -32, label)
+			made = made + 1
+		end
+	end
+
+	-- The single bar's and the double bars' widgets, and Recolor's copies (bars 3-12).
+	t.eq(made, recolor and 13 or 3, "the widgets the element made")
+
+	local count = recolor and 12 or 7
+
+	for k = 1, count do
+		full_boss(world, k)
+	end
+
+	run(t, world, 12, "the bosses")
+	expect_quiet(t, world, 3, "the bosses")
+
+	local top, dynamic, copies = 0, 0, 0
+
+	for i, bar in ipairs(world:mapping()) do
+		local widget = world:indicator(bar.group)
+		local definition = world.definition_of[widget]
+		local x1 = definition.style.boss_status_icon_1.offset[1]
+		local label = "bar " .. i .. " (group " .. bar.index .. ")"
+
+		t.eq(widget.content.healthbars_left_x, x1, label .. ": the bar's left end kept")
+		-- A load before this rule never moved slot 1, nor did these writes: no row above the name.
+		t.eq(widget.style.boss_status_icon_1.offset[1], x1, label .. ": slot 1 where the definition has it")
+		widget.content.healthbars_left_x = nil
+		t.eq(write16(widget, true), 16, label)
+		holds16(widget, x1, -32, label .. ", 16 by the bar")
+		t.eq(write16(widget, -1e9), 16, label)
+		holds16(widget, x1, -77, label .. ", 16 above the name")
+		t.eq(write16(widget, true), 16, label)
+		holds16(widget, x1, -32, label .. ", 16 by the bar again")
+
+		-- A fresh widget from the same definition, its first write a row of 16 by the bar.
+		local fresh = UIWidget.init("fresh", definition)
+
+		t.eq(write16(fresh, true), 16, label .. ", a fresh widget")
+		holds16(fresh, x1, -32, label .. ", a fresh widget")
+
+		if widget.content.healthbars_dynamic == true then
+			dynamic = dynamic + 1
+		elseif bar.index <= 3 then
+			top = top + 1
+		else
+			copies = copies + 1
+		end
+	end
+
+	t.eq(top, 2, "the double bars")
+	t.eq(dynamic, recolor and 0 or 4, "bars 3-6's own widgets")
+	t.eq(copies, recolor and 10 or 0, "Recolor's copies")
+
+	-- The next frames write each bar's own boss again, from the kept left end.
+	run(t, world, 6, "after the rows of 16")
+	expect_quiet(t, world, 3, "after the rows of 16")
 end
 
 return {
@@ -4822,6 +4998,14 @@ return {
 
 	{ "15 indicators on every bar kind: none left out, shrunk only where a row does not fit (fallback)", function(t)
 		fifteen_test(t, false)
+	end },
+
+	{ "the top bars' and bars 3-6's widgets keep their definition's slot 1 x as the bar's left end, also when their first write is a row of 16", function(t)
+		left_end_test(t, false)
+	end },
+
+	{ "Recolor-like copies keep their definition's slot 1 x as the bar's left end, also when their first write is a row of 16", function(t)
+		left_end_test(t, true)
 	end },
 
 	-- In the fallback, where the names are measured (8e), and with the names under the top bars (8i),

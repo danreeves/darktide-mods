@@ -27,8 +27,9 @@
 --   into one row one stride above the name, from slot 1 at the rows' left end.
 -- * A boss row that holds more indicators than fit the widget's healthbars_row_width (the bar's
 --   width) at full size is shrunk just enough, its icons, gaps and numbers alike, to span the bar
---   from its left end (Layout.boss_row_scale). A shrunk row above the name starts at slot 2, so that
---   slot 1 keeps the definition's x.
+--   from its left end (Layout.boss_row_scale). The writer takes that left end from slot 1's x at the
+--   widget's first write and keeps it in the widget's content (healthbars_left_x), so any row,
+--   shrunk or not, may start at slot 1.
 -- The packers take the active indicators as entry ids in placement order (the DoTs, then the
 -- debuffs, each in their fixed order), with is_dot[id] telling them apart, and write the placements
 -- into the caller's arrays. They allocate nothing.
@@ -39,8 +40,9 @@
 -- (Layout.apply_boss, called every frame and written again only when the widget does not hold its
 -- state's last write with the current settings and row key, a write setting every slot's position
 -- and box size; Layout.hide_boss). They allocate nothing either, apart from a boss widget's first
--- entry in the boss writer's record. For a renderer without widgets, Layout.write_overhead writes
--- what apply_overhead would into a slot cache instead (Path R, HealthbarsRecords.lua).
+-- entry in the boss writer's record and the bar's left end its first write keeps in the widget's
+-- content. For a renderer without widgets, Layout.write_overhead writes what apply_overhead would
+-- into a slot cache instead (Path R, HealthbarsRecords.lua).
 
 local math_floor = math.floor
 
@@ -243,7 +245,7 @@ end
 -- with none the DoTs the row nearest it.
 -- single_row: every entry in the row nearest the bar, the DoTs first. The row nearest the bar starts
 -- at slot COLS + 1 while it holds COLS or fewer (26.10.24's slots), else at SLOTS + 1 - its count, so
--- it ends at slot SLOTS (the registry has at most COLS DoTs and fewer entries than SLOTS, test_layout).
+-- it ends at slot SLOTS (the registry has at most COLS DoTs and at most SLOTS entries, test_layout).
 -- Returns the number of placements, how many of them are in the row farther from the bar, and the
 -- first slot of the row nearest it.
 function Layout.pack_boss(list, n, is_dot, single_row, out_entry, out_slot)
@@ -440,8 +442,9 @@ end
 
 -- The slot cache of a renderer without widgets (Path R, HealthbarsRecords.lua), which
 -- Layout.write_overhead fills: slots[1..n], the placed slots that draw something, in slot order;
--- made, the slot records made so far, which it keeps (at most the 8 debuffs' and 6 DoTs' slots that
--- can draw); ni, nt and gl, the icons, the texts and the texts' characters among the n.
+-- made, the slot records made so far, which it keeps (at most the 8 debuffs' slots and one per DoT
+-- kind, the slots that can draw); ni, nt and gl, the icons, the texts and the texts' characters among
+-- the n.
 function Layout.new_overhead_cache()
 	return { slots = {}, made = 0, n = 0, ni = 0, nt = 0, gl = 0 }
 end
@@ -620,7 +623,8 @@ end
 -- with `above`, else the row nearest the bar (lifted with `lift`); at scale 1 from left_x at the full
 -- stride (the definition's numbers again), else scaled from the bar's left end
 -- (Layout.boss_row_scale). Set on every write, so a widget's layout follows from its last write alone.
--- left_x: slot 1's x, which no write changes (a shrunk row above the name starts at slot 2).
+-- left_x: the definition's slot 1 x, which Layout.apply_boss keeps in the widget's content from its
+-- first write on, as a row from slot 1 moves slot 1.
 local function place_boss_slots(style, left_x, above, row_first, scale, lift)
 	local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
 	local row_y = above and BOSS_ABOVE_Y or lift and BOSS_NEAR_Y_LIFTED or BOSS_NEAR_Y
@@ -673,7 +677,8 @@ end
 --
 -- Every placed indicator gets a slot; a row that does not fit its bar's width at full size is shrunk
 -- (Layout.boss_row_scale); every write sets every slot's position and box size, and each placed
--- slot's font size.
+-- slot's font size. The positions start from the bar's left end, slot 1's x at the widget's first
+-- write, which the writer keeps in content.healthbars_left_x.
 --
 -- row, the row key:
 --   true      only the row nearest the bar is used: another mod moved the bar into a lower row, or an
@@ -711,8 +716,19 @@ function Layout.apply_boss(widget, state, row, key)
 	content.healthbars_indicator_active = false
 
 	local style = widget.style
-	local slot1 = style and style[BOSS_ICON_IDS[1]]
-	local left_x = slot1 and slot1.offset and slot1.offset[1]
+	-- The bar's left end: slot 1's x at the widget's first write, kept in its content, as a row from
+	-- slot 1 moves slot 1 afterwards. No write before that one moved it: a load before this rule (a hot
+	-- reload keeps the widgets) started a shrunk row above the name at slot 2, so slot 1 stayed where
+	-- the definition has it.
+	local left_x = content.healthbars_left_x
+
+	if left_x == nil then
+		local slot1 = style and style[BOSS_ICON_IDS[1]]
+
+		left_x = slot1 and slot1.offset and slot1.offset[1]
+		content.healthbars_left_x = left_x
+	end
+
 	local n = state.n
 	local lift = row == ROW_LIFT
 	local placed, above = 0, false
@@ -741,20 +757,12 @@ function Layout.apply_boss(widget, state, row, key)
 			row_first, upper = 1, 0
 		end
 
-		-- The row farther from the bar holds the DoTs, at most 6, and never shrinks (test_layout).
+		-- The row farther from the bar holds the DoTs, at most COLS, which fit the narrowest bar with two
+		-- rows (228) at full size, so it never shrinks (test_layout).
 		scale = boss_row_scale(placed - upper, width or DEFAULT_ROW_WIDTH)
 
 		if scale ~= 1 then
 			counters.boss_shrinks = counters.boss_shrinks + 1
-
-			-- Slot 1 keeps the definition's x, where every write reads left_x.
-			if above then
-				row_first = 2
-
-				for p = 1, placed do
-					place_slot[p] = p + 1
-				end
-			end
 		end
 
 		for k = 1, placed do

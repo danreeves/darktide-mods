@@ -893,8 +893,11 @@ function Pair:dry_poll_differs(show_dots, show_debuffs)
 end
 
 -- The bar's width, a field the oracle's definition does not have (the current file's
--- create_vanilla_boss_indicator_definition).
-local BOSS_EXCLUDE = { healthbars_row_width = true }
+-- create_vanilla_boss_indicator_definition), and the bar's left end, which the current boss writer
+-- keeps in a widget's content from its first write (Layout.apply_boss); the oracle's writer has
+-- neither. The full comparison compares the styles, so there every position the current writer takes
+-- from that left end is the oracle's.
+local BOSS_EXCLUDE = { healthbars_row_width = true, healthbars_left_x = true }
 
 local BOSS_ICONS, BOSS_TEXTS = {}, {}
 

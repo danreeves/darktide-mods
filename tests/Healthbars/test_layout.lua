@@ -102,10 +102,10 @@ end
 -- `row` (the boss name's left edge) they move into one row above the name when an icon of the two rows
 -- at full size from x1 (the definition's slot 1) ends less than 4 units left of it. The one row that
 -- may shrink is the row above the name, else the row nearest the bar: the latter starts at slot 9
--- while it holds 8 or fewer, else ends at slot 16; the former starts at slot 1, or at 2 when it does
--- not fit the bar's `width` at full size, so slot 1 stays where the definition has it. Returns
--- { slot_of = slot -> id, first = the row's first slot, count = its ids, f = its scale, y = its y,
--- above = whether it is above the name }.
+-- while it holds 8 or fewer, else ends at slot 16; the former starts at slot 1, shrunk or not (the
+-- writer keeps the bar's left end from the widget's first write). Returns { slot_of = slot -> id,
+-- first = the row's first slot, count = its ids, f = its scale, y = its y, above = whether it is
+-- above the name }.
 local function boss_model(upper, near, row, width, x1)
 	local above = false
 
@@ -136,7 +136,7 @@ local function boss_model(upper, near, row, width, x1)
 	local slot_of = {}
 
 	if above then
-		first = f == 1 and 1 or 2
+		first = 1
 	else
 		for j, id in ipairs(upper) do
 			slot_of[j] = id
@@ -189,6 +189,202 @@ local function lcg(seed)
 
 		return state % n
 	end
+end
+
+-- A stand-in status engine for the layout alone, over the entry ids 1..entries, the first `dots` of
+-- them DoTs: what each id shows follows from the id alone (its font size: stand_in_font).
+local STAND_IN_FONTS = { 14, 24, 10, 11, 9 }
+
+local function stand_in_font(id)
+	return STAND_IN_FONTS[(id - 1) % #STAND_IN_FONTS + 1]
+end
+
+local function stand_in_status(entries, dots)
+	local is_dot = {}
+	local record = { color = { 255, 1, 2, 3 }, text_color = { 255, 4, 5, 6 } }
+
+	for id = 1, entries do
+		is_dot[id] = id <= dots
+	end
+
+	return {
+		IS_DOT = is_dot,
+		present = function(_, id)
+			record.text, record.icon = tostring(7 * id), "icon_" .. id
+			record.font_size, record.centered = stand_in_font(id), id % 3 == 0
+
+			return record
+		end,
+		mark_shown = function(st)
+			st.dirty = false
+		end,
+	}
+end
+
+-- A boss widget as the definition builds it, over a bar `width` wide centred at `centre`, its
+-- content's healthbars_row_width `row_width` (nil: `width`; false: none). Returns the widget and its
+-- slots (Layout.boss_grid's).
+local function stand_in_boss_widget(Layout, width, centre, row_width)
+	local icon_ids, text_ids = Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS
+	local grid = Layout.boss_grid(width, centre)
+	local content, style = {}, {}
+
+	if row_width ~= false then
+		content.healthbars_row_width = row_width or width
+	end
+
+	for slot = 1, 16 do
+		local x, y = grid.x[slot], grid.y[slot]
+
+		style[icon_ids[slot]] = { offset = { x, y, 100 }, size = { 25, 25 }, color = { 0, 255, 255, 255 } }
+		style[text_ids[slot]] = { offset = { x, y, 101 }, size = { 25, 25 }, text_color = { 0, 255, 255, 255 },
+			font_size = 14, text_horizontal_alignment = "right", text_vertical_alignment = "bottom" }
+		content[icon_ids[slot]] = "content/ui/materials/base/ui_default_base"
+		content[text_ids[slot]] = ""
+	end
+
+	return { visible = true, content = content, style = style }, grid
+end
+
+-- A stand-in state of d DoTs (ids 1..d) and b debuffs (ids dots + 1 .. dots + b), always due a
+-- write; `st` is filled again when given.
+local function stand_in_state(dots, d, b, st)
+	st = st or {}
+	st.n, st.list, st.dirty, st.boss_stamp, st.applied_revision = 0, st.list or {}, true, 0, -1
+
+	for id = 1, d do
+		st.n = st.n + 1
+		st.list[st.n] = id
+	end
+
+	for id = dots + 1, dots + b do
+		st.n = st.n + 1
+		st.list[st.n] = id
+	end
+
+	return st
+end
+
+-- A copy of a boss widget's content and styles, to compare a later write with.
+local function copy_boss_widget(widget)
+	local function copy(value)
+		if type(value) ~= "table" then
+			return value
+		end
+
+		local result = {}
+
+		for k, v in pairs(value) do
+			result[k] = copy(v)
+		end
+
+		return result
+	end
+
+	return { visible = widget.visible, content = copy(widget.content), style = copy(widget.style) }
+end
+
+-- The first difference between two boss widgets' writes, slot by slot and bit for bit: each slot's
+-- icon and text, both its offsets and boxes, and its colours, font size and alignment (an empty slot:
+-- its colours' alpha only, as it keeps the rest of what it last showed, which nothing draws); then the
+-- bar's left end and the visible flag. nil for none.
+local function boss_write_differs(Layout, a, b)
+	for slot = 1, 16 do
+		local icon_id, text_id = Layout.BOSS_ICON_IDS[slot], Layout.BOSS_TEXT_IDS[slot]
+		local where = "slot " .. slot .. " "
+		local empty = a.content[icon_id] == nil and a.content[text_id] == ""
+
+		if a.content[icon_id] ~= b.content[icon_id] or a.content[text_id] ~= b.content[text_id] then
+			return where .. "content"
+		end
+
+		for _, id in ipairs({ icon_id, text_id }) do
+			local sa, sb = a.style[id], b.style[id]
+
+			for i = 1, 2 do
+				if not same_number(sa.offset[i], sb.offset[i]) or not same_number(sa.size[i], sb.size[i]) then
+					return where .. id .. " offset or size"
+				end
+			end
+
+			local ca, cb = sa.color or sa.text_color, sb.color or sb.text_color
+
+			for i = 1, empty and 1 or 4 do
+				if ca[i] ~= cb[i] then
+					return where .. id .. " colour"
+				end
+			end
+		end
+
+		local ta, tb = a.style[text_id], b.style[text_id]
+
+		if not empty and (not same_number(ta.font_size, tb.font_size) or
+			ta.text_horizontal_alignment ~= tb.text_horizontal_alignment or
+			ta.text_vertical_alignment ~= tb.text_vertical_alignment) then
+			return where .. "font size or alignment"
+		end
+	end
+
+	if not same_number(a.content.healthbars_left_x, b.content.healthbars_left_x) then
+		return "the bar's left end"
+	elseif a.visible ~= b.visible then
+		return "visible"
+	end
+
+	return nil
+end
+
+-- The boss writer's rule before it kept the bar's left end (720294c's Layout.apply_boss, from the
+-- packing to place_boss_slots), the reference for the picture the kept left end must not change:
+-- per placement k, in placement order, out[k] = { slot, x, y, size, f } (f: the font's scale, 1 for
+-- none), and out.entries[k] its entry. left_x is the definition's slot 1 x, which that rule read
+-- from slot 1 at every write and so never moved: a shrunk row above the name started at slot 2. The
+-- packing, the name rule and the scale are the layout's own, which the change left as they were.
+-- Returns the number of placements and whether they are above the name.
+local function old_boss_rule(Layout, list, n, is_dot, row, width, left_x, out)
+	local entries, slots = out.entries, out.slots
+	local lift = row == Layout.ROW_LIFT
+	local placed, upper, row_first = Layout.pack_boss(list, n, is_dot, row == true, entries, slots)
+	local above = false
+
+	if row ~= true and not lift and row and width then
+		above = Layout.boss_name_mode(slots, placed, upper, left_x, row)
+	end
+
+	if above then
+		row_first, upper = 1, 0
+	end
+
+	local scale = Layout.boss_row_scale(placed - upper, width or 228)
+
+	if scale ~= 1 and above then
+		row_first = 2
+
+		for p = 1, placed do
+			slots[p] = p + 1
+		end
+	end
+
+	local row_y = above and -77 or lift and -32 + -15.5 or -32
+
+	for k = 1, placed do
+		local slot = slots[k]
+		local x, y, size
+
+		if slot < row_first then
+			x = left_x + (slot - 1) % 8 * 29
+			y = (lift and -61 + -15.5 or -61) + math.floor((slot - 1) / 8) * 29
+			size = 25
+		elseif scale == 1 then
+			x, y, size = left_x + (slot - row_first) * 29, row_y, 25
+		else
+			x, y, size = (left_x - 12.5) + ((slot - row_first) * 29 + 12.5) * scale, row_y, 25 * scale
+		end
+
+		out[k] = { slot = slot, x = x, y = y, size = size, f = slot >= row_first and scale or 1 }
+	end
+
+	return placed, above
 end
 
 -- A marker file or the mod's core (`path`, default HealthbarsCore.lua) in its own environment, with
@@ -591,12 +787,13 @@ return {
 		t.eq(Layout.boss_row_scale(11, 305), 305 / 315, "11 over 305")
 		t.eq(Layout.boss_row_scale(9, 228), 228 / 257, "9 over 228")
 
-		-- The registry against the slots, through the core's engine and layout. A shrunk row
-		-- above the name takes slots 2 to COUNT + 1, so that slot 1 keeps the definition's x, where every
-		-- boss write reads the bar's left end. The DoTs, which the row farther from a boss bar holds from
-		-- slot 1, end before the row nearest it starts: at slot 9 (COLS DoTs at most), or at 17 minus the
-		-- debuffs, past the DoTs while COUNT is below SLOTS. And they fit the narrowest bar a two-row
-		-- widget has (228) at full size, so the writer never scales that row.
+		-- The registry against the slots, through the core's engine and layout. A row of every
+		-- indicator, above the name or nearest the bar, takes slots 1 to COUNT: the boss writer keeps the
+		-- bar's left end from a widget's first write, so slot 1 may hold an indicator. The DoTs, which the
+		-- row farther from a boss bar holds from slot 1, end before the row nearest it starts: at slot 9
+		-- (COLS DoTs at most), or at 17 minus the debuffs, past the DoTs while COUNT is at most SLOTS. And
+		-- they fit the narrowest bar a two-row widget has (228) at full size, so the writer never scales
+		-- that row.
 		local _, _, Status, MarkerLayout = load_marker(t)
 		local dots = 0
 
@@ -604,7 +801,7 @@ return {
 			dots = dots + (Status.IS_DOT[i] and 1 or 0)
 		end
 
-		t.ok(Status.COUNT + 1 <= MarkerLayout.SLOTS, "a shrunk row above the name from slot 2: " .. Status.COUNT)
+		t.ok(Status.COUNT <= MarkerLayout.SLOTS, "a row of every indicator from slot 1: " .. Status.COUNT)
 		t.ok(dots <= MarkerLayout.COLS, "the DoTs fit the row farther from the bar: " .. dots)
 		t.ok(MarkerLayout.boss_row_scale(dots, 228) == 1, "the DoTs at full size over 228: " .. dots)
 
@@ -820,66 +1017,20 @@ return {
 
 	{ "every boss row shape on every bar: nothing left out, sizes per the rectangles, and back bit for bit", function(t)
 		local Layout = load_layout(t)
-		local FONTS = { 14, 24, 10, 11, 9 }
-		local is_dot = {}
-		local record = { color = { 255, 1, 2, 3 }, text_color = { 255, 4, 5, 6 } }
-
-		for id = 1, ENTRIES do
-			is_dot[id] = id <= DOTS
-		end
 
 		-- A stand-in status engine: what each id shows follows from the id alone.
-		local stub = {
-			IS_DOT = is_dot,
-			present = function(_, id)
-				record.text, record.icon = tostring(7 * id), "icon_" .. id
-				record.font_size, record.centered = FONTS[(id - 1) % #FONTS + 1], id % 3 == 0
-
-				return record
-			end,
-			mark_shown = function(st)
-				st.dirty = false
-			end,
-		}
-
-		Layout.init({ status = stub })
+		Layout.init({ status = stand_in_status(ENTRIES, DOTS) })
 
 		local icon_ids, text_ids = Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS
 
 		-- A widget as the definition builds it, over a bar `width` wide centred at `centre`.
 		local function widget_for(width, centre)
-			local grid = Layout.boss_grid(width, centre)
-			local content, style = { healthbars_row_width = width }, {}
-
-			for slot = 1, 16 do
-				local x, y = grid.x[slot], grid.y[slot]
-
-				style[icon_ids[slot]] = { offset = { x, y, 100 }, size = { 25, 25 }, color = { 0, 255, 255, 255 } }
-				style[text_ids[slot]] = { offset = { x, y, 101 }, size = { 25, 25 }, text_color = { 0, 255, 255, 255 },
-					font_size = 14, text_horizontal_alignment = "right", text_vertical_alignment = "bottom" }
-				content[icon_ids[slot]] = "content/ui/materials/base/ui_default_base"
-				content[text_ids[slot]] = ""
-			end
-
-			return { visible = true, content = content, style = style }, grid
+			return stand_in_boss_widget(Layout, width, centre)
 		end
 
 		-- d DoTs (ids 1..d) and b debuffs (ids 7..6 + b), always due a write.
 		local function state(d, b, st)
-			st = st or {}
-			st.n, st.list, st.dirty, st.boss_stamp, st.applied_revision = 0, st.list or {}, true, 0, -1
-
-			for id = 1, d do
-				st.n = st.n + 1
-				st.list[st.n] = id
-			end
-
-			for id = DOTS + 1, DOTS + b do
-				st.n = st.n + 1
-				st.list[st.n] = id
-			end
-
-			return st
+			return stand_in_state(DOTS, d, b, st)
 		end
 
 		-- Every slot's offset and both boxes, bit for bit against another widget's.
@@ -951,7 +1102,7 @@ return {
 							end
 
 							if id then
-								local font = FONTS[(id - 1) % #FONTS + 1]
+								local font = stand_in_font(id)
 								local scaled = slot >= m.first and m.f ~= 1
 
 								t.eq(content[icon_ids[slot]], "icon_" .. id, where)
@@ -978,7 +1129,14 @@ return {
 							t.ok(seen[id], label .. ": debuff " .. id .. " left out")
 						end
 
-						t.ok(same_number(style[icon_ids[1]].offset[1], x1), label .. ": slot 1 at the definition's x")
+						-- The bar's left end, kept from the widget's first write: the definition's slot 1 x, where
+						-- slot 1 also is while it is empty.
+						t.ok(same_number(content.healthbars_left_x, x1), label .. ": the bar's left end kept: " ..
+							tostring(content.healthbars_left_x))
+
+						if not m.slot_of[1] then
+							t.ok(same_number(style[icon_ids[1]].offset[1], x1), label .. ": slot 1, empty, at the definition's x")
+						end
 
 						-- A shrunk row spans the bar exactly: its first box from the left end, its last to the
 						-- right end; every box of the row (occupied or not) within the bar.
@@ -1018,6 +1176,247 @@ return {
 		t.eq(writes, 1400, "writes")
 		t.ok(shrunk > 300, "shrunk rows: " .. shrunk)
 		t.eq(Layout.counters.boss_shrinks - shrinks_before, shrunk, "the writer's count of shrunk rows")
+	end },
+
+	-- The boss writer keeps the bar's left end from a widget's first write (content.healthbars_left_x),
+	-- so a row may start at slot 1 (increment 13). That must draw the picture of the rule before it, which
+	-- read slot 1 at every write and kept it unmoved (old_boss_rule). With 16 kinds, as the registry
+	-- with Sanctification: 7 DoTs and 9 debuffs, a stand-in engine (the registry has 15).
+	{ "the kept left end draws the old rule's boss picture for every row shape, row key and width, and again the same", function(t)
+		local Layout = load_layout(t)
+		local entries, dots = 16, 7
+		local status = stand_in_status(entries, dots)
+
+		Layout.init({ status = status })
+
+		local icon_ids, text_ids = Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS
+		local reference = { entries = {}, slots = {} }
+		local st, slot_of = {}, {}
+		local writes, shrunk, above_shrunk, sixteen_shrunk, slot_1_moved = 0, 0, 0, 0, 0
+
+		-- Each bar: its width, its centre, and its content's width (nil: the bar's; false: none, the
+		-- writer's default 228 without the name rule).
+		for _, bar in ipairs({ { 640, 0 }, { 305, -167.5 }, { 305, 167.5 }, { 228, 38.5 }, { 54, 0 },
+			{ 305, 0, false } }) do
+			local width, centre, row_width = bar[1], bar[2], bar[3]
+			local x1 = Layout.boss_grid(width, centre).x[1]
+
+			if row_width == nil then
+				row_width = width
+			end
+
+			for d = 0, dots do
+				for b = 0, entries - dots do
+					-- Every row key: two rows, one row by the bar, the lifted two rows, a name the rows always
+					-- clear and one they always reach, and the two rows' own edge (kept) and half a unit less
+					-- (above the name).
+					local rows = { false, true, Layout.ROW_LIFT, 1e9, -1e9 }
+					local edge = b > 0 and name_edge(d, b, x1) or name_edge(0, d, x1)
+
+					if edge then
+						rows[6], rows[7] = edge, edge - 0.5
+					end
+
+					for _, row in ipairs(rows) do
+						local label = string.format("bar %d at %s (row width %s), row %s, %d DoTs and %d debuffs", width,
+							centre, tostring(row_width), tostring(row), d, b)
+						local widget = stand_in_boss_widget(Layout, width, centre, row_width)
+						local content, style = widget.content, widget.style
+
+						stand_in_state(dots, d, b, st)
+
+						local placed = Layout.apply_boss(widget, st, row, 1)
+						local count, above = old_boss_rule(Layout, st.list, st.n, status.IS_DOT, row, row_width or nil, x1,
+							reference)
+
+						writes = writes + 1
+						t.eq(placed, count, label .. ": placements")
+						t.ok(same_number(content.healthbars_left_x, x1), label .. ": the bar's left end kept: " ..
+							tostring(content.healthbars_left_x))
+
+						-- The slot of each placed id, and every other slot empty.
+						local occupied = 0
+
+						for id = 1, entries do
+							slot_of[id] = nil
+						end
+
+						for slot = 1, 16 do
+							local icon = content[icon_ids[slot]]
+
+							if icon ~= nil then
+								occupied = occupied + 1
+								slot_of[tonumber(icon:match("^icon_(%d+)$"))] = slot
+							end
+						end
+
+						t.eq(occupied, placed, label .. ": occupied slots")
+
+						-- Each placement, in placement order, where the old rule put it, as large, with its font
+						-- scaled as there: bit for bit.
+						local row_shrunk = false
+
+						for k = 1, placed do
+							local r, id = reference[k], reference.entries[k]
+							local slot = slot_of[id]
+							local where = string.format("%s, placement %d (id %d) in slot %s, the old rule's %d", label, k, id,
+								tostring(slot), r.slot)
+
+							row_shrunk = row_shrunk or r.size ~= 25
+							t.ok(slot, where .. ": placed")
+
+							for _, s in ipairs({ style[icon_ids[slot]], style[text_ids[slot]] }) do
+								t.ok(same_number(s.offset[1], r.x) and same_number(s.offset[2], r.y) and
+									same_number(s.size[1], r.size) and same_number(s.size[2], r.size),
+									string.format("%s: at %s, %s size %s; the old rule's %s, %s, %s", where, s.offset[1], s.offset[2],
+										s.size[1], r.x, r.y, r.size))
+							end
+
+							t.ok(same_number(style[text_ids[slot]].font_size, stand_in_font(id) * r.f),
+								string.format("%s: font %s, the old rule's %s x %s", where, style[text_ids[slot]].font_size,
+									stand_in_font(id), r.f))
+						end
+
+						if row_shrunk then
+							shrunk = shrunk + 1
+							above_shrunk = above_shrunk + (above and 1 or 0)
+							sixteen_shrunk = sixteen_shrunk + (placed == 16 and 1 or 0)
+						end
+
+						if content[icon_ids[1]] ~= nil and not same_number(style[icon_ids[1]].offset[1], x1) then
+							slot_1_moved = slot_1_moved + 1
+						end
+
+						-- Written again: the same, slot for slot, bit for bit.
+						local first = copy_boss_widget(widget)
+
+						Layout.apply_boss(widget, stand_in_state(dots, d, b, st), row, 1)
+
+						local differs = boss_write_differs(Layout, first, widget)
+
+						t.ok(not differs, label .. ": written again, " .. tostring(differs))
+					end
+				end
+			end
+		end
+
+		-- 80 shapes on 6 bars: 5 row keys each, and the edge and half a unit less for all but no
+		-- indicators. The writes with a shrunk row, those above the name and those of 16; and those
+		-- that moved slot 1: the shrunk rows above the name and the one rows of 16 by the bar on the
+		-- five bars narrower than 460.
+		t.eq(writes, 6 * (80 * 5 + 79 * 2), "writes")
+		t.eq(shrunk, 816, "shrunk rows")
+		t.eq(above_shrunk, 304, "shrunk rows above the name")
+		t.eq(sixteen_shrunk, 27, "shrunk rows of 16")
+		t.eq(slot_1_moved, 304 + 5, "writes that moved slot 1")
+	end },
+
+	-- A row of 16 starts at slot 1, by the bar (the row nearest it ends at slot 16) and above the name,
+	-- where the writer once started a shrunk row at slot 2 and so needed a 17th slot. The writer keeps
+	-- the bar's left end from its first write, so the second write, which reads it, is the same.
+	{ "a row of 16 from slot 1, by the bar and above the name: from the bar's left end, written again the same", function(t)
+		local Layout = load_layout(t)
+
+		-- 7 DoTs and 9 debuffs, as the registry with Sanctification (the registry has 15).
+		Layout.init({ status = stand_in_status(16, 7) })
+
+		local icon_ids, text_ids = Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS
+		local st = {}
+
+		-- Row key, bar width, the row's y: one row by the bar on 305, 228 (bars 3-6 off the centre
+		-- anchor, Recolor's lower lines) and 640; above the name on a 305 bar (a double bar in the
+		-- fallback) and 640.
+		for _, case in ipairs({ { true, 305, -32 }, { true, 228, -32 }, { true, 640, -32 }, { -1e9, 305, -77 },
+			{ -1e9, 640, -77 } }) do
+			local row, width, y = case[1], case[2], case[3]
+			local widget, grid = stand_in_boss_widget(Layout, width, 0)
+			local content, style = widget.content, widget.style
+			local x1, left = grid.x[1], grid.x[1] - 12.5
+			local f = Layout.boss_row_scale(16, width)
+			local label = string.format("16 on %d, row %s", width, tostring(row))
+
+			t.eq(content.healthbars_left_x, nil, label .. ": no left end before the first write")
+			t.eq(Layout.apply_boss(widget, stand_in_state(7, 7, 9, st), row, 1), 16, label)
+			t.eq(content.healthbars_left_x, x1, label .. ": the bar's left end, the definition's slot 1")
+
+			for slot = 1, 16 do
+				local id = st.list[slot]
+				local where = label .. ", slot " .. slot
+				local text_style = style[text_ids[slot]]
+
+				t.eq(content[icon_ids[slot]], "icon_" .. id, where)
+
+				for _, s in ipairs({ style[icon_ids[slot]], text_style }) do
+					if f == 1 then
+						t.ok(same_number(s.offset[1], x1 + 29 * (slot - 1)) and s.offset[2] == y and s.size[1] == 25 and
+							s.size[2] == 25, string.format("%s: at %s, %s size %s", where, s.offset[1], s.offset[2], s.size[1]))
+					else
+						t.ok(math.abs(s.offset[1] - (left + (29 * (slot - 1) + 12.5) * f)) < 1e-9 and s.offset[2] == y and
+							math.abs(s.size[1] - 25 * f) < 1e-12 and math.abs(s.size[2] - 25 * f) < 1e-12,
+							string.format("%s: at %s, %s size %s", where, s.offset[1], s.offset[2], s.size[1]))
+					end
+				end
+
+				t.ok(math.abs(text_style.font_size - stand_in_font(id) * f) < 1e-12,
+					string.format("%s: font %s, expected %s x %s", where, text_style.font_size, stand_in_font(id), f))
+			end
+
+			-- Shrunk, the row spans the bar: slot 1 from its left end, slot 16 to its right end.
+			if f ~= 1 then
+				local s1, s16 = style[icon_ids[1]], style[icon_ids[16]]
+
+				t.ok(math.abs(s1.offset[1] - s1.size[1] / 2 - left) < 1e-9, label .. ": slot 1 from the left end")
+				t.ok(math.abs(s16.offset[1] + s16.size[1] / 2 - (left + width)) < 1e-9, label .. ": slot 16 to the right end")
+			end
+
+			-- Written again: the same, slot for slot, bit for bit.
+			local first = copy_boss_widget(widget)
+
+			t.eq(Layout.apply_boss(widget, stand_in_state(7, 7, 9, st), row, 1), 16, label .. ", again")
+
+			local differs = boss_write_differs(Layout, first, widget)
+
+			t.ok(not differs, label .. ", written again: " .. tostring(differs))
+
+			-- Then one DoT and one debuff: every slot where a fresh widget's first write of them puts it,
+			-- slot 1 at the definition's x again.
+			local fresh = stand_in_boss_widget(Layout, width, 0)
+
+			Layout.apply_boss(widget, stand_in_state(7, 1, 1, st), row, 1)
+			Layout.apply_boss(fresh, stand_in_state(7, 1, 1, {}), row, 1)
+			differs = boss_write_differs(Layout, fresh, widget)
+			t.ok(not differs, label .. ", then two: " .. tostring(differs))
+			t.ok(same_number(style[icon_ids[1]].offset[1], x1), label .. ": slot 1 back at the definition's x")
+		end
+
+		-- The two rows of 7 and 9: the DoTs over the bar in slots 1-7 at the definition's numbers, the 9
+		-- debuffs by it from slot 8, at full size on 305 and shrunk on 228 (228 / 257); nothing empty.
+		for _, width in ipairs({ 305, 228 }) do
+			local widget, grid = stand_in_boss_widget(Layout, width, 0)
+			local style = widget.style
+			local f = Layout.boss_row_scale(9, width)
+			local label = "7 and 9 on " .. width
+
+			t.eq(Layout.apply_boss(widget, stand_in_state(7, 7, 9, st), false, 1), 16, label)
+			t.eq(widget.content.healthbars_left_x, grid.x[1], label .. ": the bar's left end")
+
+			for slot = 1, 16 do
+				local s = style[icon_ids[slot]]
+				local where = label .. ", slot " .. slot
+
+				t.eq(widget.content[icon_ids[slot]], "icon_" .. st.list[slot], where)
+
+				if slot <= 7 then
+					t.ok(same_number(s.offset[1], grid.x[slot]) and s.offset[2] == -61 and s.size[1] == 25, where)
+				elseif f == 1 then
+					t.ok(same_number(s.offset[1], grid.x[1] + 29 * (slot - 8)) and s.offset[2] == -32 and s.size[1] == 25,
+						where)
+				else
+					t.ok(math.abs(s.offset[1] - (grid.x[1] - 12.5 + (29 * (slot - 8) + 12.5) * f)) < 1e-9 and
+						s.offset[2] == -32 and math.abs(s.size[1] - 25 * f) < 1e-12, where)
+				end
+			end
+		end
 	end },
 
 	{ "the boss name rule at its edges: the longer row's last icon ends 4 units left of the name, or above", function(t)
@@ -1785,9 +2184,11 @@ return {
 
 		-- Every slot, the empty ones too, where it is and both its boxes: the definition's two rows, bit
 		-- for bit, or (above) the row above the name from the bar's left end at full size; above as a
-		-- number f, that row shrunk by f from slot 2, from the bar's left end (-152.5) within 1e-9, and
-		-- slot 1 where the definition has it.
+		-- number f, that row shrunk by f from slot 1, from the bar's left end (-152.5) within 1e-9. And
+		-- the bar's left end the widget keeps: the definition's slot 1 x.
 		local function at(label, above)
+			t.eq(content.healthbars_left_x, -140, label .. ": the bar's left end kept")
+
 			for slot = 1, 16 do
 				for _, id in ipairs({ icon_ids[slot], text_ids[slot] }) do
 					local offset, box = style[id].offset, style[id].size
@@ -1796,11 +2197,11 @@ return {
 
 					if above == true then
 						x, y = -140 + 29 * (slot - 1), -77
-					elseif above and slot > 1 then
-						x, y, size = -152.5 + (29 * (slot - 2) + 12.5) * above, -77, 25 * above
+					elseif above then
+						x, y, size = -152.5 + (29 * (slot - 1) + 12.5) * above, -77, 25 * above
 					end
 
-					if type(above) == "number" and slot > 1 then
+					if type(above) == "number" then
 						ok = math.abs(offset[1] - x) < 1e-9 and offset[2] == y and math.abs(box[1] - size) < 1e-9 and
 							math.abs(box[2] - size) < 1e-9
 					else
@@ -1893,12 +2294,11 @@ return {
 		t.same(write(edge), { false, 0 }, "the third DoT gone")
 
 		-- The row above the name spans the widget's own width: 54 holds 2 at full size, so the 3 shrink
-		-- to it (54 / 83) in slots 2-4, slot 1 empty where the definition has it. Without a width, the
-		-- two rows stay.
+		-- to it (54 / 83) in slots 1-3, from the bar's left end. Without a width, the two rows stay.
 		content.healthbars_row_width = 54
 		t.same(write(-1e9), { 3, 1 }, "a width of 54")
 		at("a width of 54", 54 / 83)
-		t.same({ shown()[1].slot, shown()[2].slot, shown()[3].slot, #shown() }, { 2, 3, 4, 3 }, "a width of 54")
+		t.same({ shown()[1].slot, shown()[2].slot, shown()[3].slot, #shown() }, { 1, 2, 3, 3 }, "a width of 54")
 		content.healthbars_row_width = nil
 		t.same(write(-1e8), { 3, 1 }, "no width")
 		at("no width", false)
@@ -2127,6 +2527,9 @@ return {
 				local style = widget.style
 				local f = width / 431
 				local y = row == true and -32 or -77
+				-- The row nearest the bar ends at slot 16, so the 15 start at slot 2 there; the row above the
+				-- name starts at slot 1.
+				local first = row == true and 2 or 1
 
 				for _, choice in ipairs({ { 10, 24, true }, { 14, 14, false }, { 24, 10, true }, { 14, 14, true } }) do
 					settings({ dot_text_font_size = choice[1], debuff_text_font_size = choice[2], dot_numbers_only = choice[3] })
@@ -2135,9 +2538,10 @@ return {
 						choice[1], choice[2], tostring(choice[3]))
 
 					t.eq(Layout.apply_boss(widget, st, row, key), 15, label)
+					t.eq(widget.content.healthbars_left_x, x1, label .. ": the bar's left end kept")
 
-					for slot = 2, 16 do
-						local P = Status.present(st, st.list[slot - 1])
+					for slot = first, first + 14 do
+						local P = Status.present(st, st.list[slot - first + 1])
 						local where = label .. ", slot " .. slot
 
 						t.eq(widget.content[text_ids[slot]], P.text, where)
@@ -2147,15 +2551,20 @@ return {
 						for _, id in ipairs({ icon_ids[slot], text_ids[slot] }) do
 							local s = style[id]
 
-							t.ok(math.abs(s.offset[1] - (left + (29 * (slot - 2) + 12.5) * f)) < 1e-9 and s.offset[2] == y and
+							t.ok(math.abs(s.offset[1] - (left + (29 * (slot - first) + 12.5) * f)) < 1e-9 and s.offset[2] == y and
 								math.abs(s.size[1] - 25 * f) < 1e-12 and math.abs(s.size[2] - 25 * f) < 1e-12,
 								string.format("%s: %s at %s, %s size %s", where, id, s.offset[1], s.offset[2], s.size[1]))
 						end
 					end
 
-					t.eq(widget.content[icon_ids[1]], nil, label .. ": slot 1 empty")
-					t.ok(same_number(style[icon_ids[1]].offset[1], x1) and style[icon_ids[1]].size[1] == 25,
-						label .. ": slot 1 where the definition has it")
+					if first == 2 then
+						t.eq(widget.content[icon_ids[1]], nil, label .. ": slot 1 empty")
+						t.ok(same_number(style[icon_ids[1]].offset[1], x1) and style[icon_ids[1]].size[1] == 25,
+							label .. ": slot 1 where the definition has it")
+					else
+						t.ok(widget.content[icon_ids[16]] == nil and widget.content[text_ids[16]] == "",
+							label .. ": slot 16 empty")
+					end
 				end
 
 				-- Down to 3: the row nearest the bar at the definition's numbers; above the name at full
@@ -2286,11 +2695,11 @@ return {
 			(BossLayout.counters.boss_shrinks - shrinks))
 
 		-- A frame of the window's kind with the name the rows reach: every indicator above it, shrunk to
-		-- the bar from slot 2; slot 1 empty, where the definition has it.
+		-- the bar from slot 1, from the bar's left end the widget kept (the definition's slot 1, -140).
 		frame(1002)
 
 		local n = written_n
-		local size = 25 * 83 / (29 * n - 4)
+		local f = 83 / (29 * n - 4)
 
 		-- An icon or a number ("numbers only" DoTs have no icon).
 		local function occupied(slot)
@@ -2298,14 +2707,15 @@ return {
 		end
 
 		t.ok(n >= 7, "indicators above the name: " .. n)
-		t.ok(not occupied(1) and boss.style.boss_status_icon_1.offset[2] == -61, "slot 1 empty, where it was")
+		t.eq(boss.content.healthbars_left_x, -140, "the bar's left end kept")
 
-		for slot = 2, 16 do
+		for slot = 1, 16 do
 			local s = boss.style["boss_status_icon_" .. slot]
 
-			t.eq(occupied(slot), slot <= n + 1, "slot " .. slot)
-			t.ok(s.offset[2] == -77 and math.abs(s.size[1] - size) < 1e-12, string.format("slot %d at y %s size %s, expected %s",
-				slot, s.offset[2], s.size[1], size))
+			t.eq(occupied(slot), slot <= n, "slot " .. slot)
+			t.ok(math.abs(s.offset[1] - (-152.5 + (29 * (slot - 1) + 12.5) * f)) < 1e-9 and s.offset[2] == -77 and
+				math.abs(s.size[1] - 25 * f) < 1e-12, string.format("slot %d at %s, %s size %s, expected size %s", slot,
+					s.offset[1], s.offset[2], s.size[1], 25 * f))
 		end
 	end },
 
