@@ -993,6 +993,34 @@ local loc = {
 		ru = "\nПока стимулятор активен, вместо перезарядки показывает, сколько секунд осталось до конца его действия",
 		fr = "\nPendant que votre Stimm est actif, affiche les secondes restantes de son effet à la place du temps de recharge",
 	},
+	show_stimm_ready_notification = {
+		en = "Show Stimm ready notification",
+		de = "Benachrichtigung bei bereitem Stimm anzeigen",
+		it = "Mostra la notifica di Stimm pronto",
+		es = "Mostrar aviso de Stimm listo",
+		pl = "Pokaż powiadomienie o gotowym Stimmie",
+		["pt-br"] = "Exibir notificação de Stimm pronto",
+		ja = "スティム準備完了の通知を表示",
+		ko = "자극제 준비 완료 알림 표시",
+		["zh-cn"] = "显示兴奋剂就绪通知",
+		["zh-tw"] = "顯示興奮劑就緒通知",
+		ru = "Показывать уведомление о готовности стимулятора",
+		fr = "Affiche une notification quand le Stimm est prêt",
+	},
+	show_stimm_ready_notification_description = {
+		en = "\nShows a notification when your Cartel Special has recharged and is ready to use again",
+		de = "\nZeigt eine Benachrichtigung an, sobald dein Kartell-Spezial wieder aufgeladen und einsatzbereit ist",
+		it = "\nMostra una notifica quando lo Speciale del Cartello si è ricaricato ed è di nuovo pronto all'uso",
+		es = "\nMuestra un aviso cuando tu Especial del cártel se ha recargado y vuelve a estar listo para usarse",
+		pl = "\nPokazuje powiadomienie, gdy Specjał Kartelu się odnowi i znów będzie gotowy do użycia",
+		["pt-br"] = "\nExibe uma notificação quando seu Especial do Cartel terminar de recarregar e estiver pronto para uso novamente",
+		ja = "\nカルテルスペシャルのクールダウンが終わり、再び使用可能になると通知を表示します",
+		ko = "\n카르텔 스페셜의 재사용 대기시간이 끝나 다시 사용할 수 있게 되면 알림을 표시합니다",
+		["zh-cn"] = "\n财阀特供冷却完毕、可以再次使用时显示通知",
+		["zh-tw"] = "\n財閥特製興奮劑冷卻完畢、可以再次使用時顯示通知",
+		ru = "\nПоказывает уведомление, когда картельский спецстим перезарядится и снова будет готов к использованию",
+		fr = "\nAffiche une notification lorsque votre Spécial du Cartel est rechargé et de nouveau prêt à l'emploi",
+	},
 	percent = {
 		en = "Percent",
 		de = "Prozent",
@@ -1791,6 +1819,20 @@ local loc = {
 		ru = "%s пополняет менее 1%% [боеприпасов] из [контейнера с боеприпасами]",
 		fr = "%s a rechargé moins de 1%% de [munitions] depuis une [Caisse de munitions]",
 	},
+	stimm_ready_notification = {
+		en = "[Cartel Special] is ready!",
+		de = "Das [Kartell-Spezial] ist einsatzbereit!",
+		it = "Lo [Speciale del Cartello] è pronto!",
+		es = "¡El [Especial del cártel] está listo!",
+		pl = "[Specjał Kartelu] gotowy!",
+		["pt-br"] = "O [Especial do Cartel] está pronto!",
+		ja = "[カルテルスペシャル]準備完了！",
+		ko = "[카르텔 스페셜] 준비 완료!",
+		["zh-cn"] = "[财阀特供]准备就绪！",
+		["zh-tw"] = "[財閥特製興奮劑]已就緒！",
+		ru = "[Картельский спецстим] готов!",
+		fr = "Le [Spécial du Cartel] est prêt !",
+	},
 	improved_deployables_items = {
 		en = "Improved Deployables",
 		de = "Verbesserte Kisten",
@@ -2505,6 +2547,19 @@ for key, texts in pairs(loc) do
 			texts[language] = string.gsub(text, "%[(.-)%]", highlight)
 		end
 	end
+end
+
+-- The Stimm ready notification colours the Cartel Special in [brackets] the way the notification feed colours what a
+-- player found
+local found_color = Color.terminal_corner_selected(255, true)
+local found_format = string.format("{#color(%d,%d,%d)}%%s{#reset()}", found_color[2], found_color[3], found_color[4])
+
+local function highlight_found(text)
+	return string.format(found_format, text)
+end
+
+for language, text in pairs(loc.stimm_ready_notification) do
+	loc.stimm_ready_notification[language] = string.gsub(text, "%[(.-)%]", highlight_found)
 end
 
 return loc
