@@ -1055,6 +1055,11 @@ return {
 		full = false
 		init_hud(env, game)
 		check("a mission's HUD")
+
+		-- A setting that needs no resync: only on_setting_changed's own refresh takes it.
+		game.settings.show_bar = not cfg.show_bar
+		env.mod.on_setting_changed("show_bar")
+		t.eq(cfg.show_bar, game.settings.show_bar, "on_setting_changed without a resync")
 	end },
 
 	-- The boss bars are not Path R's, but the same disable hides their indicators on every HUD.
