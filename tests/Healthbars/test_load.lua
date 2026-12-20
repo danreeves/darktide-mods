@@ -165,190 +165,52 @@ return {
 		t.eq(type(data.options.widgets), "table")
 	end },
 
-	{ "the marker template loads", function(t)
+	{ "the marker file loads, with its settings and boss bar functions", function(t)
 		local env = t.Env.new()
 
 		load_localization(env)
 
 		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
 
-		t.eq(template.name, "custom_healthbar")
-
-		for _, name in ipairs({ "create_widget_defintion", "on_enter", "update_function", "on_settings_changed",
-			"update_vanilla_boss_indicator", "hide_vanilla_boss_indicator", "boss_indicators_shown",
-			"create_vanilla_boss_indicator_definition" }) do
+		for _, name in ipairs({ "on_settings_changed", "update_vanilla_boss_indicator", "hide_vanilla_boss_indicator",
+			"boss_indicators_shown", "create_vanilla_boss_indicator_definition" }) do
 			t.eq(type(template[name]), "function", name)
 		end
 	end },
 
-	{ "the marker widget has its 39 passes", function(t)
+	-- The marker file keeps every key of 998ccc2's, frozen as the tests' oracle, but the world-marker
+	-- template's: the fields only the game's world-marker element reads (name, screen_clamp and
+	-- check_line_of_sight, hud_element_world_markers.lua:42, 280, 289) and the three functions it calls
+	-- (:126, 157, 231, 511). The next test compares the values it keeps.
+	{ "the marker file exports the keys of 998ccc2's, less the world-marker template's six", function(t)
 		local env = t.Env.new()
 
 		load_localization(env)
 
-		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
-		local definition = template.create_widget_defintion(template, "pivot")
+		local live = env:load(MOD_DIR .. "HealthbarMarker.lua")
+		local frozen = env:load(FROZEN_PATH)
+		local template_only = { name = true, check_line_of_sight = true, screen_clamp = true,
+			create_widget_defintion = true, on_enter = true, update_function = true }
 
-		t.eq(#definition.passes, 39)
-	end },
+		local function keys(tbl, leave_out)
+			local list = {}
 
-	{ "the marker template exports the bar's look, and the widget's bar passes are built from it", function(t)
-		local env = t.Env.new()
-
-		load_localization(env)
-
-		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
-		local bar_style = template.get_bar_style()
-
-		-- The world-marker element clones the template for every marker (table.clone copies nested
-		-- tables, hud_element_world_markers.lua:76-78): the style is handed out by a function, so
-		-- the clones share it and no marker copies it.
-		t.eq(rawget(template, "bar_style"), nil)
-		t.eq(env.G.table.clone(template).get_bar_style(), bar_style)
-
-		-- The values the widget definition held as literals before bar_style existed.
-		t.eq(bar_style.width, 120)
-		t.eq(bar_style.height, 6)
-		t.eq(bar_style.spacing, 2)
-		t.eq(bar_style.shield_height, 2)
-		t.same(bar_style.cap_size, { 12, 18 })
-		t.eq(bar_style.cap_material, "content/ui/materials/bars/simple/end")
-		t.same(bar_style.colors, {
-			background = bar_style.colors.background,
-			ghost = { 255, 220, 100, 100 },
-			health_max = { 200, 255, 255, 255 },
-			bar = { 255, 220, 20, 20 },
-			shield = { 255, 255, 255, 255 },
-			cap = { 255, 255, 255, 255 },
-		})
-		t.same(template.size, { 120, 6 })
-		t.eq(template.bar_settings.bar_spacing, 2)
-
-		-- Another style reaches every bar pass of the definition.
-		local custom_style = {
-			width = 100,
-			height = 10,
-			spacing = 3,
-			shield_height = 4,
-			cap_size = { 8, 20 },
-			cap_material = "cap_material",
-			colors = {
-				background = { 1, 1, 1, 1 },
-				ghost = { 2, 2, 2, 2 },
-				health_max = { 3, 3, 3, 3 },
-				bar = { 4, 4, 4, 4 },
-				shield = { 5, 5, 5, 5 },
-				cap = { 6, 6, 6, 6 },
-			},
-		}
-		local custom = setmetatable({
-			get_bar_style = function()
-				return custom_style
-			end,
-		}, { __index = template })
-		local definition = template.create_widget_defintion(custom, "pivot")
-		local style = definition.style
-
-		t.same(style.background.size, { 100, 10 })
-		t.same(style.background.offset, { -50, 0, 0 })
-		t.same(style.background.color, { 1, 1, 1, 1 })
-		t.same(style.ghost_bar.offset, { -50, 0, 2 })
-		t.same(style.ghost_bar.color, { 2, 2, 2, 2 })
-		t.same(style.health_max.offset, { -50, 0, 1 })
-		t.same(style.health_max.color, { 3, 3, 3, 3 })
-		t.same(style.bar.size, { 100, 10 })
-		t.same(style.bar.color, { 4, 4, 4, 4 })
-		t.same(style.shield_bar.offset, { -50, -3, 5 })
-		t.same(style.shield_bar.size, { 100, 4 })
-		t.same(style.shield_bar.color, { 5, 5, 5, 5 })
-		t.same(style.bar_end.offset, { -50, 0, 4 })
-		t.same(style.bar_end.size, { 8, 20 })
-		t.same(style.bar_end.color, { 6, 6, 6, 6 })
-
-		local cap_material
-
-		for i = 1, #definition.passes do
-			local pass = definition.passes[i]
-
-			if pass.style_id == "bar_end" then
-				cap_material = definition.content[pass.value_id]
+			for key in pairs(tbl) do
+				if not (leave_out and leave_out[key]) then
+					list[#list + 1] = tostring(key)
+				end
 			end
+
+			table.sort(list)
+
+			return list
 		end
 
-		t.eq(cap_material, "cap_material")
-	end },
+		for key in pairs(template_only) do
+			t.ok(frozen[key] ~= nil, key .. " is the frozen template's")
+		end
 
-	{ "the marker template exports the texts' look and label data, and the widget's logic pass is built from it", function(t)
-		local env = t.Env.new()
-
-		load_localization(env)
-
-		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
-		local text_style = template.get_text_style()
-		local loc_keys = template.get_armor_type_loc_keys()
-		local nameplates = env.G.require("scripts/managers/ui/ui_font_settings").nameplates
-
-		-- Handed out by functions, as the bar style: the clones share them and no marker copies them
-		-- (test_status checks that the template's table fields stay as they were).
-		t.eq(rawget(template, "text_style"), nil)
-		t.eq(rawget(template, "armor_type_loc_keys"), nil)
-
-		local clone = env.G.table.clone(template)
-
-		t.eq(clone.get_text_style(), text_style)
-		t.eq(clone.get_armor_type_loc_keys(), loc_keys)
-
-		-- The values the logic pass held before the text style existed.
-		t.eq(text_style.font_type, nameplates.font_type)
-		t.eq(text_style.text_color, nameplates.text_color)
-		t.same(text_style.offset, { -60, -6, 2 })
-		t.same(text_style.size, { 600, 6 })
-		t.same(loc_keys, {
-			disgustingly_resilient = "loc_weapon_stats_display_disgustingly_resilient",
-			super_armor = "loc_weapon_stats_display_super_armor",
-			armored = "loc_weapon_stats_display_armored",
-			resistant = "loc_glossary_armour_type_resistant",
-			berserker = "loc_weapon_stats_display_berzerker",
-			unarmored = "loc_weapon_stats_display_unarmored",
-		})
-		t.eq(template.default_hit_zone_name, "center_mass")
-		t.eq(template.LABEL_ENEMY_NAME, "enemy_name")
-
-		-- The colours by name, made once and shared.
-		local orange = template.named_color("orange")
-
-		t.eq(template.named_color("orange"), orange)
-		t.eq(clone.named_color, template.named_color)
-		t.eq(orange[1], 255)
-
-		-- The logic pass (the first, without a style id) is built from the text style.
-		local definition = template.create_widget_defintion(template, "pivot")
-
-		t.eq(definition.passes[1].pass_type, "logic")
-
-		local style = definition.style.style_id_1
-
-		t.same(style.offset, { -60, -6, 2 })
-		t.same(style.size, { 600, 6 })
-		t.eq(style.font_type, text_style.font_type)
-		t.same(style.text_color, text_style.text_color)
-		t.eq(style.horizontal_alignment, "left")
-		t.eq(style.vertical_alignment, "center")
-
-		-- Another text style reaches it.
-		local custom_style = { font_type = "custom_font", text_color = { 1, 2, 3, 4 }, offset = { -7, -8, 9 },
-			size = { 10, 11 } }
-		local custom = setmetatable({
-			get_text_style = function()
-				return custom_style
-			end,
-		}, { __index = template })
-
-		style = template.create_widget_defintion(custom, "pivot").style.style_id_1
-		t.same(style.offset, { -7, -8, 9 })
-		t.same(style.size, { 10, 11 })
-		t.eq(style.font_type, "custom_font")
-		t.same(style.text_color, { 1, 2, 3, 4 })
+		t.same(keys(live), keys(frozen, template_only))
 	end },
 
 	-- What Path R and the boss bars take from the marker file (HealthbarsRecords.lua's Records.new,

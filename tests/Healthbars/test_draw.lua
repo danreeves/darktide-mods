@@ -2377,9 +2377,10 @@ test("parity.lua --texts: the damage numbers, DPS reports and labels are the wor
 end)
 
 -- Without --oracle parity.lua runs the folder's own HealthbarMarker.lua while it holds the
--- world-marker template; a folder without it (a Healthbars from R4 on, here the bench's stand-in
--- tree without that file) and an --oracle file without the template are refused by name.
-test("parity.lua runs the folder's marker file by default and refuses a folder or --oracle without the template", function(t)
+-- world-marker template. The mod's own no longer does (it keeps the shared core only), so its folder
+-- is refused by name, as are a folder without that file (the bench's stand-in tree) and an --oracle
+-- file without the template.
+test("parity.lua refuses the mod's folder (its marker file holds no template), a folder without one and --oracle without it", function(t)
 	t.need_game_source()
 
 	local source = t.Env.game_source():gsub("[/\\]+$", "")
@@ -2407,13 +2408,12 @@ test("parity.lua runs the folder's marker file by default and refuses a folder o
 		return output
 	end
 
-	-- The first 4 render-setting cells, with the folder's own marker file.
+	-- The mod's folder: its marker file loads, but holds no world-marker template.
 	local output = parity(t.root .. "Healthbars", "4")
-	local line = output:match("parity: [^\n]*")
 
-	t.ok(line, "parity.lua printed no result:\n" .. output)
-	t.eq(tonumber(line:match("frames=(%d+)")), 4, line)
-	t.eq(tonumber(line:match(" differences=(%d+)")), 0, line)
+	t.ok(not output:find("parity: ", 1, true), output)
+	t.ok(output:find("HealthbarMarker.lua holds no world-marker template; name the marker file to run as the oracle " ..
+		"with --oracle <file>", 1, true), output)
 
 	local tree = t.root .. "tests/Healthbars/fixtures/bench_trees/path_r_only"
 
