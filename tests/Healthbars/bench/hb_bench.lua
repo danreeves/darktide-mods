@@ -3076,7 +3076,7 @@ local STATUS_TEXT_CASES = {
 }
 
 -- The status icons the probe draws, keys of Healthbars' mod.textures: a DoT's and a debuff's
--- (Healthbars/scripts/mods/Healthbars/Healthbars.lua:58-74).
+-- (Healthbars/scripts/mods/Healthbars/Healthbars.lua:53-69).
 local STATUS_ICONS = { "bleed", "brittleness" }
 
 -- The status texts' colour, HealthbarsStatus.lua's yellow (ARGB, HealthbarsStatus.lua:75).
@@ -3238,8 +3238,8 @@ local function call_costs()
 	-- Gui2.bitmap of a status icon at the slot's place and size, white, with the options
 	-- UIRenderer.script_draw_bitmap gives the HUD's draws: material flags 0, the colour, no render
 	-- pass and no pixel snap (scripts/managers/ui/ui_renderer.lua:201-258). The materials are
-	-- Healthbars' own, whose packages it holds from its load (Healthbars.lua:36-56), as its world
-	-- markers draw them; without its textures table the icons are skipped.
+	-- Healthbars' own, whose packages it holds from its load (Healthbars.lua:31-51), as its bars
+	-- draw them; without its textures table the icons are skipped.
 	local healthbars = get_mod("Healthbars")
 	local textures = healthbars and rawget(healthbars, "textures")
 	local icon_options = { color = Color_create(255, 255, 255, 255), snap_pixel_positions = false }

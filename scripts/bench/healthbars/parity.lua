@@ -266,7 +266,7 @@ WorldMarkersSettings.marker_templates = {}
 
 local HudElementWorldMarkers = require("scripts/ui/hud/elements/world_markers/hud_element_world_markers")
 
--- The mod: its marker template and the draw -------------------------------------------------------
+-- The mod's stand-ins, the oracle's marker template and Path R's draw -----------------------------
 local BREED_SHOWN = { name = "renegade_berzerker", display_name = "loc_breed_display_name_renegade_berzerker",
 	tags = { minion = true, elite = true }, hit_zone_weakspot_types = {} }
 local BREED_HIDDEN = { name = "chaos_poxwalker", display_name = "loc_breed_display_name_chaos_poxwalker",

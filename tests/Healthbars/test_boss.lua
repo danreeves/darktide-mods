@@ -3680,7 +3680,7 @@ return {
 		local resolves = Status.counters.resolves
 
 		-- The Psykhanium flags as current_psykhanium_behavior() sets them without a settings revision
-		-- (Healthbars.lua:531-545, called from the world-marker init, the resync and the marker checks):
+		-- (Healthbars.lua:528-542, called from the world-marker init, the resync and the marker checks):
 		-- both bars hidden, then each written once.
 		for _, flag in ipairs({ "_psykhanium_vanilla_only", "_inactive_outside_psykhanium" }) do
 			world.mod[flag] = true

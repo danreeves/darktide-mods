@@ -217,7 +217,7 @@ local function states_differ(a, b)
 end
 
 -- ---------------------------------------------------------------------------
--- The marker file's indicators over many frames, for their allocation test
+-- The indicators of 998ccc2's marker file and the core's boss bars over many frames, for their allocation test
 -- ---------------------------------------------------------------------------
 
 -- A full collection also shrinks the Lua stack to what is in use, and a call chain deeper than any

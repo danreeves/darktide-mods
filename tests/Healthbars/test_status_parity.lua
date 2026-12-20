@@ -769,7 +769,7 @@ return {
 		end
 	end },
 
-	{ "every planted defect in the engine, the layout and the marker file's use of them is caught", function(t)
+	{ "every planted defect in the engine, the layout and their use by 998ccc2's marker file and HealthbarsCore.lua is caught", function(t)
 		local Parity = support(t, "status_parity")
 		local Mutants = support(t, "status_mutants")
 		local Scenarios = scenarios_of(t)
