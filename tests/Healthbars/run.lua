@@ -19,7 +19,6 @@ local TEST_FILES = {
 	"test_settings",
 	"test_packages",
 	"test_lifecycle",
-	"test_marker",
 	"test_hooks",
 	"test_bench",
 	"test_compare",

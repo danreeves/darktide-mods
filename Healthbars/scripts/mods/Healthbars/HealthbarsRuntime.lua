@@ -148,7 +148,7 @@ function Runtime.new(deps)
 	-- renderer name, the spectator HUD's do [src ui_manager.lua:464-494]; the spectator HUD has no
 	-- world markers either, so spectating shows no bars, as today.
 	local function validate(params)
-		if mod._renderer ~= "r" or not mod:is_enabled() or params and params.renderer_name ~= nil then
+		if not mod:is_enabled() or params and params.renderer_name ~= nil then
 			return false
 		end
 
@@ -461,7 +461,7 @@ function Runtime.new(deps)
 	-- 244-260]), it says so once. It does not register again: the error came from this mod's own
 	-- element and would come again.
 	local function check_hud()
-		if R.hud_warned or mod._renderer ~= "r" or not mod:is_enabled() then
+		if R.hud_warned or not mod:is_enabled() then
 			return
 		end
 

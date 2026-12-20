@@ -1,9 +1,8 @@
 -- The offline bench's compare.lua, which compares two recordings of record.lua --compare frame by
 -- frame (scripts/bench/healthbars/README.md): on small recordings written here, and on the bench's
--- own fight drawn by the world markers and by Path R (needs the game source), each run naming its
--- renderer. Then the renderer the bench resolves from the tree it runs (record.lua --compare's
--- header and the result line), on the stand-in trees of fixtures/bench_trees/. Last, the bench's
--- natives.lua and its count mode.
+-- own fight drawn by Path R (needs the game source), each run naming its renderer. Then the renderer
+-- the bench resolves from the tree it runs (record.lua --compare's header and the result line), on
+-- the stand-in trees of fixtures/bench_trees/. Last, the bench's natives.lua.
 
 local function quote(text)
 	return '"' .. text:gsub('"', '\\"') .. '"'
@@ -525,56 +524,19 @@ return {
 		t.ok(output:find("do not have the same frames", 1, true), output)
 	end },
 
-	{ "the bench's fight: the world markers and Path R draw the same bars", function(t)
+	{ "the bench's text config drawn by Path R pairs with itself, every text parsed", function(t)
 		t.need_game_source()
 
 		local source = t.Env.game_source():gsub("[/\\]+$", "")
-		local markers, r = temp_path("markers.txt"), temp_path("r.txt")
-		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-			t.root .. "Healthbars", "heavy", "bars", "60", "renderer=markers", "los=assume_clear")
+		local recorded, moved = temp_path("text.txt"), temp_path("text_moved.txt")
+		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", recorded, source,
+			t.root .. "Healthbars", "heavy", "text", "60", "renderer=r", "los=assume_clear")
 
-		t.ok(ok, "record.lua, markers:\n" .. output)
-		output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", r, source, t.root .. "Healthbars",
-			"heavy", "bars", "60", "renderer=r", "los=assume_clear")
 		t.ok(ok, "record.lua, Path R:\n" .. output)
-
-		-- Each header names the renderer that drew.
-		for path, renderer in pairs({ [markers] = "markers", [r] = "r" }) do
-			local file = assert(io.open(path, "rb"))
-
-			t.eq(file:read("*l"), "# bench renderer=" .. renderer .. " config=bars draw_layer=0")
-			file:close()
-		end
-
-		local compared
-
-		compared, ok = run(t, "scripts/bench/healthbars/compare.lua", markers, r, "--bars-only")
-		os.remove(markers)
-		os.remove(r)
-
-		local line = compared:match("compare: [^\n]*")
-
-		t.ok(line, "compare.lua printed no result:\n" .. compared)
-		t.ok(ok, compared)
-		-- 600 warm-up frames and 60 more, with bars on screen.
-		t.eq(tonumber(line:match("frames=(%d+)")), 660)
-		t.ok(tonumber(line:match("equal=(%d+)")) > 10000, line)
-		t.eq(tonumber(line:match("los_transition=(%d+)")), 0, line)
-	end },
-
-	{ "the bench's text config drawn by the world markers pairs with itself, every text parsed", function(t)
-		t.need_game_source()
-
-		local source = t.Env.game_source():gsub("[/\\]+$", "")
-		local markers, moved = temp_path("text.txt"), temp_path("text_moved.txt")
-		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-			t.root .. "Healthbars", "heavy", "text", "60", "renderer=markers", "los=assume_clear")
-
-		t.ok(ok, "record.lua, markers:\n" .. output)
 
 		-- A copy with every text moved 0.0004 px right, within the tolerance: only a text that
 		-- compare.lua parses still pairs; one it compared as a line would not.
-		local file = assert(io.open(markers, "rb"))
+		local file = assert(io.open(recorded, "rb"))
 		local lines = {}
 
 		for line in file:lines() do
@@ -593,8 +555,8 @@ return {
 
 		local compared
 
-		compared, ok = run(t, "scripts/bench/healthbars/compare.lua", markers, moved)
-		os.remove(markers)
+		compared, ok = run(t, "scripts/bench/healthbars/compare.lua", recorded, moved)
+		os.remove(recorded)
 		os.remove(moved)
 
 		local line = compared:match("compare: [^\n]*")
@@ -618,87 +580,30 @@ return {
 		t.eq(lines[1]:match("config=(%S+)"), "text")
 	end },
 
-	{ "the bench's text configs have no walls: every bar and text of the world markers pairs with Path R's", function(t)
-		t.need_game_source()
-
-		local source = t.Env.game_source():gsub("[/\\]+$", "")
-
-		-- text, text_alt (enemy names), and text as a client whose reports carry the colours.
-		for _, case in ipairs({ { "text" }, { "text_alt" }, { "text", "peer=client", "reports=full" } }) do
-			local config, where = case[1], table.concat(case, " ")
-			local markers, r = temp_path("text_markers.txt"), temp_path("text_r.txt")
-			local options = { "los=assume_clear", unpack(case, 2) }
-			local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-				t.root .. "Healthbars", "heavy", config, "60", "renderer=markers", unpack(options))
-
-			t.ok(ok, where .. ": record.lua, markers:\n" .. output)
-			output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", r, source, t.root .. "Healthbars",
-				"heavy", config, "60", "renderer=r", unpack(options))
-			t.ok(ok, where .. ": record.lua, Path R:\n" .. output)
-
-			local file = assert(io.open(markers, "rb"))
-			local lines = {}
-
-			for line in file:lines() do
-				lines[#lines + 1] = line
-			end
-
-			file:close()
-
-			local compared = run(t, "scripts/bench/healthbars/compare.lua", markers, r)
-
-			os.remove(markers)
-			os.remove(r)
-
-			local line = compared:match("compare: [^\n]*")
-			local kinds = count_kinds(lines)
-
-			t.ok(line, where .. ": compare.lua printed no result:\n" .. compared)
-
-			local function count(name)
-				return tonumber(line:match(" " .. name .. "=(%d+)"))
-			end
-
-			-- Walls would block a different third of the bars for each renderer (bench.lua, world_step):
-			-- without them every bar pairs, with no LOS transition, and so does every damage number, DPS
-			-- report and label.
-			t.eq(count("frames"), 660, where)
-			t.ok(count("equal") > 1000, line)
-			t.eq(count("equal"), count("lines_a"), line)
-			t.eq(count("equal"), count("lines_b"), line)
-			t.eq(count("los_transition"), 0, line)
-			t.eq(count("position") + count("size") + count("colour") + count("only_a") + count("only_b"), 0, line)
-			t.ok(kinds.numbers > 1000 and kinds.dps > 0 and kinds.labels > 0, where .. ": " .. kinds.numbers .. " " ..
-				kinds.dps .. " " .. kinds.labels)
-		end
-	end },
-
-	{ "the bench's status configs drawn by the world markers pair with themselves, every grid call parsed", function(t)
+	{ "the bench's status configs drawn by Path R pair with themselves, every grid call parsed", function(t)
 		t.need_game_source()
 
 		local source = t.Env.game_source():gsub("[/\\]+$", "")
 
 		for _, config in ipairs({ "status", "status_alt" }) do
-			local markers, moved = temp_path(config .. ".txt"), temp_path(config .. "_moved.txt")
-			local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-				t.root .. "Healthbars", "heavy", config, "60", "renderer=markers", "los=assume_clear")
+			local recorded, moved = temp_path(config .. ".txt"), temp_path(config .. "_moved.txt")
+			local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", recorded, source,
+				t.root .. "Healthbars", "heavy", config, "60", "renderer=r", "los=assume_clear")
 
-			t.ok(ok, config .. ": record.lua, markers:\n" .. output)
+			t.ok(ok, config .. ": record.lua, Path R:\n" .. output)
 
-			-- Tags in the run, and the markers of tagged enemies never hit that show, with the tag's
-			-- indicator active and after the tag ended, when nothing else keeps them (bench.lua,
-			-- tag_step): a tag that never ends leaves the second at 0.
+			-- Tags in the run (bench.lua, tag_step), and Path R's records visible through an indicator
+			-- alone, with no hit since the enemy came, per measured frame (dev_snapshot's status_only):
+			-- the tagged enemies.
 			local tags = tonumber(output:match("\ttags=(%d+)"))
-			local active = tonumber(output:match("\ttag_active_frames=(%d+)"))
-			local window = tonumber(output:match("\ttag_window_frames=(%d+)"))
+			local status_only = tonumber(output:match("\tr_status_only=([%d%.]+)"))
 
 			t.ok(tags and tags > 0, config .. ": tags " .. tostring(tags))
-			t.ok(active and active > 0, config .. ": tag_active_frames " .. tostring(active))
-			t.ok(window and window > 0, config .. ": tag_window_frames " .. tostring(window))
+			t.ok(status_only and status_only > 0, config .. ": r_status_only " .. tostring(status_only))
 
 			-- A copy with every text and bitmap moved 0.0004 px right, within the tolerance: only a call
 			-- that compare.lua parses still pairs; one it compared as a line would not.
-			local file = assert(io.open(markers, "rb"))
+			local file = assert(io.open(recorded, "rb"))
 			local lines = {}
 			local icons, status_texts, armour_labels, name_labels = 0, 0, 0, 0
 
@@ -738,8 +643,8 @@ return {
 
 			local compared
 
-			compared, ok = run(t, "scripts/bench/healthbars/compare.lua", markers, moved)
-			os.remove(markers)
+			compared, ok = run(t, "scripts/bench/healthbars/compare.lua", recorded, moved)
+			os.remove(recorded)
 			os.remove(moved)
 
 			local line = compared:match("compare: [^\n]*")
@@ -767,145 +672,18 @@ return {
 		end
 	end },
 
-	{ "the bench's status configs have no walls: Path R's bars pair with the world markers'", function(t)
-		t.need_game_source()
-
-		local source = t.Env.game_source():gsub("[/\\]+$", "")
-
-		for _, config in ipairs({ "status", "status_alt" }) do
-			local markers, r = temp_path(config .. "_markers.txt"), temp_path(config .. "_r.txt")
-			local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-				t.root .. "Healthbars", "heavy", config, "60", "renderer=markers", "los=assume_clear")
-
-			t.ok(ok, config .. ": record.lua, markers:\n" .. output)
-			output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", r, source, t.root .. "Healthbars",
-				"heavy", config, "60", "renderer=r", "los=assume_clear")
-			t.ok(ok, config .. ": record.lua, Path R:\n" .. output)
-
-			local compared = run(t, "scripts/bench/healthbars/compare.lua", markers, r, "--bars-only")
-
-			os.remove(markers)
-			os.remove(r)
-
-			local line = compared:match("compare: [^\n]*")
-
-			t.ok(line, config .. ": compare.lua printed no result:\n" .. compared)
-
-			local function count(name)
-				return tonumber(line:match(" " .. name .. "=(%d+)"))
-			end
-
-			-- Walls would block a different third of the bars for each renderer (bench.lua, world_step),
-			-- which leaves thousands of bars on Path R's side alone in 660 frames. Without them a bar of Path
-			-- R's pairs with the world markers' but for a few in the 0.35 s the world markers fade a bar when
-			-- its last indicator ends, which Path R does not do before R3. The world markers' side also
-			-- has the bars that indicators keep visible.
-			t.ok(count("equal") > 10000, line)
-			t.ok(count("only_b") * 100 < count("lines_b"), line)
-			t.eq(count("position") + count("size") + count("colour"), 0, line)
-		end
-	end },
-
-	-- polls.lua's files of the two renderers: every enemy with a status state on both sides has the
-	-- same poll timer, due ticks, indicators and signature before every frame, so Path R polls in its
-	-- markers' frames; an enemy with a state on the world markers' side alone is one Path R let go at
-	-- its death (the one-shot kill, I2), counted apart; and the engine's polls per frame are equal
-	-- but for those enemies' polls.
-	{ "the bench's fight: Path R polls the indicators in the world markers' frames, at both schedules", function(t)
-		t.need_game_source()
-
-		local source = t.Env.game_source():gsub("[/\\]+$", "")
-
-		local function load(path)
-			local frames, current = {}, nil
-
-			for line in io.lines(path) do
-				local polls = line:match("^# frame %d+ polls=(%-?%d+)")
-
-				if polls then
-					current = { polls = tonumber(polls), units = {} }
-					frames[#frames + 1] = current
-				else
-					local unit, rest = line:match("^(%d+) (.*)$")
-
-					t.ok(unit and current, "a state line: " .. line)
-					current.units[unit] = { rest, tonumber(rest:match("^%S+ (%d+)")) }
-				end
-			end
-
-			return frames
-		end
-
-		local states, apart_frames, ticks = 0, 0, 0
-
-		for _, config in ipairs({ "debuffs", "status" }) do
-			for _, schedule in ipairs({ "staggered", "legacy" }) do
-				local where = config .. ", " .. schedule
-				local files = {}
-
-				for _, renderer in ipairs({ "markers", "r" }) do
-					local path = temp_path("polls_" .. renderer .. ".txt")
-					local output, ok = run(t, "scripts/bench/healthbars/polls.lua", path, source, t.root .. "Healthbars",
-						"heavy", config, "120", "renderer=" .. renderer, "schedule=" .. schedule, "los=assume_clear")
-
-					t.ok(ok, "polls.lua, " .. renderer .. ", " .. where .. ":\n" .. output)
-					files[renderer] = load(path)
-					os.remove(path)
-				end
-
-				local m, r = files.markers, files.r
-
-				-- 600 warm-up frames and 120 more.
-				t.eq(#m, 720, where)
-				t.eq(#r, 720, where)
-
-				for f = 1, #m do
-					local mu, ru = m[f].units, r[f].units
-					local apart = 0
-
-					for unit, state in pairs(mu) do
-						if ru[unit] then
-							t.eq(ru[unit][1], state[1], where .. ", frame " .. f .. ", enemy " .. unit)
-							states = states + 1
-						else
-							apart_frames = apart_frames + 1
-
-							local before = f > 1 and m[f - 1].units[unit]
-
-							apart = apart + state[2] - (before and before[2] or 0)
-						end
-					end
-
-					for unit in pairs(ru) do
-						t.ok(mu[unit], where .. ", frame " .. f .. ": a state of Path R alone, enemy " .. unit)
-					end
-
-					if f > 1 then
-						local dm, dr = m[f].polls - m[f - 1].polls, r[f].polls - r[f - 1].polls
-
-						t.eq(dm - dr, apart, where .. ", frame " .. f .. ": the engine's polls")
-						ticks = ticks + dr
-					end
-				end
-			end
-		end
-
-		t.ok(states > 20000 and ticks > 10000, "states compared: " .. states .. ", Path R's polls: " .. ticks)
-		t.ok(apart_frames <= 8, "frames of an enemy's state on the world markers' side alone: " .. apart_frames)
-	end },
-
 	{ "the bench's text config as a client with reports=full colours the numbers from the reports", function(t)
 		t.need_game_source()
 
 		local source = t.Env.game_source():gsub("[/\\]+$", "")
-		local markers = temp_path("text_client.txt")
-		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-			t.root .. "Healthbars", "heavy", "text", "60", "renderer=markers", "los=assume_clear", "peer=client",
+		local recorded = temp_path("text_client.txt")
+		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", recorded, source,
+			t.root .. "Healthbars", "heavy", "text", "60", "renderer=r", "los=assume_clear", "peer=client",
 			"reports=full")
 
-		t.ok(ok, "record.lua, markers:\n" .. output)
+		t.ok(ok, "record.lua, Path R:\n" .. output)
 
-		local file = assert(io.open(markers, "rb"))
+		local file = assert(io.open(recorded, "rb"))
 		local lines = {}
 
 		for line in file:lines() do
@@ -913,16 +691,16 @@ return {
 		end
 
 		file:close()
-		os.remove(markers)
+		os.remove(recorded)
 
 		local kinds = count_kinds(lines)
 
 		t.eq(lines[1]:match("config=(%S+)"), "text")
 		t.ok(kinds.numbers > 1000, kinds.numbers)
 		-- With peer=client a hit leaves no last damaging unit on the husk, which only the host sets
-		-- (bench.lua, hit(); husk_health_extension.lua:105-118). So the world markers colour the
-		-- numbers from the attack reports through the mod's hook (Healthbars.lua:2337-2348), and the
-		-- label keeps the body armour, as no hit zone is read (HealthbarMarker.lua:288-295).
+		-- (bench.lua, hit(); husk_health_extension.lua:105-118). So Path R colours the numbers from the
+		-- attack reports it reads from the manager's ring (HealthbarsRecords.lua, on_report), and the
+		-- label keeps the body armour, as a client reads no hit zone (HealthbarsRecords.lua, read_zone).
 		t.ok(kinds.yellow > 0 and kinds.orange > 0, kinds.yellow .. " " .. kinds.orange)
 		t.eq(kinds.super_armour, 0)
 	end },
@@ -931,14 +709,14 @@ return {
 		t.need_game_source()
 
 		local source = t.Env.game_source():gsub("[/\\]+$", "")
-		local markers = temp_path("status_client.txt")
-		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-			t.root .. "Healthbars", "heavy", "status", "60", "renderer=markers", "los=assume_clear", "peer=client",
+		local recorded = temp_path("status_client.txt")
+		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", recorded, source,
+			t.root .. "Healthbars", "heavy", "status", "60", "renderer=r", "los=assume_clear", "peer=client",
 			"reports=full")
 
-		t.ok(ok, "record.lua, markers:\n" .. output)
+		t.ok(ok, "record.lua, Path R:\n" .. output)
 
-		local file = assert(io.open(markers, "rb"))
+		local file = assert(io.open(recorded, "rb"))
 		local lines = {}
 
 		for line in file:lines() do
@@ -946,7 +724,7 @@ return {
 		end
 
 		file:close()
-		os.remove(markers)
+		os.remove(recorded)
 
 		local kinds = count_kinds(lines)
 
@@ -1039,35 +817,5 @@ return {
 		N.counting = false
 		env.Vector3Box()
 		t.eq(counts["Vector3Box()"], 2, "nothing counted with counting off")
-	end },
-
-	-- The world markers' element makes a Vector3Box without a value for every unit marker it adds
-	-- (hud_element_world_markers.lua:113), which the status configs' fight does in the measured frames.
-	-- Both renderers draw the same end caps, status icons and status texts there.
-	{ "the bench's count mode runs the status configs with either renderer: the same draw calls per frame", function(t)
-		t.need_game_source()
-
-		local source = t.Env.game_source():gsub("[/\\]+$", "")
-
-		for _, config in ipairs({ "status", "status_alt" }) do
-			local results = {}
-
-			for _, renderer in ipairs({ "markers", "r" }) do
-				local output, ok = run(t, "scripts/bench/healthbars/bench.lua", source, t.root .. "Healthbars", "heavy",
-					config, "60", "count", "renderer=" .. renderer, "los=assume_clear")
-				local line = output:match("mod=Healthbars[^\n]*")
-
-				t.ok(ok and line, "bench.lua, " .. config .. ", " .. renderer .. ":\n" .. output)
-				t.ok(tonumber(line:match("natives_per_frame=([%d%.]+)")) > 100, line)
-				results[renderer] = line
-			end
-
-			for _, key in ipairs({ "bars_shown", "Gui2%.bitmap", "Gui2%.slug_text", "status_polls" }) do
-				local markers = results.markers:match("[\t ]" .. key .. "=([%d%.]+)")
-
-				t.ok(tonumber(markers) > 0, config .. ", " .. key)
-				t.eq(results.r:match("[\t ]" .. key .. "=([%d%.]+)"), markers, config .. ", " .. key)
-			end
-		end
 	end },
 }

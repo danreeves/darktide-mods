@@ -57,7 +57,7 @@ test("the registration: the class, its file, the HUD scale and the world-marker 
 	t.eq(w.runtime.records, false, "no state is built before the first HUD")
 end)
 
-test("validation: missions and the Psykhanium get the element; hubs, the spectator HUD, markers and a disabled mod don't", function(t)
+test("validation: missions and the Psykhanium get the element; hubs, the spectator HUD and a disabled mod don't", function(t)
 	local w = world(t)
 	local validate = w.runtime.element_settings.validation_function
 	local player_params = { peer_id = "me", local_player_id = 1, enable_world_bloom = true }
@@ -83,10 +83,6 @@ test("validation: missions and the Psykhanium get the element; hubs, the spectat
 	-- ui_manager.lua:479-494
 	t.eq(validate({ renderer_name = "spectator_hud_ui_renderer", peer_id = "me", local_player_id = 1 }), false,
 		"spectator HUD")
-
-	w.env.mod._renderer = "markers"
-	t.eq(validate(player_params), false, "world-marker renderer")
-	w.env.mod._renderer = "r"
 
 	w.env.mod._enabled = false
 	t.eq(validate(player_params), false, "disabled mod")
@@ -982,8 +978,7 @@ test("detach, a HUD rebuild and a second element each let go of the numbered can
 		look_away(w, false)
 	end
 
-	-- Detach (the HUD is destroyed, as a renderer switch to the world markers does through
-	-- Healthbars.lua's dev_set_renderer).
+	-- Detach (the HUD is destroyed).
 	w:create_hud()
 	make_members()
 
@@ -1068,14 +1063,11 @@ test("the HUD-created check warns once when a player HUD has no element, and nev
 	t.eq(#w.warnings, 1, "once")
 	t.eq(calls_of(w, "register_hud_element"), 0, "no new registration")
 
-	-- A spectator HUD, the world-marker renderer or a hub would not have the element anyway.
+	-- A spectator HUD or a hub would not have the element anyway.
 	local fresh = world(t)
 
 	fresh.runtime.listen_hud(true)
 	fresh:create_hud({ renderer_name = "spectator_hud_ui_renderer" })
-	fresh.env.mod._renderer = "markers"
-	fresh:create_hud()
-	fresh.env.mod._renderer = "r"
 	fresh.game_mode_name = "hub"
 	fresh:create_hud()
 	t.eq(#fresh.warnings, 0)

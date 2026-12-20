@@ -418,7 +418,6 @@ function RWorld.new(t, options)
 		warning = w.deps.warning,
 		los_policy = options.los_policy,
 	})
-	env.mod._renderer = "r"
 	env.mod._hb_runtime = w.runtime
 
 	-- The HUD's renderer and render settings, as UIHud hands them to its elements.

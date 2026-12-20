@@ -451,8 +451,8 @@ return {
 			"hook_safe HuskHealthExtension init",
 			"hook HudElementWorldMarkers event_add_world_marker_unit",
 		})
-		-- The attack-report and stagger hooks are registered only once a feature needs them
-		-- (test_hooks.lua).
+		-- The stagger hooks are registered only once their setting is on, and nothing hooks the attack
+		-- reports (test_hooks.lua).
 	end },
 
 	{ "the boss bar update hook returns at once for an inactive element, which it does not track", function(t)
@@ -593,7 +593,7 @@ return {
 		end)[1], "TNEW")
 	end },
 
-	{ "the main file registers Path R's element once; a mission's player HUD gets it unless the world markers draw", function(t)
+	{ "the main file registers Path R's element once; a mission's player HUD gets it, whatever session flag an older load left", function(t)
 		local env = t.Env.new()
 
 		load_main(env)
@@ -617,7 +617,8 @@ return {
 			use_hud_scale = true,
 			visibility_groups = { "alive", "communication_wheel", "player_in_danger_zone" },
 		})
-		t.eq(env.mod._renderer, "r", "the default renderer")
+		t.eq(rawget(env.mod, "_renderer"), nil, "no renderer switch")
+		t.eq(rawget(env.mod, "dev_set_renderer"), nil)
 		t.eq(env.mod._hb_runtime.element_settings, settings)
 		t.eq(env.mod._hb_runtime.records, false, "Path R built nothing")
 
@@ -634,13 +635,14 @@ return {
 		mission(env)
 		t.eq(settings.validation_function({ peer_id = "me", local_player_id = 1 }), true, "a mission's player HUD")
 
-		-- The world markers, only by the session flag: no HUD gets the element.
+		-- The session flag a load with the renderer switch left for a reload (persistent tables outlast
+		-- it) changes nothing.
 		env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "markers" } } } })
 		load_main(env)
 		mission(env)
-		t.eq(env.mod._renderer, "markers")
+		t.eq(rawget(env.mod, "_renderer"), nil)
 		settings = env:calls_of("register_hud_element")[1].args[1]
-		t.eq(settings.validation_function({ peer_id = "me", local_player_id = 1 }), false, "the world markers draw")
+		t.eq(settings.validation_function({ peer_id = "me", local_player_id = 1 }), true, "the session flag \"markers\"")
 	end },
 
 	{ "Path R's natives give a status slot's text options as the game's text pass takes them", function(t)
@@ -704,24 +706,5 @@ return {
 
 		t.eq(default_text.text_horizontal_alignment, "left", "the game's style is left as it was")
 		t.eq(default_text.text_vertical_alignment, "top")
-	end },
-
-	{ "the renderer comes from the session's persistent table, never from the settings; Path R by default", function(t)
-		local env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "markers" } } } })
-
-		load_main(env)
-		t.eq(env.mod._renderer, "markers")
-
-		env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "r" } } } })
-		load_main(env)
-		t.eq(env.mod._renderer, "r")
-
-		env = t.Env.new({ settings = { renderer = "markers" } })
-		load_main(env)
-		t.eq(env.mod._renderer, "r", "a setting is no session flag")
-
-		env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "something else" } } } })
-		load_main(env)
-		t.eq(env.mod._renderer, "r", "an unknown value")
 	end },
 }

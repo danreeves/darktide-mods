@@ -1,6 +1,6 @@
 -- Lifecycle: what Healthbars leaves behind when it is disabled or reloaded, the resync after a
 -- HUD rebuild, the registration with the optional Animation Events mod, and Path R's element
--- through the same events (its renderer switch, disable and enable, reload).
+-- through the same events (a fresh start, disable and enable, reload).
 --
 -- The fakes follow the game's own code: markers are registered and removed like
 -- scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:106-227 does, and HUD
@@ -536,19 +536,8 @@ local function game_frame(game, dt)
 	game.hud:draw(dt, game.t)
 end
 
--- A Healthbars instance on the world markers, as dev_set_renderer("markers") leaves the session
--- for a reload: the session flag is set before the load. Without it Healthbars draws with Path R.
-local function load_markers(t, game, persistent)
-	persistent = persistent or {}
-	persistent.Healthbars = persistent.Healthbars or {}
-	persistent.Healthbars.dev = persistent.Healthbars.dev or {}
-	persistent.Healthbars.dev.renderer = "markers"
-
-	return load_healthbars(t, game, persistent)
-end
-
--- A Healthbars instance on Path R, the default renderer, enabled as DMF enables a mod right after
--- loading it (dmf_mod_manager.lua:133-135; toggling.lua:10-17).
+-- A Healthbars instance, enabled as DMF enables a mod right after loading it
+-- (dmf_mod_manager.lua:133-135; toggling.lua:10-17).
 local function load_r(t, game, persistent)
 	local env = load_healthbars(t, game, persistent or {})
 
@@ -558,65 +547,38 @@ local function load_r(t, game, persistent)
 end
 
 return {
-	{ "the HUD init resyncs one marker per live enabled enemy", function(t)
-		local game = new_game()
+	-- The element's attach scans the health system for live enemies itself (HealthbarsRuntime.lua's
+	-- scan), and the records take no unit whose health is gone (HealthbarsRecords.lua, Records.spawn).
+	-- In the Psykhanium the resync and the teardown also hand out vanilla bars, so their own filter
+	-- (visit_live_health_units) keeps a dying enemy from getting one.
+	{ "the resync and the teardown skip an enemy whose health is no longer alive", function(t)
+		local game = new_game({ mode = "shooting_range" })
 
-		add_enemy(game, "rager_1")
-		add_enemy(game, "rager_2")
-
-		local env = load_markers(t, game)
-
-		init_hud(env, game)
-		t.eq(game.world_markers:count(), 2)
-	end },
-
-	{ "the resync skips an enemy whose health is no longer alive", function(t)
-		local game = new_game()
-
+		-- A breed with its bars off: the Psykhanium's resync gives its enemies their vanilla bars.
+		game.settings.chaos_hound_enabled = false
 		add_enemy(game, "rager_1")
 		add_enemy(game, "dying_rager", { health_alive = false })
+		add_enemy(game, "dying_hound", { breed = "chaos_hound", health_alive = false })
 
-		local env = load_markers(t, game)
+		local env = load_r(t, game)
+		local runtime = env.mod._hb_runtime
 
-		init_hud(env, game)
-		t.eq(game.world_markers:count(), 1)
-		t.eq(game.world_markers._markers_by_type[HB_TYPE][1].unit, "rager_1")
-	end },
+		create_hud(env, game)
+		t.eq(runtime.has("rager_1"), true)
+		t.eq(runtime.has("dying_rager"), false, "the attach's scan")
 
-	{ "a resynced enemy starts from the damage it already took", function(t)
-		local game = new_game()
+		-- A resync: the mod enabled again.
+		env.mod.on_enabled()
+		t.eq(runtime.has("rager_1"), true)
+		t.eq(runtime.has("dying_rager"), false, "the resync")
+		t.eq(game.world_markers:count("damage_indicator"), 0, "the resync gave the dying hound no vanilla bar")
 
-		add_enemy(game, "hurt_rager", { damage = 500 })
-
-		local env = load_markers(t, game)
-
-		init_hud(env, game)
-		t.eq(game.world_markers._markers_by_type[HB_TYPE][1].widget.content.damage_taken, 500)
-	end },
-
-	{ "disabling removes the markers and the template from both HUDs and hides boss indicators", function(t)
-		local game = new_game({ spectator = true })
-
-		add_enemy(game, "rager_1")
-
-		local env = load_markers(t, game)
-
-		init_hud(env, game)
-		t.eq(game.world_markers:count(), 1)
-		t.eq(game.spectator_world_markers:count(), 1)
-
+		-- The teardown gives the enemies Healthbars drew their vanilla bars back.
+		env.mod._enabled = false
+		game.dmf.remove_injected_hud_elements(env.mod)
 		env.mod.on_disabled()
-
-		t.eq(game.world_markers:count(), 0)
-		t.eq(game.spectator_world_markers:count(), 0)
-		t.eq(game.world_markers._marker_templates[HB_TYPE], nil)
-		t.eq(game.spectator_world_markers._marker_templates[HB_TYPE], nil)
-		t.eq(game.boss_health.widget.visible, false)
-		t.eq(game.spectator_boss_health.widget.visible, false)
-		t.eq(game.boss_health.dynamic.visible, false, "the on-demand bar's widget")
-		t.eq(game.boss_health.dynamic.content.healthbars_indicator_active, false)
-		t.eq(game.spectator_boss_health.dynamic.visible, false, "the spectator HUD's on-demand bar's widget")
-		t.eq(next(env.mod._custom_marker_units), nil)
+		t.eq(game.world_markers:count("damage_indicator"), 1, "the teardown gave the dying rager no vanilla bar")
+		t.eq(game.world_markers._markers_by_type.damage_indicator[1].unit, "rager_1")
 	end },
 
 	{ "a reload hides a boss element that showed indicators and then went inactive", function(t)
@@ -655,93 +617,32 @@ return {
 		t.eq(env.mod._boss_health_element, nil)
 	end },
 
-	{ "unloading for a reload tears down; unloading at game exit doesn't", function(t)
+	-- 26.10.24 has no on_unload, so a hot reload right after updating from it finds its markers still in
+	-- the world-marker element, each with its own copy of that version's template
+	-- (hud_element_world_markers.lua:106-135). They stay there beside Path R's bars until the next HUD;
+	-- restarting the game once after updating avoids them.
+	{ "a reload over 26.10.24's leftover marker leaves it there and gives each enemy one Path R entry", function(t)
 		local game = new_game()
 
 		add_enemy(game, "rager_1")
-
-		local env = load_markers(t, game)
-
-		init_hud(env, game)
-		env.mod.on_unload(true)
-		t.eq(game.world_markers:count(), 1)
-
-		env.mod.on_unload(false)
-		t.eq(game.world_markers:count(), 0)
-	end },
-
-	{ "a reload leaves one marker per enemy, with or without the old instance's teardown", function(t)
-		for _, old_instance_tears_down in ipairs({ true, false }) do
-			local game = new_game()
-			local persistent = {}
-
-			add_enemy(game, "rager_1")
-			add_enemy(game, "rager_2")
-
-			local old = load_markers(t, game, persistent)
-
-			init_hud(old, game)
-
-			if old_instance_tears_down then
-				old.mod.on_unload(false)
-			end
-
-			local new = load_markers(t, game, persistent)
-
-			new.mod.on_enabled()
-			t.eq(game.world_markers:count(), 2, "teardown " .. tostring(old_instance_tears_down))
-		end
-	end },
-
-	{ "disabling in the Psykhanium gives the enemies their vanilla bars back, at their current damage", function(t)
-		local game = new_game({ mode = "shooting_range" })
-
-		add_enemy(game, "rager_1", { damage = 120 })
 		add_enemy(game, "rager_2")
 
-		local env = load_markers(t, game)
+		-- The mission's HUD exists, with a stand-in for 26.10.24's template and the marker it left.
+		game.dmf.setup_elements(game.hud)
+		game.world_markers._marker_templates[HB_TYPE] = { name = HB_TYPE }
+		game.world_markers:add_marker(HB_TYPE, "rager_1")
 
-		init_hud(env, game)
-		t.eq(game.world_markers:count(), 2)
-		t.eq(game.world_markers:count("damage_indicator"), 0)
+		local env = load_r(t, game)
+		local runtime = env.mod._hb_runtime
 
-		env.mod.on_disabled()
-
-		t.eq(game.world_markers:count(), 0)
-		t.eq(game.world_markers:count("damage_indicator"), 2)
-
-		local damage = {}
-
-		for _, marker in ipairs(game.world_markers._markers_by_type.damage_indicator) do
-			damage[marker.unit] = marker.widget.content.damage_taken
-		end
-
-		t.eq(damage.rager_1, 120)
-		t.eq(damage.rager_2, 0)
-	end },
-
-	{ "a reload in the Psykhanium leaves the enemies to the reloaded Healthbars", function(t)
-		local game = new_game({ mode = "shooting_range" })
-
-		add_enemy(game, "rager_1")
-
-		local env = load_markers(t, game)
-
-		init_hud(env, game)
-		env.mod.on_unload(false)
-
-		t.eq(game.world_markers:count("damage_indicator"), 0)
-	end },
-
-	{ "a resynced marker remembers the damage it started from, for the DPS report", function(t)
-		local game = new_game()
-
-		add_enemy(game, "hurt_rager", { damage = 500 })
-
-		local env = load_markers(t, game)
-
-		init_hud(env, game)
-		t.eq(game.world_markers._markers_by_type[HB_TYPE][1].widget.content.damage_taken_at_enter, 500)
+		t.ok(r_element(game), "DMF injected the element into the HUD")
+		t.eq(runtime.attached, r_element(game))
+		t.eq(runtime.has("rager_1"), true)
+		t.eq(runtime.has("rager_2"), true)
+		t.eq(runtime.records.n_recs + runtime.records.n_cands, 2, "one entry per enemy")
+		t.eq(game.world_markers:count(), 1, "the leftover marker is still there")
+		t.eq(game.world_markers._markers_by_type[HB_TYPE][1].unit, "rager_1")
+		t.ok(game.world_markers._marker_templates[HB_TYPE], "and its template")
 	end },
 
 	{ "a destroyed HUD element is forgotten", function(t)
@@ -860,7 +761,7 @@ return {
 		end
 	end },
 
-	{ "the stagger estimates stay with Animation Events under either renderer; a switch clears what they recorded", function(t)
+	{ "the stagger estimates stay with Animation Events while the setting is on; the setting takes them and what they recorded", function(t)
 		local game = new_game()
 
 		game.settings.stagger = true
@@ -876,11 +777,11 @@ return {
 		animation_events.minion_handle_event = function() end
 		animation_events.handle_callbacks = function() end
 
-		local env = load_markers(t, game)
+		local env = load_healthbars(t, game, {})
 
 		env.mods.animation_events = animation_events
 		env.mod.on_enabled()
-		t.eq(#animation_events.packs, 1, "registered with the markers")
+		t.eq(#animation_events.packs, 1, "registered")
 
 		local callbacks = #animation_events.callbacks
 
@@ -897,27 +798,17 @@ return {
 			end
 		end
 
-		env.mod._stagger_end_times.some_unit = 12
-		env.mod._estimated_stagger_start_times.some_unit = 11
-		t.eq(env.mod.dev_set_renderer("r"), true)
-		t.eq(#animation_events.packs, 1, "kept while Path R draws")
-		t.eq(#animation_events.callbacks, callbacks)
-		t.eq(env.mod._stagger_end_times.some_unit, nil, "what the hooks recorded goes")
-		t.eq(env.mod._estimated_stagger_start_times.some_unit, nil, "and what the estimates recorded")
-
 		start("staggered_unit")
 		t.ok(env.mod._estimated_stagger_start_times.staggered_unit ~= nil, "Path R's states get the estimate")
 
-		t.eq(env.mod.dev_set_renderer("markers"), true)
-		t.eq(#animation_events.packs, 1, "kept with the markers")
-		t.eq(env.mod._estimated_stagger_start_times.staggered_unit, nil, "cleared at the switch back")
-
-		-- The setting takes them away under Path R.
-		t.eq(env.mod.dev_set_renderer("r"), true)
+		-- The setting takes them away, and what the hooks and the estimates recorded.
+		env.mod._stagger_end_times.some_unit = 12
 		game.settings.stagger = false
 		env.mod.on_setting_changed("stagger")
 		t.eq(#animation_events.packs, 0, "gone with the setting")
 		t.eq(#animation_events.callbacks, 0)
+		t.eq(env.mod._stagger_end_times.some_unit, nil, "what the hooks recorded goes")
+		t.eq(env.mod._estimated_stagger_start_times.staggered_unit, nil, "and what the estimates recorded")
 		start("other_unit")
 		t.eq(env.mod._estimated_stagger_start_times.other_unit, nil)
 	end },
@@ -926,7 +817,7 @@ return {
 	-- Path R
 	-- -------------------------------------------------------------------------------------------
 
-	{ "Path R from a fresh start: no session flag, on_enabled listens for the HUD, the first mission's HUD attaches", function(t)
+	{ "Path R from a fresh start: on_enabled listens for the HUD, the first mission's HUD attaches", function(t)
 		local game = new_game()
 		local persistent = {}
 		local hud = game.hud
@@ -947,8 +838,6 @@ return {
 
 		local runtime = env.mod._hb_runtime
 
-		t.eq(persistent.Healthbars.dev.renderer, nil, "no session flag")
-		t.eq(env.mod._renderer, "r", "Path R, the default")
 		t.eq(runtime.listening, true, "the HUD-created check is registered")
 		t.eq(listener_count(game, "event_player_hud_created"), 1)
 		t.eq(runtime.attached, false)
@@ -1023,9 +912,11 @@ return {
 		t.eq(runtime.ensure("rager_2"), true)
 		t.eq(by_unit.rager_2.breed.name, "renegade_berzerker", "the resync")
 
-		-- A Healthbars marker that something still asks for is refused.
+		-- A marker of the world markers' old type passes to the element as any other type does: with
+		-- a template registered for it (a stand-in here), the element adds it.
+		game.world_markers._marker_templates[HB_TYPE] = { name = HB_TYPE }
 		env.G.Managers.event:trigger("add_world_marker_unit", HB_TYPE, "rager_1")
-		t.eq(game.world_markers:count(), 0)
+		t.eq(game.world_markers:count(), 1, "the element added it")
 
 		-- The bars of hit enemies are drawn after their first ray. The first frames read the health the
 		-- enemies start from.
@@ -1044,23 +935,30 @@ return {
 	-- The status indicators of Path R (R3) take full debug from the settings snapshot
 	-- (HealthbarsRecords.lua's read_settings), the status engine from the live flag
 	-- (HealthbarMarker.lua's refresh_boss_status). So every path of Healthbars.lua that can give
-	-- mod._psykhanium_full_debug_display a new value while Path R runs refreshes the snapshot.
-	{ "Path R: every path that moves the Psykhanium's full-debug flag refreshes the settings snapshot", function(t)
-		-- The calls that read the flag's inputs, by the function they are in. Under Path R only those
-		-- marked "refreshes" run while the records run; each of them is exercised below. The others:
-		-- should_enable_marker without a behaviour is the markers' (add_custom_healthbar_marker);
+	-- mod._psykhanium_full_debug_display a new value while Path R runs refreshes the snapshot. The
+	-- same scan finds nothing of the world-marker renderer left in Healthbars.lua.
+	{ "Path R: every path that moves the Psykhanium's full-debug flag refreshes the settings snapshot; no world-marker renderer is left", function(t)
+		-- The calls that read the flag's inputs, by the function they are in. Only those marked
+		-- "refreshes" run while the records run; each of them is exercised below. The others:
+		-- should_enable_marker reads them only when given no behaviour, which no caller does;
 		-- teardown_r runs once the runtime is detached (its next attach refreshes); the main chunk
-		-- runs before any attach; on_enabled's markers branch; and the world-marker element's
-		-- add_world_marker_unit hook, which reads inputs that only change through a path below.
+		-- runs before any attach; and the world-marker element's add_world_marker_unit hook, which
+		-- reads inputs that only change through a path below.
 		local EXPECTED = {
 			"should_enable_marker", "resync_existing_healthbars refreshes", "teardown_r", "main chunk",
-			"mod.on_setting_changed refreshes", "mod.on_enabled refreshes", "mod.on_enabled", "HudElementWorldMarkers init refreshes",
+			"mod.on_setting_changed refreshes", "mod.on_enabled refreshes", "HudElementWorldMarkers init refreshes",
 			"HudElementWorldMarkers event_add_world_marker_unit",
 		}
 		local file = assert(io.open(t.root .. MOD_DIR .. "Healthbars.lua", "rb"))
 		local text = file:read("*a"):gsub("\r\n", "\n")
 
 		file:close()
+
+		-- No renderer switch, no attack-report hook and no marker type of Healthbars' own. The field
+		-- _renderer is looked for after a dot or in quotes, as Healthbars.lua also names ui_renderer.
+		for _, name in ipairs({ "._renderer", '"_renderer"', "dev_set_renderer", "add_attack_result", "custom_healthbar" }) do
+			t.ok(not text:find(name, 1, true), "Healthbars.lua names " .. name)
+		end
 
 		local found = {}
 		local where = "main chunk"
@@ -1098,8 +996,6 @@ return {
 			expected_places[i] = EXPECTED[i]:gsub(" refreshes$", "")
 		end
 
-		-- on_enabled calls it twice: before the resync, and in the markers' branch.
-		expected_places[7] = "mod.on_enabled (again)"
 		t.same(found, expected_places, "the calls of current_psykhanium_behavior")
 
 		-- Each refreshing path, in the Psykhanium, with the flag moving both ways.
@@ -1138,7 +1034,7 @@ return {
 		init_hud(env, game)
 		check("the world markers' init")
 
-		-- A game state change, a settings reset, the mod enabled again, the renderer switched.
+		-- A game state change, a settings reset, the mod enabled again.
 		flip()
 		env.mod.on_game_state_changed()
 		check("on_game_state_changed")
@@ -1153,10 +1049,6 @@ return {
 		game.dmf.inject_hud_elements(env.mod)
 		env.mod.on_enabled()
 		check("on_enabled")
-		flip()
-		t.eq(env.mod.dev_set_renderer("markers"), true)
-		t.eq(env.mod.dev_set_renderer("r"), true)
-		check("dev_set_renderer")
 
 		-- Leaving the Psykhanium: a new HUD in a mission.
 		game.mode = "coop_complete_objective"
@@ -1165,69 +1057,35 @@ return {
 		check("a mission's HUD")
 	end },
 
-	{ "Path R: the renderer switch, both ways mid-fight, leaves one bar per enemy", function(t)
-		local game = new_game()
+	-- The boss bars are not Path R's, but the same disable hides their indicators on every HUD.
+	{ "Path R: disabling detaches the element and hides the boss indicators on both HUDs, the on-demand ones too", function(t)
+		local game = new_game({ spectator = true })
 
 		add_enemy(game, "rager_1")
-		add_enemy(game, "rager_2")
 
-		local persistent = {}
-		local env = load_markers(t, game, persistent)
-
-		env.mod.on_enabled()
-		create_hud(env, game)
-		hit(game, "rager_1", 100)
-		t.eq(game.world_markers:count(), 2)
-		t.eq(r_element(game), nil, "no element while the markers draw")
-
+		local env = load_r(t, game)
 		local runtime = env.mod._hb_runtime
 
-		-- To Path R: the markers and their template go, the element is created and takes over.
-		t.eq(env.mod.dev_set_renderer("r"), true)
-		t.same(game.dmf.log, { "remove", "inject" }, "remove, then inject")
-		t.eq(game.world_markers:count(), 0)
-		t.eq(game.world_markers._marker_templates[HB_TYPE], nil)
-		t.ok(r_element(game), "the element was created")
+		create_hud(env, game)
 		t.eq(runtime.attached, r_element(game))
 		t.eq(runtime.has("rager_1"), true)
-		t.eq(runtime.has("rager_2"), true)
-		t.eq(persistent.Healthbars.dev.renderer, "r", "kept for a reload in this session")
-		t.eq(listener_count(game, "event_player_hud_created"), 1)
-		t.eq(env.mod.dev_set_renderer("r"), false, "already on")
 
-		for _ = 1, 3 do
-			game_frame(game)
-		end
+		-- DMF: the hooks go, the element is removed, then on_disabled (toggling.lua:19-21).
+		env.mod._enabled = false
+		game.dmf.remove_injected_hud_elements(env.mod)
+		env.mod.on_disabled()
 
-		hit(game, "rager_2", 100)
-
-		for _ = 1, 3 do
-			game_frame(game)
-		end
-
-		t.eq(runtime.n_drawn, 1)
-
-		-- Back to the markers: the element goes, the markers come back, once per enemy.
-		t.eq(env.mod.dev_set_renderer("markers"), true)
-		t.same(game.dmf.log, { "remove", "inject", "remove", "inject" })
-		t.eq(r_element(game), nil)
 		t.eq(runtime.attached, false)
-		t.eq(runtime.has("rager_1"), false)
-		t.eq(game.world_markers:count(), 2)
-		t.eq(game.world_markers._marker_templates[HB_TYPE] ~= nil, true)
+		t.eq(r_element(game), nil)
 		t.eq(listener_count(game, "event_player_hud_created"), 0)
-		t.eq(persistent.Healthbars.dev.renderer, "markers")
-
-		-- And to Path R once more: DMF injects again after the remove.
-		env.mod.dev_set_renderer("r")
-		t.ok(r_element(game), "the element was created again")
-		t.eq(game.world_markers:count(), 0)
-		t.eq(runtime.has("rager_2"), true)
-
-		t.eq(env.mod.dev_set_renderer("something else"), false)
+		t.eq(game.boss_health.widget.visible, false)
+		t.eq(game.spectator_boss_health.widget.visible, false)
+		t.eq(game.boss_health.dynamic.visible, false, "the on-demand bar's widget")
+		t.eq(game.boss_health.dynamic.content.healthbars_indicator_active, false)
+		t.eq(game.spectator_boss_health.dynamic.visible, false, "the spectator HUD's on-demand bar's widget")
 	end },
 
-	{ "Path R: disabling in the Psykhanium gives the vanilla bars back, enabling takes them again", function(t)
+	{ "Path R: disabling in the Psykhanium gives the vanilla bars back, enabling takes them again and refuses new ones", function(t)
 		local game = new_game({ mode = "shooting_range" })
 
 		add_enemy(game, "rager_1", { damage = 120 })
@@ -1279,9 +1137,17 @@ return {
 		t.eq(runtime.has("rager_1"), true)
 		t.eq(runtime.has("rager_2"), true)
 		t.eq(listener_count(game, "event_player_hud_created"), 1)
+
+		-- Vanilla bars asked for through the world-marker element's event: Healthbars' hook refuses one
+		-- for an enemy it draws and passes one for a breed without Healthbars.
+		add_enemy(game, "gunner_2", { breed = "renegade_gunner" })
+		env.G.Managers.event:trigger("add_world_marker_unit", "damage_indicator", "rager_1")
+		t.eq(game.world_markers:count("damage_indicator"), 1, "refused for an enemy Healthbars draws")
+		env.G.Managers.event:trigger("add_world_marker_unit", "damage_indicator", "gunner_2")
+		t.eq(game.world_markers:count("damage_indicator"), 2, "passed for a breed without Healthbars")
 	end },
 
-	{ "Path R: a reload leaves the old runtime inert and the new one attached, in the Psykhanium too", function(t)
+	{ "Path R: unloading at game exit tears nothing down; a reload leaves the old runtime inert and the new one attached, in the Psykhanium too", function(t)
 		local game = new_game({ mode = "shooting_range" })
 		local persistent = {}
 
@@ -1301,6 +1167,13 @@ return {
 		game_frame(game)
 		t.ok(#game.rays > 0, "a ray of the old runtime is on its way")
 
+		-- DMF unloads the mod at game exit too (exit_game true), where the HUDs go anyway: nothing is torn
+		-- down then.
+		old.mod.on_unload(true)
+		t.eq(old_runtime.attached, old_element, "game exit: still attached")
+		t.eq(listener_count(game, "event_player_hud_created"), 1, "game exit: still listening")
+		t.eq(game.world_markers:count("damage_indicator"), 0, "game exit: no vanilla bar handed back")
+
 		-- DMF's reload: every injected element goes, then on_unload (dmf_loader.lua:89-92).
 		game.dmf.remove_injected_hud_elements()
 		old.mod.on_unload(false)
@@ -1319,7 +1192,6 @@ return {
 		local new_element = r_element(game)
 
 		t.ok(new_runtime ~= old_runtime)
-		t.eq(new.mod._renderer, "r", "Path R after the reload")
 		t.ok(new_element and new_element ~= old_element, "a new element")
 		t.eq(new_runtime.attached, new_element)
 		t.eq(new_runtime.has("rager_1"), true)
