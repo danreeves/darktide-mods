@@ -26,12 +26,12 @@ and can't be removed. A replaced function is restored only while it still holds 
 | `boss` | `HudElementBossHealth.update` and `draw`: `boss_upd + boss_drw` |
 | `boss_upd`, `boss_drw` | `HudElementBossHealth.update` (Healthbars' hook on it included, and DMF's dispatch of it) and `HudElementBossHealth.draw` |
 | `boss_kb` | Lua memory allocated inside `boss_upd` and `boss_drw`, DMF's dispatch of the hooked update included |
-| `atk` | `AttackReportManager.add_attack_result`, timed on the attack-report manager instance: Healthbars registers and switches its own hook on the class at runtime, and DMF finds a hook by the class field's current value |
-| `r_upd`, `r_drw` | Path R's update and draw: the `update` and `draw` of its runtime table, `get_mod("Healthbars")._hb_runtime`. Its HUD element (`HudElementHealthbarsOverhead`) calls them through the table at every call, and the table stays the same across HUDs and renderer switches, so the swaps go there. 0 while the world markers draw the bars |
+| `atk` | `AttackReportManager.add_attack_result`, timed on the attack-report manager instance: a Healthbars before R4 registers and switches its own hook on the class at runtime, and DMF finds a hook by the class field's current value; since R4 Healthbars hooks no attack report, so `atk` is the game's own work |
+| `r_upd`, `r_drw` | Path R's update and draw: the `update` and `draw` of its runtime table, `get_mod("Healthbars")._hb_runtime`. Its HUD element (`HudElementHealthbarsOverhead`) calls them through the table at every call, and the table stays the same across HUDs and renderer switches, so the swaps go there. 0 while the world markers draw the bars (a build before R4) |
 | `r_drawn` | Bars Path R drew in the frame (the runtime's `n_drawn`) |
 | `r_texts`, `r_numbers`, `r_numbered`, `r_numbered_view`, `r_dps` | Path R's text counters in the frame (R2): texts drawn, damage numbers live, numbered candidates, numbered candidates in view, DPS reports drawn; `dev_snapshot`'s `texts_drawn`, `numbers_live`, `numbered_candidates`, `numbered_in_view` and `dps_reports`. Read from the runtime's own fields, which is what `dev_snapshot` copies (`HealthbarsRuntime.lua:430-433, 494-496, 523, 526`), in the Path R draw swap after its timed section, for the attached element and only while a block records; reads only, nothing allocated. 0 in a frame without Path R's draw and for a Healthbars before R2 |
 | `r_grid_records`, `r_grid_icons`, `r_grid_texts`, `r_grid_glyphs`, `r_lane`, `r_status_only` | Path R's status counters in the frame (R3): records whose DoT and debuff slots it drew, their icons, their texts and the texts' characters, the enemies whose status poll timers run (its poll lane), and the records visible through an active indicator alone; `dev_snapshot`'s `grid_records`, `grid_icons`, `grid_texts`, `grid_glyphs`, `status_lane` and `status_only`, read from the runtime's and its records' own fields as the text counters are (`HealthbarsRuntime.lua:418-421, 453-456, 522-525, 562, 568`). 0 in a frame without Path R's draw and for a Healthbars before R3 |
-| `m_grid_records`, `m_grid_icons`, `m_grid_texts`, `m_grid_glyphs` | The world markers' status slots in the frame: of each visible Healthbars marker (drawn, its widget visible with an alpha above 0, as `status` counts visible markers), the icons (`status_icon_1` to `status_icon_16` not nil) and texts (`status_stacks_1` to `status_stacks_16` not `""`) its slot passes draw (`HealthbarMarker.lua:806-857`), the texts' characters, and the markers with at least one. Read in the `_draw_markers` swap after its timed section, only while a block records; reads only, nothing allocated. 0 while Path R draws the bars |
+| `m_grid_records`, `m_grid_icons`, `m_grid_texts`, `m_grid_glyphs` | The world markers' status slots in the frame: of each visible Healthbars marker (drawn, its widget visible with an alpha above 0, as `status` counts visible markers), the icons (`status_icon_1` to `status_icon_16` not nil) and texts (`status_stacks_1` to `status_stacks_16` not `""`) its slot passes draw (`998ccc2`'s `HealthbarMarker.lua:806-857`, frozen as `tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua`), the texts' characters, and the markers with at least one. Read in the `_draw_markers` swap after its timed section, only while a block records; reads only, nothing allocated. 0 while Path R draws the bars, so always from R4 on |
 | `r_us` | `r_upd + r_drw` per frame (block statistics only) |
 | `ring` | Attack reports written in the frame: the step of the attack report manager's write index |
 | `kb` | Lua memory allocated inside `upd`, `drw`, `r_upd` and `r_drw` (a GC step inside makes it smaller or negative) |
@@ -57,10 +57,10 @@ Conditions:
 | Condition | Meaning |
 |---|---|
 | `{ enabled = true }` | Healthbars on |
-| `{ enabled = false }` | Healthbars off, through DMF. This removes its markers; turning it back on recreates them in the dropped frames. |
+| `{ enabled = false }` | Healthbars off, through DMF. This removes its markers, or since R4 its element; turning it back on recreates them in the dropped frames. |
 | `{ sleep = true }` | Every Healthbars marker is out of reach (`max_distance = -1`): the world-marker system skips its projection and drawing, but still calls its update. With Path R: its draw returns before any camera work (`dev.sleep`), its update still runs. |
 | `{ visible = true }` | Every Healthbars bar stays visible, as if it had just taken damage. With Path R: every tracked enemy becomes a record whose window stays open (`dev.force_visible`). |
-| `{ renderer = "r" }`, `{ renderer = "markers" }` | Switches the renderer through Healthbars' development switch `dev_set_renderer` while Healthbars is on (a condition that turns it off switches nothing). The renderer stays for the following blocks until another condition names one. A Healthbars with Path R's runtime and no renderer switch (no `_renderer`, as from R4 on) draws with Path R alone: `"r"` holds there as it is, and `start` refuses `"markers"` (see "Protocol: R4, the default renderer"). |
+| `{ renderer = "r" }`, `{ renderer = "markers" }` | On a build with the renderer switch (up to R4's third commit), switches the renderer through Healthbars' development switch `dev_set_renderer` while Healthbars is on (a condition that turns it off switches nothing). The renderer stays for the following blocks until another condition names one. A Healthbars with Path R's runtime and no renderer switch (no `_renderer`, as from R4 on) draws with Path R alone: `"r"` holds there as it is, and `start` refuses `"markers"` (see "Protocol: R4, the default renderer"). The protocols below that name `renderer = "markers"` need a build before R4. |
 | `{ los_assume_clear = true }` | Path R's new records start in clear view instead of hiding until their first ray's result (`dev.los_assume_clear`). Only the start value: a blocked result still fades the bar out within 0.1 s. |
 | `{ los_clear = true }` | Every line-of-sight result of Path R counts as clear for the whole block (`dev.los_clear`), so every bar in view is drawn; the rays still go out and their cost stays in the numbers |
 | `{ frustum_check = true }` | Path R's draw also asks `Camera.inside_frustum` for every record in reach (`dev.frustum_check`), behind the camera and before its near plane too, and counts where the engine disagrees with its own test on the pixel and the depth: `frustum_checks` and `frustum_mismatches` in the Path R counters, the mismatches split into `frustum_draw_only` (drawn, the engine says outside), `frustum_engine_only_screen` (the engine says inside, the pixel is off the screen: pixel space or field of view) and `frustum_engine_only_near` (the engine says inside, the depth is not past `Camera.near_range`). It adds that call's cost, so leave it out of timed blocks |
@@ -104,20 +104,21 @@ Path R's knobs live in its runtime's `dev` table; every block sets all four from
 `wrap_fn` adds about `qpc_mark_and_read_us` (from `probe`) to `upd` and `calc` per Healthbars marker. Run the
 comparison numbers without it, and use it only for the split of `calc`.
 
-The status engine of the DoT and debuff indicators (`HealthbarsStatus.lua`) is read through the function the marker
-template hands it out by, `template.get_status()`: the template registered in the world-marker element, or a live
-marker's copy. Its counters run over the life of the mod's load: `polls` (status polls), `buffs_scanned` (buffs those
-polls read), `fallbacks` (reads that went through a getter because a raw field was missing; 0 expected),
-`resolves` (settings resolutions) and `percent_formats`. `status_per_frame` gives the polls, buffs read and fallbacks per
-recorded frame of a block. While Path R draws the bars, or Healthbars is off, no marker template is registered, and the
-harness reads the same engine through Path R's runtime, which keeps the template's function (`runtime.get_status`,
+The status engine of the DoT and debuff indicators (`HealthbarsStatus.lua`) is read through the function that hands it
+out, `get_status()`: on a build before R4 the marker template's, from the template registered in the world-marker
+element or a live marker's copy; since R4 the core's (`HealthbarsCore.lua`), through Path R's runtime (below). Its
+counters run over the life of the mod's load: `polls` (status polls), `buffs_scanned` (buffs those polls read),
+`fallbacks` (reads that went through a getter because a raw field was missing; 0 expected), `resolves` (settings
+resolutions) and `percent_formats`. `status_per_frame` gives the polls, buffs read and fallbacks per recorded frame of
+a block. While Path R draws the bars, or Healthbars is off, no marker template is registered (since R4 never), and the
+harness reads the same engine through Path R's runtime, which keeps the same function (`runtime.get_status`,
 `HealthbarsRuntime.lua:141-143`), so the counters run on across a renderer switch; they are left out only for a
 Healthbars without the engine.
 `status_engine.schedule` is the poll schedule, `staggered` unless the session flag
 `persistent_table("dev").status_schedule` was `legacy` at the mod's load.
 
 The boss bar writes come from the layout's counters the same way (`HealthbarsLayout.lua`'s `Layout.counters`, the
-second value of `template.get_status()`): `boss_writes`, the boss bar indicator widgets written. A block gives them at
+second value of `get_status()`): `boss_writes`, the boss bar indicator widgets written. A block gives them at
 its recording's start and end (`boss_at_start`, `boss_at_end`) and per recorded frame (`boss_writes_per_frame`); they are
 left out for a Healthbars without the counters, and while the status engine is.
 
@@ -149,12 +150,12 @@ left out for a Healthbars without the counters, and while the status engine is.
   twice; the Psykhanium has one. Path R's element has the world-marker element's visibility groups, so it updates and
   draws in exactly those frames.
 - Settings may change while the swaps are installed and during a run, through `settings_apply` or the mod options.
-  Healthbars' setting handler (`Healthbars.lua`, `mod.on_setting_changed`) adds or removes no HUD element (only markers
-  in the world-marker element, through its resync) and hooks none of the swapped functions: the hooks it switches at
-  runtime are on `AttackReportManager.add_attack_result`'s class field, which the harness's instance wrapper calls
-  through, and on `BtStaggerAction`. The conditions change no setting. A block that records across a change mixes two
-  configurations, so measured runs change settings only between runs (R-17); during a run, only in one whose blocks
-  are not used (R-19's toggles).
+  Healthbars' setting handler (`Healthbars.lua`, `mod.on_setting_changed`) adds or removes no HUD element (before R4
+  only markers in the world-marker element, through its resync) and hooks none of the swapped functions: the hooks it
+  switches at runtime are on `BtStaggerAction`, and before R4 also on `AttackReportManager.add_attack_result`'s class
+  field, which the harness's instance wrapper calls through. The conditions change no setting. A block that records
+  across a change mixes two configurations, so measured runs change settings only between runs (R-17); during a run,
+  only in one whose blocks are not used (R-19's toggles).
 
 ## Commands
 
@@ -229,7 +230,8 @@ iteration.
   `scripts/managers/ui/ui_renderer.lua:387-443`]. Each is white, 100 px below the top of the screen.
 - The status grid's calls are those of the world markers' status slots: each slot is an icon pass and a text pass,
   both 25 × 25 UI units centred on the same place, drawn by the world-marker element's renderer at the HUD scale
-  (`scale_floor.hud_scale`) [src `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:806-857`,
+  (`scale_floor.hud_scale`) [src `998ccc2`'s `Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:806-857`, frozen in
+  `tests/Healthbars/fixtures/legacy/`,
   `scripts/managers/ui/ui_passes.lua:83-151, 742-818`]. The probe draws both at one place on screen, 140 px below the
   top, in a box of 25 × the HUD scale square. A status text has the nameplates' font, as the damage numbers, and the text
   pass's options: those of `DefaultPassStyles.text` with the slot's alignments through the game's own
@@ -315,10 +317,12 @@ The same scene as above, with Healthbars' Path R (`HudElementHealthbarsOverhead`
    the first blocked result fades the bar out again.
 4. The same with `{ renderer = "r" }` (idle: nothing damaged, nothing drawn) and with
    `{ renderer = "r", visible = true, sleep = true }` (R's floor: everything tracked and updated, nothing drawn), each
-   against `off`; and the world markers in the same run for comparison: `{ renderer = "markers", visible = true }`.
+   against `off`; and the world markers in the same run for comparison: `{ renderer = "markers", visible = true }`
+   (a build before R4).
 5. Repeat with 8 and 30 enemies where the comparison needs them.
 6. `status` shows UIThrottle's mode for the element; with UIThrottle on it must be `exempt`.
-7. Clean up as above; `remove` also switches back to the renderer from before the run.
+7. Clean up as above; on a build with the renderer switch `remove` also switches back to the renderer from before the
+   run.
 
 ## Protocol: R2 cost (R-17)
 
@@ -366,8 +370,9 @@ session: `probe` three times, keeping `call_costs.us`'s `text_*` values (S, one 
    - look back as you send `{ op = "start", pattern = { "back" }, conditions = { back = { renderer = "r" } }, frames = F, drop = 0 }`,
      F being 1.5 s of frames, and save `results`: `numbered_in_view.max` above 0.
 5. Steps 3 and 4 with 8 and 30 Ragers (`count`, and the checks with 8 or 30 in place of 80, and of 78 all but two).
-6. The world markers, for their cost per text: step 3 with `m = { renderer = "markers", visible = true, numbers = true }`
-   in place of `num` (`a = "m"`), with R2 off and with texts on. The harness counts no texts for the world markers:
+6. The world markers, for their cost per text (a build before R4): step 3 with
+   `m = { renderer = "markers", visible = true, numbers = true }` in place of `num` (`a = "m"`), with R2 off and with
+   texts on. The harness counts no texts for the world markers:
    take their texts per frame from the Path R run in the same settings and scene, which has the same hits, bars and
    labels.
 7. Clean up as in the acceptance scene; `remove` also ends the hits.
@@ -405,7 +410,8 @@ folded into R-26's screenshots, R-07 with kills by hand in R-25, and the DPS rep
 The regression tests' rows give what each must show. Steps 1-3 of the acceptance scene first, as host in the
 Psykhanium. "Fresh Ragers" is `despawn`, `spawn` (80 unless a step says otherwise), a wait until `status` shows them
 and `numbers.live_units`, then about 5 s; `collect_garbage`; `install` once. D is 3 × the frame rate (480 at 160 fps).
-Settings change with `settings_apply` between runs, never during a measured one.
+Settings change with `settings_apply` between runs, never during a measured one. Its world-marker runs
+(`renderer = "markers"`) need a build before R4.
 
 1. **R-00b:** `probe` three times, keeping `call_costs.us`'s `status_text_*`, `status_icon_*`, `vector2` and
    `scale_vector3`: the status texts' S and the icons' bitmaps. The performance report's R3 model is redone with them
@@ -500,12 +506,11 @@ R4 makes Path R the only renderer. From the R4 commit that removes the renderer 
 `{ renderer = "markers" }`; `probe`'s `healthbars_renderer` and `status`'s `renderer` read `"r"`; `remove` has nothing
 to switch back. The world-marker probes (`upd`, `calc`, `fn`, `drw`, `m_grid_*`) stay for runs on older builds; on R4's
 they time the game's world-marker element without Healthbars markers. The rows that compare the two renderers need an
-older build for their world-marker half, which R4's session does not deploy: those halves are Not applicable there.
+older build for their world-marker half, which R4's session does not install: those halves are Not applicable there.
 
 Set-up:
 
-1. The build: R4's mod files in the Vortex staging copy with LF endings, `HealthbarMarker.lua` deleted there and
-   `HealthbarsCore.lua` added; a new and a removed file need the maintainer's Deploy click.
+1. The build: R4's mod files installed in the game, `HealthbarMarker.lua` removed and `HealthbarsCore.lua` added.
 2. A fresh game start in the minimal load order (DMF, Healthbars, LuaExec; see "Rules"), as step 14's reloads run only
    there and a load order changes only with a restart. With an extra mod, part 1 runs with it but for step 14, which
    then runs last, after a restart without it. UIThrottle only for its optional rows, after a restart.
