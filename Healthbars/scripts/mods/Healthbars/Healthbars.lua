@@ -2511,9 +2511,11 @@ mod.on_unload = function(exit_game)
 	end
 end
 
--- DMF injects the mod's HUD elements before this (toggling.lua:12-17), so Path R's element is
--- already attached when it runs. On a reload the world-marker element is tracked in both renderers,
--- so the resync can reconcile the Psykhanium's vanilla bars.
+-- DMF injects the mod's HUD elements before this (toggling.lua:12-17), so where a mission's player
+-- HUD exists Path R's element is already attached when it runs. At a game start there is no HUD yet:
+-- the HUD-created check registered here sees the first one, whose element attaches and scans the
+-- enemies itself. On a reload the world-marker element is tracked in both renderers, so the resync
+-- can reconcile the Psykhanium's vanilla bars.
 mod.on_enabled = function()
 	-- The top bars' mover back (the teardown took it away), unless it failed in this load.
 	boss_marks.move = not boss_marks.failed and move_boss_top or nil
