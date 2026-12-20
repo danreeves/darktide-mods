@@ -1106,17 +1106,27 @@ local function lbm_update(world, self)
 	end
 end
 
--- Loads Healthbars.lua with env.mod, keeping the marker file it loads (world.MarkerTemplate).
+-- Loads Healthbars.lua with env.mod, keeping the core file it loads first, Healthbars.lua's own
+-- (world.Core), and, for this load, how many times mod:io_dofile ran each file and what its first
+-- run returned (world.io_dofiles and world.io_dofile_results, by the path as the caller names it).
 local function load_mod(world, env)
 	local mod = env.mod
 	local io_dofile = mod.io_dofile
+	local counts, results = {}, {}
 
+	world.io_dofiles, world.io_dofile_results = counts, results
 	mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
 	mod.io_dofile = function(self, path)
 		local result = io_dofile(self, path)
 
-		if path == MOD_DIR .. "HealthbarMarker" then
-			world.MarkerTemplate = result
+		counts[path] = (counts[path] or 0) + 1
+
+		if counts[path] == 1 then
+			results[path] = result
+
+			if path == MOD_DIR .. "HealthbarsCore" then
+				world.Core = result
+			end
 		end
 
 		return result
@@ -1563,7 +1573,7 @@ end
 
 -- The status engine and the layout of the current load (the marker file's get_status).
 function BossWorld:status()
-	return self.MarkerTemplate.get_status()
+	return self.Core.get_status()
 end
 
 -- The unit dies (HEALTH_ALIVE cleared) or leaves the game (ALIVE cleared too).
@@ -2246,7 +2256,7 @@ end
 -- apply_boss returned (the placed indicators).
 function BossWorld:fresh_write(definition, state, row, ...)
 	local UIWidget = self.G.require("scripts/managers/ui/ui_widget")
-	local _, Layout = self.MarkerTemplate.get_status()
+	local _, Layout = self.Core.get_status()
 	local widget = UIWidget.init("fresh", definition)
 	local placed = Layout.apply_boss(widget, self.env.deep_clone(state), row, ...)
 

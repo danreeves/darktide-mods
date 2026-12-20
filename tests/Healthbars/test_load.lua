@@ -170,7 +170,7 @@ return {
 
 		load_localization(env)
 
-		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
+		local template = env:load(MOD_DIR .. "HealthbarsCore.lua")
 
 		for _, name in ipairs({ "on_settings_changed", "update_vanilla_boss_indicator", "hide_vanilla_boss_indicator",
 			"boss_indicators_shown", "create_vanilla_boss_indicator_definition" }) do
@@ -187,7 +187,7 @@ return {
 
 		load_localization(env)
 
-		local live = env:load(MOD_DIR .. "HealthbarMarker.lua")
+		local live = env:load(MOD_DIR .. "HealthbarsCore.lua")
 		local frozen = env:load(FROZEN_PATH)
 		local template_only = { name = true, check_line_of_sight = true, screen_clamp = true,
 			create_widget_defintion = true, on_enter = true, update_function = true }
@@ -225,7 +225,7 @@ return {
 		env.colors.yellow = { 255, 255, 0 }
 		env.colors.orange = { 255, 165, 0 }
 
-		local live = env:load(MOD_DIR .. "HealthbarMarker.lua")
+		local live = env:load(MOD_DIR .. "HealthbarsCore.lua")
 		local frozen = env:load(FROZEN_PATH)
 
 		-- Every field that is not a function: the template's values and its settings tables.
@@ -371,7 +371,7 @@ return {
 			end
 		end
 
-		local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
+		local template = env:load(MOD_DIR .. "HealthbarsCore.lua")
 		local _, Layout = template.get_status()
 		-- The top bars' name and mark mover and the trampoline that calls it from vanilla's draw, through
 		-- the persistent table the update hook's functions share (increment 8i).

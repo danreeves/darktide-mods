@@ -2574,7 +2574,7 @@ return {
 	{ "the marker template hands out the engine through functions only (template clone)", function(t)
 		local templates = {}
 
-		for i, path in ipairs({ ORACLE_PATH, "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua" }) do
+		for i, path in ipairs({ ORACLE_PATH, "Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua" }) do
 			local env = t.Env.new()
 
 			env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")

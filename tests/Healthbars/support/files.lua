@@ -7,7 +7,7 @@ return {
 		"Healthbars/scripts/mods/Healthbars/Healthbars_data.lua",
 		"Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures.lua",
-		"Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua",
+		"Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua",

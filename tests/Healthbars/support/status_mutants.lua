@@ -24,7 +24,7 @@ local Mutants = {}
 local LEGACY = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
 -- The current side's marker and its boss bars (support/status_parity.lua).
 local FROZEN = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
-local LIVE = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+local LIVE = "Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua"
 local STATUS = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
 local LAYOUT = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
 

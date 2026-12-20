@@ -9,7 +9,7 @@ require("scripts/extension_systems/health/health_extension")
 require("scripts/extension_systems/behavior/nodes/actions/bt_stagger_action")
 local EnemyFeatures = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures")
 local enemy_feature_setting_id = EnemyFeatures.setting_id
-local MarkerTemplate = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarMarker")
+local Core = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsCore")
 -- Path R: a HUD element that draws the bars without world markers (HealthbarsRuntime.lua).
 local HealthbarsRecords = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsRecords")
 local HealthbarsNumbers = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsNumbers")
@@ -26,7 +26,7 @@ local dev_flags = mod:persistent_table("dev")
 -- markers' polls over frames. A session flag of "legacy" brings back the cadence from before the
 -- status engine, for comparisons only (the offline bench's schedule=legacy, an in-game A/B). It is
 -- read at load, so a change takes effect at the next reload.
-MarkerTemplate.get_status().set_schedule(dev_flags.status_schedule == "legacy" and "legacy" or "staggered")
+Core.get_status().set_schedule(dev_flags.status_schedule == "legacy" and "legacy" or "staggered")
 
 -- The packages declared in Healthbars.mod, held once more for the whole session.
 -- The HUD's gui keeps a material for every icon it has drawn by name until the gui itself is
@@ -645,7 +645,7 @@ local runtime = HealthbarsRuntime.new({
 	Sight = HealthbarsSight,
 	Draw = HealthbarsDraw,
 	HudHealthBarLogic = HudHealthBarLogic,
-	template = MarkerTemplate,
+	template = Core,
 	features_of = function(unit)
 		local breed = healthbar_breed(unit)
 
@@ -1014,7 +1014,7 @@ local update_boss_push, restore_boss_top_group, restore_boss_push, move_boss_top
 local TOP_X_LEFT, TOP_X_RIGHT, EXTRA_HALF = -167.5, 167.5, 114
 
 do
-	local _, BossLayout = MarkerTemplate.get_status()
+	local _, BossLayout = Core.get_status()
 	local ROW_LIFT = BossLayout.ROW_LIFT
 	local ICON_HALF = BossLayout.ICON_SIZE * 0.5
 
@@ -2015,7 +2015,7 @@ end
 
 local function hide_boss_indicators_of(boss_health)
 	local widget_groups = usable_element(boss_health) and boss_health._widget_groups
-	local hide_indicator = MarkerTemplate.hide_vanilla_boss_indicator
+	local hide_indicator = Core.hide_vanilla_boss_indicator
 
 	if not widget_groups or not hide_indicator then
 		return
@@ -2215,7 +2215,7 @@ local function set_optional_hooks_active(active)
 end
 
 mod.on_setting_changed = function(setting_id)
-	MarkerTemplate.on_settings_changed()
+	Core.on_settings_changed()
 	refresh_cached_settings()
 	cache_breed_features()
 	refresh_colors()
@@ -2275,7 +2275,7 @@ end
 mod.on_enabled = function()
 	-- The top bars' mover back (the teardown took it away), unless it failed in this load.
 	boss_marks.move = not boss_marks.failed and move_boss_top or nil
-	MarkerTemplate.on_settings_changed()
+	Core.on_settings_changed()
 	refresh_cached_settings()
 	current_psykhanium_behavior()
 	set_optional_hooks_active(true)
@@ -2293,13 +2293,13 @@ end
 -- (dmf/scripts/mods/dmf/modules/ui/options/dmf_options_view.lua:355-376), so only the marker's
 -- cache needs a reset here.
 mod.on_settings_reset = function()
-	MarkerTemplate.on_settings_changed()
+	Core.on_settings_changed()
 	runtime.refresh_cfg()
 end
 
 -- Settings changed without a notification are picked up at the next game state at the latest.
 mod.on_game_state_changed = function()
-	MarkerTemplate.on_settings_changed()
+	Core.on_settings_changed()
 	refresh_cached_settings()
 	runtime.refresh_cfg()
 end
@@ -2359,26 +2359,26 @@ mod:hook_require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_de
 	local right = instance.right_double_target_widget_definitions
 
 	if single then
-		single.healthbars_indicators = MarkerTemplate.create_vanilla_boss_indicator_definition(health_bar_width, 0)
+		single.healthbars_indicators = Core.create_vanilla_boss_indicator_definition(health_bar_width, 0)
 	end
 
 	if left then
 		left.healthbars_indicators =
-			MarkerTemplate.create_vanilla_boss_indicator_definition(health_bar_width_small, -small_bar_center_offset)
+			Core.create_vanilla_boss_indicator_definition(health_bar_width_small, -small_bar_center_offset)
 	end
 
 	if right then
 		right.healthbars_indicators =
-			MarkerTemplate.create_vanilla_boss_indicator_definition(health_bar_width_small, small_bar_center_offset)
+			Core.create_vanilla_boss_indicator_definition(health_bar_width_small, small_bar_center_offset)
 	end
 end)
 
 -- A boss bar's indicators. HealthbarMarker.lua is loaded once per load of this file (at its top) and
 -- nothing replaces its functions within a load (a reload runs this file again, so the new hook gets
 -- the new load's function), so the hook reads them from upvalues instead of the template per bar.
-local update_vanilla_boss_indicator = MarkerTemplate.update_vanilla_boss_indicator
-local boss_indicators_shown = MarkerTemplate.boss_indicators_shown
-local refresh_boss_status = MarkerTemplate.refresh_boss_status
+local update_vanilla_boss_indicator = Core.update_vanilla_boss_indicator
+local boss_indicators_shown = Core.boss_indicators_shown
+local refresh_boss_status = Core.refresh_boss_status
 
 -- Bars 3-6 of Darktide 1.14. Vanilla makes their widget groups on demand, each with only a health and
 -- a toughness widget (hud_element_boss_health.lua:493-513), and lays them out on its extra_anchor_*
@@ -2406,7 +2406,7 @@ local function dynamic_boss_indicator_definition()
 		return nil
 	end
 
-	return MarkerTemplate.create_vanilla_boss_indicator_definition(width, 0, "extra_anchor_center",
+	return Core.create_vanilla_boss_indicator_definition(width, 0, "extra_anchor_center",
 		{ healthbars_dynamic = true })
 end
 

@@ -1891,7 +1891,7 @@ return {
 
 		env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
 
-		local template = env:load("Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua")
+		local template = env:load("Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua")
 
 		t.same(game.bar_logic_settings, template.bar_settings)
 	end },

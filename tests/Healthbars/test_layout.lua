@@ -7,7 +7,7 @@
 
 local LAYOUT_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
 local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
-local MARKER_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+local CORE_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua"
 local FROZEN_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
 
 local function load_layout(t)
@@ -212,7 +212,7 @@ local function load_marker(t, path)
 		env.mod[name] = {}
 	end
 
-	local template = env:load(path or MARKER_PATH)
+	local template = env:load(path or CORE_PATH)
 	local Status, Layout = template.get_status()
 
 	return env, template, Status, Layout, colors
@@ -2206,7 +2206,7 @@ return {
 		-- environment two engines and two layouts (mod:io_dofile loads each file anew), each side with
 		-- its own, from its own state to its own widget.
 		local env, template, Status, Layout = load_marker(t, FROZEN_PATH)
-		local boss_module = env:load(MARKER_PATH)
+		local boss_module = env:load(CORE_PATH)
 		local BossStatus, BossLayout = boss_module.get_status()
 		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
 		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
@@ -2322,7 +2322,7 @@ return {
 			return env:load(path)
 		end
 
-		for i, paths in ipairs({ { ORACLE_PATH }, { FROZEN_PATH, MARKER_PATH } }) do
+		for i, paths in ipairs({ { ORACLE_PATH }, { FROZEN_PATH, CORE_PATH } }) do
 			local template = load_file(paths[1])
 			local boss = paths[2] and load_file(paths[2]) or template
 
@@ -2365,7 +2365,7 @@ return {
 	{ "the on-demand boss bars' definition: the oracle's 228-wide one, on their node, marked", function(t)
 		local definitions = {}
 
-		for i, path in ipairs({ ORACLE_PATH, MARKER_PATH }) do
+		for i, path in ipairs({ ORACLE_PATH, CORE_PATH }) do
 			local env = t.Env.new()
 
 			env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")

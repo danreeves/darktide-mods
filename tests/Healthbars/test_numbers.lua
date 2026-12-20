@@ -11,7 +11,7 @@ local function load(t, sources)
 
 	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
 
-	local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
+	local template = env:load(MOD_DIR .. "HealthbarsCore.lua")
 	local Numbers = env:load(PATH)
 
 	Numbers.configure(template.damage_number_settings)

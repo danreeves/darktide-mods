@@ -3454,11 +3454,11 @@ return {
 		bosses(world, 3)
 		run(t, world)
 
-		local old_template = world.MarkerTemplate
+		local old_template = world.Core
 		local old_state = world:mapping()[1].target.healthbars_vanilla_boss_indicator_state
 
 		world:reload()
-		t.ok(world.MarkerTemplate ~= old_template, "the new load's marker file")
+		t.ok(world.Core ~= old_template, "the new load's core file")
 
 		-- Bar 3 is on an on-demand group, with Healthbars' own widget, which the teardown hides too.
 		for i, bar in ipairs(world:mapping()) do
@@ -3472,6 +3472,70 @@ return {
 		run(t, world, 12, "reloaded")
 		t.ok(world:mapping()[1].target.healthbars_vanilla_boss_indicator_state ~= old_state,
 			"the old load's state is replaced")
+	end },
+
+	-- One engine, one key. A file load of HealthbarsStatus.lua is an engine of its own (its header),
+	-- and mod:io_dofile runs a file again on every call, so a load of Healthbars.lua must run it and
+	-- HealthbarsLayout.lua once, through HealthbarsCore.lua, and the boss bars and Path R must take
+	-- that engine and layout from the core with its settings key check (Healthbars.lua's update hook;
+	-- HealthbarsRecords.lua's Records.new), so that one settings change resolves once for both. A
+	-- reload's load does the same with its own.
+	{ "a load runs the status engine and the layout once; the boss bars and Path R share them", function(t)
+		local world = world_of(t)
+		local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
+		local previous
+
+		bosses(world, 2)
+		run(t, world)
+
+		for _, where in ipairs({ "the load", "the reload" }) do
+			local Core = world.Core
+			local Status, Layout = Core.get_status()
+			local loads, results = world.io_dofiles, world.io_dofile_results
+
+			t.ok(Core ~= previous, where .. ": its own core")
+			t.eq(loads[MOD_DIR .. "HealthbarsCore"], 1, where .. ": the core")
+			t.eq(loads[MOD_DIR .. "HealthbarsStatus"], 1, where .. ": the status engine")
+			t.eq(loads[MOD_DIR .. "HealthbarsLayout"], 1, where .. ": the layout")
+			t.eq(results[MOD_DIR .. "HealthbarsStatus"], Status, where .. ": the engine the core hands out")
+			t.eq(results[MOD_DIR .. "HealthbarsLayout"], Layout, where .. ": the layout the core hands out")
+			t.eq(upvalue(world:handler("update"), "refresh_boss_status"), Core.refresh_boss_status,
+				where .. ": the boss bars' key check")
+
+			-- Path R: the runtime's engine getter, and the records its element's first attach builds.
+			local runtime = world.mod._hb_runtime
+			local element = {}
+
+			t.eq(runtime.get_status, Core.get_status, where .. ": the runtime's engine")
+			runtime.attach(element, {})
+
+			local records = runtime.records
+
+			t.eq(records.Status, Status, where .. ": Path R's engine")
+			t.eq(records.Layout, Layout, where .. ": Path R's layout")
+			t.eq(records.refresh_status, Core.refresh_boss_status, where .. ": Path R's key check")
+			t.eq(records.get_settings_revision, Core.get_settings_revision, where .. ": Path R's revision")
+
+			-- A settings change resolved by Path R's check is resolved for the boss bars, and the other
+			-- way round.
+			local resolves = Status.counters.resolves
+
+			Core.on_settings_changed()
+			records.refresh_status()
+			run(t, world, 3, where)
+			t.eq(Status.counters.resolves, resolves + 1, where .. ": Path R's resolution, also the boss bars'")
+			Core.on_settings_changed()
+			run(t, world, 3, where)
+			t.eq(Status.counters.resolves, resolves + 2, where .. ": the boss bars' resolution")
+			records.refresh_status()
+			t.eq(Status.counters.resolves, resolves + 2, where .. ": also Path R's")
+			runtime.detach(element)
+			previous = Core
+
+			if where == "the load" then
+				world:reload()
+			end
+		end
 	end },
 
 	{ "a HUD rebuild: a new element, the encounters started again; the old element's widgets go", function(t)
@@ -3751,7 +3815,7 @@ return {
 		-- as wide as the bar (hud_element_boss_health_definitions.lua:114-124, 664-679); the indicator
 		-- slots are centre-aligned on the same node at the same widget offset.
 		local width = world.Settings.size_extra[1]
-		local reference = world.MarkerTemplate.create_vanilla_boss_indicator_definition(width, 0)
+		local reference = world.Core.create_vanilla_boss_indicator_definition(width, 0)
 		local node_width = world.definitions.scenegraph_definition.extra_anchor_center.size[1]
 
 		t.eq(#groups, 7, "groups 1-3 and the on-demand groups 4-7")

@@ -76,7 +76,7 @@ function World.new(t, options)
 	env.mod._estimated_stagger_start_times = {}
 	env.mod._estimated_stagger_states = {}
 
-	local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
+	local template = env:load(MOD_DIR .. "HealthbarsCore.lua")
 	local Records = env:load(MOD_DIR .. "HealthbarsRecords.lua")
 	local Numbers = env:load(MOD_DIR .. "HealthbarsNumbers.lua")
 	local features = {

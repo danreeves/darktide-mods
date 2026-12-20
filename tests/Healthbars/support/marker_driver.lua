@@ -32,7 +32,7 @@ local BREED = {
 -- The marker's template by default: 998ccc2's marker file, the last with the world-marker template.
 local TEMPLATE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
 -- The boss bar indicators' by default: the mod's own.
-local BOSS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+local BOSS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua"
 
 -- The unit's game object, for its shield fields.
 local GAME_OBJECT_ID = 7

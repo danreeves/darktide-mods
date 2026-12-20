@@ -101,7 +101,7 @@ local DRY_POLL_PATCH = {
 }
 -- The current side: the marker from 998ccc2's marker file (frozen), the boss bars from the mod's.
 Parity.FROZEN_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
-Parity.LIVE_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+Parity.LIVE_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua"
 -- The marker content keys only the oracle writes, left out of every comparison: its on_enter sets
 -- brittleness_show_icon, brittleness_show_text and brittleness_text (and brittleness_icon to nil),
 -- which no pass, visibility function or update reads; increment 6 removed them.

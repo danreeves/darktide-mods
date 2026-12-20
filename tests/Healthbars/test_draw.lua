@@ -34,7 +34,7 @@ local function new_draw(t)
 	env.colors.yellow = { 255, 255, 0 }
 	env.colors.orange = { 255, 165, 0 }
 
-	local template = env:load(MOD_DIR .. "HealthbarMarker.lua")
+	local template = env:load(MOD_DIR .. "HealthbarsCore.lua")
 	local Draw = env:load(MOD_DIR .. "HealthbarsDraw.lua")
 	local Numbers = env:load(MOD_DIR .. "HealthbarsNumbers.lua")
 	local e = dofile(t.root .. "tests/Healthbars/support/draw_stubs.lua").new(env.G, UNITS)
@@ -2408,7 +2408,7 @@ test("parity.lua refuses the mod's folder (its marker file holds no template), a
 		return output
 	end
 
-	-- The mod's folder: its marker file loads, but holds no world-marker template.
+	-- The mod's folder: no HealthbarMarker.lua, parity.lua's default oracle, so no world-marker template.
 	local output = parity(t.root .. "Healthbars", "4")
 
 	t.ok(not output:find("parity: ", 1, true), output)
