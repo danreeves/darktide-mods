@@ -18,6 +18,8 @@ local HudElementPlayerWeaponSettings =
 	require("scripts/ui/hud/elements/player_weapon/hud_element_player_weapon_settings")
 local UIFontSettings = require("scripts/managers/ui/ui_font_settings")
 local FixedFrame = require("scripts/utilities/fixed_frame")
+local Hud = require("scripts/utilities/ui/hud")
+local MasterItems = require("scripts/backend/master_items")
 local TalentSettings = require("scripts/settings/talent/talent_settings")
 local BreedActions = require("scripts/settings/breed/breed_actions")
 local CompanionServoSkullSettings = require("scripts/settings/companion/companion_servo_skull_settings")
@@ -36,6 +38,7 @@ local pairs = pairs
 local rawget = rawget
 local string_format = string.format
 local table_clone = table.clone
+local table_concat = table.concat
 local table_insert = table.insert
 local table_merge_recursive = table.merge_recursive
 local table_remove = table.remove
@@ -135,6 +138,56 @@ local STIMM_READY_ICON_PACKAGE = "packages/ui/hud/tactical_overlay/tactical_over
 local STIMM_READY_ICON_PACKAGE_REFERENCE = "NumericUI_stimm_ready_icon"
 -- the notification feed's background behind a found Plasteel stash
 local STIMM_READY_NOTIFICATION_COLOR = Color.terminal_grid_background(100, true)
+
+-- The pickup Stimms whose effect the Stimm slot counts down, by the buff each gives whoever it is injected into: the
+-- item, whose icon the slot shows, and the Stimm's colour, StimmsPickupIcon's by default. The Med Stimm heals at once,
+-- but its buff keeps healing new damage from what is left of that heal until it ends. The Cartel Special's buff and the
+-- Stimm Field's copies of these have other names.
+local PICKUP_STIMM_SETTING_ID = "show_pickup_stimm_active_timer"
+local PICKUP_STIMMS = {
+	syringe_power_boost_buff = {
+		item_name = "content/items/pocketable/syringe_power_boost_pocketable",
+		weapon_template_name = "syringe_power_boost_pocketable",
+		color_setting_id = "pickup_stimm_combat_color",
+		default_color = { 255, 205, 51, 26 }, -- ARGB
+	},
+	syringe_speed_boost_buff = {
+		item_name = "content/items/pocketable/syringe_speed_boost_pocketable",
+		weapon_template_name = "syringe_speed_boost_pocketable",
+		color_setting_id = "pickup_stimm_celerity_color",
+		default_color = { 255, 0, 127, 218 }, -- ARGB
+	},
+	syringe_ability_boost_buff = {
+		item_name = "content/items/pocketable/syringe_ability_boost_pocketable",
+		weapon_template_name = "syringe_ability_boost_pocketable",
+		color_setting_id = "pickup_stimm_concentration_color",
+		default_color = { 255, 230, 192, 13 }, -- ARGB
+	},
+	syringe_heal_corruption_buff = {
+		item_name = "content/items/pocketable/syringe_corruption_pocketable",
+		weapon_template_name = "syringe_corruption_pocketable",
+		color_setting_id = "pickup_stimm_med_color",
+		default_color = { 255, 38, 205, 26 }, -- ARGB
+	},
+}
+local PICKUP_STIMM_LIST = {}
+
+for _, pickup_stimm in pairs(PICKUP_STIMMS) do
+	PICKUP_STIMM_LIST[#PICKUP_STIMM_LIST + 1] = pickup_stimm
+end
+
+local NUM_PICKUP_STIMMS = #PICKUP_STIMM_LIST
+local PICKUP_STIMM_ICON_PACKAGE_REFERENCE = "NumericUI_pickup_stimm_icon"
+local POCKETABLE_SMALL_SLOT = "slot_pocketable_small"
+local POCKETABLE_SMALL_ORDER_INDEX =
+	HudElementPlayerWeaponHandlerSettings.slots_settings[POCKETABLE_SMALL_SLOT].order_index
+-- what the inventory holds for an empty slot
+local SLOT_NOT_EQUIPPED = "not_equipped"
+-- The Stimm slot's text box is as wide as its icon, and the game wraps a line with spaces in it at the box's edge, so
+-- the box is widened around the same middle once several timers share the line, enough for the Cartel Special's text
+-- and three timers at the largest font size
+local STIMM_LINE_BOX_WIDTH = 800
+local COLOR_RESET = "{#reset()}"
 
 -- Blinder's talent buff, and the buff whose stacks count its kills towards the next grenade. The server adds a stack
 -- for every kill it counts and sends it to the owner, so the stack count is the game's own count on every client.
@@ -962,12 +1015,13 @@ local function _update_blitz_cooldown_style(self, widget)
 	)
 end
 
-local function _update_stimm_cooldown_style(self, widget)
+-- shift moves the text left, to make room for pickup Stimm timers on its right
+local function _update_stimm_cooldown_style(self, widget, shift)
 	_update_cooldown_text_style(
 		self,
 		widget,
 		mod.setting("stimm_cooldown_font_size") or STIMM_COOLDOWN_FONT_SIZE_DEFAULT,
-		mod.setting("stimm_cooldown_x_offset") or STIMM_COOLDOWN_X_OFFSET_DEFAULT,
+		(mod.setting("stimm_cooldown_x_offset") or STIMM_COOLDOWN_X_OFFSET_DEFAULT) - shift,
 		mod.setting("stimm_cooldown_y_offset") or STIMM_COOLDOWN_Y_OFFSET_DEFAULT
 	)
 end
@@ -1523,9 +1577,193 @@ local function _stimm_active_time_remaining(self, ability_extension, buff_extens
 	end
 end
 
+-- The pickup Stimms running on the local player, oldest first, and which Stimm each is
+local pickup_stimm_buffs = {}
+local pickup_stimm_defs = {}
+local num_pickup_stimm_buffs = 0
+
+-- Seconds left on a pickup Stimm, or nil without a duration. The buff only reaches a client when the server sends it,
+-- so a client's clock starts a little late and runs out shortly before the buff is taken away.
+local function _pickup_stimm_time_remaining(buff, t)
+	local duration = buff:duration()
+
+	return duration and buff:start_time() + duration - t
+end
+
+-- The text markup that colours a timer in its Stimm's colour, built again when the colour changes
+local function _pickup_stimm_color_prefix(pickup_stimm)
+	local color = _setting_color(pickup_stimm.color_setting_id, pickup_stimm.default_color)
+	local r, g, b = color[2], color[3], color[4]
+
+	if pickup_stimm.prefix_r ~= r or pickup_stimm.prefix_g ~= g or pickup_stimm.prefix_b ~= b then
+		pickup_stimm.prefix_r = r
+		pickup_stimm.prefix_g = g
+		pickup_stimm.prefix_b = b
+		pickup_stimm.prefix = string_format("{#color(%d,%d,%d)}", math_floor(r), math_floor(g), math_floor(b))
+	end
+
+	return pickup_stimm.prefix
+end
+
+-- The timers of the pickup Stimms running on the local player, oldest first, each in its Stimm's colour, or nil while
+-- none runs. Also returns the line without colours, and that from its second timer on, with the space before it, which
+-- is nil for a single timer. A timer's text is only built again when its tenth changes.
+local function _pickup_stimm_line(content)
+	local extension_manager = num_pickup_stimm_buffs > 0 and Managers.state.extension
+
+	if not extension_manager then
+		return
+	end
+
+	local t = extension_manager:latest_fixed_t()
+	local cache = content._numericui_pickup_stimm_line
+
+	if not cache then
+		cache = {
+			count = 0,
+			buffs = {},
+			tenths = {},
+			prefixes = {},
+			plain = {},
+			markup = {},
+		}
+		content._numericui_pickup_stimm_line = cache
+	end
+
+	local buffs = cache.buffs
+	local tenths_shown = cache.tenths
+	local prefixes = cache.prefixes
+	local plain = cache.plain
+	local markup = cache.markup
+	local count = 0
+	local changed = false
+
+	for i = 1, num_pickup_stimm_buffs do
+		local buff = pickup_stimm_buffs[i]
+		-- a buff that ended may be deleted before mod.update forgets it
+		local remaining = not rawget(buff, "__deleted") and _pickup_stimm_time_remaining(buff, t)
+
+		if remaining and remaining > 0 then
+			count = count + 1
+
+			-- tenths of a second, like the Cartel Special's running Stimm
+			local tenths = math_floor(remaining * 10)
+			local prefix = _pickup_stimm_color_prefix(pickup_stimm_defs[i])
+
+			if buffs[count] ~= buff or tenths_shown[count] ~= tenths or prefixes[count] ~= prefix then
+				local text = string_format("%.1f", tenths / 10)
+
+				buffs[count] = buff
+				tenths_shown[count] = tenths
+				prefixes[count] = prefix
+				plain[count] = text
+				markup[count] = prefix .. text .. COLOR_RESET
+				changed = true
+			end
+		end
+	end
+
+	local previous_count = cache.count
+
+	if count ~= previous_count then
+		for i = count + 1, previous_count do
+			buffs[i] = nil
+			tenths_shown[i] = nil
+			prefixes[i] = nil
+			plain[i] = nil
+			markup[i] = nil
+		end
+
+		cache.count = count
+		changed = true
+	end
+
+	if count == 0 then
+		return
+	end
+
+	if changed then
+		cache.line = table_concat(markup, " ", 1, count)
+		cache.plain_line = table_concat(plain, " ", 1, count)
+		cache.tail = count > 1 and " " .. table_concat(plain, " ", 2, count) or nil
+	end
+
+	return cache.line, cache.plain_line, cache.tail
+end
+
+-- Widens the Stimm slot's text box around the same middle, once, so a line of several timers doesn't wrap and a single
+-- text stays where it was
+local function _widen_stimm_text_box(widget)
+	local style = widget.style.blitz_cooldown
+
+	if not style._numericui_widened then
+		style._numericui_widened = true
+		style.offset[1] = style.offset[1] + (STIMM_LINE_BOX_WIDTH - style.size[1]) * 0.5
+		style.size[1] = STIMM_LINE_BOX_WIDTH
+		widget.dirty = true
+	end
+
+	return style
+end
+
+-- How far a centred line moves left so its right edge stays where its first part ends: half the width tail adds. The
+-- tail is measured after a "0", so its leading space counts, and only again when it changes. The "0" alone is measured
+-- once per font size.
+local function _text_shift(content, ui_renderer, style, font_size, tail)
+	if not tail or not ui_renderer then
+		return 0
+	end
+
+	if content._numericui_shift_tail ~= tail or content._numericui_shift_font_size ~= font_size then
+		local font_type = style.font_type
+
+		if content._numericui_shift_font_size ~= font_size then
+			content._numericui_shift_font_size = font_size
+			content._numericui_shift_anchor_width = UIRenderer.text_size(ui_renderer, "0", font_type, font_size)
+		end
+
+		content._numericui_shift_tail = tail
+		content._numericui_shift = (
+			UIRenderer.text_size(ui_renderer, "0" .. tail, font_type, font_size) - content._numericui_shift_anchor_width
+		) * 0.5
+	end
+
+	return content._numericui_shift
+end
+
+-- The Cartel Special's text with the pickup Stimm timers on its right, or the timers alone while its own text is blank,
+-- and how far the line moves left. Without a pickup Stimm the text stays as it is.
+local function _append_pickup_stimm_line(content, ui_renderer, widget, font_size, text)
+	local line, plain_line, tail = _pickup_stimm_line(content)
+
+	if not line then
+		return text, 0
+	end
+
+	local style = _widen_stimm_text_box(widget)
+
+	if not text or text == " " or text == "" then
+		return line, _text_shift(content, ui_renderer, style, font_size, tail)
+	end
+
+	if content._numericui_join_text_base ~= text or content._numericui_join_line ~= line then
+		content._numericui_join_text_base = text
+		content._numericui_join_line = line
+		content._numericui_join_text = text .. " " .. line
+	end
+
+	if content._numericui_join_plain_line ~= plain_line then
+		content._numericui_join_plain_line = plain_line
+		content._numericui_join_tail = " " .. plain_line
+	end
+
+	return content._numericui_join_text,
+		_text_shift(content, ui_renderer, style, font_size, content._numericui_join_tail)
+end
+
 -- Vanilla never colours this text, so all four channels are the player's
-local function _update_stimm_text_style(self, widget, color_setting_id)
-	_update_stimm_cooldown_style(self, widget)
+local function _update_stimm_text_style(self, widget, color_setting_id, shift)
+	_update_stimm_cooldown_style(self, widget, shift)
 
 	local text_color = _setting_color(color_setting_id, STIMM_TEXT_COLOR_DEFAULT)
 
@@ -1534,7 +1772,7 @@ local function _update_stimm_text_style(self, widget, color_setting_id)
 	end
 end
 
-local function _update_stimm(self)
+local function _update_stimm(self, ui_renderer)
 	local widget = self._widgets_by_name.blitz_cooldown
 
 	if not widget then
@@ -1584,9 +1822,11 @@ local function _update_stimm(self)
 	end
 
 	local new_text
+	-- the colour of the Stimm's own text, nil while it is blank
+	local text_color_setting_id
 
 	if active_remaining and show_active then
-		_update_stimm_text_style(self, widget, "stimm_active_text_color")
+		text_color_setting_id = "stimm_active_text_color"
 
 		-- tenths of a second, so a running Stimm reads differently from the whole-second recharge after it
 		local tenths = math_floor(active_remaining * 10)
@@ -1599,7 +1839,7 @@ local function _update_stimm(self)
 			new_text = string_format("%.1f", tenths / 10)
 		end
 	elseif remaining then
-		_update_stimm_text_style(self, widget, "stimm_cooldown_text_color")
+		text_color_setting_id = "stimm_cooldown_text_color"
 
 		content._numericui_last_active_value = nil
 		new_text = _cooldown_text(content, cooldown_format, remaining, self._charge_regen_progress)
@@ -1609,8 +1849,29 @@ local function _update_stimm(self)
 		new_text = " "
 	end
 
-	if new_text and content.blitz_cooldown ~= new_text then
-		content.blitz_cooldown = new_text
+	-- new_text is nil while the Stimm's own text is unchanged, so that text is kept for the pickup Stimm timers that a
+	-- teammate's Stimm puts on its right
+	local stimm_text = new_text or content._numericui_stimm_text
+	local text, shift = stimm_text, 0
+
+	content._numericui_stimm_text = stimm_text
+
+	if num_pickup_stimm_buffs > 0 then
+		text, shift = _append_pickup_stimm_line(
+			content,
+			ui_renderer,
+			widget,
+			mod.setting("stimm_cooldown_font_size") or STIMM_COOLDOWN_FONT_SIZE_DEFAULT,
+			stimm_text
+		)
+	end
+
+	if text_color_setting_id or text ~= stimm_text then
+		_update_stimm_text_style(self, widget, text_color_setting_id or "stimm_active_text_color", shift)
+	end
+
+	if text and content.blitz_cooldown ~= text then
+		content.blitz_cooldown = text
 		widget.dirty = true
 	end
 end
@@ -1698,6 +1959,508 @@ local function _update_stimm_ready_notification(self, t)
 		and HEALTH_ALIVE[self._data.player.player_unit]
 	then
 		_post_stimm_ready_notification()
+	end
+end
+
+-- Whether the local player's buffs must be searched once for pickup Stimms already running, as when the timer is turned
+-- on or NumericUI is reloaded during a Stimm
+local pickup_stimm_scan_pending = false
+-- The local player's weapon HUD, and the Stimm slot recreated in it, as the slot's data there
+local pickup_stimm_handler = nil
+local pickup_stimm_phantom = nil
+-- mod.update only calls mod.update_pickup_stimms while active is set
+local pickup_stimms = {
+	active = false,
+}
+
+mod._pickup_stimms = pickup_stimms
+
+-- Loaded on first use, long after NumericUI itself
+local HudElementPlayerWeaponClass = nil
+local WeaponTemplates = nil
+
+-- The pickup Stimm icons each HUD holds: hud -> { load_ids = icon -> load id, ready = icon -> whether it was there once
+-- loaded }. The game unloads a Stimm's icon with the Stimm, and a HUD whose renderer still draws an icon then crashes
+-- the game, so a HUD holds them until it has destroyed its renderer. Kept across mod reloads, so no reference is lost.
+local held_pickup_stimm_icons = mod:persistent_table("held_pickup_stimm_icons")
+
+-- The icon the weapon HUD shows for a pickup Stimm, from its item, or false without one
+local function _pickup_stimm_icon_name(pickup_stimm)
+	local icon = pickup_stimm.icon
+
+	if icon == nil then
+		local item_name = pickup_stimm.item_name
+		local item = MasterItems.item_exists(item_name) and MasterItems.get_item(item_name)
+
+		icon = item and item.hud_icon or false
+		pickup_stimm.icon = icon
+	end
+
+	return icon
+end
+
+local function _hold_pickup_stimm_icons(hud)
+	local held = held_pickup_stimm_icons[hud]
+
+	if held then
+		return held
+	end
+
+	local load_ids = {}
+
+	held = {
+		load_ids = load_ids,
+		ready = {},
+	}
+	held_pickup_stimm_icons[hud] = held
+
+	for i = 1, NUM_PICKUP_STIMMS do
+		local icon = _pickup_stimm_icon_name(PICKUP_STIMM_LIST[i])
+
+		if icon and not load_ids[icon] and Application.can_get_resource("package", icon) then
+			load_ids[icon] = Managers.package:load(icon, PICKUP_STIMM_ICON_PACKAGE_REFERENCE)
+		end
+	end
+
+	return held
+end
+
+-- The pickup Stimm's icon once this HUD has it loaded, or nil until then, and for good if it can't load. The icon
+-- itself is checked once too, in case a game update moves it out of its package, so the placeholder never draws.
+local function _pickup_stimm_icon(hud, pickup_stimm)
+	local icon = _pickup_stimm_icon_name(pickup_stimm)
+
+	if not icon then
+		return
+	end
+
+	local held = _hold_pickup_stimm_icons(hud)
+	local ready = held.ready[icon]
+
+	if ready == nil then
+		local load_id = held.load_ids[icon]
+
+		if load_id and not Managers.package:has_loaded_id(load_id) then
+			return
+		end
+
+		ready = load_id ~= nil and Application.can_get_resource("material", icon)
+		held.ready[icon] = ready
+	end
+
+	return ready and icon or nil
+end
+
+-- Called once the HUD has destroyed its elements and its renderer
+mod.release_pickup_stimm_icons = function(hud)
+	local held = held_pickup_stimm_icons[hud]
+
+	if not held then
+		return
+	end
+
+	held_pickup_stimm_icons[hud] = nil
+
+	for _, load_id in pairs(held.load_ids) do
+		Managers.package:release(load_id)
+	end
+end
+
+-- Called when a HUD is created, so the first Stimm's recreated slot has its icon straight away. A HUD destroyed while
+-- NumericUI was turned off never let go of its icons; its renderer is gone, so they go now.
+mod.preload_pickup_stimm_icons = function(hud)
+	for held_hud in pairs(held_pickup_stimm_icons) do
+		if rawget(held_hud, "_elements") == nil then
+			mod.release_pickup_stimm_icons(held_hud)
+		end
+	end
+
+	if mod.setting(PICKUP_STIMM_SETTING_ID) and hud:element("HudElementPlayerWeaponHandler") then
+		_hold_pickup_stimm_icons(hud)
+	end
+end
+
+-- Adds a pickup Stimm after every one that started earlier, so a search of the buffs keeps the order they were
+-- injected in
+local function _track_pickup_stimm(buff, pickup_stimm)
+	for i = 1, num_pickup_stimm_buffs do
+		if pickup_stimm_buffs[i] == buff then
+			return
+		end
+	end
+
+	local start_time = buff:start_time()
+	local position = num_pickup_stimm_buffs + 1
+
+	for i = num_pickup_stimm_buffs, 1, -1 do
+		local tracked_buff = pickup_stimm_buffs[i]
+
+		if rawget(tracked_buff, "__deleted") or tracked_buff:start_time() <= start_time then
+			break
+		end
+
+		position = i
+	end
+
+	for i = num_pickup_stimm_buffs, position, -1 do
+		pickup_stimm_buffs[i + 1] = pickup_stimm_buffs[i]
+		pickup_stimm_defs[i + 1] = pickup_stimm_defs[i]
+	end
+
+	pickup_stimm_buffs[position] = buff
+	pickup_stimm_defs[position] = pickup_stimm
+	num_pickup_stimm_buffs = num_pickup_stimm_buffs + 1
+	pickup_stimms.active = true
+end
+
+-- Every new buff on a player's own unit: on a client the local player's only, on a host every player's and bot's.
+-- Self-injected and teammate-injected Stimms both arrive here, from the server.
+mod:hook_safe("PlayerUnitBuffExtension", "_on_add_buff", function(self, buff_instance)
+	local pickup_stimm = PICKUP_STIMMS[buff_instance:template_name()]
+
+	if
+		pickup_stimm
+		and mod.setting(PICKUP_STIMM_SETTING_ID)
+		and self._buff_context.player == Managers.player:local_player(1)
+	then
+		_track_pickup_stimm(buff_instance, pickup_stimm)
+	end
+end)
+
+local function _scan_pickup_stimms()
+	pickup_stimm_scan_pending = false
+
+	if not Managers.state.extension then
+		return
+	end
+
+	local player = Managers.player:local_player(1)
+	local unit = player and player.player_unit
+	local buff_extension = unit and ALIVE[unit] and ScriptUnit.has_extension(unit, "buff_system")
+
+	if not buff_extension then
+		return
+	end
+
+	local buffs = buff_extension:buffs()
+
+	for i = 1, #buffs do
+		local buff = buffs[i]
+		local pickup_stimm = PICKUP_STIMMS[buff:template_name()]
+
+		if pickup_stimm then
+			_track_pickup_stimm(buff, pickup_stimm)
+		end
+	end
+end
+
+-- The local player's weapon HUD, found again whenever the HUD was rebuilt. The recreated slot went with an old one.
+local function _pickup_stimm_handler()
+	local handler = pickup_stimm_handler
+
+	if handler and not rawget(handler, "destroyed") then
+		return handler
+	end
+
+	pickup_stimm_handler = nil
+	pickup_stimm_phantom = nil
+
+	local hud = Managers.ui and Managers.ui:get_hud()
+	local player = Managers.player:local_player(1)
+
+	if not hud or not player or hud:player() ~= player then
+		return
+	end
+
+	handler = hud:element("HudElementPlayerWeaponHandler")
+
+	if handler and not rawget(handler, "destroyed") then
+		pickup_stimm_handler = handler
+
+		return handler
+	end
+end
+
+-- Takes the recreated slot out of the weapon HUD the way vanilla takes an emptied slot out, and moves the other slots
+-- back straight away, as vanilla does after its own scan
+local function _remove_pickup_stimm_phantom(handler, phantom)
+	pickup_stimm_phantom = nil
+
+	local player_weapons = handler._player_weapons
+
+	if player_weapons.slot_pocketable_small ~= phantom then
+		return
+	end
+
+	player_weapons.slot_pocketable_small = nil
+
+	local player_weapons_array = handler._player_weapons_array
+
+	for i = 1, #player_weapons_array do
+		if player_weapons_array[i] == phantom then
+			table_remove(player_weapons_array, i)
+
+			break
+		end
+	end
+
+	phantom.hud_element_player_weapon:destroy(handler._parent:ui_renderer())
+	handler:_update_weapon_count(handler._num_weapons - 1, true)
+end
+
+-- Recreates the empty Stimm slot the way vanilla creates a slot, for the pickup Stimm running on the local player. Its
+-- data names the slot as empty, so vanilla keeps it until a Stimm is picked up, then replaces it with that Stimm's
+-- slot. It has no item, which keeps mods that colour a held Stimm off it. The other slots make room for it straight
+-- away, as vanilla does after its own scan, so the weapon HUD sizes and places it before it is first drawn.
+local function _create_pickup_stimm_phantom(handler, pickup_stimm)
+	local hud = handler._parent
+	local player = hud:player()
+	local unit = player and player.player_unit
+	local extensions = hud:player_extensions()
+
+	if not unit or not ALIVE[unit] or not extensions then
+		return
+	end
+
+	local unit_data_extension = extensions.unit_data
+	local ability_extension = extensions.ability
+	local inventory_component = unit_data_extension:read_component("inventory")
+
+	-- a Stimm in the slot, picked up before the weapon HUD has seen it, or the Cartel Special
+	if
+		inventory_component.slot_pocketable_small ~= SLOT_NOT_EQUIPPED
+		or ability_extension:ability_is_equipped(STIMM_ABILITY_TYPE)
+	then
+		return
+	end
+
+	WeaponTemplates = WeaponTemplates or require("scripts/settings/equipment/weapon_templates/weapon_templates")
+
+	local weapon_template = WeaponTemplates[pickup_stimm.weapon_template_name]
+	local icon = weapon_template and _pickup_stimm_icon(hud, pickup_stimm)
+
+	if not icon then
+		return
+	end
+
+	HudElementPlayerWeaponClass = HudElementPlayerWeaponClass
+		or require("scripts/ui/hud/elements/player_weapon/hud_element_player_weapon")
+
+	local data = {
+		synced = true,
+		player = player,
+		slot_id = POCKETABLE_SMALL_SLOT,
+		icon = icon,
+		ammo_template = weapon_template.ammo_template,
+		inventory_component = inventory_component,
+		ability_extension = ability_extension,
+		slot_component = unit_data_extension:read_component(POCKETABLE_SMALL_SLOT),
+		weapon_template = weapon_template,
+		weapon_name = SLOT_NOT_EQUIPPED,
+		index = POCKETABLE_SMALL_ORDER_INDEX,
+		numericui_pickup_stimm = pickup_stimm,
+	}
+
+	-- the element first, so the weapon HUD never sees the slot without one
+	data.hud_element_player_weapon = HudElementPlayerWeaponClass:new(hud, handler._draw_layer, Hud.hud_scale(), data)
+
+	local player_weapons_array = handler._player_weapons_array
+	local num_weapons = #player_weapons_array
+	local position = num_weapons + 1
+
+	-- the weapon HUD stacks its slots in the order of this array
+	for i = 1, num_weapons do
+		if player_weapons_array[i].index > POCKETABLE_SMALL_ORDER_INDEX then
+			position = i
+
+			break
+		end
+	end
+
+	handler._player_weapons.slot_pocketable_small = data
+	table_insert(player_weapons_array, position, data)
+	pickup_stimm_phantom = data
+	handler:_update_weapon_count(handler._num_weapons + 1, true)
+end
+
+-- Keeps the recreated Stimm slot showing the newest pickup Stimm still running, or takes it away
+local function _update_pickup_stimm_phantom(newest_pickup_stimm)
+	local handler = (newest_pickup_stimm or pickup_stimm_phantom) and _pickup_stimm_handler()
+
+	if not handler then
+		pickup_stimm_phantom = nil
+
+		return
+	end
+
+	local phantom = pickup_stimm_phantom
+
+	-- vanilla replaced it with a Stimm that was picked up, or another mod cleared the weapon HUD
+	if phantom and handler._player_weapons.slot_pocketable_small ~= phantom then
+		phantom = nil
+		pickup_stimm_phantom = nil
+	end
+
+	if not newest_pickup_stimm then
+		if phantom then
+			_remove_pickup_stimm_phantom(handler, phantom)
+		end
+
+		return
+	end
+
+	if not phantom then
+		if handler._player_weapons.slot_pocketable_small == nil then
+			_create_pickup_stimm_phantom(handler, newest_pickup_stimm)
+		end
+
+		return
+	end
+
+	if phantom.numericui_pickup_stimm ~= newest_pickup_stimm then
+		local icon = _pickup_stimm_icon(handler._parent, newest_pickup_stimm)
+
+		if icon then
+			phantom.numericui_pickup_stimm = newest_pickup_stimm
+			phantom.hud_element_player_weapon:_set_icon(icon)
+		end
+	end
+end
+
+-- Forgets every pickup Stimm and takes the recreated slot away
+mod.reset_pickup_stimms = function()
+	local handler = pickup_stimm_handler
+	local phantom = pickup_stimm_phantom
+
+	if phantom and handler and not rawget(handler, "destroyed") then
+		_remove_pickup_stimm_phantom(handler, phantom)
+	end
+
+	pickup_stimm_handler = nil
+	pickup_stimm_phantom = nil
+
+	for i = 1, num_pickup_stimm_buffs do
+		pickup_stimm_buffs[i] = nil
+		pickup_stimm_defs[i] = nil
+	end
+
+	num_pickup_stimm_buffs = 0
+	pickup_stimm_scan_pending = false
+	pickup_stimms.active = false
+end
+
+-- Looks for pickup Stimms that started while the timer couldn't see them
+mod.rescan_pickup_stimms = function()
+	pickup_stimm_scan_pending = true
+	pickup_stimms.active = true
+end
+
+-- Called from mod.update while a pickup Stimm runs, the recreated slot exists or a search is due. mod.update runs while
+-- NumericUI is turned off too.
+mod.update_pickup_stimms = function()
+	if not mod:is_enabled() or not mod.setting(PICKUP_STIMM_SETTING_ID) then
+		mod.reset_pickup_stimms()
+
+		return
+	end
+
+	if pickup_stimm_scan_pending then
+		_scan_pickup_stimms()
+	end
+
+	-- forget the Stimms that ended; the newest one still running owns the recreated slot
+	local extension_manager = Managers.state.extension
+	local t = extension_manager and extension_manager:latest_fixed_t()
+	local count = 0
+	local newest_pickup_stimm
+
+	for i = 1, num_pickup_stimm_buffs do
+		local buff = pickup_stimm_buffs[i]
+
+		if not rawget(buff, "__deleted") then
+			local pickup_stimm = pickup_stimm_defs[i]
+
+			count = count + 1
+			pickup_stimm_buffs[count] = buff
+			pickup_stimm_defs[count] = pickup_stimm
+
+			local remaining = t and _pickup_stimm_time_remaining(buff, t)
+
+			if remaining and remaining > 0 then
+				newest_pickup_stimm = pickup_stimm
+			end
+		end
+	end
+
+	for i = count + 1, num_pickup_stimm_buffs do
+		pickup_stimm_buffs[i] = nil
+		pickup_stimm_defs[i] = nil
+	end
+
+	num_pickup_stimm_buffs = count
+
+	_update_pickup_stimm_phantom(newest_pickup_stimm)
+
+	pickup_stimms.active = count > 0 or pickup_stimm_phantom ~= nil or pickup_stimm_scan_pending
+end
+
+-- The Stimm slot without the Cartel Special: a held pickup Stimm, or the recreated slot. Both show the pickup Stimm
+-- timers, and the recreated slot takes the newest Stimm's colour.
+local function _update_pickup_stimm_slot(self, ui_renderer)
+	local widget = self._widgets_by_name.blitz_cooldown
+
+	if not widget then
+		return
+	end
+
+	local content = widget.content
+	local line, _, tail = _pickup_stimm_line(content)
+
+	if line then
+		local font_size = mod.setting("pickup_stimm_font_size") or STIMM_COOLDOWN_FONT_SIZE_DEFAULT
+		local style = _widen_stimm_text_box(widget)
+
+		_update_cooldown_text_style(
+			self,
+			widget,
+			font_size,
+			(mod.setting("pickup_stimm_x_offset") or STIMM_COOLDOWN_X_OFFSET_DEFAULT)
+				- _text_shift(content, ui_renderer, style, font_size, tail),
+			mod.setting("pickup_stimm_y_offset") or STIMM_COOLDOWN_Y_OFFSET_DEFAULT
+		)
+
+		if content.blitz_cooldown ~= line then
+			content.blitz_cooldown = line
+			widget.dirty = true
+		end
+	elseif content.blitz_cooldown ~= "" and content.blitz_cooldown ~= " " then
+		content.blitz_cooldown = " "
+		widget.dirty = true
+	end
+
+	local pickup_stimm = self._data.numericui_pickup_stimm
+
+	if not pickup_stimm then
+		return
+	end
+
+	local icon_widget = self._widgets_by_name.icon
+
+	-- Only the RGB, like the Cartel Special's state colours. Vanilla rewrites the RGB while the slot's wield animation
+	-- runs, which is always before this update in the same frame.
+	if
+		_set_color_channels(
+			icon_widget.style.icon.color,
+			_setting_color(pickup_stimm.color_setting_id, pickup_stimm.default_color),
+			2
+		)
+	then
+		icon_widget.dirty = true
+	end
+
+	-- the recreated slot can't be used, so it shows no key to use it
+	if self._widgets_by_name.input_text.content.text ~= "" then
+		self:set_input_text("", true)
 	end
 end
 
@@ -1830,13 +2593,15 @@ mod:hook_safe("HudElementPlayerWeapon", "update", function(self, dt, t, ui_rende
 
 	if self._ability then
 		if _is_stimm(self) then
-			_update_stimm(self)
+			_update_stimm(self, ui_renderer)
 			_update_stimm_ready_notification(self, t)
 			_update_background_progress(self, "disable_stimm_background_progress")
 		else
 			_update_blitz_cooldown_text(self, dt)
 			_update_background_progress(self, "disable_blitz_background_progress")
 		end
+	elseif self._slot_name == POCKETABLE_SMALL_SLOT then
+		_update_pickup_stimm_slot(self, ui_renderer)
 	end
 
 	local deployable_keyword = _improvable_keyword(self)

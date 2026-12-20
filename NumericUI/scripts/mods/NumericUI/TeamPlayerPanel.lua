@@ -1525,6 +1525,11 @@ end
 mod:hook_safe("UIHud", "destroy", function(self)
 	mod.release_upgrade_icon(self)
 
+	-- PlayerWeapon.lua's pickup Stimm icons, held the same way
+	if mod.release_pickup_stimm_icons then
+		mod.release_pickup_stimm_icons(self)
+	end
+
 	local icons = held_blitz_icons[self]
 
 	if not icons then

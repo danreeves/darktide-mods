@@ -543,6 +543,59 @@ return {
 						default_value = { 255, 246, 69, 69 },
 						has_alpha = false,
 					},
+					{
+						setting_id = "show_pickup_stimm_active_timer",
+						type = "checkbox",
+						default_value = false,
+						sub_widgets = {
+							{
+								setting_id = "pickup_stimm_font_size",
+								type = "numeric",
+								default_value = 30,
+								range = { 20, 50 },
+								step_size_value = 1,
+							},
+							{
+								setting_id = "pickup_stimm_x_offset",
+								type = "numeric",
+								default_value = -80,
+								range = { -2000, 2000 },
+								step_size_value = 1,
+							},
+							{
+								setting_id = "pickup_stimm_y_offset",
+								type = "numeric",
+								default_value = 0,
+								range = { -2000, 2000 },
+								step_size_value = 1,
+							},
+							{
+								-- no alpha: the colours tint the recreated Stimm slot's icon, whose alpha the game owns
+								setting_id = "pickup_stimm_combat_color",
+								type = "color",
+								default_value = { 255, 205, 51, 26 }, -- ARGB, StimmsPickupIcon's
+								has_alpha = false,
+							},
+							{
+								setting_id = "pickup_stimm_celerity_color",
+								type = "color",
+								default_value = { 255, 0, 127, 218 }, -- ARGB, StimmsPickupIcon's
+								has_alpha = false,
+							},
+							{
+								setting_id = "pickup_stimm_concentration_color",
+								type = "color",
+								default_value = { 255, 230, 192, 13 }, -- ARGB, StimmsPickupIcon's
+								has_alpha = false,
+							},
+							{
+								setting_id = "pickup_stimm_med_color",
+								type = "color",
+								default_value = { 255, 38, 205, 26 }, -- ARGB, StimmsPickupIcon's
+								has_alpha = false,
+							},
+						},
+					},
 				},
 			},
 			{
