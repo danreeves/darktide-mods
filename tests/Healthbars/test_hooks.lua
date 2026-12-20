@@ -4,6 +4,7 @@
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 
+-- renderer: the session flag, nil for the default (Path R); "markers" for the world markers.
 local function load(t, settings, game_mode, is_server, renderer)
 	local env = t.Env.new({ settings = settings, persistent = { Healthbars = { dev = { renderer = renderer } } } })
 
@@ -68,7 +69,7 @@ end
 
 return {
 	{ "the twin's copy of the attack-report hook leaves the caches the real hook leaves", function(t)
-		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, false)
+		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, false, "markers")
 
 		env.mod.on_enabled()
 
@@ -127,8 +128,8 @@ return {
 		t.eq(count(env, "hook_safe", "BtStaggerAction", "leave"), 0)
 	end },
 
-	{ "damage numbers on an enabled enemy hook the attack reports on a client", function(t)
-		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, false)
+	{ "with the world markers, damage numbers on an enabled enemy hook the attack reports on a client", function(t)
+		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, false, "markers")
 
 		env.mod.on_enabled()
 
@@ -136,24 +137,25 @@ return {
 		t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 0)
 	end },
 
-	{ "the host doesn't need the attack reports for damage numbers", function(t)
-		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, true)
+	{ "with the world markers, the host doesn't need the attack reports for damage numbers", function(t)
+		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, true, "markers")
 
 		env.mod.on_enabled()
 
 		t.eq(count(env, "hook_safe", "AttackReportManager", "add_attack_result"), 0)
 	end },
 
-	{ "Path R reads the attack report ring and never hooks the attack reports", function(t)
-		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, false, "r")
+	{ "Path R, the default, reads the attack report ring and never hooks the attack reports", function(t)
+		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, false)
 
 		env.mod.on_enabled()
 
+		t.eq(env.mod._renderer, "r")
 		t.eq(count(env, "hook_safe", "AttackReportManager", "add_attack_result"), 0)
 	end },
 
 	{ "switching to Path R switches the attack report hook off, and back on with the markers", function(t)
-		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, false)
+		local env = load(t, RAGER_WITH_DAMAGE_NUMBERS, nil, false, "markers")
 
 		env.mod.on_enabled()
 		t.eq(count(env, "hook_safe", "AttackReportManager", "add_attack_result"), 1)
@@ -166,21 +168,21 @@ return {
 		t.eq(count(env, "hook_safe", "AttackReportManager", "add_attack_result"), 1)
 	end },
 
-	{ "the armour-type info label alone doesn't hook the attack reports", function(t)
+	{ "with the world markers, the armour-type info label alone doesn't hook the attack reports", function(t)
 		local env = load(t, {
 			show_armour_type = true,
 			renegade_berzerker_enabled = true,
 			renegade_berzerker_show_info_label = true,
 			renegade_berzerker_info_label_content = "armour_type",
-		})
+		}, nil, nil, "markers")
 
 		env.mod.on_enabled()
 
 		t.eq(count(env, "hook_safe", "AttackReportManager", "add_attack_result"), 0)
 	end },
 
-	{ "the Psykhanium's full debug display, always as host, doesn't hook the attack reports", function(t)
-		local env = load(t, { psykhanium_healthbar_behavior = "full_debug" }, "shooting_range", true)
+	{ "with the world markers, the Psykhanium's full debug display, always as host, doesn't hook the attack reports", function(t)
+		local env = load(t, { psykhanium_healthbar_behavior = "full_debug" }, "shooting_range", true, "markers")
 
 		env.mod.on_enabled()
 

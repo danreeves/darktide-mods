@@ -593,7 +593,7 @@ return {
 		end)[1], "TNEW")
 	end },
 
-	{ "the main file registers Path R's element once, which the world markers keep out of every HUD", function(t)
+	{ "the main file registers Path R's element once; a mission's player HUD gets it unless the world markers draw", function(t)
 		local env = t.Env.new()
 
 		load_main(env)
@@ -617,10 +617,30 @@ return {
 			use_hud_scale = true,
 			visibility_groups = { "alive", "communication_wheel", "player_in_danger_zone" },
 		})
-		t.eq(env.mod._renderer, "markers", "the default renderer")
-		t.eq(settings.validation_function({ peer_id = "me", local_player_id = 1 }), false)
+		t.eq(env.mod._renderer, "r", "the default renderer")
 		t.eq(env.mod._hb_runtime.element_settings, settings)
 		t.eq(env.mod._hb_runtime.records, false, "Path R built nothing")
+
+		-- A mission's player HUD: no renderer name in its params (ui_manager.lua:464-477), a game mode
+		-- other than a hub's.
+		local function mission(mod_env)
+			mod_env.G.Managers.state.game_mode = {
+				game_mode_name = function()
+					return "coop_complete_objective"
+				end,
+			}
+		end
+
+		mission(env)
+		t.eq(settings.validation_function({ peer_id = "me", local_player_id = 1 }), true, "a mission's player HUD")
+
+		-- The world markers, only by the session flag: no HUD gets the element.
+		env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "markers" } } } })
+		load_main(env)
+		mission(env)
+		t.eq(env.mod._renderer, "markers")
+		settings = env:calls_of("register_hud_element")[1].args[1]
+		t.eq(settings.validation_function({ peer_id = "me", local_player_id = 1 }), false, "the world markers draw")
 	end },
 
 	{ "Path R's natives give a status slot's text options as the game's text pass takes them", function(t)
@@ -686,18 +706,22 @@ return {
 		t.eq(default_text.text_vertical_alignment, "top")
 	end },
 
-	{ "the renderer comes from the session's persistent table, never from the settings", function(t)
-		local env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "r" } } } })
+	{ "the renderer comes from the session's persistent table, never from the settings; Path R by default", function(t)
+		local env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "markers" } } } })
 
+		load_main(env)
+		t.eq(env.mod._renderer, "markers")
+
+		env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "r" } } } })
 		load_main(env)
 		t.eq(env.mod._renderer, "r")
 
-		env = t.Env.new({ settings = { renderer = "r" } })
+		env = t.Env.new({ settings = { renderer = "markers" } })
 		load_main(env)
-		t.eq(env.mod._renderer, "markers")
+		t.eq(env.mod._renderer, "r", "a setting is no session flag")
 
 		env = t.Env.new({ persistent = { Healthbars = { dev = { renderer = "something else" } } } })
 		load_main(env)
-		t.eq(env.mod._renderer, "markers")
+		t.eq(env.mod._renderer, "r", "an unknown value")
 	end },
 }

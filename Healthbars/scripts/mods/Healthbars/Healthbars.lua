@@ -10,8 +10,8 @@ require("scripts/extension_systems/behavior/nodes/actions/bt_stagger_action")
 local EnemyFeatures = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures")
 local enemy_feature_setting_id = EnemyFeatures.setting_id
 local MarkerTemplate = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarMarker")
--- Path R: a HUD element that draws the bars without world markers (HealthbarsRuntime.lua). It is in
--- development and used only after mod.dev_set_renderer("r"); the world markers stay the default.
+-- Path R: a HUD element that draws the bars without world markers (HealthbarsRuntime.lua), the default
+-- renderer. The world markers draw them only after mod.dev_set_renderer("markers"), for the session.
 local HealthbarsRecords = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsRecords")
 local HealthbarsNumbers = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsNumbers")
 local HealthbarsSight = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsSight")
@@ -20,12 +20,12 @@ local HealthbarsRuntime = mod:io_dofile("Healthbars/scripts/mods/Healthbars/Heal
 -- HealthbarMarker.lua requires it too, so it is loaded by now.
 local HudHealthBarLogic = require("scripts/ui/hud/elements/hud_health_bar_logic")
 
--- Which renderer draws the bars: "markers" (the world-marker template) or "r" (Path R). The choice
--- lives in a persistent table: it outlasts a hot reload, but it is never saved, so a restart always
--- comes back to the world markers.
+-- Which renderer draws the bars: "r" (Path R, the default) or "markers" (the world-marker template,
+-- only after mod.dev_set_renderer("markers")). The choice lives in a persistent table: it outlasts a
+-- hot reload, but it is never saved, so a restart always comes back to Path R.
 local dev_flags = mod:persistent_table("dev")
 
-mod._renderer = dev_flags.renderer == "r" and "r" or "markers"
+mod._renderer = dev_flags.renderer == "markers" and "markers" or "r"
 
 -- The DoT and debuff indicators' poll schedule (HealthbarsStatus.lua): "staggered" spreads the
 -- markers' polls over frames. A session flag of "legacy" brings back the cadence from before the
@@ -2966,8 +2966,9 @@ mod:hook("HudElementWorldMarkers", "event_add_world_marker_unit", function(func,
 	return func(self, marker_type, unit, callback, data)
 end)
 
--- Development only: switches the renderer for this session, also mid-fight. Path R is unfinished, so
--- nothing in the mod calls this; the in-game harness or a console does. Returns whether it switched.
+-- Development only: switches the renderer for this session, also mid-fight: "markers" brings back the
+-- world markers until a restart, "r" returns to Path R, the default. Nothing in the mod calls this;
+-- the in-game harness or a console does. Returns whether it switched.
 -- Both renderers keep the same units' vanilla bars away, so none come back in between.
 function mod.dev_set_renderer(name)
 	if name ~= "markers" and name ~= "r" or name == mod._renderer then
@@ -3017,5 +3018,5 @@ function mod.dev_set_renderer(name)
 end
 
 -- Path R's element, registered whatever the renderer: its validation keeps it out of every HUD while
--- the world markers draw the bars.
+-- the world markers draw the bars, which they do only after dev_set_renderer("markers").
 mod:register_hud_element(runtime.element_settings)

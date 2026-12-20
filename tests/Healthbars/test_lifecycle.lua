@@ -536,14 +536,21 @@ local function game_frame(game, dt)
 	game.hud:draw(dt, game.t)
 end
 
--- A Healthbars instance on Path R, as a hot reload or the renderer switch would leave it.
-local function load_r(t, game, persistent)
+-- A Healthbars instance on the world markers, as dev_set_renderer("markers") leaves the session
+-- for a reload: the session flag is set before the load. Without it Healthbars draws with Path R.
+local function load_markers(t, game, persistent)
 	persistent = persistent or {}
 	persistent.Healthbars = persistent.Healthbars or {}
 	persistent.Healthbars.dev = persistent.Healthbars.dev or {}
-	persistent.Healthbars.dev.renderer = "r"
+	persistent.Healthbars.dev.renderer = "markers"
 
-	local env = load_healthbars(t, game, persistent)
+	return load_healthbars(t, game, persistent)
+end
+
+-- A Healthbars instance on Path R, the default renderer, enabled as DMF enables a mod right after
+-- loading it (dmf_mod_manager.lua:133-135; toggling.lua:10-17).
+local function load_r(t, game, persistent)
+	local env = load_healthbars(t, game, persistent or {})
 
 	env.mod.on_enabled()
 
@@ -557,7 +564,7 @@ return {
 		add_enemy(game, "rager_1")
 		add_enemy(game, "rager_2")
 
-		local env = load_healthbars(t, game, {})
+		local env = load_markers(t, game)
 
 		init_hud(env, game)
 		t.eq(game.world_markers:count(), 2)
@@ -569,7 +576,7 @@ return {
 		add_enemy(game, "rager_1")
 		add_enemy(game, "dying_rager", { health_alive = false })
 
-		local env = load_healthbars(t, game, {})
+		local env = load_markers(t, game)
 
 		init_hud(env, game)
 		t.eq(game.world_markers:count(), 1)
@@ -581,7 +588,7 @@ return {
 
 		add_enemy(game, "hurt_rager", { damage = 500 })
 
-		local env = load_healthbars(t, game, {})
+		local env = load_markers(t, game)
 
 		init_hud(env, game)
 		t.eq(game.world_markers._markers_by_type[HB_TYPE][1].widget.content.damage_taken, 500)
@@ -592,7 +599,7 @@ return {
 
 		add_enemy(game, "rager_1")
 
-		local env = load_healthbars(t, game, {})
+		local env = load_markers(t, game)
 
 		init_hud(env, game)
 		t.eq(game.world_markers:count(), 1)
@@ -653,7 +660,7 @@ return {
 
 		add_enemy(game, "rager_1")
 
-		local env = load_healthbars(t, game, {})
+		local env = load_markers(t, game)
 
 		init_hud(env, game)
 		env.mod.on_unload(true)
@@ -671,7 +678,7 @@ return {
 			add_enemy(game, "rager_1")
 			add_enemy(game, "rager_2")
 
-			local old = load_healthbars(t, game, persistent)
+			local old = load_markers(t, game, persistent)
 
 			init_hud(old, game)
 
@@ -679,7 +686,7 @@ return {
 				old.mod.on_unload(false)
 			end
 
-			local new = load_healthbars(t, game, persistent)
+			local new = load_markers(t, game, persistent)
 
 			new.mod.on_enabled()
 			t.eq(game.world_markers:count(), 2, "teardown " .. tostring(old_instance_tears_down))
@@ -692,7 +699,7 @@ return {
 		add_enemy(game, "rager_1", { damage = 120 })
 		add_enemy(game, "rager_2")
 
-		local env = load_healthbars(t, game, {})
+		local env = load_markers(t, game)
 
 		init_hud(env, game)
 		t.eq(game.world_markers:count(), 2)
@@ -718,7 +725,7 @@ return {
 
 		add_enemy(game, "rager_1")
 
-		local env = load_healthbars(t, game, {})
+		local env = load_markers(t, game)
 
 		init_hud(env, game)
 		env.mod.on_unload(false)
@@ -731,7 +738,7 @@ return {
 
 		add_enemy(game, "hurt_rager", { damage = 500 })
 
-		local env = load_healthbars(t, game, {})
+		local env = load_markers(t, game)
 
 		init_hud(env, game)
 		t.eq(game.world_markers._markers_by_type[HB_TYPE][1].widget.content.damage_taken_at_enter, 500)
@@ -869,7 +876,7 @@ return {
 		animation_events.minion_handle_event = function() end
 		animation_events.handle_callbacks = function() end
 
-		local env = load_healthbars(t, game, {})
+		local env = load_markers(t, game)
 
 		env.mods.animation_events = animation_events
 		env.mod.on_enabled()
@@ -918,6 +925,63 @@ return {
 	-- -------------------------------------------------------------------------------------------
 	-- Path R
 	-- -------------------------------------------------------------------------------------------
+
+	{ "Path R from a fresh start: no session flag, on_enabled listens for the HUD, the first mission's HUD attaches", function(t)
+		local game = new_game()
+		local persistent = {}
+		local hud = game.hud
+
+		add_enemy(game, "rager_1")
+		add_enemy(game, "rager_2")
+
+		-- DMF loads the mod and enables it right away (dmf_mod_manager.lua:133-135; toggling.lua:10-17),
+		-- before any HUD or game state's extension manager exists.
+		game.hud = nil
+
+		local env = load_healthbars(t, game, persistent)
+		local G = env.G
+		local extension_manager = G.Managers.state.extension
+
+		G.Managers.state.extension = nil
+		env.mod.on_enabled(true)
+
+		local runtime = env.mod._hb_runtime
+
+		t.eq(persistent.Healthbars.dev.renderer, nil, "no session flag")
+		t.eq(env.mod._renderer, "r", "Path R, the default")
+		t.eq(runtime.listening, true, "the HUD-created check is registered")
+		t.eq(listener_count(game, "event_player_hud_created"), 1)
+		t.eq(runtime.attached, false)
+		t.eq(runtime.has("rager_1"), false, "the resync found no extension manager")
+		t.eq(env.mod._world_markers, nil, "no world-marker element to track")
+
+		-- The first mission's HUD: the world-marker element's init hook, then DMF injects the element,
+		-- which attaches and scans the enemies, then UIManager's event.
+		game.hud = hud
+		G.Managers.state.extension = extension_manager
+		create_hud(env, game)
+
+		local element = r_element(game)
+
+		t.ok(element, "the element was created")
+		t.eq(runtime.attached, element)
+		t.eq(runtime.has("rager_1"), true, "the attach scanned the enemies")
+		t.eq(runtime.has("rager_2"), true)
+		t.eq(runtime.hud_warned, false)
+		t.eq(#env:calls_of("warning"), 0)
+		t.eq(game.world_markers:count(), 0, "no marker")
+		t.eq(game.world_markers._marker_templates[HB_TYPE], nil, "no template")
+
+		-- And it draws: the hit enemy's bar after its first ray.
+		game_frame(game)
+		hit(game, "rager_1", 100)
+
+		for _ = 1, 4 do
+			game_frame(game)
+		end
+
+		t.eq(runtime.n_drawn, 1)
+	end },
 
 	{ "Path R: the HUD's element tracks the live enemies and the init hook the new ones; no marker is added", function(t)
 		local game = new_game()
@@ -1108,7 +1172,7 @@ return {
 		add_enemy(game, "rager_2")
 
 		local persistent = {}
-		local env = load_healthbars(t, game, persistent)
+		local env = load_markers(t, game, persistent)
 
 		env.mod.on_enabled()
 		create_hud(env, game)
@@ -1255,7 +1319,7 @@ return {
 		local new_element = r_element(game)
 
 		t.ok(new_runtime ~= old_runtime)
-		t.eq(new.mod._renderer, "r", "the renderer survived the reload")
+		t.eq(new.mod._renderer, "r", "Path R after the reload")
 		t.ok(new_element and new_element ~= old_element, "a new element")
 		t.eq(new_runtime.attached, new_element)
 		t.eq(new_runtime.has("rager_1"), true)
