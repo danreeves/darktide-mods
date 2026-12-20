@@ -135,6 +135,9 @@ local function recreate_hud()
 	local visibility_groups = hud._visibility_groups
 
 	hud:destroy()
+	-- as UIManager.destroy_player_hud does: element inits in the new HUD that ask for the current HUD
+	-- (other mods' hooks) get nil, not the destroyed one, whose element lookups error
+	ui_manager._hud = nil
 	ui_manager:create_player_hud(peer_id, local_player_id, elements, visibility_groups)
 	return true
 end
