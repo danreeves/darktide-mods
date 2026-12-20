@@ -1946,8 +1946,9 @@ test("Draw.new checks the slots' literals and the text style; the template's slo
 
 	-- The marker widget's slot passes: 25 x 25, centred on the pivot, the icons at z 10, the texts
 	-- at 11 with the logic pass's font, right and bottom by default (HealthbarMarker.lua's
-	-- create_widget_defintion).
-	local definition = template.create_widget_defintion(template, "pivot")
+	-- create_widget_defintion; 998ccc2's, frozen, the last with the widget).
+	local frozen = env:load("tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua")
+	local definition = frozen.create_widget_defintion(frozen, "pivot")
 	local style = definition.style
 	local font_type = template.get_text_style().font_type
 	local passes = 0
@@ -2258,9 +2259,10 @@ local function quote(text)
 	return '"' .. text:gsub('"', '\\"') .. '"'
 end
 
--- The marker file parity.lua runs as the world-marker oracle (its --oracle), named explicitly.
+-- The marker file parity.lua runs as the world-marker oracle (its --oracle), named explicitly:
+-- 998ccc2's, frozen, the last with the world-marker template.
 local function oracle(t)
-	return t.root .. "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+	return t.root .. "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
 end
 
 test("parity.lua: the bars are the world-marker element's, call for call, over the render settings", function(t)

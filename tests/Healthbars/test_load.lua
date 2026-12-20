@@ -3,6 +3,8 @@
 -- the expected lists here in the same commit.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
+-- 998ccc2's HealthbarMarker.lua, frozen as the tests' oracle (test_status_parity pins it).
+local FROZEN_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
 
 local function load_localization(env)
 	local localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
@@ -16,6 +18,38 @@ local function load_main(env)
 	load_localization(env)
 
 	return env:load(MOD_DIR .. "Healthbars.lua")
+end
+
+-- Nil, or the path below `a` where `a` and `b` differ: numbers bit for bit (-0 is not 0), tables deep
+-- with their keys on both sides, functions by type only (each load has its own closures).
+local function differ(a, b)
+	local ta = type(a)
+
+	if ta ~= type(b) then
+		return " (" .. ta .. " vs " .. type(b) .. ")"
+	elseif ta == "number" then
+		return not (a == b and (a ~= 0 or 1 / a == 1 / b)) and string.format(" (%.17g vs %.17g)", a, b) or nil
+	elseif ta == "function" then
+		return nil
+	elseif ta ~= "table" then
+		return a ~= b and " (" .. tostring(a) .. " vs " .. tostring(b) .. ")" or nil
+	end
+
+	for k, v in pairs(a) do
+		local where = differ(v, b[k])
+
+		if where then
+			return "." .. tostring(k) .. where
+		end
+	end
+
+	for k in pairs(b) do
+		if a[k] == nil then
+			return "." .. tostring(k) .. " only in the second"
+		end
+	end
+
+	return nil
 end
 
 -- The opcodes of a function's own bytecode, as luajit -bl lists them (not those of the functions it
@@ -315,6 +349,87 @@ return {
 		t.same(style.size, { 10, 11 })
 		t.eq(style.font_type, "custom_font")
 		t.same(style.text_color, { 1, 2, 3, 4 })
+	end },
+
+	-- What Path R and the boss bars take from the marker file (HealthbarsRecords.lua's Records.new,
+	-- HealthbarsDraw.lua's Draw.new, Healthbars.lua's boss definitions) against 998ccc2's marker file,
+	-- frozen as the tests' oracle, which the twin, parity.lua and the status pair run with its own
+	-- values. Both load in one environment, each with its own status engine and layout.
+	{ "the marker file exports the values of 998ccc2's, the tests' frozen oracle", function(t)
+		local env = t.Env.new()
+
+		load_localization(env)
+		-- The damage numbers' named colours, as the game's Color has them (color.lua).
+		env.colors.yellow = { 255, 255, 0 }
+		env.colors.orange = { 255, 165, 0 }
+
+		local live = env:load(MOD_DIR .. "HealthbarMarker.lua")
+		local frozen = env:load(FROZEN_PATH)
+
+		-- Every field that is not a function: the template's values and its settings tables.
+		for key, value in pairs(live) do
+			if type(value) ~= "function" then
+				t.eq(differ(value, frozen[key]), nil, key)
+			end
+		end
+
+		for _, key in ipairs({ "size", "unit_node", "position_offset", "max_distance", "remove_on_death_duration",
+			"damage_number_settings", "bar_settings", "fade_settings", "default_hit_zone_name", "LABEL_ENEMY_NAME" }) do
+			t.ok(live[key] ~= nil, key .. " is exported")
+		end
+
+		t.eq(live.fade_settings.easing_function, frozen.fade_settings.easing_function, "the fade's easing")
+
+		-- What the getters hand out.
+		for _, name in ipairs({ "get_bar_style", "get_text_style", "get_armor_type_loc_keys" }) do
+			t.eq(differ(live[name](), frozen[name]()), nil, name)
+		end
+
+		-- The damage numbers' colours by name, all three Path R's draw takes.
+		local dns = live.damage_number_settings
+
+		for _, key in ipairs({ "default_color", "weakspot_color", "crit_color" }) do
+			local name = dns[key]
+
+			t.eq(differ(live.named_color(name), frozen.named_color(name)), nil, "named_color " .. name)
+		end
+
+		-- The engine's poll interval and the layout's constants, ids and overhead grid.
+		local Status, Layout = live.get_status()
+		local FrozenStatus, FrozenLayout = frozen.get_status()
+
+		t.ok(Status ~= FrozenStatus and Layout ~= FrozenLayout, "an engine and a layout per load")
+		t.eq(Status.POLL_INTERVAL, FrozenStatus.POLL_INTERVAL, "Status.POLL_INTERVAL")
+
+		for key, value in pairs(Layout) do
+			if type(value) ~= "function" and key ~= "counters" then
+				t.eq(differ(value, FrozenLayout[key]), nil, "Layout." .. key)
+			end
+		end
+
+		t.eq(differ(Layout.overhead_grid(live.size[1], live.size[2]),
+			FrozenLayout.overhead_grid(frozen.size[1], frozen.size[2])), nil, "the overhead grid")
+
+		-- The boss bar indicator definitions Healthbars.lua makes: the single bar's, the two side by
+		-- side, and the on-demand bars' of Darktide 1.14 on their node with Healthbars' mark.
+		for _, args in ipairs({ { 305, 0 }, { 228, -38.5 }, { 228, 38.5 },
+			{ 228, 0, "extra_anchor_center", { healthbars_dynamic = true } } }) do
+			local label = string.format("boss definition (%s, %s, %s)", args[1], args[2], tostring(args[3]))
+			local a = live.create_vanilla_boss_indicator_definition(args[1], args[2], args[3], args[4])
+			local b = frozen.create_vanilla_boss_indicator_definition(args[1], args[2], args[3], args[4])
+
+			t.eq(differ(a.content, b.content), nil, label .. ".content")
+			t.eq(differ(a.style, b.style), nil, label .. ".style")
+			t.eq(a.scenegraph_id, b.scenegraph_id, label .. " node")
+			t.eq(#a.passes, #b.passes, label .. " passes")
+
+			for p = 1, #b.passes do
+				local pa, pb = a.passes[p] or {}, b.passes[p]
+
+				t.same({ pa.pass_type, pa.style_id, pa.value_id }, { pb.pass_type, pb.style_id, pb.value_id },
+					label .. " pass " .. p)
+			end
+		end
 	end },
 
 	{ "the main file loads and registers its hooks", function(t)

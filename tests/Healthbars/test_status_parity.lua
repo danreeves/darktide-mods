@@ -2,10 +2,12 @@
 -- marker file of ddf28d8, the last one before increment 6 moved the indicators into their own
 -- modules (fixtures/legacy/HealthbarMarker_ddf28d8.lua, byte for byte
 -- `git show ddf28d8:Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua`; it is ddf28d8 =
--- 26.10.24 + #352 + increments 1-5 + R1). support/status_parity.lua runs it and the current marker
--- file side by side on one buff extension and compares both after every frame; see there for the
--- frame, the schedules and what is compared. support/status_scenarios.lua has the scenarios and
--- support/status_mutants.lua the planted defects that the scenarios must catch.
+-- 26.10.24 + #352 + increments 1-5 + R1). support/status_parity.lua runs it and the current side
+-- side by side on one buff extension and compares both after every frame; see there for the frame,
+-- the schedules and what is compared. The current side's marker is 998ccc2's marker file, frozen
+-- (fixtures/legacy/HealthbarMarker_998ccc2.lua), which runs the mod's status engine and layout; its
+-- boss bars are the mod's own HealthbarMarker.lua. support/status_scenarios.lua has the scenarios
+-- and support/status_mutants.lua the planted defects that the scenarios must catch.
 --
 -- The seeded runs (group R) run 40 seeds of 600 frames; HB_PARITY_SEEDS=600 runs 600, as each
 -- increment-6 commit from 6d on does before it is made.
@@ -13,6 +15,12 @@
 local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
 -- Length and FNV-1a hash of the oracle's text with LF line ends.
 local ORACLE_LENGTH, ORACLE_HASH = 90340, "06e0c647"
+-- The current side's marker: 998ccc2's HealthbarMarker.lua, the last one with the world-marker
+-- template, frozen as the overhead oracle of every test (byte for byte
+-- `git show 998ccc2:Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua`). The current side's
+-- boss bars run the mod's own file (support/status_parity.lua). Pinned as the oracle is.
+local FROZEN_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
+local FROZEN_LENGTH, FROZEN_HASH = 61993, "4156d874"
 
 -- Every buff template name the oracle's indicators read (its lists in HealthbarMarker.lua 909-1000
 -- and DEBUFF_DEFS), and the two stat names among them that no template has.
@@ -108,6 +116,18 @@ return {
 
 		t.eq(#text, ORACLE_LENGTH, "length")
 		t.eq(hash(text), ORACLE_HASH, "FNV-1a hash")
+	end },
+
+	{ "the current side's marker is 998ccc2's HealthbarMarker.lua, also the driver's by default", function(t)
+		local Parity = support(t, "status_parity")
+		local text = support(t, "status_mutants").text(t, FROZEN_PATH)
+		local d = support(t, "marker_driver").new(t)
+
+		t.eq(#text, FROZEN_LENGTH, "length")
+		t.eq(hash(text), FROZEN_HASH, "FNV-1a hash")
+		t.eq(Parity.FROZEN_PATH, FROZEN_PATH, "the pair's current marker")
+		t.eq(d.template_path, FROZEN_PATH, "the driver's marker")
+		t.eq(d.boss_path, Parity.LIVE_PATH, "the driver's boss bars: the mod's")
 	end },
 
 	{ "the icon and colour fixture is what Healthbars.lua builds", function(t)

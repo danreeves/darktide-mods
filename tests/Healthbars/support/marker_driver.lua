@@ -1,14 +1,18 @@
--- Runs one Healthbars marker outside the game: the real template, on_enter and update_function,
--- on a widget built from the template's own definition, for one enemy whose health the test
--- controls. Frames are driven by hand with driver:update(dt).
+-- Runs one Healthbars marker outside the game: a world-marker template's on_enter and
+-- update_function, on a widget built from the template's own definition, for one enemy whose
+-- health the test controls. Frames are driven by hand with driver:update(dt). The template is
+-- 998ccc2's HealthbarMarker.lua, frozen (fixtures/legacy/HealthbarMarker_998ccc2.lua), unless the
+-- test names another marker file; it runs the mod's status engine and layout, which it loads.
 --
 -- The status indicator tests (support/status_parity.lua) also give it a buff extension, change
 -- settings, per-enemy features and the Psykhanium's full-debug flag the way Healthbars.lua does,
--- drive the Stagger sources, and run the template's boss bar indicators; the poll schedule tests
--- add more markers of the same template (add_marker).
+-- drive the Stagger sources, and run boss bar indicators: the mod's own (its HealthbarMarker.lua),
+-- or those of another marker file the test names (boss_path); the poll schedule tests add more
+-- markers of the same template (add_marker).
 --
 -- Driver:update, Driver:update_marker and Driver:update_boss allocate nothing themselves (one
--- ui_renderer table per driver), so a test can measure what the marker file allocates.
+-- ui_renderer table per driver; update_boss once the boss bars' module is loaded, which
+-- boss_widget does), so a test can measure what the marker file allocates.
 --
 -- The twin of test_r_parity.lua also runs the widget's logic pass (Driver:draw_logic), which draws
 -- the damage numbers, the DPS report and the info label through UIRenderer.draw_text; the driver's
@@ -25,7 +29,10 @@ local BREED = {
 	hit_zone_weakspot_types = {},
 }
 
-local TEMPLATE_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+-- The marker's template by default: 998ccc2's marker file, the last with the world-marker template.
+local TEMPLATE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
+-- The boss bar indicators' by default: the mod's own.
+local BOSS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
 
 -- The unit's game object, for its shield fields.
 local GAME_OBJECT_ID = 7
@@ -57,7 +64,12 @@ end
 --                                                  (Env.new's game_modules), e.g. the real
 --                                                  HudHealthBarLogic
 --   template_path = path                        -- the marker file to run, relative to the repository
---                                                  root (default: the mod's HealthbarMarker.lua)
+--                                                  root (default: 998ccc2's, frozen)
+--   boss_path     = path                        -- the marker file whose boss bar indicators
+--                                                  boss_widget, update_boss and boss_module run
+--                                                  (default: the mod's HealthbarMarker.lua), loaded
+--                                                  in the same environment at its first use; the
+--                                                  template_path file runs both as one module
 --   sources       = { path = text }             -- Env.new's sources: text that runs instead of a file
 --   breed         = table                       -- the unit's breed (default: a Scab Rager without
 --                                                  an armour type)
@@ -224,11 +236,16 @@ function Driver.new(t, options)
 	local marker_template = Env.deep_clone(template)
 	local marker = { id = 1, type = template.name, unit = unit, widget = widget, template = marker_template, draw = true,
 		update = true }
+	local boss_path = options.boss_path or BOSS_PATH
 	local driver = setmetatable({
 		env = env,
 		G = G,
 		module = template,
 		template_path = template_path,
+		boss_path = boss_path,
+		-- The boss bars' module: the marker's own when both are one file, else loaded at its first use
+		-- (Driver:boss_module).
+		boss = boss_path == template_path and template or false,
 		status_colors = colors,
 		full_debug = options.full_debug == true,
 		template = marker_template,
@@ -424,17 +441,30 @@ function Driver:kill()
 	self.G.HEALTH_ALIVE[self.unit] = nil
 end
 
+-- A settings revision without a setting change (Healthbars.lua's on_settings_reset and
+-- on_game_state_changed): the settings cache and revision of the marker's module and, when it is
+-- another, of the boss bars' module.
+function Driver:revision()
+	self.module.on_settings_changed()
+
+	local boss = self.boss
+
+	if boss and boss ~= self.module then
+		boss.on_settings_changed()
+	end
+end
+
 -- A setting changes, in the order of Healthbars.lua's on_setting_changed (1212-1234): the value
--- (mod:set without notify), the marker template's cache and revision, the colours
--- (refresh_colors), the Psykhanium flags (here the driver's own full-debug flag), and for
--- "stagger" fresh Stagger caches. The per-enemy features are the driver's own (set_feature), so
--- cache_breed_features does not run.
+-- (mod:set without notify), the marker template's cache and revision (and the boss bars' module's,
+-- Driver:revision), the colours (refresh_colors), the Psykhanium flags (here the driver's own
+-- full-debug flag), and for "stagger" fresh Stagger caches. The per-enemy features are the
+-- driver's own (set_feature), so cache_breed_features does not run.
 function Driver:set(setting_id, value)
 	local env = self.env
 	local mod = env.mod
 
 	env.settings[setting_id] = env.deep_clone(value)
-	self.module.on_settings_changed()
+	self:revision()
 	mod.colors = self.status_colors.colors(env.settings.warpfire_color_option)
 	mod._psykhanium_full_debug_display = self.full_debug
 
@@ -533,14 +563,30 @@ function Driver:despawn()
 	self.G.HEALTH_ALIVE[self.unit] = nil
 end
 
--- A boss bar indicator widget built from this template's definition for a bar `bar_width` wide
--- whose centre is at `center_x`. options: offset = the widget's offset (another mod's rows), styles
--- = false for a widget without styles (the lifecycle stubs), scenegraph = the definition's node
--- (the current file's third argument, which the oracle's has not: Darktide 1.14's on-demand bars).
+-- The module whose boss bar indicators the driver runs (boss_path's), loaded in this environment at
+-- the first call when it is not the marker's own. It loads the status engine and the layout again,
+-- so it has an engine of its own (its get_status), which its boss states use.
+function Driver:boss_module()
+	local boss = self.boss
+
+	if not boss then
+		boss = self.env:load(self.boss_path)
+		self.boss = boss
+	end
+
+	return boss
+end
+
+-- A boss bar indicator widget built from the boss bars' module's definition for a bar `bar_width`
+-- wide whose centre is at `center_x`. options: offset = the widget's offset (another mod's rows),
+-- styles = false for a widget without styles (the lifecycle stubs), scenegraph = the definition's
+-- node (the current file's third argument, which the oracle's has not: Darktide 1.14's on-demand
+-- bars).
 function Driver:boss_widget(bar_width, center_x, options)
 	options = options or {}
 
-	local definition = self.module.create_vanilla_boss_indicator_definition(bar_width, center_x, options.scenegraph)
+	local definition = self:boss_module().create_vanilla_boss_indicator_definition(bar_width, center_x,
+		options.scenegraph)
 
 	return {
 		visible = true,
@@ -553,13 +599,22 @@ function Driver:boss_widget(bar_width, center_x, options)
 end
 
 function Driver:update_boss(widget, target, dt)
-	self.module.update_vanilla_boss_indicator(widget, target, dt)
+	self:boss_module().update_vanilla_boss_indicator(widget, target, dt)
 end
 
--- The marker file runs again in the same environment, as DMF's reload does; the boss bar
--- indicators then run the new module's functions (the marker keeps its own template copy).
+-- The marker file and the boss bars' run again in the same environment, as DMF's reload does; the
+-- boss bar indicators then run the new module's functions (the marker keeps its own template copy).
+-- One file runs again once.
 function Driver:reload_module()
-	self.module = self.env:load(self.template_path)
+	local module = self.env:load(self.template_path)
+
+	self.module = module
+
+	if self.boss_path == self.template_path then
+		self.boss = module
+	elseif self.boss then
+		self.boss = self.env:load(self.boss_path)
+	end
 end
 
 return Driver

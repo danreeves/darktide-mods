@@ -1,8 +1,11 @@
 -- The status indicator parity pair: the marker file of ddf28d8 (fixtures/legacy/, the oracle) and the
--- current one, each in its own environment (support/marker_driver.lua), on one shared buff
+-- current side, each in its own environment (support/marker_driver.lua), on one shared buff
 -- extension (support/fake_buff_extension.lua), driven by the same events and compared after every
 -- frame. The oracle runs with the intended corrections of support/oracle_corrections.lua applied to
--- its text in memory (the file on disk is ddf28d8's).
+-- its text in memory (the file on disk is ddf28d8's). The current side's marker is 998ccc2's marker
+-- file, frozen (fixtures/legacy/HealthbarMarker_998ccc2.lua, Parity.FROZEN_PATH), the last with the
+-- world-marker template, which runs the mod's status engine and layout; its boss bars are the mod's
+-- own (Parity.LIVE_PATH), loaded in the same environment with an engine of their own.
 --
 -- A frame (Pair:step):
 --   1. the time advances and the events apply to the shared buff extension and to both sides;
@@ -44,8 +47,10 @@
 --   features     = per-enemy features over the defaults below (DoTs and debuffs shown)
 --   settings     = settings over the mod's defaults; Parity.UNSET leaves one unset
 --   full_debug   = the Psykhanium's full-debug flag
---   new_path     = the current side's marker file (default the mod's)
---   new_sources  = text that runs instead of a file on the current side (mutants)
+--   new_path     = the current side's marker file, for its marker and its boss bars (default the
+--                  frozen copy for the marker and the mod's file for the boss bars)
+--   new_sources  = text that runs instead of a file on the current side (mutants: the frozen copy's
+--                  text for the marker, the mod's file's for the boss bars)
 --   legacy_sources = the same for the oracle's side (support/status_probe.lua)
 --   skip_correction = the name of an oracle correction (support/oracle_corrections.lua) to leave
 --                  out, to show that the current side needs it
@@ -94,6 +99,8 @@ local DRY_POLL_PATCH = {
 	"\treturn debuffs, _debuff_signature(debuffs)\nend\n\n" ..
 	"template.update_vanilla_boss_indicator = function(widget, target, dt)\n",
 }
+-- The current side: the marker from 998ccc2's marker file (frozen), the boss bars from the mod's.
+Parity.FROZEN_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
 Parity.LIVE_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
 -- The marker content keys only the oracle writes, left out of every comparison: its on_enter sets
 -- brittleness_show_icon, brittleness_show_text and brittleness_text (and brittleness_icon to nil),
@@ -474,9 +481,10 @@ function Parity.new(t, options)
 
 	local breed_ = options.breed or Parity.BREEDS.executor
 
-	local function side(path, sources)
+	local function side(path, boss_path, sources)
 		return Driver.new(t, {
 			template_path = path,
+			boss_path = boss_path,
 			sources = sources,
 			settings = merge(settings, {}),
 			features = merge(DEFAULT_FEATURES, options.features),
@@ -496,8 +504,9 @@ function Parity.new(t, options)
 	legacy_sources[Parity.LEGACY_PATH] = Mutants.apply(legacy_sources[Parity.LEGACY_PATH] or
 		Corrections.text(t, options.skip_correction), { DRY_POLL_PATCH })
 
-	local legacy = side(Parity.LEGACY_PATH, legacy_sources)
-	local new = not options.single and side(options.new_path or Parity.LIVE_PATH, options.new_sources) or nil
+	local legacy = side(Parity.LEGACY_PATH, Parity.LEGACY_PATH, legacy_sources)
+	local new = not options.single and side(options.new_path or Parity.FROZEN_PATH,
+		options.new_path or Parity.LIVE_PATH, options.new_sources) or nil
 	local pair = setmetatable({
 		t = 0,
 		frame = 0,
@@ -633,7 +642,7 @@ function Pair:apply(event)
 		-- A settings revision without a setting change: Healthbars.lua's on_settings_reset and
 		-- on_game_state_changed.
 		for i = 1, #sides do
-			sides[i].module.on_settings_changed()
+			sides[i]:revision()
 		end
 	elseif kind == "feature" then
 		for i = 1, #sides do
@@ -683,8 +692,8 @@ function Pair:apply(event)
 			boss.legacy.offset = offset and { offset[1], offset[2], offset[3] } or nil
 			boss.new.offset = offset and { offset[1], offset[2], offset[3] } or nil
 		elseif kind == "boss_hide" then
-			self.legacy.module.hide_vanilla_boss_indicator(boss.legacy)
-			self.new.module.hide_vanilla_boss_indicator(boss.new)
+			self.legacy:boss_module().hide_vanilla_boss_indicator(boss.legacy)
+			self.new:boss_module().hide_vanilla_boss_indicator(boss.new)
 		else
 			boss.target = event[3]
 		end
@@ -805,7 +814,7 @@ function Pair:step(dt, events)
 		legacy:update_boss(boss.legacy, legacy_target, dt)
 
 		local legacy_state = boss_due and legacy_target.healthbars_vanilla_boss_indicator_state
-		local problem = legacy_state and entries_differ(legacy_state.debuffs, new_state, new.module.get_status,
+		local problem = legacy_state and entries_differ(legacy_state.debuffs, new_state, new:boss_module().get_status,
 			"engine, boss " .. i)
 
 		if problem then

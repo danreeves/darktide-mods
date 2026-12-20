@@ -2862,10 +2862,12 @@ test("the records take the template's status engine, slot places and key check; 
 	t.eq(st.next_phase, Status.next_phase, "the engine's phases by default")
 	t.eq(st.wrap_timer, Status.wrap_timer)
 
-	-- The template's own grid: Layout.overhead_grid keeps one table per bar size, and the template's
-	-- widget is built from it.
+	-- The template's own grid: Layout.overhead_grid keeps one table per bar size, and the marker
+	-- widget is built from it (998ccc2's marker file, frozen, the last with the widget, in the same
+	-- environment with its own layout).
 	local grid = st.grid_geom
-	local definition = template.create_widget_defintion(template, "pivot")
+	local frozen = w.env:load("tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua")
+	local definition = frozen.create_widget_defintion(frozen, "pivot")
 
 	t.eq(grid, Layout.overhead_grid(template.size[1], template.size[2]), "the template's table")
 
@@ -2904,12 +2906,13 @@ test("the records take the template's status engine, slot places and key check; 
 	Status.POLL_INTERVAL = interval
 end)
 
--- HM's flags against grid_flags over every switch that reaches them: the marker's own update runs
--- with a line added after its combo (HealthbarMarker.lua:1385) that keeps it in the content, and
--- its label row is content.healthbars_show_info_label (use_armour_slot_offset, HM:1339-1342).
+-- HM's flags against grid_flags over every switch that reaches them: the marker's own update
+-- (998ccc2's marker file, frozen) runs with a line added after its combo (HealthbarMarker.lua:1385)
+-- that keeps it in the content, and its label row is content.healthbars_show_info_label
+-- (use_armour_slot_offset, HM:1339-1342).
 test("grid_flags gives HM's categories and label row over every switch, full debug and the post-kill hide", function(t)
 	local Driver = dofile(t.root .. "tests/Healthbars/support/marker_driver.lua")
-	local path = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+	local path = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
 	local file = assert(io.open(t.root .. path, "rb"))
 	local text = file:read("*a"):gsub("\r\n", "\n")
 
@@ -2921,7 +2924,7 @@ test("grid_flags gives HM's categories and label row over every switch, full deb
 	t.ok(at, "the combo's line")
 	text = text:sub(1, at + #line - 1) .. "\tcontent.hb_test_combo = combo\n" .. text:sub(at + #line)
 
-	local d = Driver.new(t, { sources = { [path] = text } })
+	local d = Driver.new(t, { template_path = path, sources = { [path] = text } })
 	local Records = d.env:load("Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua")
 	local cfg = {}
 	local st = { cfg = cfg }

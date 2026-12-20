@@ -1,9 +1,12 @@
--- The twin driver: one scripted fight runs through the real world-marker template
--- (support/marker_driver.lua: on_enter and update_function on a widget built from the template's
+-- The twin driver: one scripted fight runs through the world-marker template of 998ccc2's marker
+-- file, frozen (fixtures/legacy/HealthbarMarker_998ccc2.lua, the last with the template;
+-- support/marker_driver.lua: on_enter and update_function on a widget built from the template's
 -- own definition) and through HealthbarsRecords.lua, with the game's own HudHealthBarLogic on both
--- sides. Every frame it compares what the marker would draw with what the record says: alpha, the
--- visibility, fade, post-kill, DPS and removal timers, the damage and line of sight, and for every
--- bar pass (fill, ghost, background, end cap, shield) whether it is drawn and where.
+-- sides. Path R takes the marker's template and status engine, so both sides read the same
+-- constants (test_load checks that the mod's marker file exports the frozen copy's). Every frame it
+-- compares what the marker would draw with what the record says: alpha, the visibility, fade,
+-- post-kill, DPS and removal timers, the damage and line of sight, and for every bar pass (fill,
+-- ghost, background, end cap, shield) whether it is drawn and where.
 --
 -- Both sides get the same health, shield, line of sight, deaths and frame times (dt between
 -- 1/144 and 1/30 s, seeded). Hits come with attack reports through a ring like
@@ -2096,7 +2099,7 @@ end
 
 tests[#tests + 1] = { "Path R's poll phases: the twin's counter gives Status.next_phase's, at both schedules", function(t)
 	for _, schedule in ipairs({ "staggered", "legacy" }) do
-		-- A fresh load of the engine, through the marker file.
+		-- A fresh load of the engine, through the twin's marker file.
 		local env = t.Env.new({ settings = {} })
 
 		env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
@@ -2105,7 +2108,7 @@ tests[#tests + 1] = { "Path R's poll phases: the twin's counter gives Status.nex
 			env.mod[name] = {}
 		end
 
-		local Status = env:load(MOD_DIR .. "HealthbarMarker.lua").get_status()
+		local Status = env:load("tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua").get_status()
 		local counter = phase_counter(Status)
 
 		t.eq(Status.set_schedule(schedule), true)

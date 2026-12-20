@@ -12,7 +12,9 @@
 -- them with the current marker file. support/status_probe.lua also runs them against the engine
 -- alone (Mutants.probe); there a mutant with `check = function(t, sources) -> problem or nil` is
 -- caught by that check instead of by its scenarios. Mutants.MARKER change the current marker file's
--- use of the engine, and Mutants.BOSS the boss bar indicators; only the pair runs those.
+-- use of the engine (in the current side's marker, 998ccc2's marker file, frozen), and Mutants.BOSS
+-- the boss bar indicators (in the mod's marker file, the current side's boss bars); only the pair
+-- runs those.
 -- Mutants.QUIET change the poll's short path for an enemy with nothing on it (D2); quiet_check
 -- catches them on the engine alone (test_status.lua), the twin those marked `twin` on both
 -- renderers (test_r_parity.lua).
@@ -20,6 +22,8 @@
 local Mutants = {}
 
 local LEGACY = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
+-- The current side's marker and its boss bars (support/status_parity.lua).
+local FROZEN = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
 local LIVE = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
 local STATUS = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
 local LAYOUT = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
@@ -83,10 +87,12 @@ function Mutants.sources(t, mutant)
 end
 
 -- Runs the mutant's scenarios with the mutant as the current side (and `options` over theirs) until
--- one fails. Returns that failure, or nil if the mutant survived all of them.
+-- one fails. Returns that failure, or nil if the mutant survived all of them. A mutant of the oracle
+-- is the whole current side; one of the current side's own files (its marker, its boss bars, the
+-- engine or the layout) replaces only that file's text.
 function Mutants.run(t, Parity, Scenarios, mutant, options)
 	local sources = Mutants.sources(t, mutant)
-	local overrides = { new_path = not mutant.engine and mutant.path or nil, new_sources = sources }
+	local overrides = { new_path = mutant.path == LEGACY and LEGACY or nil, new_sources = sources }
 
 	for k, v in pairs(options or {}) do
 		overrides[k] = v
@@ -697,30 +703,30 @@ end
 
 -- Mutants of the marker file's use of the engine and the writers: the slots of a new marker, the
 -- rewrite when the info label moves the rows, the poll gate that reports a stale signature as gone,
--- and the post-kill hide.
+-- and the post-kill hide. In the current side's marker, 998ccc2's marker file (frozen).
 Mutants.MARKER = {
 	{
 		name = "marker: a new marker's slots keep the game's placeholder material",
-		path = LIVE,
+		path = FROZEN,
 		edits = { { "\tLayout_clear_overhead(content, nil)\n", "" } },
 		scenarios = named("A bleed bleed_display=stacks"),
 	},
 	{
 		name = "marker: the slots stay in their row when the info label moves the rows",
-		path = LIVE,
+		path = FROZEN,
 		edits = { { " or\n\t\t\tstatus.applied_label_row ~= use_armour_slot_offset then", " then" } },
 		scenarios = named("A bleed bleed_display=stacks"),
 	},
 	{
 		name = "marker: the poll timer stops while only a stale signature is left",
-		path = LIVE,
+		path = FROZEN,
 		edits = { { "if status.n > 0 or combo > 0 and (STATUS_ANY[combo] or status.sig_n > 0) then",
 			"if status.n > 0 or combo > 0 and STATUS_ANY[combo] then" } },
 		scenarios = named("C every toggle off, categories on with a stale signature"),
 	},
 	{
 		name = "marker: the post-kill hide leaves the indicators active",
-		path = LIVE,
+		path = FROZEN,
 		edits = { { "\tif status then\n\t\tStatus_clear(status)\n\tend\n", "" } },
 		scenarios = named("D death with effects, post-kill 0 s, DPS true"),
 	},
@@ -729,7 +735,8 @@ Mutants.MARKER = {
 -- Mutants of the boss bar indicators, which only the pair runs (the probe has no boss bars): the
 -- boss packing, the poll that clears a boss bar's indicators once every indicator is off, and the
 -- boss writer's rule (increment 8c: each condition of Layout.apply_boss's early return dropped, the
--- stamp not moved on, and the marker's settings key read before the refresh or constant).
+-- stamp not moved on, and the marker's settings key read before the refresh or constant). Those
+-- outside the layout are in the mod's marker file, the current side's boss bars.
 Mutants.BOSS = {
 	{
 		name = "layout: a boss bar's DoTs stay in the upper row without debuffs",

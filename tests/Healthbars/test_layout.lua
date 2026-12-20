@@ -1,11 +1,14 @@
 -- HealthbarsLayout.lua: the status indicator slots' ids, positions and packing, against the code
 -- they replace in ddf28d8's HealthbarMarker.lua (the oracle, fixtures/legacy/): the slot caches
 -- (lines 300-333), the boss definition's positions (633-693), and the two packings (the marker's
--- in update_function, 2421-2450; the boss bar's in _pack_indicator_placements, 2067-2119).
+-- in update_function, 2421-2450; the boss bar's in _pack_indicator_placements, 2067-2119). The
+-- writers run through a marker file: the boss bars' through the mod's, the marker's slots through
+-- 998ccc2's, frozen (fixtures/legacy/), the last with the world-marker template.
 
 local LAYOUT_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
 local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
 local MARKER_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+local FROZEN_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
 
 local function load_layout(t)
 	return t.Env.new():load(LAYOUT_PATH)
@@ -187,9 +190,10 @@ local function lcg(seed)
 	end
 end
 
--- The marker file in its own environment, with the mod's default settings and the fixtures' icons
--- and colours, and the status engine and layout it loaded (template.get_status).
-local function load_marker(t)
+-- A marker file (`path`, default the mod's) in its own environment, with the mod's default settings
+-- and the fixtures' icons and colours, and the status engine and layout it loaded
+-- (template.get_status).
+local function load_marker(t, path)
 	local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
 	local colors = dofile(t.root .. "tests/Healthbars/fixtures/status_colors.lua")
 	local settings = {}
@@ -208,7 +212,7 @@ local function load_marker(t)
 		env.mod[name] = {}
 	end
 
-	local template = env:load(MARKER_PATH)
+	local template = env:load(path or MARKER_PATH)
 	local Status, Layout = template.get_status()
 
 	return env, template, Status, Layout, colors
@@ -1222,7 +1226,7 @@ return {
 	end },
 
 	{ "Layout.write_overhead gives a renderer without widgets what the slot writer writes, through the engine's API alone", function(t)
-		local env, template, Status, Layout = load_marker(t)
+		local env, template, Status, Layout = load_marker(t, FROZEN_PATH)
 
 		-- What Layout.write_overhead put into the cache against what apply_overhead wrote into the widget.
 		local overhead_cache_differs = dofile(t.root .. "tests/Healthbars/support/overhead_cache.lua").differs
@@ -1368,7 +1372,7 @@ return {
 	end },
 
 	{ "Layout.write_overhead allocates nothing once its cache has its slot records", function(t)
-		local env, template, Status, Layout = load_marker(t)
+		local env, template, Status, Layout = load_marker(t, FROZEN_PATH)
 		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
 		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
@@ -2198,7 +2202,7 @@ return {
 	end },
 
 	{ "the writers allocate nothing", function(t)
-		local env, template, Status, Layout = load_marker(t)
+		local env, template, Status, Layout = load_marker(t, FROZEN_PATH)
 		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
 		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
@@ -2296,18 +2300,26 @@ return {
 	{ "the marker file's widget definitions are the oracle's", function(t)
 		local definitions = {}
 
-		for i, path in ipairs({ ORACLE_PATH, MARKER_PATH }) do
+		-- Each side's marker from its marker file and its boss bars from its boss file: the oracle's
+		-- both from ddf28d8's; the current side's marker from 998ccc2's (frozen), its boss bars from
+		-- the mod's. Each file in an environment of its own.
+		local function load_file(path)
 			local env = t.Env.new()
 
 			env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
 
-			local template = env:load(path)
+			return env:load(path)
+		end
+
+		for i, paths in ipairs({ { ORACLE_PATH }, { FROZEN_PATH, MARKER_PATH } }) do
+			local template = load_file(paths[1])
+			local boss = paths[2] and load_file(paths[2]) or template
 
 			definitions[i] = {
 				marker = template.create_widget_defintion(template, "pivot"),
-				single = template.create_vanilla_boss_indicator_definition(305, 0),
-				left = template.create_vanilla_boss_indicator_definition(228, -38.5),
-				right = template.create_vanilla_boss_indicator_definition(228, 38.5),
+				single = boss.create_vanilla_boss_indicator_definition(305, 0),
+				left = boss.create_vanilla_boss_indicator_definition(228, -38.5),
+				right = boss.create_vanilla_boss_indicator_definition(228, 38.5),
 			}
 		end
 

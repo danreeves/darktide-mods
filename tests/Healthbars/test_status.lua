@@ -246,14 +246,15 @@ local MARKER_DT_COUNT = 8
 -- number's text the first time it shows it, then keeps it).
 local MARKER_CYCLE = 600
 
--- 30 markers of one template through support/marker_driver.lua, Flak gunners with the DoTs and
--- debuffs shown, the default settings with Stagger on, Chordclaw's bleed in Time (s) and the boss
--- bar indicators on, and three boss bars. A third of the markers carry the 12 buffs of the
--- performance report's heaviest poll (7.11), a third two stacking buffs, a third none; every unit
--- gets a Stagger, in Time (s), that comes and goes. The boss bars: one with the 12 buffs in two
--- rows, one with the two stacking buffs in one row (another mod's offset), one with no buffs (only
--- its Staggers show). The frames change the buffs through their fields and the Stagger end times
--- in the mod's cache, as the game writes them, so they allocate nothing themselves.
+-- 30 markers of one template through support/marker_driver.lua (998ccc2's marker file, frozen),
+-- Flak gunners with the DoTs and debuffs shown, the default settings with Stagger on, Chordclaw's
+-- bleed in Time (s) and the boss bar indicators on, and three boss bars (the mod's marker file). A
+-- third of the markers carry the 12 buffs of the performance report's heaviest poll (7.11), a third
+-- two stacking buffs, a third none; every unit gets a Stagger, in Time (s), that comes and goes.
+-- The boss bars: one with the 12 buffs in two rows, one with the two stacking buffs in one row
+-- (another mod's offset), one with no buffs (only its Staggers show). The frames change the buffs
+-- through their fields and the Stagger end times in the mod's cache, as the game writes them, so
+-- they allocate nothing themselves.
 local function marker_world(t)
 	local Driver = support(t, "marker_driver")
 	local Fake = support(t, "fake_buff_extension")
@@ -308,6 +309,9 @@ local function marker_world(t)
 	end
 
 	local boss_widgets = { d:boss_widget(305, 0), d:boss_widget(305, 0, { offset = { 0, 40 } }), d:boss_widget(305, 0) }
+	-- The boss bars' status engine, the mod's marker file's; the markers' (Status) is the driver's
+	-- marker file's (998ccc2's, frozen). Each file loads its own in this environment.
+	local BossStatus = d:boss_module().get_status()
 	local boss_buffs = { heavy, light, empty }
 	local boss_breeds = { Parity.BREEDS.plague_ogryn, Parity.BREEDS.captain, Parity.BREEDS.plague_ogryn }
 	local boss_targets = {}
@@ -336,6 +340,7 @@ local function marker_world(t)
 	return {
 		d = d,
 		Status = Status,
+		BossStatus = BossStatus,
 		slots = slots,
 		markers = markers,
 		contents = contents,
@@ -2478,7 +2483,7 @@ return {
 			local widget = d:boss_widget(305, 0)
 			local frame_of = {}
 
-			d.module.get_status().set_schedule(schedule)
+			d:boss_module().get_status().set_schedule(schedule)
 
 			for f = 1, 71 do
 				d:update_boss(widget, target, 1 / 60)
@@ -2500,7 +2505,12 @@ return {
 
 	{ "the marker file's indicators allocate nothing: 30 markers and 3 boss bars over 1,000 frames", function(t)
 		local w = marker_world(t)
-		local Status, markers, boss_targets = w.Status, w.markers, w.boss_targets
+		local Status, BossStatus, markers, boss_targets = w.Status, w.BossStatus, w.markers, w.boss_targets
+
+		-- Status.poll calls on the markers' and the boss bars' engines, each counted once.
+		local function engine_polls()
+			return Status.counters.polls + (BossStatus ~= Status and BossStatus.counters.polls or 0)
+		end
 
 		-- Warm-up: two cycles, so every path has run and every text has been made.
 		for _ = 1, 2 * MARKER_CYCLE do
@@ -2525,7 +2535,7 @@ return {
 			polls[MARKERS + b] = boss_targets[b].healthbars_vanilla_boss_indicator_state.polls
 		end
 
-		local engine_polls, start = Status.counters.polls, w.d.t
+		local polls_before, start = engine_polls(), w.d.t
 		local marker_changes, boss_changes, hidden, shown = w.marker_changes, w.boss_changes, w.hidden, w.shown
 		local before = collectgarbage("count")
 
@@ -2550,7 +2560,7 @@ return {
 			total = total + n
 		end
 
-		t.eq(Status.counters.polls - engine_polls, total, "Status.poll calls")
+		t.eq(engine_polls() - polls_before, total, "Status.poll calls")
 
 		-- The slots were written again (about 2,200 slot changes on the markers and 200 on the boss
 		-- bars), and markers showed and were hidden.
