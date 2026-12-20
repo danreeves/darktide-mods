@@ -515,9 +515,9 @@ Settings change with `settings_apply` between runs, never during a measured one.
 ## Protocol: R4, the default renderer
 
 Run on 2026-12-20 on `f902fb5`'s mod files with the harness at `f902fb5` (regression tests, "R4's session";
-performance report 7.23): every step of part 1; part 2 as host, in missions with a solo-play mod, as a private mission needs
-a second player (see "Rules"), so its client rows wait for the plan's session D2. The lessons of the run are at the
-end of this protocol.
+performance report 7.23): every step of part 1; part 2 as host, in missions with a solo-play mod, as a private
+mission needs a second player (see "Rules"), so its client rows and the client parts of the rows run as host wait for
+the plan's session D2. The lessons of the run are at the end of this protocol.
 
 R4 makes Path R the only renderer. From the R4 commit that removes the renderer switch on, Healthbars has its runtime
 (`_hb_runtime`) and neither `_renderer` nor `dev_set_renderer`. The harness counts such a Healthbars as Path R:
@@ -627,7 +627,8 @@ Optional, if the maintainer wants them: R-05 and CMP-08 (UIThrottle, after a res
 - Hits, kills and buffs only from inside the frame (see "Rules").
 - `settings_restore` before every DMF reload and every game-state change, which both save the settings (see "Rules").
 - A Mission Board queue match is a public mission: no harness there. A private mission needs a second player; with a
-  solo-play mod the tester hosts, and the rows run there are host results (see "Rules").
+  solo-play mod the tester hosts, and the rows run there are host results, in part where a row asks for a private
+  mission (see "Rules").
 - Spectating as host in a mission, as the 2026-12-16 session did it in a solo Expedition (regression tests,
   "Host: a solo Expedition"), with the tester's agreement and each step from inside the frame:
   - the game mode's failure check replaced on the running instance, not on its class, so that the mission does not
@@ -646,7 +647,9 @@ Optional, if the maintainer wants them: R-05 and CMP-08 (UIThrottle, after a res
   - the rescue of the hogtied player through the assist's forced path:
     `ScriptUnit.extension(unit, "unit_data_system"):write_component("assisted_state_input").force_assist = true`.
 
-  The player was hogtied and spectating 21-27 s after the death.
+  The player was hogtied and spectating 21-27 s after the death. Keep Healthbars on through at least one death and
+  rescue: the run's first death had it turned off while spectating, which tests an enable after a rescue, not the
+  rescue.
 - For screenshots against a reference, set every display mode the reference used, not only its load: step 12's first
   round missed the six-debuff scene with the label on, through a fault of the test driver and a label setting left
   off, and ran with the tester's display modes; the retakes set R3's.
