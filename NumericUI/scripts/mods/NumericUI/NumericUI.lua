@@ -59,6 +59,7 @@ mod:io_dofile("NumericUI/scripts/mods/NumericUI/utils")
 
 migrate_settings()
 mod:io_dofile("NumericUI/scripts/mods/NumericUI/ImprovedDeployables")
+mod:io_dofile("NumericUI/scripts/mods/NumericUI/WhipIntoFrenzy")
 mod:io_dofile("NumericUI/scripts/mods/NumericUI/TeamPlayerPanel")
 mod:io_dofile("NumericUI/scripts/mods/NumericUI/PlayerAbility")
 mod:io_dofile("NumericUI/scripts/mods/NumericUI/PlayerWeapon")
@@ -222,13 +223,20 @@ mod.on_setting_changed = function(setting_id)
 		mod.rescan_pickup_stimms()
 	end
 
+	-- counts seen before are dropped either way, and turned on it starts tracking
+	if setting_id == "team_whip_into_frenzy_stacks" then
+		mod.on_whip_setting_changed()
+	end
+
 	initialized = false
 	recreate_hud_delay = RECREATE_HUD_DELAY
 end
 
--- the hooks were off while NumericUI was turned off, so Stimms injected meanwhile are looked for
+-- the hooks were off while NumericUI was turned off, so Stimms injected meanwhile are looked for, and whips that
+-- landed meanwhile were missed
 mod.on_enabled = function()
 	mod.rescan_pickup_stimms()
+	mod.reset_whip_tracker()
 end
 
 mod.on_game_state_changed = function(status, state)
@@ -240,5 +248,6 @@ mod.on_game_state_changed = function(status, state)
 		mod.clear_ammo_pickup_notifications()
 		mod.reset_improved_deployables()
 		mod.reset_pickup_stimms()
+		mod.reset_whip_tracker()
 	end
 end

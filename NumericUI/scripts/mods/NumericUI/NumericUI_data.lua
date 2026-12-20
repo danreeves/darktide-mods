@@ -124,6 +124,11 @@ return {
 						default_value = true,
 					},
 					{
+						setting_id = "team_whip_into_frenzy_stacks",
+						type = "checkbox",
+						default_value = false,
+					},
+					{
 						-- no alpha: the percent after the ammo count is coloured with RGB-only text markup
 						setting_id = "peril_color_settings",
 						type = "group",

@@ -16,6 +16,7 @@ local HudElementTeamPlayerPanelSettings =
 local UIHudSettings = require("scripts/settings/ui/ui_hud_settings")
 local UIFontSettings = require("scripts/managers/ui/ui_font_settings")
 
+local math_ceil = math.ceil
 local math_clamp = math.clamp
 local math_floor = math.floor
 local math_min = math.min
@@ -377,6 +378,117 @@ local function set_color_channels(target, color, first_channel)
 	return changed
 end
 
+-- A teammate's Whip Into Frenzy stacks (WhipIntoFrenzy.lua) sit just past the end of the toughness bar, centred between
+-- the player name's baseline (-29) and the toughness number's digits (from -8.6), so long names' descenders stay clear:
+-- the icon at x 185..199, y -26..-12, in vanilla's buff frame scaled with it (box x 181..203, y -30..-8, its visible
+-- ring hugging the icon), and the count right of the icon. The buff is drawn the way vanilla's buff bar draws an active
+-- one (hud_element_player_buffs_definitions.lua: a 38px icon in a 59px frame, the frame on top in the HUD's text
+-- colour). A Psyker's stacked peril percent ends at about 184; "~3" ends at about 214, at TalentUI's teammate weapons in
+-- their default position (213), where NumericUI's coherency icon already reaches
+local WHIP_STACKS_ICON_X = 185
+local WHIP_STACKS_Y = -26
+local WHIP_STACKS_ICON_SIZE = 14
+local WHIP_STACKS_FRAME_SIZE = 22
+local WHIP_STACKS_FRAME_INSET = (WHIP_STACKS_FRAME_SIZE - WHIP_STACKS_ICON_SIZE) / 2
+local WHIP_STACKS_TEXT_X = WHIP_STACKS_ICON_X + WHIP_STACKS_ICON_SIZE + 2
+local WHIP_STACKS_TEXT_WIDTH = 30
+local WHIP_STACKS_FONT_SIZE = 12
+local BUFF_ICON_MATERIAL = "content/ui/materials/icons/buffs/hud/buff_container_with_background"
+local BUFF_FRAME_MATERIAL = "content/ui/materials/icons/buffs/hud/buff_frame_with_opacity"
+-- the icon's timer moves in steps of 1/200, every 0.05 s of a 10 s stack: a fraction of a pixel on the icon, and the
+-- retained widget is redrawn 20 times a second instead of every frame
+local WHIP_STACKS_PROGRESS_STEPS = 200
+
+-- Hidden until the update shows it, with the icon and frame passes hidden until set_up_whip_stacks_icon finds them
+-- loaded. Built here, as the team definitions hook is close to LuaJIT's limit of 60 upvalues
+local function whip_stacks_definition()
+	local icon, gradient_map = mod.whip_buff_icon()
+	local passes = {
+		{
+			value_id = "text",
+			style_id = "text",
+			pass_type = "text",
+			value = "",
+			style = {
+				font_size = WHIP_STACKS_FONT_SIZE,
+				text_vertical_alignment = "center",
+				text_horizontal_alignment = "left",
+				vertical_alignment = "top",
+				horizontal_alignment = "left",
+				offset = { WHIP_STACKS_TEXT_X, WHIP_STACKS_Y, 5 },
+				size = { WHIP_STACKS_TEXT_WIDTH, WHIP_STACKS_ICON_SIZE },
+				font_type = hud_body_font_settings.font_type,
+				text_color = UIHudSettings.color_tint_main_2,
+				drop_shadow = true,
+			},
+		},
+	}
+
+	if icon and gradient_map then
+		passes[2] = {
+			value = BUFF_ICON_MATERIAL,
+			style_id = "icon",
+			pass_type = "texture",
+			style = {
+				visible = false,
+				vertical_alignment = "top",
+				horizontal_alignment = "left",
+				size = { WHIP_STACKS_ICON_SIZE, WHIP_STACKS_ICON_SIZE },
+				offset = { WHIP_STACKS_ICON_X, WHIP_STACKS_Y, 3 },
+				color = { 255, 255, 255, 255 },
+				material_values = {
+					talent_icon = icon,
+					gradient_map = gradient_map,
+					progress = 1,
+					opacity = 1,
+				},
+			},
+		}
+		passes[3] = {
+			value = BUFF_FRAME_MATERIAL,
+			style_id = "frame",
+			pass_type = "texture",
+			style = {
+				visible = false,
+				vertical_alignment = "top",
+				horizontal_alignment = "left",
+				size = { WHIP_STACKS_FRAME_SIZE, WHIP_STACKS_FRAME_SIZE },
+				offset = {
+					WHIP_STACKS_ICON_X - WHIP_STACKS_FRAME_INSET,
+					WHIP_STACKS_Y - WHIP_STACKS_FRAME_INSET,
+					4,
+				},
+				color = UIHudSettings.color_tint_main_2,
+				material_values = {
+					opacity = 1,
+				},
+			},
+		}
+	end
+
+	return UIWidget.create_definition(passes, "toughness_bar", { visible = false })
+end
+
+-- After a panel's init. Buff icons come with the HUD's buff bar package, which stays loaded for the whole mission. The
+-- definitions are built where that may not hold (after a mods reload outside a mission DMF stops rebuilding them), so
+-- each panel checks for itself; a texture pass without its material or textures would draw nothing at best
+local function set_up_whip_stacks_icon(widget)
+	local style = widget.style
+	local icon_style = style.icon
+
+	if not icon_style then
+		return
+	end
+
+	local material_values = icon_style.material_values
+
+	icon_style.visible = Application.can_get_resource("material", BUFF_ICON_MATERIAL)
+		and Application.can_get_resource("texture", material_values.talent_icon)
+		and Application.can_get_resource("texture", material_values.gradient_map)
+		or false
+	style.frame.visible = icon_style.visible and Application.can_get_resource("material", BUFF_FRAME_MATERIAL)
+end
+
 -- NumericUI's team panel numbers that vanilla's _set_dead doesn't hide. The ability cooldown widgets hide
 -- themselves in update_numericui_ability_cd
 local COMBAT_WIDGET_NAMES = { "health_text", "toughness_text", "numeric_ui_ammo_text", "numeric_ui_peril_icon" }
@@ -669,6 +781,12 @@ mod:hook_require(TEAM_HUD_DEF_PATH, function(instance)
 			UIWidget.create_definition(passes, "toughness_bar", { visible = false })
 	else
 		instance.widget_definitions.numeric_ui_act_arc = nil
+	end
+
+	if mod.setting("team_whip_into_frenzy_stacks") then
+		instance.widget_definitions.numeric_ui_whip_stacks = whip_stacks_definition()
+	else
+		instance.widget_definitions.numeric_ui_whip_stacks = nil
 	end
 
 	local pocketable_definition = instance.widget_definitions.pocketable
@@ -1851,6 +1969,51 @@ local function update_numericui_improved_pocketable(self, extensions, upgrade_wi
 	end
 end
 
+-- Shows a teammate's Whip Into Frenzy stacks, or hides them while there are none or the teammate is dead: the buff ends
+-- with their unit. The tracker hands out the same few strings, so a change is a plain comparison. The icon runs down
+-- the current stack's time the way vanilla's buff bar does, through its material's progress, and stays full while the
+-- stacks are unknown
+local function update_numericui_whip_stacks(self, extensions, widget, ui_renderer)
+	local text, progress = nil, nil
+
+	if extensions and not self._show_as_dead then
+		text, progress = mod.whip_stacks_text(extensions.unit, extensions.buff)
+	end
+
+	local visible = text ~= nil
+	local content = widget.content
+
+	if visible then
+		local icon_style = widget.style.icon
+		local dirty = false
+
+		if content.text ~= text then
+			content.text = text
+			dirty = true
+		end
+
+		if icon_style then
+			local material_values = icon_style.material_values
+			local stepped = progress
+					and math_ceil(progress * WHIP_STACKS_PROGRESS_STEPS) / WHIP_STACKS_PROGRESS_STEPS
+				or 1
+
+			if material_values.progress ~= stepped then
+				material_values.progress = stepped
+				dirty = true
+			end
+		end
+
+		if dirty then
+			widget.dirty = true
+		end
+	end
+
+	if content.visible ~= visible then
+		self:_set_widget_visible(widget, visible, ui_renderer)
+	end
+end
+
 local function update_numericui_player_features(func, self, dt, t, player, ui_renderer)
 	local widgets_by_name = self._widgets_by_name
 	-- only team panels have the Act arc and the ability cooldown widgets, which show a Sister's Faith in place of a
@@ -1900,6 +2063,13 @@ local function update_numericui_player_features(func, self, dt, t, player, ui_re
 
 	if act_arc_widget then
 		update_numericui_act_arc(self, ability_extension, act_arc_widget, ui_renderer)
+	end
+
+	-- only team panels have it
+	local whip_stacks_widget = widgets_by_name.numeric_ui_whip_stacks
+
+	if whip_stacks_widget then
+		update_numericui_whip_stacks(self, extensions, whip_stacks_widget, ui_renderer)
 	end
 
 	local blitz_icon_outline_widget = widgets_by_name.numeric_ui_blitz_icon_outline
@@ -1976,6 +2146,12 @@ mod:hook("HudElementTeamPlayerPanel", "init", function(func, self, _parent, _dra
 	end
 
 	self._numericui_peril_owner_known = mark_numericui_peril_owner(self, data.player)
+
+	local whip_stacks_widget = self._widgets_by_name.numeric_ui_whip_stacks
+
+	if whip_stacks_widget then
+		set_up_whip_stacks_icon(whip_stacks_widget)
+	end
 
 	-- the upgrade icon has its own widget only while it's on, but the tint needs a flag. A settings change recreates
 	-- the HUD, so the panel keeps the settings it was created with
