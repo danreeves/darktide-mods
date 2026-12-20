@@ -153,6 +153,39 @@ return {
 		t.eq(table.concat(missing, ", "), "", "entries without an English text")
 	end },
 
+	-- Sanctification's term (increment 13) asks the game for its language at load
+	-- (Application.user_setting) and, with one saved, for its term (Localize).
+	{ "the localization loads with the saved language unset or set, and every entry has the 12 languages", function(t)
+		local languages = { "en", "de", "it", "es", "pl", "pt-br", "ja", "ko", "zh-cn", "zh-tw", "ru", "fr" }
+
+		for _, language in ipairs({ false, "en", "de", "ja", "xx" }) do
+			for _, term in ipairs({ false, "Sanctification" }) do
+				local env = t.Env.new({ language = language or nil,
+					localize = { loc_term_glossary_dauntless_holy_debuff = term or nil } })
+				local localization = load_localization(env)
+				local missing = {}
+
+				for key, entry in pairs(localization) do
+					for _, lang in ipairs(languages) do
+						if type(entry[lang]) ~= "string" then
+							missing[#missing + 1] = key .. "." .. lang
+						end
+					end
+				end
+
+				table.sort(missing)
+				t.eq(table.concat(missing, ", "), "", tostring(language) .. ", " .. tostring(term) .. ": missing texts")
+				-- What DMF shows: the saved language's entry, with the game's term; else the English one.
+				local shown = {
+					de = term and "Sanctification anzeigen" or "Heiligung anzeigen",
+					ja = term and "Sanctificationを表示" or "聖別を表示",
+				}
+
+				t.eq(env.mod:localize("sanctification"), shown[language] or "Show Sanctification")
+			end
+		end
+	end },
+
 	{ "the options load", function(t)
 		local env = t.Env.new()
 

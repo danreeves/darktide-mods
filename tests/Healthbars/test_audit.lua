@@ -215,8 +215,9 @@ return {
 
 		t.ok(files > 100, "files: " .. files)
 		t.ok(count(templates) > 2000, "templates: " .. count(templates))
-		-- The registry's 40 templates.
-		t.eq(count(tracked), 40)
+		-- The registry's 41 templates, Sanctification's holy among them since increment 13.
+		t.eq(count(tracked), 41)
+		t.ok(tracked.holy, "holy is tracked")
 
 		for name in pairs(tracked) do
 			t.eq(by_name[name], nil, name .. " is tracked and listed")
@@ -229,10 +230,8 @@ return {
 		t.ok(templates.ogryn_recieve_damage_taken_increase_debuff.stats.damage_taken_modifier)
 		t.ok(templates.psyker_protectorate_spread_charged_chain_lightning_interval_improved.stats.damage_taken_multiplier)
 
-		-- The sources the compatibility report (section 6) names as missing, and Sanctification
-		-- (increment 13).
+		-- The sources the compatibility report (section 6) names as missing.
 		for name, category in pairs({
-			holy = "dot",
 			fire_burninating = "dot",
 			flame_grenade_liquid_area = "dot",
 			hordes_ailment_minion_bleed = "dot",
@@ -260,9 +259,11 @@ return {
 
 		pipe:close()
 		t.ok(output:find("EXIT_OK", 1, true), output)
-		t.ok(output:find("\ndot\tholy\tscripts/settings/buff/weapon_buff_templates.lua:%d+\tkeyword burning\n"), output)
-		t.ok(output:find("\naudit: files=%d+ templates=%d+ tracked=40 candidates=109 dot=28 damage_taken=66 rending=15\n"),
-			output)
+		t.ok(output:find("\ndot\tflame_grenade_liquid_area\tscripts/settings/buff/[%w_/]+%.lua:%d+" ..
+			"\tkeyword burning\n"), output)
+		t.eq(output:find("\tholy\t", 1, true), nil, "holy, tracked since increment 13, is no candidate")
+		t.ok(output:find("\naudit: files=%d+ templates=%d+ tracked=41 candidates=108 dot=27 damage_taken=66 " ..
+			"rending=15\n"), output)
 	end },
 
 	{ "every candidate of the audit is reviewed, and every reviewed one is still a candidate (game source)", function(t)
@@ -291,7 +292,7 @@ return {
 			classes[reviewed[1]] = (classes[reviewed[1]] or 0) + 1
 		end
 
-		t.eq(count(review), 109)
-		t.same(classes, { [2] = 16, [3] = 1, [4] = 81, [5] = 11 })
+		t.eq(count(review), 108)
+		t.same(classes, { [2] = 15, [3] = 1, [4] = 81, [5] = 11 })
 	end },
 }

@@ -23,6 +23,7 @@ local ICON_BLEED = "content/ui/materials/icons/presets/preset_13"
 local ICON_CHORDCLAW_BLEED = "content/ui/materials/icons/item_types/scars"
 local ICON_BURN = "content/ui/materials/icons/presets/preset_20"
 local ICON_PHOSPHOR_BURN = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_rotten_armor"
+local ICON_SANCTIFICATION = "content/ui/materials/hud/interactions/icons/penances"
 local ICON_TOXIN = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_nurgle"
 local ICON_BRITTLENESS = "content/ui/materials/icons/presets/preset_04"
 local ICON_STAGGER = "content/ui/materials/icons/throwables/hud/small/party_psyker"
@@ -37,6 +38,9 @@ local ICON_COLOUR_BLEED = { 255, 255, 0, 0 }
 local ICON_COLOUR_CHORDCLAW_BLEED = { 255, 255, 0, 0 }
 local ICON_COLOUR_BURN = { 255, 255, 102, 0 }
 local ICON_COLOUR_PHOSPHOR_BURN = { 255, 255, 130, 20 }
+local ICON_COLOUR_SANCTIFICATION_ONE = { 255, 196, 195, 108 }
+local ICON_COLOUR_SANCTIFICATION_TWO = { 255, 238, 232, 170 }
+local ICON_COLOUR_SANCTIFICATION_THREE = { 255, 232, 188, 109 }
 local ICON_COLOUR_TOXIN = { 255, 0, 255, 0 }
 local ICON_COLOUR_STAGGER = { 255, 95, 152, 180 }
 local ICON_COLOUR_WARPFIRE_ONE = { 255, 200, 255, 255 }
@@ -300,6 +304,40 @@ local widgets = {
 								ICON_COLOUR_PHOSPHOR_BURN),
 							dropdown_option("display_time", "time", ICON_PHOSPHOR_BURN,
 								ICON_COLOUR_PHOSPHOR_BURN),
+						},
+					},
+				},
+			},
+			{
+				setting_id = "sanctification",
+				type = "checkbox",
+				default_value = true,
+
+				sub_widgets = {
+					{
+						setting_id = "sanctification_display",
+						type = "dropdown",
+						default_value = "stacks",
+						options = {
+							dropdown_option("display_stacks", "stacks", ICON_SANCTIFICATION,
+								ICON_COLOUR_SANCTIFICATION_ONE),
+							dropdown_option("display_time", "time", ICON_SANCTIFICATION,
+								ICON_COLOUR_SANCTIFICATION_ONE),
+							dropdown_option("display_icon_only", "icon_only", ICON_SANCTIFICATION,
+								ICON_COLOUR_SANCTIFICATION_ONE),
+						},
+					},
+					{
+						setting_id = "sanctification_color_option",
+						type = "dropdown",
+						default_value = "sanctification_color_option_one",
+						options = {
+							dropdown_option("sanctification_color_option_one", "sanctification_color_option_one",
+								ICON_SANCTIFICATION, ICON_COLOUR_SANCTIFICATION_ONE),
+							dropdown_option("sanctification_color_option_two", "sanctification_color_option_two",
+								ICON_SANCTIFICATION, ICON_COLOUR_SANCTIFICATION_TWO),
+							dropdown_option("sanctification_color_option_three", "sanctification_color_option_three",
+								ICON_SANCTIFICATION, ICON_COLOUR_SANCTIFICATION_THREE),
 						},
 					},
 				},

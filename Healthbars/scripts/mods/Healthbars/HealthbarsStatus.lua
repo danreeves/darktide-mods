@@ -142,7 +142,7 @@ Status.counters = counters
 --   always_icon a DoT that keeps its icon with DoT numbers only in every mode
 --   color       a mod.colors key, a constant colour, or a ladder { by = "stacks" | "percent",
 --               ge = { threshold, colour, ... } or le = { ... }, default =, bias = }
---   time = "per_stack", seconds_per_stack   Time (s) as stacks x seconds (increment 13)
+--   time = "per_stack", seconds_per_stack   Time (s) as stacks x seconds (Sanctification)
 --   Rule parameters, display constants rather than template values: max_percent,
 --   percent_per_stack, max_stacks (rending: Brittleness's stacks are its percent in units of
 --   rending_debuff's 2.5 %); min_percent (product).
@@ -167,6 +167,14 @@ local REGISTRY = {
 		sources = { { "phosphor_burn" } },
 		mode = { "phosphor_burn_display", "icon_only" }, text = { icon_only = "none", time = "time", _ = "none" },
 		dot_display = { "phosphor_burn_display", "icon_only" }, always_icon = true, color = "phosphor_burn" },
+	-- Sanctification: holy alone, never Burn although it carries the burning keyword. One stack drains per 1 s
+	-- interval once its window ends (weapon_buff_templates.lua:3140-3141), so Time (s) is its stacks times that
+	-- interval, on host and client alike (the timer model's row); test_status ties the 1 to the template.
+	{ id = "sanctification", category = "dot", toggle = "sanctification", rule = "stacks", sources = { { "holy" } },
+		mode = { "sanctification_display", "stacks" },
+		text = { stacks = "stacks", time = "time", icon_only = "none", _ = "stacks" },
+		dot_display = { "sanctification_display", "stacks" }, time = "per_stack", seconds_per_stack = 1,
+		color = "sanctification" },
 	{ id = "warpfire", category = "dot", toggle = "warpfire", rule = "stacks", sources = { { "warp_fire" } },
 		text = { _ = "stacks" }, color = "warpfire" },
 	-- exploding_toxin_interval_buff has no toxin keyword: only its name finds it.
@@ -1181,7 +1189,7 @@ end
 --                           boss name's left edge, HealthbarsLayout.lua's Layout.apply_boss)
 --   boss_stamp              the stamp of the last boss bar write of this state (HealthbarsLayout.lua's
 --                           Layout.apply_boss), 0 before the first
--- About 2 KB with 15 entries. It references no buff, extension, widget or marker.
+-- About 2 KB with 16 entries. It references no buff, extension, widget or marker.
 function Status.new_state(breed, timer)
 	return {
 		version = VERSION,

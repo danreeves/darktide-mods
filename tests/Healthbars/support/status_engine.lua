@@ -65,7 +65,7 @@ function Engine.new(t, options)
 	}, Engine)
 
 	env.mod.textures = colors.textures
-	env.mod.colors = colors.colors(settings.warpfire_color_option)
+	env.mod.colors = colors.colors(settings.warpfire_color_option, settings.sanctification_color_option)
 
 	local Status = env:load(Engine.STATUS_PATH)
 	local buff_templates = options.buff_templates
@@ -113,7 +113,8 @@ end
 function Engine:set(id, value)
 	self.env.settings[id] = value ~= self.UNSET and value or nil
 	self.revision = self.revision + 1
-	self.mod.colors = self.colors.colors(self.env.settings.warpfire_color_option)
+	self.mod.colors = self.colors.colors(self.env.settings.warpfire_color_option,
+		self.env.settings.sanctification_color_option)
 end
 
 function Engine:refresh()

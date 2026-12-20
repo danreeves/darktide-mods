@@ -143,7 +143,7 @@ Parity.BREEDS = {
 	beast_of_nurgle = breed("chaos_beast_of_nurgle", "resistant", { minion = true, monster = true }),
 	chaos_spawn = breed("chaos_spawn", "resistant", { minion = true, monster = true }),
 	-- A stand-in for a boss bar on a Weapon Malfunction breed, which 1.14.2 does not have; the only way
-	-- to reach 15 indicators on one (HealthbarMarker.lua:1012-1024, HealthbarsStatus.lua:261-277).
+	-- to reach 16 indicators on one (HealthbarMarker.lua:1012-1024, HealthbarsStatus.lua:269-285).
 	jammed_gunner = breed("renegade_gunner", "armored", { minion = true, elite = true },
 		{ trigger_boss_health_bar_on_aggro = true }),
 }
@@ -530,6 +530,9 @@ function Parity.new(t, options)
 		-- Frames in which a boss widget took the reduced check (Pair:compare): the oracle left
 		-- indicators out.
 		boss_overflow_frames = 0,
+		-- Those of them in which the current widget holds an indicator that draws nothing: a
+		-- numbers-only DoT without a value (no icon, text "").
+		boss_overflow_blank_frames = 0,
 	}, Pair)
 
 	-- A later poll phase for the current marker's state, which takes the next one when it is made.
@@ -954,6 +957,19 @@ local function boss_overflow(boss, legacy_target)
 	return active > #state._placement_slots and active or nil
 end
 
+-- Whether a boss widget holds an indicator that draws nothing: an occupied slot without an icon or
+-- a text, which only a numbers-only DoT without a value can be.
+local function boss_blank(widget)
+	for slot = 1, 16 do
+		if boss_occupied(widget, slot) and widget.content[BOSS_ICONS[slot]] == nil and
+			(widget.content[BOSS_TEXTS[slot]] or "") == "" then
+			return true
+		end
+	end
+
+	return false
+end
+
 -- The reduced check of a frame in which the oracle left indicators out: both widgets shown alike; the
 -- current one shows exactly the oracle's active count; and the first of its occupied slots, in slot
 -- order, show what the oracle's occupied slots show in slot order: icon, text, every channel of the
@@ -1064,6 +1080,11 @@ function Pair:compare()
 		if active then
 			boss.diverged = true
 			self.boss_overflow_frames = self.boss_overflow_frames + 1
+
+			if boss_blank(boss.new) then
+				self.boss_overflow_blank_frames = self.boss_overflow_blank_frames + 1
+			end
+
 			problem = overflow_differs(label, boss.legacy, boss.new, active)
 		elseif boss.diverged then
 			problem = widget_differs(label, boss.legacy, settled(boss.legacy, boss.new), BOSS_EXCLUDE)

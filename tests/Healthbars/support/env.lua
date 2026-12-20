@@ -154,9 +154,11 @@ local function new_mod(env, name)
 		end
 	end
 
+	-- DMF shows the entry of the saved language_id, else the English one (DMF localization.lua:15,
+	-- 39-60).
 	function mod:localize(text_id, ...)
 		local entry = self._localization and self._localization[text_id]
-		local text = entry and (entry[env.language] or entry.en)
+		local text = entry and (env.language and entry[env.language] or entry.en)
 
 		if not text then
 			return "<" .. tostring(text_id) .. ">"
@@ -328,6 +330,15 @@ local function add_engine_globals(env, G)
 		can_get_resource = function(resource_type, name)
 			return env.missing_resources[name] == nil
 		end,
+		-- The saved language_id is env.language, nil (the game then follows Steam's language) unless
+		-- the test sets one. No other user setting has a stand-in.
+		user_setting = function(name)
+			if name ~= "language_id" then
+				error("tests: no stand-in for Application.user_setting(\"" .. tostring(name) .. "\")", 2)
+			end
+
+			return env.language
+		end,
 	}
 
 	G.GameSession = {
@@ -446,6 +457,9 @@ end
 --   settings   = { setting_id = value }  -- what mod:get returns
 --   modules    = { path = value }        -- extra or replacement `require` results
 --   localize   = { key = text }          -- what Localize returns
+--   language   = "de"                    -- the saved language_id: what Application.user_setting
+--                                           returns and the entry mod:localize shows; unset by
+--                                           default (then the English entry)
 --   persistent = table                   -- mod:persistent_table store, to simulate a reload
 --   package_manager = table              -- Managers.package; a fresh FakePackageManager by default
 --   missing_resources = { name = true }  -- what Application.can_get_resource reports missing
@@ -464,7 +478,7 @@ function Env.new(options)
 		localize = options.localize or {},
 		persistent = options.persistent or {},
 		missing_resources = options.missing_resources or {},
-		language = options.language or "en",
+		language = options.language,
 		colors = {},
 		units = {},
 		unit_positions = {},

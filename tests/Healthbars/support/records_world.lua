@@ -71,7 +71,7 @@ function World.new(t, options)
 	local colors = dofile(env.root .. "tests/Healthbars/fixtures/status_colors.lua")
 
 	env.mod.textures = colors.textures
-	env.mod.colors = colors.colors(env.settings.warpfire_color_option)
+	env.mod.colors = colors.colors(env.settings.warpfire_color_option, env.settings.sanctification_color_option)
 	env.mod._stagger_end_times = {}
 	env.mod._estimated_stagger_start_times = {}
 	env.mod._estimated_stagger_states = {}

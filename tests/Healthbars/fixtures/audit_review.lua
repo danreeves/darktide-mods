@@ -6,7 +6,7 @@
 --
 -- Classes:
 --   2  a DoT source left for later: it needs a display decision (no duration, no stacks, a liquid
---      area) or is Sanctification (increment 13); an open item of the compatibility report (6.1)
+--      area); an open item of the compatibility report (6.1)
 --   3  type-specific: a stat that counts for one damage type only (compatibility report, section 10)
 --   4  not on enemies: a player, ally or bot buff, a player state, a Mortis player buff, an enemy
 --      attack's effect on players, or an audit false positive (a keyword list the audit misreads)
@@ -14,7 +14,8 @@
 --      vulnerabilities (grudge marks, Havoc, the Saints-grudge live event), Havoc's burning aura,
 --      and a clone that only other templates are made from
 -- The five candidates of class 1 (a debuff on enemies with an indicator's stat and meaning) are
--- tracked since increment 7 and are no longer candidates.
+-- tracked since increment 7 and are no longer candidates, nor is Sanctification's holy (class 2
+-- before), tracked since increment 13.
 --
 -- name = { class, category as the audit prints it, reason }.
 
@@ -34,7 +35,6 @@ return {
 		"player fire grenade pool, relation enemy (player_liquid_area_templates.lua:7-10)" },
 	hit_by_common_enemy_flame_no_duration = { 2, "dot",
 		"AutoEvent adds it to the remaining minions to kill them (auto_event.lua:384-399)" },
-	holy = { 2, "dot", "Sanctification, minion-only interval DoT; increment 13" },
 	hordes_ailment_infinite_minion_bleed = { 2, "dot", "Mortis Veteran shout, 20 stacks, no duration" },
 	hordes_ailment_minion_bleed = { 2, "dot",
 		"Mortis minion bleed; only the clone base of the infinite bleed, no applier by name" },

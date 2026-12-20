@@ -1250,6 +1250,7 @@ local function run_grid()
 		chordclaw_bleed = "content/ui/materials/icons/item_types/scars",
 		burn = "content/ui/materials/icons/presets/preset_20",
 		phosphor_burn = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_rotten_armor",
+		sanctification = "content/ui/materials/hud/interactions/icons/penances",
 		warpfire = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_ember",
 		toxin = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_nurgle",
 		electrocuted = "content/ui/materials/icons/presets/preset_11",
@@ -1267,6 +1268,7 @@ local function run_grid()
 		chordclaw_bleed = { 255, 255, 0, 0 },
 		burn = { 255, 255, 102, 0 },
 		phosphor_burn = { 255, 255, 130, 20 },
+		sanctification = { 255, 196, 195, 108 },
 		warpfire = { 255, 80, 160, 255 },
 		toxin = { 255, 0, 255, 0 },
 		electrocuted = { 255, 255, 235, 245 },
@@ -1274,7 +1276,7 @@ local function run_grid()
 	}
 	-- The DoTs and the debuffs the buffs show, each with its stack cap here.
 	local DOTS = { { "bleed", 16 }, { "bleed_long", 18 }, { "flamer_assault", 31 }, { "phosphor_burn", 1 },
-		{ "warp_fire", 1 }, { "neurotoxin_interval_buff", 1 } }
+		{ "holy", 20 }, { "warp_fire", 1 }, { "neurotoxin_interval_buff", 1 } }
 	local DEBUFFS = { { "rending_debuff", 16 }, { "shock_effect", 1 }, { "minion_weapon_malfunction", 1 },
 		{ "increase_damage_received_while_staggered", 8 }, { "increase_impact_received_while_staggered", 8 },
 		{ "ogryn_staggering_damage_taken_increase", 1 }, { "increase_damage_taken", 1 },
@@ -1289,11 +1291,13 @@ local function run_grid()
 			melee_damage_taken_display = "icon_text" },
 		{ dot_text_font_size = 24, debuff_text_font_size = 24, chordclaw_bleed_display = "time",
 			phosphor_burn_display = "time", brittleness_indicator_display = "time", skullcrusher_display = "time",
-			thunderstrike_display = "time", empyric_shock_display = "time", bleed_display = "icon_only" },
+			thunderstrike_display = "time", empyric_shock_display = "time", bleed_display = "icon_only",
+			sanctification_display = "time" },
 		{ dot_numbers_only = true, dot_text_font_size = 14, debuff_text_font_size = 24, burn_display = "icon_only",
 			toxin_display = "icon_only", brittleness_indicator_display = "icon_only",
 			damage_taken_display = "icon_only",
-			stagger_display = "icon_only", warpfire_color_option = "warpfire_color_option_five" },
+			stagger_display = "icon_only", warpfire_color_option = "warpfire_color_option_five",
+			sanctification_display = "icon_only" },
 	}
 	local GROUP_KEYS = {}
 
@@ -1303,9 +1307,9 @@ local function run_grid()
 		end
 	end
 
-	for _, toggle in ipairs({ "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "warpfire", "toxin",
-		"brittleness_indicator", "electrocuted", "weapon_malfunction", "stagger", "skullcrusher", "thunderstrike",
-		"melee_damage_taken", "damage_taken", "empyric_shock" }) do
+	for _, toggle in ipairs({ "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "sanctification", "warpfire",
+		"toxin", "brittleness_indicator", "electrocuted", "weapon_malfunction", "stagger", "skullcrusher",
+		"thunderstrike", "melee_damage_taken", "damage_taken", "empyric_shock" }) do
 		settings[toggle] = true
 	end
 

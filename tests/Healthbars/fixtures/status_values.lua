@@ -17,11 +17,12 @@
 -- while any was there). The sources increment 7 added carry their templates' values.
 
 return {
-	-- DoTs: only Chordclaw Bleed's and Phosphor Burn's durations show (in Time (s)).
+	-- DoTs: only Chordclaw Bleed's, Phosphor Burn's and Sanctification's durations show (in Time (s)).
 	{ id = "bleed", name = "bleed", rule = "stacks", cap = 16, duration = 1.5, off = false },
 	{ id = "chordclaw_bleed", name = "bleed_long", rule = "stacks", cap = 18, duration = 9.5, off = false },
 	{ id = "burn", name = "flamer_assault", rule = "stacks", cap = 31, duration = 4, off = false },
 	{ id = "phosphor_burn", name = "phosphor_burn", rule = "active", cap = 1, duration = 20, off = false },
+	{ id = "sanctification", name = "holy", rule = "stacks", cap = 20, duration = 1, off = false },
 	{ id = "warpfire", name = "warp_fire", rule = "stacks", cap = 31, duration = 8, off = false },
 	{ id = "toxin", name = "neurotoxin_interval_buff", rule = "stacks", cap = 30, duration = 4, off = false },
 	{ id = "toxin", name = "neurotoxin_interval_buff2", rule = "stacks", cap = 30, duration = 0.35, off = false },

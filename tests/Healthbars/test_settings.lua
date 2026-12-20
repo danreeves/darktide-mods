@@ -1,5 +1,46 @@
 -- The options stay valid DMF options, and every setting of the last release keeps its id, widget
--- type, default value, dropdown values and numeric range, so saved settings keep working.
+-- type, default value, dropdown values and numeric range, so saved settings keep working (UT-03).
+-- Sanctification's settings (increment 13): its options, its icon and colours against
+-- Healthbars.lua's, and its texts in the 12 languages with the game's term or each language's own
+-- (UT-20).
+
+local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
+local LANGUAGES = { "en", "de", "it", "es", "pl", "pt-br", "ja", "ko", "zh-cn", "zh-tw", "ru", "fr" }
+local TERM_KEY = "loc_term_glossary_dauntless_holy_debuff"
+local PENANCES = "content/ui/materials/hud/interactions/icons/penances"
+
+-- Sanctification's term in each language, as the game's 1.14.1 texts give it.
+local FALLBACK = {
+	en = "Sanctification", de = "Heiligung", it = "Santificazione", es = "Santificación", pl = "Uświęcenie",
+	["pt-br"] = "Santificação", ja = "聖別", ko = "성화", ["zh-cn"] = "圣化", ["zh-tw"] = "聖化", ru = "Освящение",
+	fr = "Sanctification",
+}
+
+-- The three titles with each language's own term.
+local TITLES = {
+	sanctification = {
+		en = "Show Sanctification", de = "Heiligung anzeigen", it = "Mostra la Santificazione",
+		es = "Mostrar la Santificación", pl = "Pokaż Uświęcenie", ["pt-br"] = "Exibir a Santificação", ja = "聖別を表示",
+		ko = "성화 표시", ["zh-cn"] = "显示圣化", ["zh-tw"] = "顯示聖化", ru = "Показывать Освящение",
+		fr = "Afficher la Sanctification",
+	},
+	sanctification_display = {
+		en = "Sanctification display", de = "Anzeige der Heiligung", it = "Visualizzazione della Santificazione",
+		es = "Visualización de la Santificación", pl = "Wyświetlanie: Uświęcenie",
+		["pt-br"] = "Exibição da Santificação", ja = "聖別表示", ko = "성화 표시 방식", ["zh-cn"] = "圣化显示",
+		["zh-tw"] = "聖化顯示", ru = "Отображение: Освящение", fr = "Affichage de la Sanctification",
+	},
+	sanctification_color_option = {
+		en = "Choose Sanctification color", de = "Farbe der Heiligung auswählen",
+		it = "Scegli il colore della Santificazione", es = "Elegir el color de la Santificación",
+		pl = "Wybierz kolor: Uświęcenie", ["pt-br"] = "Escolher a cor da Santificação", ja = "聖別の色を選択",
+		ko = "성화 색상 선택", ["zh-cn"] = "选择圣化颜色", ["zh-tw"] = "選擇聖化顏色", ru = "Выбрать цвет: Освящение",
+		fr = "Choisir la couleur de la Sanctification",
+	},
+}
+
+local COLOR_OPTIONS = { "sanctification_color_option_one", "sanctification_color_option_two",
+	"sanctification_color_option_three" }
 
 local function load(t)
 	local Settings = dofile(t.root .. "tests/Healthbars/support/settings.lua")
@@ -12,6 +53,47 @@ local function sorted(list)
 	table.sort(list)
 
 	return table.concat(list, ", ")
+end
+
+-- The localization as DMF loads it into an environment with `options` (language, localize).
+local function load_localization(t, options)
+	local env = t.Env.new(options)
+
+	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+
+	return env.mod._localization, env
+end
+
+-- `text` with `term` in place of the language's own term, which occurs once in it.
+local function with_term(text, lang, term)
+	local first, last = text:find(FALLBACK[lang], 1, true)
+
+	assert(first and not text:find(FALLBACK[lang], last + 1, true), text)
+
+	return text:sub(1, first - 1) .. term .. text:sub(last + 1)
+end
+
+-- The option widget with `setting_id`, and its parent.
+local function widget_of(Settings, data, setting_id)
+	local found, parent
+
+	Settings.walk(data.options.widgets, function(widget, p)
+		if widget.setting_id == setting_id then
+			found, parent = widget, p
+		end
+	end)
+
+	return found, parent
+end
+
+-- mod.textures and mod.colors as Healthbars.lua builds them with `settings`.
+local function healthbars(t, settings)
+	local env = t.Env.new({ settings = settings })
+
+	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+	env:load(MOD_DIR .. "Healthbars.lua")
+
+	return env.mod
 end
 
 return {
@@ -83,6 +165,232 @@ return {
 
 				for i = 1, #old.options do
 					t.ok(values[old.options[i]], old.id .. " lost the dropdown value " .. old.options[i])
+				end
+			end
+		end
+	end },
+
+	{ "the settings beyond 26.10.24's are Sanctification's three, with their defaults (UT-03)", function(t)
+		local Settings, data = load(t)
+		local released = {}
+		local added = {}
+
+		for _, old in ipairs(dofile(t.root .. "tests/Healthbars/fixtures/settings_26_10_24.lua")) do
+			released[old.id] = true
+		end
+
+		for _, entry in ipairs(Settings.describe(data)) do
+			if not released[entry.id] then
+				added[entry.id] = entry.default
+			end
+		end
+
+		t.same(added, { sanctification = true, sanctification_display = "stacks",
+			sanctification_color_option = "sanctification_color_option_one" })
+
+		local features = t.Env.new():load(MOD_DIR .. "HealthbarsEnemyFeatures.lua")
+
+		t.eq(features.schema_version, 2, "no settings migration")
+	end },
+
+	{ "Sanctification's options: on by default after Phosphor Burn, its display and its colour dropdown", function(t)
+		local Settings, data = load(t)
+		local checkbox, group = widget_of(Settings, data, "sanctification")
+		local mod = healthbars(t)
+
+		t.ok(checkbox, "no sanctification setting")
+		t.eq(checkbox.type, "checkbox")
+		t.eq(checkbox.default_value, true)
+		t.eq(checkbox.tooltip, nil)
+
+		-- After Phosphor Burn's checkbox, before Warpfire's, in the DoT and debuff tab.
+		local siblings = group.sub_widgets
+		local at
+
+		for i = 1, #siblings do
+			if siblings[i] == checkbox then
+				at = i
+			end
+		end
+
+		t.eq(siblings[at - 1].setting_id, "phosphor_burn")
+		t.eq(siblings[at + 1].setting_id, "warpfire")
+		t.eq(#checkbox.sub_widgets, 2)
+
+		local display, colour = checkbox.sub_widgets[1], checkbox.sub_widgets[2]
+		local default = mod.colors.sanctification
+
+		t.eq(display.setting_id, "sanctification_display")
+		t.eq(display.type, "dropdown")
+		t.eq(display.default_value, "stacks")
+		t.eq(#display.options, 3)
+
+		for i, expected in ipairs({ { "display_stacks", "stacks" }, { "display_time", "time" },
+			{ "display_icon_only", "icon_only" } }) do
+			local option = display.options[i]
+
+			t.eq(option.text, expected[1])
+			t.eq(option.value, expected[2])
+			t.eq(option.icon, PENANCES)
+			t.same(option.icon_colour, default, option.value .. ": option one's colour")
+		end
+
+		t.eq(colour.setting_id, "sanctification_color_option")
+		t.eq(colour.type, "dropdown")
+		t.eq(colour.default_value, "sanctification_color_option_one")
+		t.eq(#colour.options, 3)
+
+		for i, value in ipairs(COLOR_OPTIONS) do
+			local option = colour.options[i]
+
+			t.eq(option.text, value)
+			t.eq(option.value, value)
+			t.eq(option.icon, PENANCES)
+			t.same(option.icon_colour, healthbars(t, { sanctification_color_option = value }).colors.sanctification,
+				value .. ": Healthbars.lua's colour")
+		end
+
+		t.same(colour.options[1].icon_colour, default, "the default is option one")
+	end },
+
+	{ "every DoT and debuff dropdown shows its indicator's icon, and the colour Healthbars.lua gives it", function(t)
+		local Settings, data = load(t)
+		local Status = dofile(t.root .. "tests/Healthbars/support/status_engine.lua").new(t).Status
+		local mod = healthbars(t)
+		-- The colour dropdowns: each option is its own colour.
+		local owner = { warpfire_color_option = "warpfire", sanctification_color_option = "sanctification" }
+		local checked = 0
+
+		for i = 1, Status.COUNT do
+			local entry = Status.REGISTRY[i]
+
+			for _, field in ipairs({ "mode", "layout", "dot_display" }) do
+				if entry[field] then
+					owner[entry[field][1]] = entry.id
+				end
+			end
+		end
+
+		Settings.walk(data.options.widgets, function(widget)
+			local id = owner[widget.setting_id]
+
+			if widget.type ~= "dropdown" or not id then
+				return
+			end
+
+			for _, option in ipairs(widget.options) do
+				local label = widget.setting_id .. " " .. tostring(option.value)
+
+				t.eq(option.icon, mod.textures[id], label .. ": the icon")
+				t.ok(option.icon_style.color == option.icon_colour, label .. ": the style's colour")
+
+				if widget.setting_id == "warpfire_color_option" or
+					widget.setting_id == "sanctification_color_option" then
+					t.same(option.icon_colour, healthbars(t, { [widget.setting_id] = option.value }).colors[id], label)
+				elseif mod.colors[id] then
+					t.same(option.icon_colour, mod.colors[id], label .. ": the colour")
+				end
+
+				checked = checked + 1
+			end
+		end)
+
+		t.ok(checked >= 40, "options checked: " .. checked)
+	end },
+
+	{ "Sanctification's texts: all 12 languages, each with its own term without the game's (UT-20)", function(t)
+		local localization = load_localization(t)
+
+		for _, key in ipairs({ "sanctification", "sanctification_display", "sanctification_color_option",
+			COLOR_OPTIONS[1], COLOR_OPTIONS[2], COLOR_OPTIONS[3] }) do
+			local entry = localization[key]
+
+			t.ok(entry, "no text " .. key)
+
+			for _, lang in ipairs(LANGUAGES) do
+				t.ok(type(entry[lang]) == "string" and entry[lang] ~= "", key .. " has no " .. lang .. " text")
+			end
+		end
+
+		for key, texts in pairs(TITLES) do
+			for _, lang in ipairs(LANGUAGES) do
+				t.eq(localization[key][lang], texts[lang], key .. " " .. lang)
+			end
+		end
+
+		-- No saved language_id: the game's term is not asked for, and DMF shows the English text.
+		local answered, env = load_localization(t, { localize = { [TERM_KEY] = "Weihe" } })
+
+		for key, texts in pairs(TITLES) do
+			for _, lang in ipairs(LANGUAGES) do
+				t.eq(answered[key][lang], texts[lang], "language_id unset: " .. key .. " " .. lang)
+			end
+		end
+
+		t.eq(env.mod:localize("sanctification"), "Show Sanctification")
+	end },
+
+	{ "Sanctification's texts: the game's term in the saved language's entry only (UT-20)", function(t)
+		for _, language in ipairs(LANGUAGES) do
+			local localization, env = load_localization(t, { language = language, localize = { [TERM_KEY] = "TERM" } })
+
+			for key, texts in pairs(TITLES) do
+				for _, lang in ipairs(LANGUAGES) do
+					local expected = lang == language and with_term(texts[lang], lang, "TERM") or texts[lang]
+
+					t.eq(localization[key][lang], expected, language .. ": " .. key .. " " .. lang)
+				end
+			end
+
+			t.eq(env.mod:localize("sanctification_display"),
+				with_term(TITLES.sanctification_display[language], language, "TERM"), language .. ": what DMF shows")
+		end
+
+		-- A language_id Healthbars has no texts for: DMF shows English, with its own term.
+		local localization, env = load_localization(t, { language = "xx", localize = { [TERM_KEY] = "TERM" } })
+
+		t.eq(localization.sanctification.en, "Show Sanctification")
+		t.eq(env.mod:localize("sanctification"), "Show Sanctification")
+	end },
+
+	{ "Sanctification's texts: no term from the game, an empty one or none at all give each its own (UT-20)", function(t)
+		-- Unknown to the game (the stand-in's "<unlocalized ...>"), before the localization manager is
+		-- ready (""), and answers that are not text.
+		for _, answer in ipairs({ false, "", "<unlocalized \"" .. TERM_KEY .. "\": string not found>", 5, {} }) do
+			local localize = {}
+
+			if answer ~= false then
+				localize[TERM_KEY] = answer
+			end
+
+			for _, language in ipairs({ "en", "de", "ja" }) do
+				local localization = load_localization(t, { language = language, localize = localize })
+
+				for key, texts in pairs(TITLES) do
+					for _, lang in ipairs(LANGUAGES) do
+						t.eq(localization[key][lang], texts[lang],
+							tostring(answer) .. ", " .. language .. ": " .. key .. " " .. lang)
+					end
+				end
+			end
+		end
+	end },
+
+	{ "Sanctification's texts: a term with a % survives DMF's string.format of every title (UT-20)", function(t)
+		for _, language in ipairs(LANGUAGES) do
+			local localization = load_localization(t, { language = language, localize = { [TERM_KEY] = "100% Holy" } })
+
+			for key, texts in pairs(TITLES) do
+				for _, lang in ipairs(LANGUAGES) do
+					local ok, text = pcall(string.format, localization[key][lang])
+
+					t.ok(ok, language .. ": " .. key .. " " .. lang .. ": " .. tostring(text))
+
+					if lang == language then
+						t.eq(text, with_term(texts[lang], lang, "100% Holy"), key .. " " .. lang)
+					else
+						t.eq(text, texts[lang], key .. " " .. lang)
+					end
 				end
 			end
 		end

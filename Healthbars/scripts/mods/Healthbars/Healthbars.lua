@@ -28,7 +28,8 @@ local dev_flags = mod:persistent_table("dev")
 -- read at load, so a change takes effect at the next reload.
 Core.get_status().set_schedule(dev_flags.status_schedule == "legacy" and "legacy" or "staggered")
 
--- The packages declared in Healthbars.mod, held once more for the whole session.
+-- The packages declared in Healthbars.mod, held once more for the whole session, and the last one, which the
+-- .mod file does not declare, for Sanctification's icon.
 -- The HUD's gui keeps a material for every icon it has drawn by name until the gui itself is
 -- destroyed, and the HUD lives through a DMF hot reload. DMF releases the declared packages on a
 -- reload before it loads them again, so a package that nobody else holds would start to unload
@@ -39,6 +40,8 @@ local HELD_PACKAGES = {
 	"packages/ui/views/inventory_background_view/inventory_background_view",
 	"packages/ui/views/character_appearance_view/character_appearance_view",
 	"packages/ui/material_sets/circumstances",
+	-- Sanctification's icon, hud/interactions/icons/penances, is in this one only; the spectator HUD doesn't load it.
+	"packages/ui/hud/world_markers/world_markers",
 }
 local held_packages = mod:persistent_table("held_packages")
 
@@ -55,6 +58,7 @@ mod.textures = {
 	chordclaw_bleed = "content/ui/materials/icons/item_types/scars",
 	burn = "content/ui/materials/icons/presets/preset_20",
 	phosphor_burn = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_rotten_armor",
+	sanctification = "content/ui/materials/hud/interactions/icons/penances",
 	warpfire = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_ember",
 	toxin = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_nurgle",
 	electrocuted = "content/ui/materials/icons/presets/preset_11",
@@ -73,6 +77,13 @@ local WARPFIRE_COLOR_OPTIONS = {
 	warpfire_color_option_three = { 255, 80, 160, 255 },
 	warpfire_color_option_four = { 255, 45, 140, 255 },
 	warpfire_color_option_five = { 255, 138, 43, 226 },
+}
+-- Sanctification's colours: one is the game's Gilded Health gold (Color.ui_toughness_buffed, color.lua:2022-2027),
+-- two Color.pale_golden_rod (:144-149), three Color.citadel_auric_armour_gold (:1116-1121).
+local SANCTIFICATION_COLOR_OPTIONS = {
+	sanctification_color_option_one = { 255, 196, 195, 108 },
+	sanctification_color_option_two = { 255, 238, 232, 170 },
+	sanctification_color_option_three = { 255, 232, 188, 109 },
 }
 
 local ScriptUnit = ScriptUnit
@@ -352,12 +363,15 @@ local COLOR_WEAPON_MALFUNCTION = { 255, 255, 245, 80 }
 
 local function refresh_colors()
 	local warpfire_key = mod:get("warpfire_color_option") or "warpfire_color_option_three"
+	local sanctification_key = mod:get("sanctification_color_option") or "sanctification_color_option_one"
 
 	mod.colors = {
 		bleed = COLOR_BLEED,
 		chordclaw_bleed = COLOR_BLEED,
 		burn = COLOR_BURN,
 		phosphor_burn = COLOUR_PHOSPHOR_BURN,
+		sanctification = copy_color(SANCTIFICATION_COLOR_OPTIONS[sanctification_key] or
+			SANCTIFICATION_COLOR_OPTIONS.sanctification_color_option_one),
 		warpfire = copy_color(WARPFIRE_COLOR_OPTIONS[warpfire_key] or WARPFIRE_COLOR_OPTIONS.warpfire_color_option_three),
 		toxin = COLOR_TOXIN,
 		electrocuted = COLOR_ELECTROCUTED,

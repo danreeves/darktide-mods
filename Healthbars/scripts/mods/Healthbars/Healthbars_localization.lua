@@ -1,5 +1,32 @@
 local Breeds = require("scripts/settings/breed/breeds")
 
+-- Sanctification as the game names it (the glossary term its talents format, dauntless_talents.lua:186-188).
+-- Localize answers in the game's language: the saved language_id, else Steam's language
+-- (localization_manager.lua:86-90). DMF shows the entry of the saved language_id alone, else en (DMF
+-- localization.lua:15, 39-60). The two agree only when language_id is set, so the game's term goes only into that
+-- language's entry, and every other entry keeps its own term: no text mixes two languages. Before the
+-- localization manager is ready Localize returns "", and "<unlocalized ...>" for a missing key
+-- (localization_manager.lua:235-260): then the fallback, each language's term as the game's 1.14.1 texts give it.
+-- A "%" is doubled, as DMF string.formats titles and dropdown labels.
+local SANCTIFICATION_FALLBACK = {
+	en = "Sanctification", de = "Heiligung", it = "Santificazione", es = "Santificación", pl = "Uświęcenie",
+	["pt-br"] = "Santificação", ja = "聖別", ko = "성화", ["zh-cn"] = "圣化", ["zh-tw"] = "聖化", ru = "Освящение",
+	fr = "Sanctification",
+}
+local sanctification_language = Application.user_setting("language_id")
+local sanctification_game = sanctification_language and Localize("loc_term_glossary_dauntless_holy_debuff")
+
+if type(sanctification_game) ~= "string" or sanctification_game == "" or
+	string.find(sanctification_game, "<unlocalized", 1, true) then
+	sanctification_game = nil
+end
+
+local function sanctification(lang)
+	local term = lang == sanctification_language and sanctification_game or SANCTIFICATION_FALLBACK[lang]
+
+	return (string.gsub(term, "%%", "%%%%"))
+end
+
 local localization = {
 	mod_name = {
 		en = "Healthbars",
@@ -575,6 +602,90 @@ local localization = {
     	ru = "Отображение фосфорного горения",
     	fr = "Affichage de la brûlure au phosphore",
     },
+	sanctification = {
+		en = "Show " .. sanctification("en"),
+		de = sanctification("de") .. " anzeigen",
+		it = "Mostra la " .. sanctification("it"),
+		es = "Mostrar la " .. sanctification("es"),
+		pl = "Pokaż " .. sanctification("pl"),
+		["pt-br"] = "Exibir a " .. sanctification("pt-br"),
+		ja = sanctification("ja") .. "を表示",
+		ko = sanctification("ko") .. " 표시",
+		["zh-cn"] = "显示" .. sanctification("zh-cn"),
+		["zh-tw"] = "顯示" .. sanctification("zh-tw"),
+		ru = "Показывать " .. sanctification("ru"),
+		fr = "Afficher la " .. sanctification("fr"),
+	},
+	sanctification_display = {
+		en = sanctification("en") .. " display",
+		de = "Anzeige der " .. sanctification("de"),
+		it = "Visualizzazione della " .. sanctification("it"),
+		es = "Visualización de la " .. sanctification("es"),
+		pl = "Wyświetlanie: " .. sanctification("pl"),
+		["pt-br"] = "Exibição da " .. sanctification("pt-br"),
+		ja = sanctification("ja") .. "表示",
+		ko = sanctification("ko") .. " 표시 방식",
+		["zh-cn"] = sanctification("zh-cn") .. "显示",
+		["zh-tw"] = sanctification("zh-tw") .. "顯示",
+		ru = "Отображение: " .. sanctification("ru"),
+		fr = "Affichage de la " .. sanctification("fr"),
+	},
+	sanctification_color_option = {
+		en = "Choose " .. sanctification("en") .. " color",
+		de = "Farbe der " .. sanctification("de") .. " auswählen",
+		it = "Scegli il colore della " .. sanctification("it"),
+		es = "Elegir el color de la " .. sanctification("es"),
+		pl = "Wybierz kolor: " .. sanctification("pl"),
+		["pt-br"] = "Escolher a cor da " .. sanctification("pt-br"),
+		ja = sanctification("ja") .. "の色を選択",
+		ko = sanctification("ko") .. " 색상 선택",
+		["zh-cn"] = "选择" .. sanctification("zh-cn") .. "颜色",
+		["zh-tw"] = "選擇" .. sanctification("zh-tw") .. "顏色",
+		ru = "Выбрать цвет: " .. sanctification("ru"),
+		fr = "Choisir la couleur de la " .. sanctification("fr"),
+	},
+	sanctification_color_option_one = {
+		en = "Old Gold",
+		de = "Altgold",
+		it = "Oro antico",
+		es = "Oro viejo",
+		pl = "Stare złoto",
+		["pt-br"] = "Ouro velho",
+		ja = "オールドゴールド",
+		ko = "올드 골드",
+		["zh-cn"] = "古金色",
+		["zh-tw"] = "古金色",
+		ru = "Старое золото",
+		fr = "Vieil or",
+	},
+	sanctification_color_option_two = {
+		en = "Pale Gold",
+		de = "Blassgold",
+		it = "Oro pallido",
+		es = "Oro pálido",
+		pl = "Blade złoto",
+		["pt-br"] = "Ouro pálido",
+		ja = "ペールゴールド",
+		ko = "페일 골드",
+		["zh-cn"] = "淡金色",
+		["zh-tw"] = "淡金色",
+		ru = "Бледное золото",
+		fr = "Or pâle",
+	},
+	sanctification_color_option_three = {
+		en = "Amber Gold",
+		de = "Bernsteingold",
+		it = "Oro ambrato",
+		es = "Oro ámbar",
+		pl = "Bursztynowe złoto",
+		["pt-br"] = "Ouro âmbar",
+		ja = "アンバーゴールド",
+		ko = "앰버 골드",
+		["zh-cn"] = "琥珀金",
+		["zh-tw"] = "琥珀金",
+		ru = "Янтарное золото",
+		fr = "Or ambré",
+	},
 	warpfire = {
 	en = "Show warpfire (Soulblaze) stacks",
 	de = "Warpfeuer-Stapel (Seelenfeuer) anzeigen",

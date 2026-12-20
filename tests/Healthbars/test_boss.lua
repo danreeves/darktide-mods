@@ -2489,12 +2489,12 @@ local function parked_dynamic_test(t, classic)
 	t.eq(#world.errors, errors)
 end
 
--- 15 indicators on every bar kind, in the classic layout (`classic`: the top bars' two rows at full
--- size) or the fallback (8e's row above the name).
-local function fifteen_test(t, classic)
+-- The registry's 16 indicators on every bar kind, in the classic layout (`classic`: the top bars' two
+-- rows at full size) or the fallback (8e's row above the name).
+local function sixteen_test(t, classic)
 	-- Every effect there is, on the stand-in jammed gunner (support/boss_world.lua): the fixtures'
-	-- DoTs and debuffs (boss k with k stacks of Bleed), Brittleness, Weapon Malfunction and Stagger
-	-- (its blackboard).
+	-- DoTs and debuffs (boss k with k stacks of Bleed), Sanctification, Brittleness, Weapon Malfunction
+	-- and Stagger (its blackboard).
 	local KEPT = { bleed = true, flamer_assault = true, increase_damage_taken = true }
 
 	local function jammed(world, k)
@@ -2504,6 +2504,7 @@ local function fifteen_test(t, classic)
 			world:add_buff(unit, name, name == "bleed" and k or 2)
 		end
 
+		world:add_buff(unit, "holy", 2)
 		world:add_buff(unit, "rending_debuff", 2)
 		world:add_buff(unit, "minion_weapon_malfunction", 1)
 		local blackboards = rawget(world.G, "BLACKBOARDS") or {}
@@ -2515,7 +2516,7 @@ local function fifteen_test(t, classic)
 		return unit
 	end
 
-	-- A bar's widget holds its 15 indicators in one row from slot `first` on y, at `f` of full size
+	-- A bar's widget holds its 16 indicators in one row from slot `first` on y, at `f` of full size
 	-- from the bar's left end (f == 1: the definition's stride, bit for bit), each font the engine's
 	-- times f (fresh_write shares the writer, so check_bars cannot tell a font left unscaled); every
 	-- other slot is empty.
@@ -2525,15 +2526,15 @@ local function fifteen_test(t, classic)
 		local Status = world:status()
 		local x1 = world.definition_of[widget].style.boss_status_icon_1.offset[1]
 
-		t.eq(state.n, 15, label .. ": every indicator")
+		t.eq(state.n, 16, label .. ": every indicator")
 
 		for slot = 1, 16 do
 			local k = slot - first + 1
 			local where = label .. ", slot " .. slot
 
-			t.eq(occupied(widget, slot), k >= 1 and k <= 15, where)
+			t.eq(occupied(widget, slot), k >= 1 and k <= 16, where)
 
-			if k >= 1 and k <= 15 then
+			if k >= 1 and k <= 16 then
 				local icon, text = widget.style["boss_status_icon_" .. slot], widget.style["boss_status_stacks_" .. slot]
 				local font = Status.present(state, state.list[k]).font_size
 
@@ -2551,9 +2552,9 @@ local function fifteen_test(t, classic)
 		end
 	end
 
-	-- A bar's widget holds its 15 indicators in the two rows: the 6 DoTs over the bar in slots 1-6
-	-- where the definition has them, slot 7 empty, and the 9 debuffs by the bar in slots 8-16 at `f`
-	-- of full size from the bar's left end, each font the engine's times f.
+	-- A bar's widget holds its 16 indicators in the two rows: the 7 DoTs over the bar in slots 1-7
+	-- where the definition has them, and the 9 debuffs by the bar in slots 8-16 at `f` of full size
+	-- from the bar's left end, each font the engine's times f.
 	local function holds_two(world, bar, f, label)
 		local widget = world:indicator(bar.group)
 		local state = bar.target.healthbars_vanilla_boss_indicator_state
@@ -2561,39 +2562,37 @@ local function fifteen_test(t, classic)
 		local definition = world.definition_of[widget]
 		local x1 = definition.style.boss_status_icon_1.offset[1]
 
-		t.eq(state.n, 15, label .. ": every indicator")
+		t.eq(state.n, 16, label .. ": every indicator")
 
 		for slot = 1, 16 do
 			local where = label .. ", slot " .. slot
 
-			t.eq(occupied(widget, slot), slot ~= 7, where)
+			local icon, text = widget.style["boss_status_icon_" .. slot], widget.style["boss_status_stacks_" .. slot]
+			local font = Status.present(state, state.list[slot]).font_size
 
-			if slot ~= 7 then
-				local k = slot < 7 and slot or slot - 1
-				local icon, text = widget.style["boss_status_icon_" .. slot], widget.style["boss_status_stacks_" .. slot]
-				local font = Status.present(state, state.list[k]).font_size
+			t.eq(occupied(widget, slot), true, where)
 
-				if slot < 7 then
-					local d = definition.style["boss_status_icon_" .. slot]
+			if slot <= 7 then
+				local d = definition.style["boss_status_icon_" .. slot]
 
-					t.ok(icon.offset[1] == d.offset[1] and icon.offset[2] == -61 and d.offset[2] == -61 and
-						icon.size[1] == 25 and text.font_size == font, string.format("%s: at %s, %s size %s font %s", where,
-							icon.offset[1], icon.offset[2], icon.size[1], text.font_size))
-				else
-					local j = slot - 7
+				t.ok(icon.offset[1] == d.offset[1] and icon.offset[2] == -61 and d.offset[2] == -61 and
+					icon.size[1] == 25 and text.font_size == font, string.format("%s: at %s, %s size %s font %s", where,
+						icon.offset[1], icon.offset[2], icon.size[1], text.font_size))
+			else
+				local j = slot - 7
 
-					t.ok(math.abs(icon.offset[1] - (x1 - 12.5 + (29 * (j - 1) + 12.5) * f)) < 1e-9 and icon.offset[2] == -32 and
-						math.abs(icon.size[1] - 25 * f) < 1e-9 and math.abs(text.font_size - font * f) < 1e-12,
-						string.format("%s: at %s, %s size %s font %s (%s x %s)", where, icon.offset[1], icon.offset[2],
-							icon.size[1], text.font_size, font, f))
-				end
+				t.ok(math.abs(icon.offset[1] - (x1 - 12.5 + (29 * (j - 1) + 12.5) * f)) < 1e-9 and icon.offset[2] == -32 and
+					math.abs(icon.size[1] - 25 * f) < 1e-9 and math.abs(text.font_size - font * f) < 1e-12,
+					string.format("%s: at %s, %s size %s font %s (%s x %s)", where, icon.offset[1], icon.offset[2],
+						icon.size[1], text.font_size, font, f))
 			end
 		end
 	end
 
 	-- (a) Seven, six bars and one queued: the double bars in the two rows at full size (9 fit 305) with
 	-- the names under them (8i), or in the fallback above the wide name, shrunk to 305 from slot 1;
-	-- bars 3-6 in the two rows, the 9 debuffs by the bar shrunk to 228.
+	-- bars 3-6 in the two rows, the 7 DoTs at full size (199 fit 228), the 9 debuffs by the bar shrunk
+	-- to 228.
 	local function options(o)
 		if not classic then
 			o.mark_mover = false
@@ -2618,7 +2617,7 @@ local function fifteen_test(t, classic)
 		if i <= 2 and classic then
 			holds_two(world, bar, 1, "seven, bar " .. i .. " two rows above the bar")
 		elseif i <= 2 then
-			holds(world, bar, 1, -77, 305 / 431, "seven, bar " .. i .. " above the name")
+			holds(world, bar, 1, -77, 305 / 460, "seven, bar " .. i .. " above the name")
 		else
 			holds_two(world, bar, 228 / 257, "seven, bar " .. i .. " two rows")
 		end
@@ -2644,7 +2643,7 @@ local function fifteen_test(t, classic)
 	expect_quiet(t, world, 3, "the mark gone")
 
 	-- (b) Down to one: the single bar in the two rows (8i), or above the name (the fallback), at full
-	-- size (15 fit 640).
+	-- size (16 fit 640).
 	for k = 2, 7 do
 		world:finish(units[k])
 		run(t, world, 3, "finished " .. k)
@@ -2659,12 +2658,12 @@ local function fifteen_test(t, classic)
 	end
 
 	-- (e) The single bar moved into a lower row by another mod: one row by the bar, at full size,
-	-- ending at slot 16; and back.
+	-- ending at slot 16, so from slot 1; and back.
 	local offset = world:indicator(world:mapping()[1].group).offset
 
 	offset[2] = 40
 	expect_writes(t, world, { 1 }, "the single bar lower")
-	holds(world, world:mapping()[1], 2, -32, 1, "the single bar lower")
+	holds(world, world:mapping()[1], 1, -32, 1, "the single bar lower")
 	expect_quiet(t, world, 6, "the single bar lower")
 	offset[2] = 0
 	expect_writes(t, world, { 1 }, "the single bar back")
@@ -2674,8 +2673,8 @@ local function fifteen_test(t, classic)
 		holds(world, world:mapping()[1], 1, -77, 1, "the single bar back")
 	end
 
-	-- (c) No name known, one boss: the two rows at full size, the DoTs in slots 1-6 over the bar and
-	-- the nine debuffs by it from slot 8; slot 7 empty, where the definition has it.
+	-- (c) No name known, one boss: the two rows at full size, the DoTs in slots 1-7 over the bar and
+	-- the nine debuffs by it from slot 8.
 	world = world_of(t, options({ settings = { stagger = true } }))
 	jammed(world, 1)
 	run(t, world, 12, "no name")
@@ -2693,7 +2692,7 @@ local function fifteen_test(t, classic)
 			x, y = x1 + 29 * (slot - 8), -32
 		end
 
-		t.eq(occupied(widget, slot), slot ~= 7, "no name, slot " .. slot)
+		t.eq(occupied(widget, slot), true, "no name, slot " .. slot)
 		t.ok(icon.offset[1] == x and icon.offset[2] == y and icon.size[1] == 25,
 			string.format("no name, slot %d at %s, %s size %s", slot, icon.offset[1], icon.offset[2], icon.size[1]))
 	end
@@ -2719,10 +2718,10 @@ local function fifteen_test(t, classic)
 
 		if widget.offset[2] == 0 then
 			top = top + 1
-			holds(world, bar, 1, -77, 305 / 431, "Recolor bar " .. i .. " above the name")
+			holds(world, bar, 1, -77, 305 / 460, "Recolor bar " .. i .. " above the name")
 		else
 			lower = lower + 1
-			holds(world, bar, 2, -32, 305 / 431, "Recolor bar " .. i .. " by the bar")
+			holds(world, bar, 1, -32, 305 / 460, "Recolor bar " .. i .. " by the bar")
 		end
 	end
 
@@ -2738,6 +2737,7 @@ local function fifteen_test(t, classic)
 			end
 		end
 
+		world:fake(unit):remove("holy", 10)
 		world:fake(unit):remove("rending_debuff", 10)
 		world:fake(unit):remove("minion_weapon_malfunction", 10)
 		rawget(world.G, "BLACKBOARDS")[unit] = nil
@@ -3312,8 +3312,8 @@ end
 -- first write on (content.healthbars_left_x, Layout.apply_boss), also when that write is a row of 16,
 -- which starts at slot 1 and moves it: the top bars' widgets (groups 1-3), bars 3-6's own
 -- (made by the update hook) and, with `recolor`, Recolor-like copies of the double bars' definitions.
--- The registry has 15 kinds, so the rows of 16 come from a stand-in status engine with 7 DoTs and 9
--- debuffs, which the layout's writer takes for those writes only (its upvalue STATUS); no frame runs
+-- The rows of 16 come from a stand-in status engine with 7 DoTs and 9 debuffs, the registry's shape,
+-- which the layout's writer takes for those writes only (its upvalue STATUS); no frame runs
 -- meanwhile.
 -- * Before the first frame, each widget the element made gets its first write from the stand-in: one
 --   row of 16 by the bar.
@@ -4992,12 +4992,12 @@ return {
 		t.eq(lower, 8, "bars on the lower lines")
 	end },
 
-	{ "15 indicators on every bar kind: none left out, shrunk only where a row does not fit", function(t)
-		fifteen_test(t, true)
+	{ "16 indicators on every bar kind: none left out, shrunk only where a row does not fit", function(t)
+		sixteen_test(t, true)
 	end },
 
-	{ "15 indicators on every bar kind: none left out, shrunk only where a row does not fit (fallback)", function(t)
-		fifteen_test(t, false)
+	{ "16 indicators on every bar kind: none left out, shrunk only where a row does not fit (fallback)", function(t)
+		sixteen_test(t, false)
 	end },
 
 	{ "the top bars' and bars 3-6's widgets keep their definition's slot 1 x as the bar's left end, also when their first write is a row of 16", function(t)
@@ -5006,6 +5006,168 @@ return {
 
 	{ "Recolor-like copies keep their definition's slot 1 x as the bar's left end, also when their first write is a row of 16", function(t)
 		left_end_test(t, true)
+	end },
+
+	-- Increment 13: Sanctification (holy) on a real boss. After Phosphor Burn in the DoT row, in its
+	-- icon and colour, in each display mode; the boss bar setting and its own switch hide and show it.
+	-- check_frame holds every frame to a fresh write; a change writes the bar, quiet frames nothing.
+	{ "Sanctification on a Plague Ogryn: after Phosphor Burn in the DoT row, each mode, its colour, the setting and its switch", function(t)
+		local world = world_of(t)
+		local mod = world.mod
+		local unit = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+
+		world:add_buff(unit, "holy", 5)
+		world:start(unit)
+		run(t, world, 12, "holy")
+		expect_quiet(t, world, 6, "holy")
+
+		local bar = world:mapping()[1]
+		local state = bar.target.healthbars_vanilla_boss_indicator_state
+
+		-- The slot that shows `id`'s icon, or nil.
+		local function slot_of(id)
+			local content = world:indicator(bar.group).content
+
+			for slot = 1, 16 do
+				if content["boss_status_icon_" .. slot] == mod.textures[id] then
+					return slot
+				end
+			end
+
+			return nil
+		end
+
+		-- What Sanctification's slot shows: its text and its icon's colour.
+		local function shown(label)
+			local widget = world:indicator(bar.group)
+			local slot = slot_of("sanctification")
+
+			t.ok(slot, label .. ": no Sanctification slot")
+
+			return widget.content["boss_status_stacks_" .. slot], widget.style["boss_status_icon_" .. slot].color
+		end
+
+		t.eq(state.n, 1, "Sanctification alone")
+
+		local text, color = shown("alone")
+
+		t.eq(text, "5")
+		t.same(color, { 255, 196, 195, 108 }, "the Gilded Health gold")
+		t.same(mod.colors.sanctification, { 255, 196, 195, 108 })
+
+		-- A stack more: one write.
+		world:add_buff(unit, "holy", 1)
+
+		local total = writes_over(t, world, 12, "a stack more")
+
+		t.eq(total, 1, "a stack more: one write")
+		t.eq((shown("a stack more")), "6")
+		expect_quiet(t, world, 6, "a stack more")
+
+		-- With Burn and Phosphor Burn, and a debuff: Sanctification right after Phosphor Burn, Burn before.
+		world:add_buff(unit, "flamer_assault", 3)
+		world:add_buff(unit, "phosphor_burn", 1)
+		world:add_buff(unit, "warp_fire", 2)
+		world:add_buff(unit, "increase_damage_taken", 1)
+		writes_over(t, world, 12, "with Burn")
+		expect_quiet(t, world, 6, "with Burn")
+		t.eq(state.n, 5, "with Burn")
+
+		local burn, phosphor, sanctification, warpfire = slot_of("burn"), slot_of("phosphor_burn"),
+			slot_of("sanctification"), slot_of("warpfire")
+
+		t.ok(burn and phosphor and sanctification and warpfire, "every DoT shown")
+		t.eq(phosphor, burn + 1, "Phosphor Burn after Burn")
+		t.eq(sanctification, phosphor + 1, "Sanctification after Phosphor Burn")
+		t.eq(warpfire, sanctification + 1, "Warpfire after Sanctification")
+		t.ok(sanctification <= 8, "in the DoT row, over the bar")
+		t.eq((shown("with Burn")), "6", "its own stacks")
+		t.eq(world:indicator(bar.group).content["boss_status_stacks_" .. burn], "3", "Burn's own stacks")
+
+		-- The display modes: Time (s) the stacks as seconds, Icon only no text, a value outside the
+		-- dropdown the stacks.
+		for _, case in ipairs({ { "time", "6" }, { "icon_only", "" }, { "percent", "6" }, { "stacks", "6" } }) do
+			world:set("sanctification_display", case[1])
+			writes_over(t, world, 12, case[1])
+			expect_quiet(t, world, 6, case[1])
+			t.eq((shown(case[1])), case[2], case[1])
+		end
+
+		-- The colour options, each its own.
+		for _, case in ipairs({ { "sanctification_color_option_two", { 255, 238, 232, 170 } },
+			{ "sanctification_color_option_three", { 255, 232, 188, 109 } },
+			{ "sanctification_color_option_one", { 255, 196, 195, 108 } } }) do
+			world:set("sanctification_color_option", case[1])
+			writes_over(t, world, 12, case[1])
+			expect_quiet(t, world, 6, case[1])
+			t.same(select(2, shown(case[1])), case[2], case[1])
+		end
+
+		-- Its switch: hidden, the other indicators stay; and back.
+		world:set("sanctification", false)
+		writes_over(t, world, 12, "its switch off")
+		expect_quiet(t, world, 6, "its switch off")
+		t.eq(slot_of("sanctification"), nil, "its switch off: not shown")
+		t.eq(state.n, 4, "its switch off: the others")
+		world:set("sanctification", true)
+		writes_over(t, world, 12, "its switch on")
+		t.eq(slot_of("sanctification"), sanctification, "its switch on: back in its slot")
+
+		-- The boss bar setting.
+		world:set("show_vanilla_boss_bar_indicators", false)
+		t.eq(world:indicator(bar.group).visible, false, "the setting off: hidden at once")
+		run(t, world, 12, "the setting off")
+		world:set("show_vanilla_boss_bar_indicators", true)
+		run(t, world, 12, "the setting on")
+		t.eq(slot_of("sanctification"), sanctification, "the setting on: back in its slot")
+
+		-- The last stacks gone: one write, then quiet.
+		world:fake(unit):remove("holy", 10)
+		total = writes_over(t, world, 12, "holy gone")
+		t.eq(total, 1, "holy gone: one write")
+		t.eq(slot_of("sanctification"), nil, "holy gone")
+		expect_quiet(t, world, 6, "holy gone")
+	end },
+
+	-- Increment 13 (research-tests' Finding C): Sanctification's switch is on by default, so with every
+	-- other DoT switch off a DoT kind is still on, and the top bars keep the classic layout's two
+	-- reserved rows. With it off too, one row (the debuffs); with every kind off, no classic layout and
+	-- nothing moved; with only it on, its one row.
+	{ "Sanctification on by default keeps a DoT kind: two rows reserved with every other DoT off, one without it, none with no kind", function(t)
+		local world = world_of(t, { compass = true })
+		local element = world.element
+		local g = geometry(world)
+		local Status = world:status()
+		local registry = Status.DEFAULT_REGISTRY
+		local two, one = design_push(world, COMPASS_BOTTOM, g.top_two), design_push(world, COMPASS_BOTTOM, g.top_one)
+
+		t.eq(world.env.settings.sanctification, true, "on by default")
+		full_boss(world, 1)
+
+		for i = 1, #registry do
+			if registry[i].category == "dot" and registry[i].id ~= "sanctification" then
+				world:set(registry[i].toggle, false)
+			end
+		end
+
+		run(t, world, 1, "every other DoT off")
+		t.same(Status.ANY, { [0] = false, true, true, true }, "every other DoT off: a DoT kind")
+		hold_push(t, world, element, two, 90, "every other DoT off: two rows")
+
+		world:set("sanctification", false)
+		follow_push(t, world, element, two, one, 200, "no DoT kind")
+		t.same(Status.ANY, { [0] = false, true, false, true }, "no DoT kind")
+		hold_push(t, world, element, one, 30, "no DoT kind: one row")
+
+		set_kinds(world, false, false)
+		follow_push(t, world, element, one, 0, 200, "no kind")
+		t.same(Status.ANY, { [0] = false, false, false, false }, "no kind")
+		hold_push(t, world, element, 0, 30, "no kind: no classic layout")
+
+		world:set("sanctification", true)
+		run(t, world, 1, "only Sanctification")
+		t.same(Status.ANY, { [0] = false, false, true, true }, "only Sanctification")
+		t.eq(push_now(t, world, element, "only Sanctification: "), one, "only Sanctification: its row, at once")
 	end },
 
 	-- In the fallback, where the names are measured (8e), and with the names under the top bars (8i),

@@ -74,11 +74,12 @@ local function hash(text)
 end
 
 -- Runs every scenario of a group; fails at the first difference. Returns the frames that showed
--- an indicator and the frames in which a boss widget took the reduced check (the oracle left
--- indicators out), per scenario name.
+-- an indicator, the frames in which a boss widget took the reduced check (the oracle left
+-- indicators out) and those of them in which the current boss widget held an indicator that draws
+-- nothing (a numbers-only DoT without a value), per scenario name.
 local function run_all(t, scenarios)
 	local Parity = support(t, "status_parity")
-	local shown, overflow = {}, {}
+	local shown, overflow, blank = {}, {}, {}
 
 	t.ok(#scenarios > 0, "no scenarios")
 
@@ -91,10 +92,11 @@ local function run_all(t, scenarios)
 
 		local name = scenarios[i].name .. (scenarios[i].seed and " " .. scenarios[i].seed or "")
 
-		shown[name], overflow[name] = pair.shown_frames, pair.boss_overflow_frames
+		shown[name], overflow[name], blank[name] = pair.shown_frames, pair.boss_overflow_frames,
+			pair.boss_overflow_blank_frames
 	end
 
-	return shown, overflow
+	return shown, overflow, blank
 end
 
 local function scenarios_of(t)
@@ -134,14 +136,40 @@ return {
 		local colors = fixture(t, "status_colors")
 		local options = { false, "warpfire_color_option_one", "warpfire_color_option_two", "warpfire_color_option_three",
 			"warpfire_color_option_four", "warpfire_color_option_five", "not_an_option" }
+		local sanctification_options = { false, "sanctification_color_option_one", "sanctification_color_option_two",
+			"sanctification_color_option_three", "not_an_option" }
 
-		for _, option in ipairs(options) do
-			local env = t.Env.new({ settings = { warpfire_color_option = option or nil } })
+		local function check(warpfire, sanctification)
+			local env = t.Env.new({ settings = { warpfire_color_option = warpfire or nil,
+				sanctification_color_option = sanctification or nil } })
+			local label = tostring(warpfire) .. ", " .. tostring(sanctification)
 
 			env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
 			env:load("Healthbars/scripts/mods/Healthbars/Healthbars.lua")
 			t.same(env.mod.textures, colors.textures, "mod.textures")
-			t.same(env.mod.colors, colors.colors(option or nil), "mod.colors with " .. tostring(option))
+			t.same(env.mod.colors, colors.colors(warpfire or nil, sanctification or nil), "mod.colors with " .. label)
+		end
+
+		for _, option in ipairs(options) do
+			check(option, false)
+		end
+
+		for _, option in ipairs(sanctification_options) do
+			check(false, option)
+			check("warpfire_color_option_one", option)
+		end
+
+		-- Each option is its own colour: the fixture's three differ.
+		local seen = {}
+
+		for _, option in ipairs(sanctification_options) do
+			if option and option ~= "not_an_option" then
+				local color = colors.colors(nil, option).sanctification
+				local key = table.concat(color, ",")
+
+				t.eq(seen[key], nil, option)
+				seen[key] = true
+			end
 		end
 	end },
 
@@ -658,7 +686,7 @@ return {
 			runs[#runs + 1] = scenarios.fuzz(t, 1, 600, 176)[1]
 		end
 
-		local shown, overflow = run_all(t, runs)
+		local shown, overflow, blank = run_all(t, runs)
 		local frames = 0
 
 		all_shown(t, shown)
@@ -669,6 +697,9 @@ return {
 		end
 
 		t.ok(frames > 0, "frames beyond the oracle's slots: " .. frames)
+		t.ok(overflow["R fuzz 176"] > 0, "seed 176: frames beyond the oracle's slots: " .. overflow["R fuzz 176"])
+		t.ok(blank["R fuzz 176"] > 0, "seed 176: frames of them with a numbers-only DoT that draws nothing: " ..
+			blank["R fuzz 176"])
 	end },
 
 	{ "the forced schedule makes the oracle poll in the frames the current side polled", function(t)

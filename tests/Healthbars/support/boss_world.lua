@@ -297,8 +297,8 @@ BossWorld.BREEDS = {
 	-- An elite: no boss bar indicators (HealthbarsCore.lua's boss breed check).
 	executor = breed("renegade_executor", { minion = true, elite = true }),
 	-- A stand-in for an elite with a boss bar: Flak, so Brittleness applies, and a Weapon Malfunction
-	-- breed (HealthbarsStatus.lua:261-277). No boss of 1.14.2 can show Weapon Malfunction, so this is
-	-- the only way to the registry's 15 indicators on one bar.
+	-- breed (HealthbarsStatus.lua:269-285). No boss of 1.14.2 can show Weapon Malfunction, so this is
+	-- the only way to the registry's 16 indicators on one bar.
 	jammed_gunner = breed("renegade_gunner", { minion = true, elite = true },
 		{ armor_type = "armored", trigger_boss_health_bar_on_aggro = true }),
 }

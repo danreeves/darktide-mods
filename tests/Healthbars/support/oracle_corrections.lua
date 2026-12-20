@@ -110,6 +110,59 @@ Corrections.LIST = {
 				"}\n",
 		} },
 	},
+	-- Increment 13: Sanctification (holy), a DoT after Phosphor Burn, modelled on Burn's: its own
+	-- setting, Stacks, Time (s) and Icon only. Time (s) is the stacks times 1 s, the timer model's
+	-- row for Sanctification (one stack drains per 1 s interval), restated here as a literal (the
+	-- engine has it in its registry), and worked out at a poll in Time (s), as Chordclaw Bleed's.
+	{
+		name = "sanctification",
+		commit = "13-3",
+		scenarios = "B Sanctification",
+		edits = {
+			{
+				'local DOT_ORDER = { "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "warpfire", ' ..
+					'"toxin" }\n',
+				'local DOT_ORDER = { "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "sanctification", "warpfire", ' ..
+					'"toxin" }\n',
+			},
+			{
+				"\t{\n\t\tid = \"warpfire\",\n\t\tneeds_buffs = true,\n",
+				"\t{\n" ..
+					"\t\tid = \"sanctification\", -- increment 13\n" ..
+					"\t\tneeds_buffs = true,\n" ..
+					"\t\tsetting = \"sanctification\",\n" ..
+					"\t\tis_dot = true,\n" ..
+					"\t\tdisplay_setting = \"sanctification_display\",\n" ..
+					"\t\tdisplay_default = \"stacks\",\n" ..
+					"\t\ticon = function() return mod.textures and mod.textures.sanctification end,\n" ..
+					"\t\tcolor = function() return mod.colors and mod.colors.sanctification end,\n" ..
+					"\t\tpoll = function(buff_extension)\n" ..
+					"\t\t\tlocal stacks = buff_extension:current_stacks(\"holy\") or 0\n" ..
+					"\t\t\tif stacks <= 0 then\n" ..
+					"\t\t\t\treturn nil\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\tlocal mode = _setting(\"sanctification_display\") or \"stacks\"\n" ..
+					"\t\t\tlocal time_left = mode == \"time\" and stacks * 1 or nil -- 1 s a stack\n\n" ..
+					"\t\t\treturn { stacks = stacks, time_left = time_left }\n" ..
+					"\t\tend,\n" ..
+					"\t\ttext = function(data)\n" ..
+					"\t\t\tlocal mode = _setting(\"sanctification_display\") or \"stacks\"\n\n" ..
+					"\t\t\tif mode == \"icon_only\" then\n" ..
+					"\t\t\t\treturn \"\"\n" ..
+					"\t\t\telseif mode == \"time\" then\n" ..
+					"\t\t\t\tif data.time_left == nil then\n" ..
+					"\t\t\t\t\treturn \"\"\n" ..
+					"\t\t\t\tend\n\n" ..
+					"\t\t\t\tlocal secs = math_ceil(data.time_left)\n" ..
+					"\t\t\t\treturn secs > 0 and tostring(secs) or \"0\"\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\treturn tostring(data.stacks or \"\")\n" ..
+					"\t\tend,\n" ..
+					"\t},\n" ..
+					"\t{\n\t\tid = \"warpfire\",\n\t\tneeds_buffs = true,\n",
+			},
+		},
+	},
 }
 
 -- support/status_mutants.lua, loaded on first use: it loads this file in turn.

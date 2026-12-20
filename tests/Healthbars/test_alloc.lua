@@ -244,19 +244,20 @@ local KILL = {}
 -- With `look_away`, the camera looks away from every enemy for 300 frames in every 600, and a second
 -- hit two frames after each hit merges into its number.
 --
--- With `status`, every enemy carries Bleed at its cap, Skullcrusher counting down in Time (s) and
--- Focus Target (support/fake_buff_extension.lua): Bleed refreshed at its cap every 30 frames, before
--- it runs out, and Skullcrusher's time left started again every 120 (the same texts come back), and
+-- With `status`, every enemy carries Bleed at its cap, Skullcrusher counting down in Time (s), Focus
+-- Target and 5 stacks of Sanctification (support/fake_buff_extension.lua): Bleed refreshed at its cap
+-- every 30 frames, before it runs out, Sanctification's 1 s started again every 15, and
+-- Skullcrusher's time left started again every 120 (the same texts come back), and
 -- the records poll them (R3): due polls, slot
 -- writes at every countdown step, corpses polled through the post-kill time, the post-kill hide, and
 -- released entries' states and slot caches reused by the next spawn; every 500th frame a settings
 -- revision rewrites every lane member's slots, and every 150th one enemy is staggered for 1 s. The
--- indicators keep records visible (draws_status): every third enemy loses its three buffs for 400
+-- indicators keep records visible (draws_status): every third enemy loses its four buffs for 400
 -- frames in every 600, so its record fades, shows again and goes back to the candidates between its
 -- hits, and a poll promotes it when they come back. The buff extension makes new buff instances then,
 -- as the game's does at an add; churn.buff_bytes counts their bytes.
-local STATUS_REFRESH = { "bleed", "increase_damage_received_while_staggered", "veteran_improved_tag_debuff" }
-local STATUS_STACKS = { 16, 2, 1 }
+local STATUS_REFRESH = { "bleed", "increase_damage_received_while_staggered", "veteran_improved_tag_debuff", "holy" }
+local STATUS_STACKS = { 16, 2, 1, 5 }
 
 local function new_churn(w, units, shielded, revive, look_away, status)
 	local churn = {
@@ -347,13 +348,13 @@ local function churn_frame(churn)
 				local ext = w:buff_ext(units[i])
 
 				if phase == 0 then
-					for k = 1, 3 do
+					for k = 1, #STATUS_REFRESH do
 						ext:remove(STATUS_REFRESH[k], STATUS_STACKS[k])
 					end
 				else
 					local before = collectgarbage("count")
 
-					for k = 1, 3 do
+					for k = 1, #STATUS_REFRESH do
 						ext:add(STATUS_REFRESH[k], w.t, STATUS_STACKS[k])
 					end
 
@@ -364,15 +365,20 @@ local function churn_frame(churn)
 			end
 		end
 
-		-- Bleed (1.5 s) is refreshed before it runs out, so no buff instance is made in the frames.
-		if f % 30 == 0 then
+		-- Bleed (1.5 s) and Sanctification (1 s) are refreshed before they run out, so no buff
+		-- instance is made in the frames.
+		if f % 15 == 0 then
 			local t = w.t
 
 			for i = 1, n do
 				if not off[i] then
 					local ext = w:buff_ext(units[i])
 
-					ext:add(STATUS_REFRESH[1], t, 1)
+					ext:set_progress(STATUS_REFRESH[4], 1, t)
+
+					if f % 30 == 0 then
+						ext:add(STATUS_REFRESH[1], t, 1)
+					end
 
 					if f % 120 == 0 then
 						ext:set_progress(STATUS_REFRESH[2], 1, t)
@@ -534,6 +540,7 @@ local function churn_world(t, is_server, element, numbers, status)
 			w:add_buff(units[i], "bleed", 16)
 			w:add_buff(units[i], "increase_damage_received_while_staggered", 2)
 			w:add_buff(units[i], "veteran_improved_tag_debuff", 1)
+			w:add_buff(units[i], "holy", 5)
 		end
 
 		-- A settings revision as Healthbars.lua's on_setting_changed makes it, one that changes no

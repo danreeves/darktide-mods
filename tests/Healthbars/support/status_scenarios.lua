@@ -51,9 +51,10 @@ local UNSET
 local BANNER = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier"
 local NEAR = { "context", BANNER, "source_unit", "banner_near" }
 
--- The indicators of ddf28d8 with the buffs that show them, in the order of its DEBUFF_DEFS. `mode`
--- is the display setting and `outside` a value outside its dropdown. Warpfire's "modes" are its
--- five tints.
+-- The indicators of ddf28d8 with the buffs that show them, in the order of its DEBUFF_DEFS, then the
+-- ones added since (appended, as group A's settings combinations rotate with a running index).
+-- `mode` is the display setting and `outside` a value outside its dropdown. Warpfire's "modes" are
+-- its five tints.
 local INDICATORS = {
 	{ id = "stagger", toggle = "stagger", mode = "stagger_display", stagger = true },
 	{ id = "bleed", toggle = "bleed", mode = "bleed_display", templates = { "bleed" } },
@@ -95,6 +96,9 @@ local INDICATORS = {
 			"psyker_heavy_swings_shock_improved", "adamant_whistle_electrocution", BANNER } },
 	{ id = "empyric_shock", toggle = "empyric_shock", mode = "empyric_shock_display",
 		templates = { "psyker_force_staff_quick_attack_debuff" } },
+	-- Increment 13 (the oracle has it through its corrections, support/oracle_corrections.lua).
+	{ id = "sanctification", toggle = "sanctification", mode = "sanctification_display", outside = "percent",
+		templates = { "holy" } },
 }
 
 Scenarios.INDICATORS = INDICATORS
@@ -1160,7 +1164,9 @@ local function lcg(seed)
 	end
 end
 
--- Group R: `count` seeded runs of `frames` frames each, from seed `first` (default 1).
+-- Group R: `count` seeded runs of `frames` frames each, from seed `first` (default 1). The settings
+-- of the indicators added after FUZZ_IDS (Sanctification's toggle, display and colour) change from a
+-- generator of their own, so every seed's other events stay as they were.
 function Scenarios.fuzz(t, count, frames, first)
 	local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 	local names = fixture.names
@@ -1176,12 +1182,16 @@ function Scenarios.fuzz(t, count, frames, first)
 		end
 	end
 
+	local sanctification_modes = mode_values(t, "sanctification_display", "percent")
+	local sanctification_colors = { "sanctification_color_option_one", "sanctification_color_option_two",
+		"sanctification_color_option_three" }
 	local list = {}
 
 	first = first or 1
 
 	for seed = first, first + count - 1 do
 		local rnd = lcg(seed * 7919)
+		local rnd_added = lcg(seed * 104729)
 		local events, at = new_events()
 		local dts = {}
 		local death = seed % 3 == 0 and math.floor(frames * (0.6 + rnd(30) / 100)) or nil
@@ -1258,6 +1268,18 @@ function Scenarios.fuzz(t, count, frames, first)
 
 			if rnd(500) == 0 then
 				at(f, { "set", "stagger", rnd(3) ~= 0 })
+			end
+
+			if rnd_added(140) == 0 then
+				at(f, { "set", "sanctification", rnd_added(4) ~= 0 })
+			end
+
+			if rnd_added(60) == 0 then
+				at(f, { "set", "sanctification_display", sanctification_modes[1 + rnd_added(#sanctification_modes)] })
+			end
+
+			if rnd_added(400) == 0 then
+				at(f, { "set", "sanctification_color_option", sanctification_colors[1 + rnd_added(3)] })
 			end
 
 			if f == death then

@@ -136,7 +136,7 @@ function Driver.new(t, options)
 	-- What Healthbars.lua sets at load: the icons, the colours (refresh_colors) and the Psykhanium's
 	-- full-debug flag (current_psykhanium_behavior).
 	env.mod.textures = colors.textures
-	env.mod.colors = colors.colors(env.settings.warpfire_color_option)
+	env.mod.colors = colors.colors(env.settings.warpfire_color_option, env.settings.sanctification_color_option)
 	env.mod._psykhanium_full_debug_display = options.full_debug == true
 
 	local health = {
@@ -465,7 +465,8 @@ function Driver:set(setting_id, value)
 
 	env.settings[setting_id] = env.deep_clone(value)
 	self:revision()
-	mod.colors = self.status_colors.colors(env.settings.warpfire_color_option)
+	mod.colors = self.status_colors.colors(env.settings.warpfire_color_option,
+		env.settings.sanctification_color_option)
 	mod._psykhanium_full_debug_display = self.full_debug
 
 	if setting_id == "stagger" then

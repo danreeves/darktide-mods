@@ -175,10 +175,11 @@ local function model_slot(m, slot, grid, width)
 	return grid.x[1] - 12.5 + j * (s + g) + s / 2, m.y, s, false
 end
 
--- Entry ids in placement order: the DoTs of ddf28d8's DOT_ORDER (1-6), then the debuffs of its
--- DEBUFF_ORDER (7-15).
-local ENTRIES = 15
-local DOTS = 6
+-- Entry ids in placement order: the DoTs of ddf28d8's DOT_ORDER with Sanctification after Phosphor
+-- Burn (1-7), then the debuffs of its DEBUFF_ORDER (8-16), as the registry has them (test "ids, sizes
+-- and layers").
+local ENTRIES = 16
+local DOTS = 7
 
 -- Park-Miller, as the parity scenarios' generator.
 local function lcg(seed)
@@ -403,7 +404,7 @@ local function load_marker(t, path)
 
 	env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
 	env.mod.textures = colors.textures
-	env.mod.colors = colors.colors(settings.warpfire_color_option)
+	env.mod.colors = colors.colors(settings.warpfire_color_option, settings.sanctification_color_option)
 
 	for _, name in ipairs({ "_stagger_end_times", "_estimated_stagger_start_times", "_estimated_stagger_states" }) do
 		env.mod[name] = {}
@@ -804,6 +805,9 @@ return {
 		t.ok(Status.COUNT <= MarkerLayout.SLOTS, "a row of every indicator from slot 1: " .. Status.COUNT)
 		t.ok(dots <= MarkerLayout.COLS, "the DoTs fit the row farther from the bar: " .. dots)
 		t.ok(MarkerLayout.boss_row_scale(dots, 228) == 1, "the DoTs at full size over 228: " .. dots)
+		-- The stand-ins of these tests have the registry's shape.
+		t.eq(Status.COUNT, ENTRIES, "the entries")
+		t.eq(dots, DOTS, "the DoTs")
 
 		t.eq(#Layout.ICON_IDS, 16)
 		t.eq(Layout.init({ slots = 4, boss_z = 7 }), Layout)
@@ -977,10 +981,10 @@ return {
 			end
 		end
 
-		-- ddf28d8 left out the ninth debuff in two rows (2^6 masks) and every indicator past 8 in one
-		-- (the sum of C(15, n) for n = 9 to 15).
-		t.eq(dropped[false], 64, "two-row masks beyond ddf28d8's slots")
-		t.eq(dropped[true], 9949, "one-row masks beyond ddf28d8's slots")
+		-- ddf28d8 left out the ninth debuff in two rows (2^7 masks) and every indicator past 8 in one
+		-- (the sum of C(16, n) for n = 9 to 16).
+		t.eq(dropped[false], 128, "two-row masks beyond ddf28d8's slots")
+		t.eq(dropped[true], 26333, "one-row masks beyond ddf28d8's slots")
 	end },
 
 	{ "a boss row shrinks just enough: exactly the bar's width, from its left end", function(t)
@@ -1028,7 +1032,7 @@ return {
 			return stand_in_boss_widget(Layout, width, centre)
 		end
 
-		-- d DoTs (ids 1..d) and b debuffs (ids 7..6 + b), always due a write.
+		-- d DoTs (ids 1..d) and b debuffs (ids DOTS + 1..DOTS + b), always due a write.
 		local function state(d, b, st)
 			return stand_in_state(DOTS, d, b, st)
 		end
@@ -1173,7 +1177,7 @@ return {
 			end
 		end
 
-		t.eq(writes, 1400, "writes")
+		t.eq(writes, 1600, "writes: 5 bars, 4 row keys, 0-7 DoTs and 0-9 debuffs")
 		t.ok(shrunk > 300, "shrunk rows: " .. shrunk)
 		t.eq(Layout.counters.boss_shrinks - shrinks_before, shrunk, "the writer's count of shrunk rows")
 	end },
@@ -1181,7 +1185,7 @@ return {
 	-- The boss writer keeps the bar's left end from a widget's first write (content.healthbars_left_x),
 	-- so a row may start at slot 1 (increment 13). That must draw the picture of the rule before it, which
 	-- read slot 1 at every write and kept it unmoved (old_boss_rule). With 16 kinds, as the registry
-	-- with Sanctification: 7 DoTs and 9 debuffs, a stand-in engine (the registry has 15).
+	-- with Sanctification: 7 DoTs and 9 debuffs, from a stand-in engine.
 	{ "the kept left end draws the old rule's boss picture for every row shape, row key and width, and again the same", function(t)
 		local Layout = load_layout(t)
 		local entries, dots = 16, 7
@@ -1317,7 +1321,7 @@ return {
 	{ "a row of 16 from slot 1, by the bar and above the name: from the bar's left end, written again the same", function(t)
 		local Layout = load_layout(t)
 
-		-- 7 DoTs and 9 debuffs, as the registry with Sanctification (the registry has 15).
+		-- 7 DoTs and 9 debuffs, as the registry with Sanctification.
 		Layout.init({ status = stand_in_status(16, 7) })
 
 		local icon_ids, text_ids = Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS
@@ -1447,19 +1451,19 @@ return {
 		end
 
 		-- The longer row of k: the upper, the lower, or both; up to 8 above (more DoTs than that would
-		-- reach the row nearest the bar) and 15 in all (the registry, test "ids, sizes and layers"). Then
+		-- reach the row nearest the bar) and 16 in all (the registry, test "ids, sizes and layers"). Then
 		-- each count of DoTs over nine debuffs, the row nearest the bar from slot 8.
 		local shapes = {}
 
 		for k = 1, 9 do
 			for _, shape in ipairs({ { k, 0 }, { 0, k }, { k, k - 1 }, { k - 1, k }, { k, k } }) do
-				if shape[1] <= 8 and shape[1] + shape[2] <= 15 then
+				if shape[1] <= 8 and shape[1] + shape[2] <= ENTRIES then
 					shapes[#shapes + 1] = shape
 				end
 			end
 		end
 
-		for d = 1, 6 do
+		for d = 1, DOTS do
 			shapes[#shapes + 1] = { d, 9 }
 		end
 
@@ -1488,18 +1492,18 @@ return {
 			end
 		end
 
-		t.eq(#shapes, 46, "the shapes")
+		t.eq(#shapes, 48, "the shapes")
 
 		-- Nothing placed: the two rows, empty, wherever the name is.
 		t.eq(Layout.boss_name_mode(out_slot, 0, 0, -307.5, -1e9), false)
 
-		-- Six DoTs and nine debuffs, more than any boss shows: above the name, slots 1-15, none left out.
-		local placed = rows(6, 9)
+		-- Seven DoTs and nine debuffs, more than any boss shows: above the name, slots 1-16, none left out.
+		local placed = rows(7, 9)
 
-		t.eq(placed, 15)
-		t.eq(Layout.boss_name_mode(out_slot, placed, 6, -307.5, -1e9), true)
+		t.eq(placed, 16)
+		t.eq(Layout.boss_name_mode(out_slot, placed, 7, -307.5, -1e9), true)
 
-		for p = 1, 15 do
+		for p = 1, 16 do
 			t.eq(out_slot[p], p, "slot " .. p)
 		end
 	end },
@@ -1781,7 +1785,7 @@ return {
 		local state = Status.new_state(Parity.BREEDS.gunner, 0)
 		local cache = Layout.new_overhead_cache()
 
-		-- Every fixture buff at once: DoTs and debuffs, a ninth debuff without a slot.
+		-- Every fixture buff at once: the 7 DoTs and 8 debuffs, a ninth debuff without a slot.
 		for _, name in ipairs(fixture.names) do
 			fake:add(name, 0, 3)
 		end
@@ -1793,7 +1797,7 @@ return {
 
 		local first = Layout.write_overhead(cache, state, grid, false, 1)
 
-		t.ok(first >= 9 and cache.made == first and cache.made <= 14, "slot records: " .. cache.made)
+		t.ok(first >= 9 and cache.made == first and cache.made <= 15, "slot records: " .. cache.made)
 		t.ok(cache.slots[first].slot > 8, "a DoT in the second row comes last")
 
 		collectgarbage("stop")
@@ -2484,10 +2488,10 @@ return {
 		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
 		local fake = Fake.new({ templates = fixture.templates, expire = false })
 		local icon_ids, text_ids = Layout.BOSS_ICON_IDS, Layout.BOSS_TEXT_IDS
-		-- A gunner, armoured and a Weapon Malfunction breed (no 1.14.2 boss is one; the registry's 15
+		-- A gunner, armoured and a Weapon Malfunction breed (no 1.14.2 boss is one; the registry's 16
 		-- need it): every DoT, the debuffs of test_boss, Brittleness, Weapon Malfunction and Stagger.
 		local st = Status.new_state(Parity.BREEDS.gunner, 0)
-		local effects = { "bleed", "flamer_assault", "warp_fire", "bleed_long", "phosphor_burn",
+		local effects = { "bleed", "flamer_assault", "warp_fire", "bleed_long", "phosphor_burn", "holy",
 			"exploding_toxin_interval_buff", "increase_damage_taken", "shock_effect",
 			"increase_damage_received_while_staggered", "increase_impact_received_while_staggered",
 			"psyker_force_staff_quick_attack_debuff", "adamant_staggering_enemies_take_more_damage", "rending_debuff",
@@ -2515,7 +2519,7 @@ return {
 		end
 
 		settings({})
-		t.eq(st.n, 15, "every indicator there is")
+		t.eq(st.n, 16, "every indicator there is")
 
 		for _, width in ipairs({ 305, 228 }) do
 			local definition = template.create_vanilla_boss_indicator_definition(width, 0)
@@ -2525,11 +2529,8 @@ return {
 			for _, row in ipairs({ -1e9, true }) do
 				local widget = new_widget(env, definition)
 				local style = widget.style
-				local f = width / 431
+				local f = width / 460
 				local y = row == true and -32 or -77
-				-- The row nearest the bar ends at slot 16, so the 15 start at slot 2 there; the row above the
-				-- name starts at slot 1.
-				local first = row == true and 2 or 1
 
 				for _, choice in ipairs({ { 10, 24, true }, { 14, 14, false }, { 24, 10, true }, { 14, 14, true } }) do
 					settings({ dot_text_font_size = choice[1], debuff_text_font_size = choice[2], dot_numbers_only = choice[3] })
@@ -2537,11 +2538,12 @@ return {
 					local label = string.format("bar %d, row %s, fonts %d/%d, numbers only %s", width, tostring(row),
 						choice[1], choice[2], tostring(choice[3]))
 
-					t.eq(Layout.apply_boss(widget, st, row, key), 15, label)
+					-- The 16 fill slots 1-16, by the bar (the row nearest it ends at slot 16) and above the name.
+					t.eq(Layout.apply_boss(widget, st, row, key), 16, label)
 					t.eq(widget.content.healthbars_left_x, x1, label .. ": the bar's left end kept")
 
-					for slot = first, first + 14 do
-						local P = Status.present(st, st.list[slot - first + 1])
+					for slot = 1, 16 do
+						local P = Status.present(st, st.list[slot])
 						local where = label .. ", slot " .. slot
 
 						t.eq(widget.content[text_ids[slot]], P.text, where)
@@ -2551,19 +2553,10 @@ return {
 						for _, id in ipairs({ icon_ids[slot], text_ids[slot] }) do
 							local s = style[id]
 
-							t.ok(math.abs(s.offset[1] - (left + (29 * (slot - first) + 12.5) * f)) < 1e-9 and s.offset[2] == y and
+							t.ok(math.abs(s.offset[1] - (left + (29 * (slot - 1) + 12.5) * f)) < 1e-9 and s.offset[2] == y and
 								math.abs(s.size[1] - 25 * f) < 1e-12 and math.abs(s.size[2] - 25 * f) < 1e-12,
 								string.format("%s: %s at %s, %s size %s", where, id, s.offset[1], s.offset[2], s.size[1]))
 						end
-					end
-
-					if first == 2 then
-						t.eq(widget.content[icon_ids[1]], nil, label .. ": slot 1 empty")
-						t.ok(same_number(style[icon_ids[1]].offset[1], x1) and style[icon_ids[1]].size[1] == 25,
-							label .. ": slot 1 where the definition has it")
-					else
-						t.ok(widget.content[icon_ids[16]] == nil and widget.content[text_ids[16]] == "",
-							label .. ": slot 16 empty")
 					end
 				end
 
@@ -2606,7 +2599,7 @@ return {
 				fake:update(0)
 				env.G.BLACKBOARDS = { boss = { stagger = { num_triggered_staggers = 1 } } }
 				settings({})
-				t.eq(st.n, 15, "every indicator again")
+				t.eq(st.n, 16, "every indicator again")
 			end
 		end
 	end },

@@ -224,6 +224,16 @@ Mutants.LEGACY = {
 			'local mode = _setting("melee_damage_taken_display") or "icon_only"' } },
 		scenarios = named("A melee_damage_taken melee_damage_taken_display=<unset>"),
 	},
+	-- In increment 13's correction.
+	{
+		name = "the oracle's Sanctification shows stacks in Icon only",
+		path = LEGACY,
+		edits = { { '\t\t\tlocal mode = _setting("sanctification_display") or "stacks"\n\n' ..
+			'\t\t\tif mode == "icon_only" then\n\t\t\t\treturn ""\n',
+			'\t\t\tlocal mode = _setting("sanctification_display") or "stacks"\n\n' ..
+			'\t\t\tif mode == "icon_only" then\n\t\t\t\treturn tostring(data.stacks or "")\n' } },
+		scenarios = named("A sanctification sanctification_display=icon_only"),
+	},
 }
 
 -- The shown baseline of an engine loaded with `sources` (nil: the real one): a poll that changes what
@@ -442,6 +452,29 @@ Mutants.ENGINE = {
 		engine = true,
 		edits = { { "WANT_TIME[i] = kind == K_TIME", "WANT_TIME[i] = true" } },
 		scenarios = named("C mode switches between polls"),
+	},
+	-- Increment 13: Sanctification.
+	{
+		name = "engine: Sanctification counts as Burn",
+		path = STATUS,
+		engine = true,
+		edits = { { 'rule = "stacks", sources = { { "flamer_assault" } },',
+			'rule = "stacks", sources = { { "flamer_assault" }, { "holy" } },' } },
+		scenarios = named("A burn burn_display=stacks"),
+	},
+	{
+		name = "engine: Sanctification's Time (s) is two seconds a stack",
+		path = STATUS,
+		engine = true,
+		edits = { { 'time = "per_stack", seconds_per_stack = 1,', 'time = "per_stack", seconds_per_stack = 2,' } },
+		scenarios = named("A sanctification sanctification_display=time"),
+	},
+	{
+		name = "engine: Sanctification is a debuff",
+		path = STATUS,
+		engine = true,
+		edits = { { '{ id = "sanctification", category = "dot",', '{ id = "sanctification", category = "debuff",' } },
+		scenarios = named("B Sanctification"),
 	},
 }
 

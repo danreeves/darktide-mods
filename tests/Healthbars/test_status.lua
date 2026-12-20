@@ -28,19 +28,21 @@ local function scenarios_of(t)
 	return support(t, "status_scenarios").load(t)
 end
 
--- The entries in placement order: 26.10.24's DOT_ORDER, then its DEBUFF_ORDER.
-local IDS = { "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "warpfire", "toxin", "stagger", "brittleness",
-	"damage_taken", "melee_damage_taken", "skullcrusher", "thunderstrike", "empyric_shock", "electrocuted",
-	"weapon_malfunction" }
+-- The entries in placement order: 26.10.24's DOT_ORDER with Sanctification after Phosphor Burn
+-- (increment 13), then its DEBUFF_ORDER.
+local IDS = { "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "sanctification", "warpfire", "toxin", "stagger",
+	"brittleness", "damage_taken", "melee_damage_taken", "skullcrusher", "thunderstrike", "empyric_shock",
+	"electrocuted", "weapon_malfunction" }
 
 -- Every template the indicators read, and which indicator reads it: the oracle's, without the two
 -- stat names it also listed (damage_vs_staggered, impact_modifier), which no template has, and with
--- the sources increment 7 added (the oracle reads them through its corrections).
+-- the sources increments 7 and 13 added (the oracle reads them through its corrections).
 local TRACKED = {
 	bleed = { "bleed" },
 	bleed_long = { "chordclaw_bleed" },
 	flamer_assault = { "burn" },
 	phosphor_burn = { "phosphor_burn" },
+	holy = { "sanctification" },
 	warp_fire = { "warpfire" },
 	neurotoxin_interval_buff = { "toxin" },
 	neurotoxin_interval_buff2 = { "toxin" },
@@ -216,6 +218,77 @@ local function states_differ(a, b)
 			end
 		elseif value ~= other then
 			return string.format("%s: %s vs %s", key, tostring(value), tostring(other))
+		end
+	end
+
+	for key in pairs(b) do
+		if a[key] == nil then
+			return key .. " only on one side"
+		end
+	end
+
+	return nil
+end
+
+-- The fields of a state that hold one value per registry entry, and the one that holds entry indices.
+local BY_ENTRY = { "relevance", "on", "stacks", "name", "sig_percent", "percent", "time", "shown_on", "shown_text",
+	"shown_color" }
+
+local function value_differs(x, y)
+	if type(x) == "table" and type(y) == "table" then
+		for k = 1, math.max(#x, #y) do
+			if x[k] ~= y[k] then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	return x ~= y or (x == 0 and 1 / x ~= 1 / y)
+end
+
+-- The difference between state `a` of engine `ea` and state `b` of engine `eb`, whose registry has a
+-- subset of ea's entries: each of b's entries against a's entry of the same id (colours by value), a's
+-- other entries as a new state of `breed` has them, the active list and the signature by id, the
+-- rest as it is. Nil when there is none.
+local function states_differ_by_id(ea, a, eb, b, breed)
+	local ids_a, ids_b, index_a = ea.Status.IDS, eb.Status.IDS, ea.index
+	local fresh = ea.Status.new_state(breed, 0)
+	local by_entry = {}
+
+	for _, key in ipairs(BY_ENTRY) do
+		local x, y = a[key], b[key]
+
+		by_entry[key] = true
+
+		for i = 1, eb.Status.COUNT do
+			local ia = index_a[ids_b[i]]
+
+			if value_differs(x[ia], y[i]) then
+				return string.format("%s[%s]: %s vs %s", key, ids_b[i], tostring(x[ia]), tostring(y[i]))
+			end
+		end
+
+		for i = 1, ea.Status.COUNT do
+			if eb.index[ids_a[i]] == nil and value_differs(x[i], fresh[key][i]) then
+				return string.format("%s[%s]: %s, a new state has %s", key, ids_a[i], tostring(x[i]),
+					tostring(fresh[key][i]))
+			end
+		end
+	end
+
+	for k = 1, ea.Status.COUNT do
+		local x, y = a.list[k], b.list[k]
+
+		if (x and ids_a[x] or false) ~= (y and ids_b[y] or false) then
+			return string.format("list[%d]: %s vs %s", k, tostring(x and ids_a[x]), tostring(y and ids_b[y]))
+		end
+	end
+
+	for key, value in pairs(a) do
+		if not by_entry[key] and key ~= "list" and key ~= "version" and value ~= b[key] then
+			return string.format("%s: %s vs %s", key, tostring(value), tostring(b[key]))
 		end
 	end
 
@@ -513,19 +586,29 @@ return {
 		t.eq(Status.COUNT, #IDS)
 
 		for i = 1, #IDS do
-			t.eq(Status.IS_DOT[i], i <= 6, IDS[i])
+			t.eq(Status.IS_DOT[i], i <= 7, IDS[i])
 		end
 
-		-- 26.10.24's DOT_ORDER and DEBUFF_ORDER, from the oracle's text.
-		local dot_order = oracle:match("local DOT_ORDER = (%b{})")
-		local debuff_order = oracle:match("local DEBUFF_ORDER = (%b{})")
-		local order = {}
+		-- 26.10.24's DOT_ORDER and DEBUFF_ORDER, from the oracle's text, with Sanctification after
+		-- Phosphor Burn; the corrected oracle's order is the registry's.
+		local function order_of(text)
+			local dot_order = text:match("local DOT_ORDER = (%b{})")
+			local debuff_order = text:match("local DEBUFF_ORDER = (%b{})")
+			local order = {}
 
-		for id in (dot_order .. debuff_order):gmatch('"([%w_]+)"') do
-			order[#order + 1] = id
+			for id in (dot_order .. debuff_order):gmatch('"([%w_]+)"') do
+				order[#order + 1] = id
+			end
+
+			return order
 		end
 
-		t.same(order, IDS, "the oracle's order")
+		local order = order_of(oracle)
+
+		t.eq(order[4], "phosphor_burn")
+		table.insert(order, 5, "sanctification")
+		t.same(order, IDS, "the oracle's order and Sanctification after Phosphor Burn")
+		t.same(order_of(corrected), IDS, "the corrected oracle's order")
 		t.same(Status.tracked_templates({}), TRACKED)
 
 		local values = Status.source_values()
@@ -551,14 +634,14 @@ return {
 				end
 			end
 
-			-- No DoT comes from a keyword: holy, warp_fire and phosphor_burn share Burn's.
+			-- No DoT comes from a keyword: Sanctification's holy, warp_fire and phosphor_burn share Burn's.
 			if Status.IS_DOT[i] then
 				t.ok(entry.rule ~= "keyword", entry.id)
 			end
 		end
 
 		t.same(Status.REGISTRY[engine.index.burn].sources, { { "flamer_assault" } }, "Burn reads flamer_assault only")
-		t.eq(Status.tracked_templates({}).holy, nil, "Sanctification counts for no indicator")
+		t.same(Status.tracked_templates({}).holy, { "sanctification" }, "holy counts for Sanctification alone")
 	end },
 
 	{ "the registry's display modes: every dropdown value has its own text, defaults as 26.10.24 (UT-09)", function(t)
@@ -1192,6 +1275,470 @@ return {
 		t.eq(engine:present(st, "bleed").text, "7")
 	end },
 
+	-- Increment 13: Sanctification, on the holy template ------------------------------------------
+
+	{ "Sanctification is never Burn: Burn's sources, holy's reader, and each DoT over the 16 subsets (S4)", function(t)
+		local engine = new_engine(t)
+		local Status = engine.Status
+		local templates = engine.fixture.templates
+		local rnd = scenarios_of(t).lcg(1313)
+		-- The four templates with the burning keyword, and the DoT that reads each.
+		local burning = { "flamer_assault", "holy", "warp_fire", "phosphor_burn" }
+		local reader = { flamer_assault = "burn", holy = "sanctification", warp_fire = "warpfire",
+			phosphor_burn = "phosphor_burn" }
+
+		t.same(Status.REGISTRY[engine.index.burn].sources, { { "flamer_assault" } }, "Burn reads flamer_assault only")
+		t.same(Status.REGISTRY[engine.index.sanctification].sources, { { "holy" } })
+
+		for _, name in ipairs(burning) do
+			t.ok(contains(templates[name].keywords, "burning"), name .. " has the burning keyword")
+			t.same(Status.tracked_templates({})[name], { reader[name] }, name .. " counts for one DoT")
+		end
+
+		local subsets = 0
+
+		for mask = 0, 15 do
+			for _ = 1, 4 do
+				local fake = engine:fake({ expire = false })
+				local st = engine:state()
+				local stacks = {}
+
+				for k, name in ipairs(burning) do
+					if bit.band(mask, bit.lshift(1, k - 1)) ~= 0 then
+						stacks[name] = 1 + rnd(templates[name].max_stacks_cap)
+						fake:add(name, 0, stacks[name])
+					end
+				end
+
+				fake:update(0.01)
+				engine:poll(st, fake)
+
+				local active = {}
+
+				for _, name in ipairs(burning) do
+					local id = reader[name]
+					local i = engine.index[id]
+					local where = string.format("subset %d, %s", mask, id)
+
+					t.eq(st.on[i], stacks[name] ~= nil, where .. ": shown")
+
+					if stacks[name] then
+						active[#active + 1] = id
+
+						if id ~= "phosphor_burn" then
+							t.eq(st.stacks[i], stacks[name], where .. ": its own template's stacks")
+							t.eq(engine:present(st, id).text, tostring(stacks[name]), where .. ": its text")
+						end
+					end
+				end
+
+				t.eq(#engine:active(st), #active, "subset " .. mask .. ": nothing else shows")
+				subsets = subsets + 1
+			end
+		end
+
+		t.eq(subsets, 64)
+	end },
+
+	{ "Sanctification's gating: its toggle, the DoT combos only, and full debug with the toggle off (UT-09)", function(t)
+		local engine = new_engine(t)
+		local Status = engine.Status
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+
+		for _, id in ipairs(toggles(engine)) do
+			engine:set(id, false)
+		end
+
+		engine:set("sanctification", true)
+		engine:refresh()
+		t.same(Status.ANY, { [0] = false, false, true, true }, "only its toggle on: the combos with DoTs")
+
+		fake:add("holy", 0, 5)
+		fake:add("flamer_assault", 0, 2)
+		fake:update(0.01)
+
+		for combo = 3, 0, -1 do
+			engine:refresh()
+			Status.step(st, fake, "unit", combo)
+			t.same(engine:active(st), combo >= 2 and { "sanctification" } or {}, "combo " .. combo)
+		end
+
+		engine:set("sanctification", false)
+		engine:poll(st, fake)
+		t.same(engine:active(st), {}, "its toggle off")
+		t.same(Status.ANY, { [0] = false, false, false, false })
+
+		engine.full_debug = true
+		engine:poll(st, fake)
+		t.same(engine:active(st), { "burn", "sanctification" }, "full debug shows it with its toggle off")
+		engine:poll(st, fake, 1)
+		t.same(engine:active(st), {}, "never with the debuffs alone")
+	end },
+
+	-- Engine A has the default registry with Sanctification's toggle off; engine B the registry
+	-- without the entry; engine C the default registry with the toggle on, whose enemies never carry
+	-- holy. All three take the same steps: every fixture template (holy among them) added, removed and
+	-- progressed, every other toggle and the display modes changed, combos, writes, Stagger. A's and
+	-- C's states, mapped to B's by id, equal B's, and A's polls cost what B's do.
+	{ "Sanctification off costs nothing: its polls equal a registry's without it, and read nothing of holy (S3)",
+		function(t)
+		local Scenarios = scenarios_of(t)
+		local defaults = new_engine(t).Status.DEFAULT_REGISTRY
+		local without = {}
+
+		for i = 1, #defaults do
+			if defaults[i].id ~= "sanctification" then
+				without[#without + 1] = defaults[i]
+			end
+		end
+
+		local settings = { sanctification = false, stagger = true, chordclaw_bleed_display = "time" }
+		local a = new_engine(t, { settings = settings })
+		local b = new_engine(t, { settings = settings, registry = without })
+		local c = new_engine(t, { settings = { sanctification = true, stagger = true,
+			chordclaw_bleed_display = "time" } })
+		local names = a.fixture.names
+		local breeds = { a.BREEDS.gunner, a.BREEDS.poxwalker }
+		local variants = { {}, { variant = "methods_only" } }
+		local fakes, states = { {}, {}, {} }, { {}, {}, {} }
+		local engines = { a, b, c }
+		local rnd = Scenarios.lcg(1303)
+		local toggle_ids, modes = {}, {}
+		local combo, now, carried, shown, changes = 3, 0, 0, 0, 0
+
+		for _, id in ipairs(toggles(b)) do
+			toggle_ids[#toggle_ids + 1] = id
+		end
+
+		for _, d in ipairs(support(t, "settings").describe(support(t, "settings").load(t.Env))) do
+			if d.type == "dropdown" and d.id:find("_display$") and d.id ~= "sanctification_display" then
+				modes[#modes + 1] = d
+			end
+		end
+
+		for e = 1, 3 do
+			for v = 1, #variants do
+				fakes[e][v] = engines[e]:fake(variants[v])
+			end
+
+			for k = 1, #breeds do
+				states[e][k] = engines[e]:state(breeds[k])
+			end
+		end
+
+		-- C's enemies never carry holy.
+		local function each_fake(fn, name)
+			for e = 1, 3 do
+				if not (e == 3 and name == "holy") then
+					for v = 1, #variants do
+						fn(fakes[e][v])
+					end
+				end
+			end
+		end
+
+		for step = 1, 3000 do
+			local roll = rnd(20)
+
+			now = now + (1 + rnd(10)) / 100
+
+			if roll < 6 then
+				-- holy a third of the time: it lasts 1 s.
+				local name = rnd(3) == 0 and "holy" or names[1 + rnd(#names)]
+				local count = 1 + rnd(3)
+
+				each_fake(function(fake)
+					fake:add(name, now, count)
+				end, name)
+			elseif roll < 8 then
+				local name = names[1 + rnd(#names)]
+
+				each_fake(function(fake)
+					fake:remove(name)
+				end, name)
+			elseif roll == 8 then
+				local name = names[1 + rnd(#names)]
+				local progress = rnd(101) / 100
+
+				each_fake(function(fake)
+					fake:set_progress(name, progress, now)
+				end, name)
+			elseif roll == 9 then
+				local id, value = toggle_ids[1 + rnd(#toggle_ids)], rnd(3) ~= 0
+
+				for e = 1, 3 do
+					engines[e]:set(id, value)
+				end
+			elseif roll == 10 then
+				local d = modes[1 + rnd(#modes)]
+				local value = d.options[1 + rnd(#d.options)]
+
+				for e = 1, 3 do
+					engines[e]:set(d.id, value)
+				end
+			elseif roll == 11 then
+				combo = rnd(4)
+			end
+
+			a.stagger_active = rnd(3) == 0
+			a.stagger_left = rnd(4) > 0 and rnd(30) / 10 or nil
+
+			for e = 1, 3 do
+				engines[e].stagger_active, engines[e].stagger_left = a.stagger_active, a.stagger_left
+
+				for v = 1, #variants do
+					fakes[e][v]:update(now)
+				end
+
+				engines[e]:refresh()
+			end
+
+			carried = carried + ((fakes[1][1]:current_stacks("holy") or 0) > 0 and 1 or 0)
+
+			for v = 1, #variants do
+				for k = 1, #breeds do
+					local where = string.format("step %d, variant %d, %s, combo %d", step, v, breeds[k].name, combo)
+					local s = k + (v - 1) * #breeds
+					local sa, sb, sc = states[1][s], states[2][s], states[3][s]
+
+					if not sa then
+						for e = 1, 3 do
+							states[e][s] = engines[e]:state(breeds[k])
+						end
+
+						sa, sb, sc = states[1][s], states[2][s], states[3][s]
+					end
+
+					local ra = a.Status.step(sa, fakes[1][v], "unit", combo)
+					local rb = b.Status.step(sb, fakes[2][v], "unit", combo)
+					local rc = c.Status.step(sc, fakes[3][v], "unit", combo)
+
+					t.eq(ra, rb, where .. ": the result")
+					t.eq(rc, rb, where .. ": C's result")
+					t.eq(states_differ_by_id(a, sa, b, sb, breeds[k]), nil, where .. ": A's state")
+					t.eq(states_differ_by_id(c, sc, b, sb, breeds[k]), nil, where .. ": C's state")
+
+					if rnd(2) == 0 then
+						for e = 1, 3 do
+							engines[e].Status.mark_shown(states[e][s])
+						end
+					end
+
+					shown = shown + (sb.n > 0 and 1 or 0)
+					changes = changes + (rb and 1 or 0)
+				end
+			end
+
+			t.eq(a.stagger_calls, b.stagger_calls, "step " .. step .. ": provider calls")
+		end
+
+		local ca, cb = a.Status.counters, b.Status.counters
+
+		t.eq(ca.polls, cb.polls, "polls")
+		t.eq(ca.buffs_scanned, cb.buffs_scanned, "buffs scanned")
+		t.eq(ca.fallbacks, cb.fallbacks, "fallbacks")
+		t.ok(carried > 2000 and shown > 6000 and changes > 1500 and ca.fallbacks > 0, string.format(
+			"steps with holy %d, states with an indicator %d, changes %d, fallbacks %d", carried, shown, changes,
+			ca.fallbacks))
+
+		-- A's polls of an enemy carrying holy, with its toggle off, allocate nothing.
+		local fake, st = fakes[1][1], states[1][1]
+
+		fake:add("holy", now, 5)
+		fake:update(now)
+		a:refresh()
+		a.Status.step(st, fake, "unit", 3)
+		a.Status.step(st, fake, "unit", 3)
+		t.eq(allocated(function()
+			for _ = 1, 1000 do
+				a.Status.step(st, fake, "unit", 3)
+				a.Status.mark_shown(st)
+			end
+		end), 0, "KB allocated by 1,000 polls")
+
+		-- Getters only: after one poll learns holy's keyword mask (Electrocuted is on), a poll calls
+		-- none of holy's getters but its name with the toggle off, and its template and stack count
+		-- with it on.
+		local engine = new_engine(t, { settings = { sanctification = false } })
+		local methods = engine:fake({ variant = "methods_only", expire = false })
+		local methods_st = engine:state()
+
+		methods:add("holy", 0, 5)
+		methods:update(0.01)
+		engine:poll(methods_st, methods)
+
+		for _, on in ipairs({ false, true, false }) do
+			engine:set("sanctification", on)
+			engine:poll(methods_st, methods)
+			methods:reset_calls()
+			engine:poll(methods_st, methods)
+			t.same(methods.calls, on and
+				{ ["buff:template_name"] = 1, ["buff:template"] = 1, ["buff:stack_count"] = 1 } or
+				{ ["buff:template_name"] = 1 }, "toggle " .. tostring(on))
+		end
+	end },
+
+	{ "Sanctification's display modes: Stacks, Time (s) as its stacks x 1 s, Icon only and DoT numbers only", function(t)
+		local engine = new_engine(t, { settings = { dot_text_font_size = 18 } })
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+		local i = engine.index.sanctification
+		local textures, colors = engine.mod.textures, engine.mod.colors
+
+		-- Stacks, the default: 1 to 20, the cap.
+		for n = 1, 22 do
+			fake:add("holy", 0)
+			fake:update(0.01)
+			engine:poll(st, fake)
+
+			local stacks = math.min(n, 20)
+
+			t.eq(st.stacks[i], stacks)
+			t.eq(st.time[i], false, "no time in Stacks")
+			t.same(engine:present(st, "sanctification"), { text = tostring(stacks), color = colors.sanctification,
+				icon = textures.sanctification, font_size = 18, centered = false, text_color = YELLOW })
+		end
+
+		-- Time (s): the stacks times 1 s, whatever the buff's progress, which it never reads; never 0
+		-- while a stack is left.
+		engine:set("sanctification_display", "time")
+
+		for n = 20, 1, -1 do
+			fake:set_progress("holy", n % 3 == 0 and 0 or n / 20, 1)
+			fake:reset_calls()
+			engine:poll(st, fake)
+			t.eq(st.time[i], n, n .. " stacks")
+			t.eq(engine:present(st, "sanctification").text, tostring(n))
+			t.eq(fake.calls["buff:duration_progress"], nil, "no duration progress read")
+			fake:remove("holy")
+		end
+
+		engine:poll(st, fake)
+		t.same(engine:active(st), {}, "gone with its last stack")
+
+		-- Icon only, a value outside the dropdown (stacks) and none (the default, stacks).
+		fake:add("holy", 0, 7)
+		engine:set("sanctification_display", "icon_only")
+		engine:poll(st, fake)
+		t.same(engine:present(st, "sanctification"), { text = "", color = colors.sanctification,
+			icon = textures.sanctification, font_size = 18, centered = false, text_color = YELLOW })
+		engine:set("sanctification_display", "percent")
+		engine:poll(st, fake)
+		t.eq(engine:present(st, "sanctification").text, "7")
+		t.eq(st.time[i], false)
+		engine:set("sanctification_display", engine.UNSET)
+		engine:poll(st, fake)
+		t.eq(engine:present(st, "sanctification").text, "7")
+
+		-- DoT numbers only: the number in Sanctification's colour without the icon in Stacks and Time (s),
+		-- the icon in Icon only.
+		engine:set("dot_numbers_only", true)
+
+		for _, mode in ipairs({ "stacks", "time" }) do
+			engine:set("sanctification_display", mode)
+			engine:poll(st, fake)
+			t.same(engine:present(st, "sanctification"), { text = "7", color = colors.sanctification, font_size = 18,
+				centered = true, text_color = colors.sanctification }, mode)
+		end
+
+		engine:set("sanctification_display", "icon_only")
+		engine:poll(st, fake)
+		t.same(engine:present(st, "sanctification"), { text = "", color = colors.sanctification,
+			icon = textures.sanctification, font_size = 18, centered = false, text_color = YELLOW }, "icon only")
+
+		-- The colour option: read when presented.
+		engine:set("sanctification_color_option", "sanctification_color_option_three")
+		t.same(engine:present(st, "sanctification").color, { 255, 232, 188, 109 })
+		t.ok(engine:present(st, "sanctification").color == engine.mod.colors.sanctification)
+
+		-- With the field check's duration progress off, Time (s) of a timed DoT shows nothing; Sanctification's
+		-- stays, as it reads no progress.
+		engine = new_engine(t, { settings = { sanctification_display = "time", chordclaw_bleed_display = "time" } })
+		fake = engine:fake()
+		st = engine:state()
+		fake:add("bleed_long", 0, 4)
+		fake:add("holy", 0, 3)
+		fake:update(1)
+		fake._buffs[1]._duration_progress, fake._buffs[1].duration_progress = nil, false
+		engine:poll(st, fake)
+		t.eq(engine.Status.field_check().progress_off, true)
+		t.eq(engine:present(st, "chordclaw_bleed").text, "")
+		t.eq(engine:present(st, "sanctification").text, "3")
+		t.eq(st.time[engine.index.sanctification], 3)
+	end },
+
+	{ "Time (s) per stack: 2 and 0.5 seconds a stack multiply the stacks, unlike Stacks", function(t)
+		for _, seconds in ipairs({ 2, 0.5 }) do
+			local registry = {
+				{ id = "bleed", category = "dot", toggle = "bleed", rule = "stacks", sources = { { "holy" } },
+					mode = { "bleed_display", "stacks" }, text = { time = "time", icon_only = "none", _ = "stacks" },
+					time = "per_stack", seconds_per_stack = seconds, color = "bleed" },
+			}
+			local engine = new_engine(t, { registry = registry, settings = { bleed_display = "time" } })
+			local fake = engine:fake({ expire = false })
+			local st = engine:state()
+
+			t.same(engine.logs, {})
+
+			for n = 1, 20 do
+				fake:add("holy", 0)
+				fake:update(0.01)
+				engine:poll(st, fake)
+				t.eq(st.time[1], n * seconds, seconds .. " s, " .. n .. " stacks")
+				t.eq(engine:present(st, "bleed").text, tostring(math.ceil(n * seconds)),
+					seconds .. " s, " .. n .. " stacks")
+			end
+
+			engine:set("bleed_display", "stacks")
+			engine:poll(st, fake)
+			t.eq(st.time[1], false)
+			t.eq(engine:present(st, "bleed").text, "20")
+		end
+	end },
+
+	{ "Sanctification's 1 s a stack is the holy template's duration and interval, also the game's (UT-09)", function(t)
+		local engine = new_engine(t)
+		local entry = engine.Status.REGISTRY[engine.index.sanctification]
+		local holy = engine.fixture.templates.holy
+
+		t.eq(entry.time, "per_stack")
+		t.eq(entry.seconds_per_stack, holy.duration, "the fixture's duration")
+		t.eq(entry.seconds_per_stack, holy.interval, "the fixture's interval")
+
+		for _, record in ipairs(dofile(t.root .. "tests/Healthbars/fixtures/status_values.lua")) do
+			if record.name == "holy" then
+				t.eq(entry.seconds_per_stack, record.duration, "the pinned duration (UT-30 pins it to the game's)")
+			end
+		end
+
+		-- The game's template: HOLY_MAX_DURATION / HOLY_MAX_STACKS for both (weapon_buff_templates.lua:
+		-- 3120-3121, 3140-3141).
+		local source = t.Env.game_source()
+
+		if source then
+			local file = assert(io.open(source .. "scripts/settings/buff/weapon_buff_templates.lua", "rb"))
+			local text = file:read("*a"):gsub("\r\n", "\n")
+
+			file:close()
+
+			local block = text:match("\ntemplates%.holy = (%b{})")
+
+			t.ok(block, "no holy template")
+
+			for _, field in ipairs({ "duration", "interval" }) do
+				local over, under = block:match("\n\t" .. field .. " = ([%w_]+) / ([%w_]+),")
+
+				t.ok(over, "holy's " .. field)
+
+				local value = tonumber(text:match("\nlocal " .. over .. " = ([%d%.]+)\n")) /
+					tonumber(text:match("\nlocal " .. under .. " = ([%d%.]+)\n"))
+
+				t.eq(entry.seconds_per_stack, value, "the game's " .. field)
+			end
+		end
+	end },
+
 	{ "Time (s): the soonest timed source, empty without progress, 0 from untimed sources alone", function(t)
 		local engine = new_engine(t, { settings = { brittleness_indicator_display = "time", chordclaw_bleed_display = "time",
 			stagger = true } })
@@ -1425,7 +1972,8 @@ return {
 		t.eq(counters.polls, 1)
 		t.eq(counters.buffs_scanned, #real)
 		t.eq(counters.fallbacks, 0)
-		t.same(engine:active(st), { "bleed", "brittleness", "damage_taken", "electrocuted", "weapon_malfunction" })
+		t.same(engine:active(st), { "bleed", "sanctification", "brittleness", "damage_taken", "electrocuted",
+			"weapon_malfunction" })
 
 		-- Time (s): duration_progress is the method (a proc buff overrides it), for timed sources only.
 		engine:set("brittleness_indicator_display", "time")
@@ -1449,7 +1997,7 @@ return {
 
 		engine:poll(methods_st, methods)
 		t.eq(methods.calls["buff:template_name"], #methods._buffs, "one per buff")
-		t.eq(methods.calls["buff:stack_count"], 4, "bleed, rending_debuff, increase_damage_taken and the banner")
+		t.eq(methods.calls["buff:stack_count"], 5, "bleed, holy, rending_debuff, increase_damage_taken and the banner")
 		t.eq(methods.calls["buff:template_data"], 1, "the banner's switch")
 		t.eq(methods.calls["buff:template_context"], 1, "the banner's switch")
 		t.eq(methods_st.percent[engine.index.damage_taken], st.percent[engine.index.damage_taken])
@@ -1458,6 +2006,14 @@ return {
 		t.eq(counters.buffs_scanned, 2 * #real + #methods._buffs)
 		t.eq(counters.fallbacks, methods.calls["buff:template_name"] + methods.calls["buff:template"] +
 			methods.calls["buff:stack_count"] + methods.calls["buff:template_data"] + methods.calls["buff:template_context"])
+
+		-- With Sanctification's toggle off, holy is a buff nothing reads.
+		engine:set("sanctification", false)
+		methods:reset_calls()
+		engine:poll(methods_st, methods)
+		t.eq(methods.calls["buff:stack_count"], 4, "bleed, rending_debuff, increase_damage_taken and the banner")
+		t.same(engine:active(methods_st),
+			{ "bleed", "brittleness", "damage_taken", "electrocuted", "weapon_malfunction" })
 	end },
 
 	{ "raw fields only, getters only and hidden extension fields give the same states (UT-11)", function(t)
