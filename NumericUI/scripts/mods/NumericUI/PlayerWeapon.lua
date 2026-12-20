@@ -122,6 +122,20 @@ local STIMM_ACTIVE_ICON_COLOR_DEFAULT = { 255, 226, 216, 0 } -- ARGB, ui_termina
 local STIMM_COOLDOWN_ICON_COLOR_DEFAULT = { 255, 246, 69, 69 } -- ARGB, the game's alert red
 local STIMM_TEXT_COLOR_DEFAULT = { 255, 216, 237, 190 } -- ARGB, the game's HUD text colour
 
+-- How long the Stimm must be seen without a charge before getting one back counts as a recharge. A client that
+-- mispredicts a use, or a use the server turns down, can show the spent charge back until the server corrects it,
+-- while a real recharge takes at least 15 seconds. A correction first seen later than this, behind a menu or after a
+-- long frame, still reads as a recharge.
+local STIMM_READY_MIN_EMPTY_TIME = 1
+-- The Stimm ready notification's icon, the Havoc "Stimmed" mutator's. It has no package of its own, and the only HUD
+-- package that has it is the tactical overlay's, which every HUD with a weapon HUD loads. The notification feed outlives
+-- a HUD (death, hogtie, mission end), so NumericUI holds that package itself while the notification is turned on.
+local STIMM_READY_ICON = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_stimmed_minions"
+local STIMM_READY_ICON_PACKAGE = "packages/ui/hud/tactical_overlay/tactical_overlay"
+local STIMM_READY_ICON_PACKAGE_REFERENCE = "NumericUI_stimm_ready_icon"
+-- the notification feed's background behind a found Plasteel stash
+local STIMM_READY_NOTIFICATION_COLOR = Color.terminal_grid_background(100, true)
+
 -- Blinder's talent buff, and the buff whose stacks count its kills towards the next grenade. The server adds a stack
 -- for every kill it counts and sends it to the owner, so the stack count is the game's own count on every client.
 local BLITZ_KILL_COUNTER_BUFF = "broker_passive_blitz_charge_on_kill"
@@ -1601,6 +1615,92 @@ local function _update_stimm(self)
 	end
 end
 
+-- The package reference that keeps the notification's icon loaded while the notification is turned on, or false when
+-- the package is gone after a game update
+local stimm_ready_icon_load_id = nil
+-- The notification feed's data for the message, built the first time it shows
+local stimm_ready_notification_data = nil
+
+-- Posts the Stimm ready notification, its icon in the ready Stimm icon colour. The icon only goes with it once the game
+-- has it loaded, in case a game update moves it out of the package, so the feed never draws a material that isn't
+-- there.
+local function _post_stimm_ready_notification()
+	local data = stimm_ready_notification_data
+
+	if not data then
+		data = {
+			line_1 = mod:localize("stimm_ready_notification"),
+			icon = false,
+			icon_size = "medium",
+			icon_color = false,
+			color = STIMM_READY_NOTIFICATION_COLOR,
+		}
+		stimm_ready_notification_data = data
+	end
+
+	local load_id = stimm_ready_icon_load_id
+
+	data.icon = load_id
+			and Managers.package:has_loaded_id(load_id)
+			and Application.can_get_resource("material", STIMM_READY_ICON)
+			and STIMM_READY_ICON
+		or false
+	-- the feed copies the colour, so the setting's own table can go
+	data.icon_color = _setting_color("stimm_ready_icon_color", STIMM_READY_ICON_COLOR_DEFAULT)
+
+	Managers.event:trigger("event_add_notification_message", "custom", data)
+end
+
+-- Posts a notification when the Hive Scum's own Stimm gets a charge back. Only a change this element sees counts: a new
+-- one (mission start, respawn, rescue, HUD recreation, mod reload, turning the setting on) starts from what it reads
+-- first, silently.
+local function _update_stimm_ready_notification(self, t)
+	if not mod.setting("show_stimm_ready_notification") then
+		self._numericui_stimm_charged = nil
+
+		if stimm_ready_icon_load_id ~= nil then
+			if stimm_ready_icon_load_id then
+				Managers.package:release(stimm_ready_icon_load_id)
+			end
+
+			stimm_ready_icon_load_id = nil
+		end
+
+		return
+	end
+
+	if stimm_ready_icon_load_id == nil then
+		stimm_ready_icon_load_id = Application.can_get_resource("package", STIMM_READY_ICON_PACKAGE)
+				and Managers.package:load(STIMM_READY_ICON_PACKAGE, STIMM_READY_ICON_PACKAGE_REFERENCE)
+			or false
+	end
+
+	local charged = self._ability_extension:remaining_ability_charges(STIMM_ABILITY_TYPE) > 0
+	local was_charged = self._numericui_stimm_charged
+
+	if charged == was_charged then
+		return
+	end
+
+	self._numericui_stimm_charged = charged
+
+	if not charged then
+		-- how long a Stimm first seen empty has been empty is unknown, so its next charge counts straight away
+		self._numericui_stimm_ready_after_t = was_charged == nil and t or t + STIMM_READY_MIN_EMPTY_TIME
+
+		return
+	end
+
+	-- not for a charge that came back too soon to be a recharge, nor for one gained on a corpse
+	if
+		was_charged == false
+		and t >= self._numericui_stimm_ready_after_t
+		and HEALTH_ALIVE[self._data.player.player_unit]
+	then
+		_post_stimm_ready_notification()
+	end
+end
+
 -- The keyword that improves this slot's Ammo or Medical Crate, or false. An element keeps the item it was created with.
 local function _improvable_keyword(self)
 	local keyword = self._numericui_improvable_keyword
@@ -1731,6 +1831,7 @@ mod:hook_safe("HudElementPlayerWeapon", "update", function(self, dt, t, ui_rende
 	if self._ability then
 		if _is_stimm(self) then
 			_update_stimm(self)
+			_update_stimm_ready_notification(self, t)
 			_update_background_progress(self, "disable_stimm_background_progress")
 		else
 			_update_blitz_cooldown_text(self, dt)

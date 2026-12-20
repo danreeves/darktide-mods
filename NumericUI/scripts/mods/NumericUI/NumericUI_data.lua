@@ -483,6 +483,11 @@ return {
 						default_value = false,
 					},
 					{
+						setting_id = "show_stimm_ready_notification",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
 						setting_id = "stimm_cooldown_font_size",
 						type = "numeric",
 						default_value = 30,
