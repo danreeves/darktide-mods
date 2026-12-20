@@ -2,8 +2,9 @@
 -- they replace in ddf28d8's HealthbarMarker.lua (the oracle, fixtures/legacy/): the slot caches
 -- (lines 300-333), the boss definition's positions (633-693), and the two packings (the marker's
 -- in update_function, 2421-2450; the boss bar's in _pack_indicator_placements, 2067-2119). The
--- writers run through a marker file: the boss bars' through the mod's, the marker's slots through
--- 998ccc2's, frozen (fixtures/legacy/), the last with the world-marker template.
+-- writers run through the files that load the layout: the boss bars' through the mod's core
+-- (HealthbarsCore.lua), the marker's slots through 998ccc2's marker file, frozen
+-- (fixtures/legacy/), the last with the world-marker template.
 
 local LAYOUT_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
 local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
@@ -190,9 +191,9 @@ local function lcg(seed)
 	end
 end
 
--- A marker file (`path`, default the mod's) in its own environment, with the mod's default settings
--- and the fixtures' icons and colours, and the status engine and layout it loaded
--- (template.get_status).
+-- A marker file or the mod's core (`path`, default HealthbarsCore.lua) in its own environment, with
+-- the mod's default settings and the fixtures' icons and colours, and the status engine and layout
+-- it loaded (template.get_status).
 local function load_marker(t, path)
 	local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
 	local colors = dofile(t.root .. "tests/Healthbars/fixtures/status_colors.lua")
@@ -590,7 +591,7 @@ return {
 		t.eq(Layout.boss_row_scale(11, 305), 305 / 315, "11 over 305")
 		t.eq(Layout.boss_row_scale(9, 228), 228 / 257, "9 over 228")
 
-		-- The registry against the slots, through the marker file's engine and layout. A shrunk row
+		-- The registry against the slots, through the core's engine and layout. A shrunk row
 		-- above the name takes slots 2 to COUNT + 1, so that slot 1 keeps the definition's x, where every
 		-- boss write reads the bar's left end. The DoTs, which the row farther from a boss bar holds from
 		-- slot 1, end before the row nearest it starts: at slot 9 (COLS DoTs at most), or at 17 minus the
@@ -632,7 +633,7 @@ return {
 		t.eq(other.BOSS_NEAR_Y, -31)
 		t.eq(other.ROW_LIFT, "lift")
 
-		-- The marker file's: the lift puts the row nearest a top bar 2 above a captain's Toughness bar.
+		-- The core's: the lift puts the row nearest a top bar 2 above a captain's Toughness bar.
 		-- That bar's node is top-aligned 13 + (8 + 6) = 27 above the top of the health bar's node, which
 		-- is 4 above the bar's centre; it is 6 high, centred 3 below its top, with a background 4 taller
 		-- (hud_element_boss_health_definitions.lua:20-24, 107-113, 222-300;

@@ -39,8 +39,10 @@
 --   --oracle: the marker file whose template the world-marker element runs, and whose constants and
 --     status engine Path R's draw is handed (default: the folder's HealthbarMarker.lua, while it
 --     holds the world-marker template). It loads the folder's own HealthbarsStatus.lua and
---     HealthbarsLayout.lua through mod:io_dofile, as the mod's marker file does.
+--     HealthbarsLayout.lua through mod:io_dofile, as the mod's core does (HealthbarsCore.lua).
 -- The last line is "parity: ..." with the counts; the exit code is 1 on any difference.
+-- HealthbarMarker.lua below is 998ccc2's, the oracle the tests pass, frozen as
+-- tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua.
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 local TEXTS = false

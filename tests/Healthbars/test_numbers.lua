@@ -1,6 +1,7 @@
 -- HealthbarsNumbers.lua on its own: the marker's rules for adding and merging damage numbers
--- (HealthbarMarker.lua, template.update_function), the lists and the pool. test_records.lua checks
--- them on the records. Planted defects in a copy of the file must each fail the rule checks.
+-- (template.update_function, fixtures/legacy/HealthbarMarker_998ccc2.lua), the lists and the pool.
+-- test_records.lua checks them on the records. Planted defects in a copy of the file must each fail
+-- the rule checks.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local PATH = MOD_DIR .. "HealthbarsNumbers.lua"

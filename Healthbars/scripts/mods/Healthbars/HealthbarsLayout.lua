@@ -1,7 +1,7 @@
 -- Where the DoT and debuff indicators go: the slots' content and style ids, their positions below a
 -- marker's bar and around a boss bar, and how the active indicators are packed into the slots.
--- HealthbarMarker.lua loads it once (mod:io_dofile runs the file again on every call, so a second
--- load would be a second, separate instance) and builds both widget definitions from it.
+-- HealthbarsCore.lua loads it once (mod:io_dofile runs the file again on every call, so a second
+-- load would be a second, separate instance) and builds the boss bars' widget definition from it.
 --
 -- It reads only Lua's built-ins and requires nothing; what it needs arrives through Layout.init.
 --
@@ -576,7 +576,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 end
 
 -- The boss writer's counters over the life of this load, for the tests, the offline bench and the
--- in-game harness (the marker template's get_status hands out this module):
+-- in-game harness (HealthbarsCore.lua's get_status hands out this module):
 --   boss_writes   boss bar indicator widgets written (Layout.apply_boss calls that wrote)
 --   boss_shrinks  boss writes whose row of placements was shrunk
 local counters = { boss_writes = 0, boss_shrinks = 0 }
@@ -667,7 +667,7 @@ end
 -- Writes a boss target's status state into a boss bar's indicator widget, unless the widget holds
 -- that state's last write with the current settings and row key already. The slots are emptied,
 -- each placed indicator gets its icon, text, colours, font size and alignment, and every slot its
--- position. key: the settings key (HealthbarMarker.lua passes the status engine's resolution count,
+-- position. key: the settings key (HealthbarsCore.lua passes the status engine's resolution count,
 -- which moves on every resolution). Returns false when nothing was written, else the number of placed
 -- slots; the writer sets widget.visible to whether that is above 0.
 --
@@ -699,7 +699,7 @@ end
 -- A new state (Status.new_state, applied_revision -1) is always written.
 --
 -- The record comes last: the widget is marked unwritten first, so a write that throws leaves it
--- drawing nothing (every pass needs the flag, HealthbarMarker.lua) and the next frame writes it again.
+-- drawing nothing (every pass needs the flag, HealthbarsCore.lua) and the next frame writes it again.
 function Layout.apply_boss(widget, state, row, key)
 	local content = widget.content
 

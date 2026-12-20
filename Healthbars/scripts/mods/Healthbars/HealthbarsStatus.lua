@@ -2,8 +2,8 @@
 -- and what each one shows (text, colour, icon, font size, alignment). It knows nothing of widgets or
 -- markers. HealthbarsLayout.lua places the indicators in their slots, and a renderer writes them.
 -- One file load is one engine, with its own settings resolution and caches, and mod:io_dofile runs
--- the file again on every call: so the mod loads it once (the marker file) and hands that instance
--- to the other renderers.
+-- the file again on every call: so the mod loads it once (HealthbarsCore.lua) and hands that
+-- instance to Path R.
 --
 -- It reads only Lua's built-ins and requires nothing; what it needs arrives through Status.init.
 --
@@ -99,7 +99,7 @@ local ANY = { [0] = false, false, false, false }
 
 Status.ANY = ANY
 
--- Counters for the benchmark harnesses (the in-game one reads them through the marker template's
+-- Counters for the benchmark harnesses (the in-game one reads them through HealthbarsCore.lua's
 -- get_status) and the tests, over the life of this load:
 --   polls            Status.poll calls
 --   buffs_scanned    buffs read by those polls
@@ -108,7 +108,7 @@ Status.ANY = ANY
 --   percent_formats  the two-number formats of the signature's percent guard (same_percent),
 --                    which happen only when a percent changed by float noise
 -- A poll adds to the first three once, at its end. resolves is also the boss bars' settings key
--- (HealthbarMarker.lua, Layout.apply_boss): nothing may set it back while states of this load exist.
+-- (HealthbarsCore.lua, Layout.apply_boss): nothing may set it back while states of this load exist.
 local counters = { polls = 0, buffs_scanned = 0, fallbacks = 0, resolves = 0, percent_formats = 0 }
 
 Status.counters = counters
@@ -961,8 +961,8 @@ local function compile(registry, providers, buff_settings, templates)
 end
 
 -- deps:
---   setting(id) -> value or nil   the settings as the caller reads them (HealthbarMarker's cached
---                                 _setting); read only when refresh resolves
+--   setting(id) -> value or nil   the settings as the caller reads them (HealthbarsCore.lua's
+--                                 cached _setting); read only when refresh resolves
 --   mod                           its `textures` and `colors` are read whenever an entry is
 --                                 presented, never cached: Healthbars.lua replaces mod.colors on
 --                                 every setting change
@@ -1005,7 +1005,7 @@ end
 -- before it rebuilds mod.colors and the Psykhanium flags, and the full-debug flag also changes
 -- without a revision.
 --
--- Every caller passes the same key: HealthbarMarker's settings revision and the live flag
+-- Every caller passes the same key: HealthbarsCore.lua's settings revision and the live flag
 -- `mod._psykhanium_full_debug_display == true`. Two callers with different keys in one frame
 -- would resolve twice a frame.
 --

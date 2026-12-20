@@ -6,7 +6,7 @@
 --
 -- The status indicator tests (support/status_parity.lua) also give it a buff extension, change
 -- settings, per-enemy features and the Psykhanium's full-debug flag the way Healthbars.lua does,
--- drive the Stagger sources, and run boss bar indicators: the mod's own (its HealthbarMarker.lua),
+-- drive the Stagger sources, and run boss bar indicators: the mod's own (its HealthbarsCore.lua),
 -- or those of another marker file the test names (boss_path); the poll schedule tests add more
 -- markers of the same template (add_marker).
 --
@@ -65,9 +65,9 @@ end
 --                                                  HudHealthBarLogic
 --   template_path = path                        -- the marker file to run, relative to the repository
 --                                                  root (default: 998ccc2's, frozen)
---   boss_path     = path                        -- the marker file whose boss bar indicators
+--   boss_path     = path                        -- the file whose boss bar indicators
 --                                                  boss_widget, update_boss and boss_module run
---                                                  (default: the mod's HealthbarMarker.lua), loaded
+--                                                  (default: the mod's HealthbarsCore.lua), loaded
 --                                                  in the same environment at its first use; the
 --                                                  template_path file runs both as one module
 --   sources       = { path = text }             -- Env.new's sources: text that runs instead of a file
@@ -206,7 +206,7 @@ function Driver.new(t, options)
 	G.HEALTH_ALIVE[unit] = true
 
 	-- A shield is read from the unit's game object, as get_minion_shield_health in
-	-- HealthbarMarker.lua does.
+	-- 998ccc2's HealthbarMarker.lua does.
 	if options.shield then
 		env.units[unit].shield_system = {}
 		env.game_objects[GAME_OBJECT_ID] = {
@@ -379,11 +379,11 @@ function Driver:add_marker(unit)
 	return marker
 end
 
--- The unit gets a new marker of the same template, as the resync gives it one after its last was
--- removed (Healthbars.lua's add_custom_healthbar_marker): a copy of the template, a widget from its
--- definition, and on_enter with the unit's health extension in place, so the damage so far is its
--- baseline (HealthbarMarker.lua:866-888). Driver:update, draw_logic and the twin read the new one
--- from then on. Returns it.
+-- The unit gets a new marker of the same template, as 998ccc2's resync gave it one after its last
+-- was removed (its Healthbars.lua's add_custom_healthbar_marker): a copy of the template, a widget
+-- from its definition, and on_enter with the unit's health extension in place, so the damage so far
+-- is its baseline (998ccc2's HealthbarMarker.lua:866-888). Driver:update, draw_logic and the twin
+-- read the new one from then on. Returns it.
 function Driver:renew()
 	local env, module, old = self.env, self.module, self.marker
 	local definition = module.create_widget_defintion(module, "pivot")

@@ -183,11 +183,12 @@ local function parse(line, start_layer)
 
 	local pass = z >= 303 and z - 303 or (z - 3) % 10
 
-	-- A damage number's pass is 2 plus its order (HealthbarMarker.lua:553, 694), which can pass the 10
-	-- places of a bar's layers: from the 9th number on, it is 10 or more at the layer cap and wraps
-	-- below it, and the two renderers count layers differently. A status slot's icon and text are 10
-	-- and 11 places above the bar's first (HealthbarsLayout.lua's ICON_Z and TEXT_Z) and do the same.
-	-- So a text's and a bitmap's pass is taken modulo 10.
+	-- A damage number's pass is 2 plus its order (998ccc2's HealthbarMarker.lua:553, 694, frozen in
+	-- tests/Healthbars/fixtures/legacy/), which can pass the 10 places of a bar's layers: from the 9th
+	-- number on, it is 10 or more at the layer cap and wraps below it, and the two renderers count
+	-- layers differently. A status slot's icon and text are 10 and 11 places above the bar's first
+	-- (HealthbarsLayout.lua's ICON_Z and TEXT_Z) and do the same. So a text's and a bitmap's pass is
+	-- taken modulo 10.
 	if name == "slug_text" or name == "bitmap" then
 		pass = pass % 10
 	end

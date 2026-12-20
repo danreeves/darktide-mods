@@ -1,6 +1,6 @@
--- Mutants for the status indicator parity pair: a marker file with a small planted change, run as
--- the pair's current side through Env.new's `sources`. A mutant the scenarios do not tell apart
--- from the oracle shows a hole in them.
+-- Mutants for the status indicator parity pair: a marker or core file with a small planted change,
+-- run as the pair's current side through Env.new's `sources`. A mutant the scenarios do not tell
+-- apart from the oracle shows a hole in them.
 --
 -- A mutant is { name, path = the file it changes (relative to the repository root), edits =
 -- { { find, replace }, ... }, scenarios = function(t, Scenarios) -> the scenarios that must catch
@@ -13,7 +13,7 @@
 -- alone (Mutants.probe); there a mutant with `check = function(t, sources) -> problem or nil` is
 -- caught by that check instead of by its scenarios. Mutants.MARKER change the current marker file's
 -- use of the engine (in the current side's marker, 998ccc2's marker file, frozen), and Mutants.BOSS
--- the boss bar indicators (in the mod's marker file, the current side's boss bars); only the pair
+-- the boss bar indicators (in the mod's core file, the current side's boss bars); only the pair
 -- runs those.
 -- Mutants.QUIET change the poll's short path for an enemy with nothing on it (D2); quiet_check
 -- catches them on the engine alone (test_status.lua), the twin those marked `twin` on both
@@ -735,8 +735,8 @@ Mutants.MARKER = {
 -- Mutants of the boss bar indicators, which only the pair runs (the probe has no boss bars): the
 -- boss packing, the poll that clears a boss bar's indicators once every indicator is off, and the
 -- boss writer's rule (increment 8c: each condition of Layout.apply_boss's early return dropped, the
--- stamp not moved on, and the marker's settings key read before the refresh or constant). Those
--- outside the layout are in the mod's marker file, the current side's boss bars.
+-- stamp not moved on, and the core's settings key read before the refresh or constant). Those
+-- outside the layout are in the mod's core file, the current side's boss bars.
 Mutants.BOSS = {
 	{
 		name = "layout: a boss bar's DoTs stay in the upper row without debuffs",

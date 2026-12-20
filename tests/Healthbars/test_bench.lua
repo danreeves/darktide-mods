@@ -178,7 +178,7 @@ local function new_game(t, options)
 	}
 
 	-- The status engine of HealthbarsStatus.lua, handed out by a function field of the template as
-	-- HealthbarMarker.lua does: each marker update is one poll that reads three buffs.
+	-- the core does (HealthbarsCore.lua): each marker update is one poll that reads three buffs.
 	if options.status then
 		local status = { counters = { polls = 0, buffs_scanned = 0, fallbacks = 0, resolves = 1, percent_formats = 0 } }
 		local update = master.update_function
@@ -1886,7 +1886,7 @@ return {
 		t.eq(#calls.localize, 6000)
 		t.eq(calls.localize[1], "loc_glossary_armour_type_resistant")
 
-		-- The bar logic runs with the marker template's own settings.
+		-- The bar logic runs with the core's own settings.
 		local env = t.Env.new({ settings = {} })
 
 		env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
@@ -2472,7 +2472,7 @@ return {
 			unwritten["boss_status_icon_" .. slot] = "content/ui/materials/base/ui_default_base"
 		end
 
-		-- The first boss's name as Healthbars measured it for a top bar (HealthbarMarker.lua).
+		-- The first boss's name as Healthbars measured it for a top bar (HealthbarsCore.lua).
 		game.boss._active_targets_array[1].healthbars_name_width = 137
 
 		local dump = game.exec({ op = "boss_dump" })

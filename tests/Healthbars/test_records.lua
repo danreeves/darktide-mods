@@ -1,6 +1,8 @@
 -- HealthbarsRecords.lua on its own, in a small game (support/records_world.lua): which enemies are
 -- tracked, when health is read, the attack report ring, deaths, the pool and the containers. The
--- twin driver (test_r_parity.lua) checks what a record shows against the marker.
+-- twin driver (test_r_parity.lua) checks what a record shows against the marker. HM and
+-- HealthbarMarker.lua:n cite 998ccc2's marker file, frozen as
+-- fixtures/legacy/HealthbarMarker_998ccc2.lua.
 
 local World
 
@@ -398,7 +400,7 @@ test("reports without a tracked unit are ignored, and the local player's own hit
 
 	t.eq(e.rep_local, true)
 	-- The host keeps no colours from the reports: its damage numbers take them from the health
-	-- extension, as the markers' attack-report hook is off on the host.
+	-- extension, as 998ccc2's attack-report hook for the markers was off on the host.
 	t.eq(e.hit_t, -1)
 	t.eq(e.hit_ws, false)
 	t.eq(e.hit_crit, false)
@@ -2207,8 +2209,8 @@ test("a breed turned off lets go of its candidates at the next update; turned on
 		t.eq(st.num_pool.n_live, 0, where)
 		w:check_invariants(t, { after_update = true })
 
-		-- On again: the resync gives each unit a new entry, read at once, as it gives a new marker
-		-- (Healthbars.lua:824-825; HealthbarMarker.lua:866-888): the damage so far is the baseline,
+		-- On again: the resync gives each unit a new entry, read at once, as 998ccc2's gave a new marker
+		-- (HealthbarMarker.lua:866-888): the damage so far is the baseline,
 		-- no number, no DPS clock.
 		w.features.enabled = true
 		Records.read_settings(w.cfg, w.env.mod)

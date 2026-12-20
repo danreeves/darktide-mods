@@ -83,18 +83,19 @@ end
 
 -- A Gui2.slug_text line as record.lua writes it: the text (a number with five decimals), the font,
 -- the font size, the position, the box and the options, as the world markers' logic pass draws a
--- damage number, DPS report or label in the bench (flags and material flags 0).
+-- damage number, DPS report or label in the bench, up to 998ccc2 (flags and material flags 0).
 local function text(value, x, y, z, font_size, a)
 	return string.format(
 		"slug_text %s content/ui/fonts/proxima_nova_bold %.5f {1=%.5f,2=%.5f,3=%.5f} {1=600.00000,2=6.00000,3=0.00000} {color={1=%.5f,2=255.00000,3=255.00000,4=255.00000},flags=0.00000,material_flags=0.00000,snap_pixel_positions=false}",
 		type(value) == "number" and string.format("%.5f", value) or value, font_size, x, y, z, a or 255)
 end
 
--- A status slot's calls as record.lua writes the world markers' (HealthbarMarker.lua's status passes,
--- drawn through UIPasses): the icon, Gui2.bitmap of an icon material in the 25 x 25 box, and the
--- text, Gui2.slug_text in the same box with the text pass's options: the alignments (right and
--- bottom, or centred), line spacing 1.2 and the shadow (options.shadow = false leaves it out,
--- options.alignment = false both alignment keys), in the status yellow.
+-- A status slot's calls as record.lua writes the world markers' on a tree up to 998ccc2 (the status
+-- passes of its HealthbarMarker.lua, drawn through UIPasses): the icon, Gui2.bitmap of an icon
+-- material in the 25 x 25 box, and the text, Gui2.slug_text in the same box with the text pass's
+-- options: the alignments (right and bottom, or centred), line spacing 1.2 and the shadow
+-- (options.shadow = false leaves it out, options.alignment = false both alignment keys), in the
+-- status yellow.
 local BLEED = "content/ui/materials/icons/presets/preset_13"
 local BRITTLENESS = "content/ui/materials/icons/presets/preset_04"
 

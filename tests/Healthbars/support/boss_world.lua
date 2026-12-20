@@ -216,7 +216,7 @@
 --               on-demand bars' size, new in Darktide 1.14), which vanilla's own definitions of
 --               1.14.2 read, so it is taken away for Healthbars' load only
 --   name_width = function(text, style): the drawn width of a boss name, through
---               UIRenderer.styled_text_size, which the stand-in renderer module of the marker file
+--               UIRenderer.styled_text_size, which the stand-in renderer module of the core file
 --               then has (ui_renderer.lua:1152-1179 returns the width first); it may throw or return
 --               anything. Without it the module has no styled_text_size, so the top bars keep their
 --               two rows, as before Healthbars measured the names
@@ -294,7 +294,7 @@ BossWorld.BREEDS = {
 	-- renegade_twin_captain_breed.lua:30, 44
 	twin = breed("renegade_twin_captain", { minion = true, captain = true },
 		{ boss_health_bar_priority = 5, ignore_weakened_boss_name = true }),
-	-- An elite: no boss bar indicators (HealthbarMarker.lua's boss breed check).
+	-- An elite: no boss bar indicators (HealthbarsCore.lua's boss breed check).
 	executor = breed("renegade_executor", { minion = true, elite = true }),
 	-- A stand-in for an elite with a boss bar: Flak, so Brittleness applies, and a Weapon Malfunction
 	-- breed (HealthbarsStatus.lua:261-277). No boss of 1.14.2 can show Weapon Malfunction, so this is
@@ -1228,7 +1228,7 @@ function BossWorld.new(t, options)
 	end
 
 	if options.name_width then
-		-- The marker file's UIRenderer: the stand-in of support/game_modules.lua, loaded by its require,
+		-- The core file's UIRenderer: the stand-in of support/game_modules.lua, loaded by its require,
 		-- which every later load (a reload) gets again.
 		local UIRenderer = env.loaded["scripts/managers/ui/ui_renderer"]
 
@@ -1571,7 +1571,7 @@ function BossWorld:handler(method)
 	return nil
 end
 
--- The status engine and the layout of the current load (the marker file's get_status).
+-- The status engine and the layout of the current load (the core file's get_status).
 function BossWorld:status()
 	return self.Core.get_status()
 end
@@ -2212,7 +2212,7 @@ function BossWorld.drawn_passes(widget)
 end
 
 -- The row key a top bar's indicator widget is written with, from vanilla's data and the name_width
--- option alone (HealthbarMarker.lua's boss_name_left): false without the option, without a name, on
+-- option alone (HealthbarsCore.lua's boss_name_left): false without the option, without a name, on
 -- another node than its health widget's, with the name elsewhere than 48 above the widget's centre,
 -- or when the width is no number from 0 to under 640 (the name box's width, where it wraps); else
 -- the name's left edge in the widget's frame, and the width. The option is called directly
@@ -2249,7 +2249,7 @@ function BossWorld:name_left(group, widget, target)
 end
 
 -- What a fresh write of `state` gives for a widget built from `definition`: a new widget from the
--- definition, written by the current load's Layout.apply_boss (template.get_status of the marker
+-- definition, written by the current load's Layout.apply_boss (template.get_status of the core
 -- file it loaded) with a copy of the state, so the state's own records are not touched; visible as
 -- the writer sets it. `row` is the row key; extra arguments go to apply_boss. The write counts in the
 -- layout's boss_writes (count around a frame, not around a check). Returns the widget and what

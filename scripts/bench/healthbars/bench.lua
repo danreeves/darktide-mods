@@ -111,9 +111,9 @@ local TEXT_CONFIG = CONFIG == "text" or CONFIG == "text_alt"
 local CLIENT = PEER == "client"
 -- reports=full: every attack report carries the hit's weakspot (a head hit) and critical hit, and a
 -- report leaves out its unit only where the game's does, for a client's killing blow (see hit()).
--- The world markers' attack-report hook and Path R's ring then have the colours a client's damage
--- numbers take from the reports (Healthbars.lua:2337-2348). Without it the reports carry neither,
--- as they always have.
+-- Path R's ring (HealthbarsRecords.lua's on_report), and on trees up to 998ccc2 the world markers'
+-- attack-report hook, then have the colours a client's damage numbers take from the reports.
+-- Without it the reports carry neither, as they always have.
 local REPORTS_FULL = REPORTS == "full"
 local DT = 1 / 60
 
@@ -1400,8 +1400,8 @@ local function tag_step(t)
 		u.extensions.buff_system:_add("rending_debuff", stacks, duration)
 		-- Quiet for the tag and 5.7 s more: its end opens the 5 s window at the next poll, within
 		-- 0.1 s, and the window's end fades the bar over 0.35 s, so the bar is gone 5.45 s after the
-		-- end at the latest (HealthbarMarker.lua: the status poll, the fade below it, and
-		-- damage_number_settings).
+		-- end at the latest (998ccc2's HealthbarMarker.lua, frozen in tests/Healthbars/fixtures/legacy/:
+		-- the status poll, the fade below it, and damage_number_settings).
 		u.tagged, u.tag_quiet_until = true, t + duration + 5.7
 		tags.applied = tags.applied + 1
 	end
@@ -1711,9 +1711,9 @@ local truth_on_screen, truth_damaged_on_screen = 0, 0
 local truth_debuffed_on_screen, truth_debuffs_on_screen = 0, 0
 local shown_debuff_bars, shown_debuffs = 0, 0
 -- The status engine's counters (HealthbarsStatus.lua) when measuring starts, through the get_status
--- that Path R's runtime hands out (the marker template's, so one engine whichever renderer draws),
--- or else a world marker's template's (a tree before Path R, or whose runtime does not hand it
--- out); nil for a tree without the engine.
+-- that Path R's runtime hands out (the core's, or the marker template's on a tree up to 998ccc2, so
+-- one engine whichever renderer draws), or else a world marker's template's (a tree before Path R,
+-- or whose runtime does not hand it out); nil for a tree without the engine.
 local status_at_start
 
 -- That get_status (see status_at_start), or nil.

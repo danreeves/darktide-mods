@@ -14,7 +14,7 @@
 -- the probe adds to the oracle's template (its text is patched in memory, not on disk), and the
 -- Psykhanium's full-debug flag; the probe keeps its own settings revision, one per setting change.
 -- The oracle's post-kill hide empties its list without a poll; the probe then clears the engine's
--- state (Status.clear), as the marker file will.
+-- state (Status.clear), as 998ccc2's marker file does.
 --
 -- Probe.new(t, options) takes status_parity's options (boss widgets are left out) and:
 --   status_sources = { path = text }  text that runs instead of HealthbarsStatus.lua or

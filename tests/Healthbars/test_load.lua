@@ -178,10 +178,10 @@ return {
 		end
 	end },
 
-	-- The marker file keeps every key of 998ccc2's, frozen as the tests' oracle, but the world-marker
-	-- template's: the fields only the game's world-marker element reads (name, screen_clamp and
-	-- check_line_of_sight, hud_element_world_markers.lua:42, 280, 289) and the three functions it calls
-	-- (:126, 157, 231, 511). The next test compares the values it keeps.
+	-- The core keeps every key of 998ccc2's marker file, frozen as the tests' oracle, but the
+	-- world-marker template's: the fields only the game's world-marker element reads (name,
+	-- screen_clamp and check_line_of_sight, hud_element_world_markers.lua:42, 280, 289) and the three
+	-- functions it calls (:126, 157, 231, 511). The next test compares the values it keeps.
 	{ "the marker file exports the keys of 998ccc2's, less the world-marker template's six", function(t)
 		local env = t.Env.new()
 
@@ -213,7 +213,7 @@ return {
 		t.same(keys(live), keys(frozen, template_only))
 	end },
 
-	-- What Path R and the boss bars take from the marker file (HealthbarsRecords.lua's Records.new,
+	-- What Path R and the boss bars take from the core (HealthbarsRecords.lua's Records.new,
 	-- HealthbarsDraw.lua's Draw.new, Healthbars.lua's boss definitions) against 998ccc2's marker file,
 	-- frozen as the tests' oracle, which the twin, parity.lua and the status pair run with its own
 	-- values. Both load in one environment, each with its own status engine and layout.

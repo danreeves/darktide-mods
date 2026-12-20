@@ -23,7 +23,7 @@ local HudHealthBarLogic = require("scripts/ui/hud/elements/hud_health_bar_logic"
 local dev_flags = mod:persistent_table("dev")
 
 -- The DoT and debuff indicators' poll schedule (HealthbarsStatus.lua): "staggered" spreads the
--- markers' polls over frames. A session flag of "legacy" brings back the cadence from before the
+-- polls over frames. A session flag of "legacy" brings back the cadence from before the
 -- status engine, for comparisons only (the offline bench's schedule=legacy, an in-game A/B). It is
 -- read at load, so a change takes effect at the next reload.
 Core.get_status().set_schedule(dev_flags.status_schedule == "legacy" and "legacy" or "staggered")
@@ -120,9 +120,9 @@ end
 refresh_cached_settings()
 
 -- The stagger hooks, the Animation Events registration and the estimates' start follow the setting
--- alone, whatever the renderer: both poll the indicators through the marker template's status
--- engine (Path R in HealthbarsRecords.lua's status step), whose Stagger source reads what they
--- record (HealthbarMarker.lua's _stagger_status). With the setting off a stagger costs nothing.
+-- alone: Path R polls the indicators through the core's status engine (HealthbarsRecords.lua's
+-- status step), whose Stagger source reads what they record (HealthbarsCore.lua's
+-- _stagger_status). With the setting off a stagger costs nothing.
 local function stagger_feature_enabled()
 	return stagger_setting_enabled
 end
@@ -578,8 +578,7 @@ local function should_enable_marker(unit, psykhanium_behavior)
 	return features and features.enabled == true or false
 end
 
--- The engine functions Path R calls, read once, when its element is first created: the world-marker
--- renderer never reads them.
+-- The engine functions Path R calls, read once, when its element is first created.
 local function path_r_natives()
 	return {
 		Gui2_rect = Gui2.rect,
@@ -609,7 +608,8 @@ local function path_r_natives()
 		resolution = RESOLUTION_LOOKUP,
 		new_array = Script.new_array,
 		new_map = Script.new_map,
-		-- The info label's texts, as the marker template localizes them (HealthbarMarker.lua:249-260).
+		-- The info label's texts, as the world-marker template localized them
+		-- (tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua:249-260).
 		Localize = Localize,
 		-- A font's path array and render flags, as UIRenderer reads them for a text
 		-- (scripts/managers/ui/ui_fonts.lua:11-13).
@@ -621,10 +621,10 @@ local function path_r_natives()
 		-- (scripts/managers/ui/ui_widget.lua:180-196), and the pass takes its options through
 		-- UIFonts.get_font_options_by_style (scripts/managers/ui/ui_passes.lua:746-747), here into a
 		-- map of the caller's own (scripts/managers/ui/ui_fonts.lua:55-79). The slot's style adds no key
-		-- that the options read but the alignments (HealthbarMarker.lua's create_widget_defintion,
-		-- HealthbarsLayout.lua's write_text_style). Both files come with ui_widget.lua, which
-		-- HealthbarMarker.lua requires (ui_widget.lua:3, 6; ui_passes.lua:6). Returns the options and
-		-- the merged style.
+		-- that the options read but the alignments (HealthbarsLayout.lua's write_text_style; 998ccc2's
+		-- create_widget_defintion, tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua). Both
+		-- files come with ui_widget.lua, which HealthbarsCore.lua requires (ui_widget.lua:3, 6;
+		-- ui_passes.lua:6). Returns the options and the merged style.
 		status_text_options = function(horizontal, vertical)
 			local style = table.clone(require("scripts/ui/default_pass_styles").text)
 			local UIFonts = require("scripts/managers/ui/ui_fonts")
@@ -663,7 +663,7 @@ mod._hb_runtime = runtime
 
 -- Calls visitor(unit) for every unit the health system tracks whose health is still alive, and
 -- returns how many calls returned true. A dying unit stays in the map until its extensions are
--- removed, so HEALTH_ALIVE keeps the resync from giving it a fresh marker.
+-- removed, so HEALTH_ALIVE keeps the resync and teardown_r from giving it a fresh bar.
 local function visit_live_health_units(health_system, visitor)
 	local unit_to_extension_map = health_system._unit_to_extension_map
 	local health_alive = rawget(_G, "HEALTH_ALIVE")
@@ -695,8 +695,8 @@ local function current_world_markers()
 	return usable_element(world_markers) and world_markers or nil
 end
 
--- Remembers the HUD's world-marker element. Both renderers need it: the markers live in it, and in
--- the Psykhanium it holds the vanilla bars that Healthbars takes away and gives back.
+-- Remembers the HUD's world-marker element: in the Psykhanium it holds the vanilla bars that
+-- Healthbars takes away and gives back.
 local function track_world_markers(world_markers)
 	if not usable_element(world_markers) then
 		return false
@@ -998,7 +998,7 @@ end
 -- (top_group_need), and the whole boss HUD moves down while the Expedition compass, the spectator's
 -- "waiting to be rescued" banner or the large objective progress bar sits where the rows are
 -- (update_boss_push). The fallback, for a top bar the classic layout cannot apply to, is the earlier
--- layout around the name (HealthbarMarker.lua's boss_name_left), with the name and the marks where
+-- layout around the name (HealthbarsCore.lua's boss_name_left), with the name and the marks where
 -- vanilla put them. Everything is undone when the indicators go off (hide_boss_indicators_of; with
 -- every kind off or a Psykhanium flag, the update hook's restore and update_boss_push), and on
 -- disable, unload and reload (hide_boss_indicators_of), apart from the inert change function in
@@ -2114,8 +2114,8 @@ local function teardown_r(restore_vanilla_bars)
 end
 
 -- Removes Healthbars from the HUDs and from animation_events. Used when the mod is disabled and
--- before a mod reload, so the old instance leaves no markers, template, element, indicators or
--- callbacks behind for the new one (or for a disabled mod).
+-- before a mod reload, so the old instance leaves no attached element, indicators or callbacks
+-- behind for the new one (or for a disabled mod).
 -- With `restore_vanilla_bars`, Psykhanium enemies that had a Healthbars bar get the vanilla
 -- healthbar back, which Healthbars kept them from having. A reload doesn't need that: the new
 -- instance takes them over again.
@@ -2290,8 +2290,8 @@ mod.on_enabled = function()
 end
 
 -- DMF applies every default with the usual notification before this
--- (dmf/scripts/mods/dmf/modules/ui/options/dmf_options_view.lua:355-376), so only the marker's
--- cache needs a reset here.
+-- (dmf/scripts/mods/dmf/modules/ui/options/dmf_options_view.lua:355-376), so only the core's
+-- settings cache and Path R's settings snapshot need a reset here.
 mod.on_settings_reset = function()
 	Core.on_settings_changed()
 	runtime.refresh_cfg()
@@ -2311,7 +2311,7 @@ mod:hook_safe("HudElementWorldMarkers", "init", function(self)
 	track_world_markers(self)
 	reset_unit_caches()
 	current_psykhanium_behavior()
-	-- Entering or leaving the Psykhanium changes what its full debug display needs.
+	-- The optional hooks catch up with a setting that on_game_state_changed read without a sync.
 	sync_optional_hooks()
 	resync_existing_healthbars()
 end)
@@ -2373,9 +2373,9 @@ mod:hook_require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_de
 	end
 end)
 
--- A boss bar's indicators. HealthbarMarker.lua is loaded once per load of this file (at its top) and
+-- A boss bar's indicators. HealthbarsCore.lua is loaded once per load of this file (at its top) and
 -- nothing replaces its functions within a load (a reload runs this file again, so the new hook gets
--- the new load's function), so the hook reads them from upvalues instead of the template per bar.
+-- the new load's function), so the hook reads them from upvalues instead of the core per bar.
 local update_vanilla_boss_indicator = Core.update_vanilla_boss_indicator
 local boss_indicators_shown = Core.boss_indicators_shown
 local refresh_boss_status = Core.refresh_boss_status
@@ -2392,7 +2392,7 @@ local refresh_boss_status = Core.refresh_boss_status
 -- on-demand bar's width (hud_element_boss_health_settings.lua:20-23), centred on the node, its slots
 -- the two rows above the bar, 8 to a row at full size; and the mark healthbars_dynamic in its
 -- content, which tells Healthbars' widgets from other mods' and gives them their own row rule
--- (HealthbarMarker.lua's update_vanilla_boss_indicator: the two rows on vanilla's centre anchor, one
+-- (HealthbarsCore.lua's update_vanilla_boss_indicator: the two rows on vanilla's centre anchor, one
 -- row by the bar on another node) and, on vanilla's centre anchor, the move below the name and the
 -- grudge marks of a top bar over it (the update hook: bars 3 and 4 at vanilla's places, bars 5 and 6
 -- too where another mod spaced the top bars out). nil when the settings lack the width: no on-demand

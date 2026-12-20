@@ -18,12 +18,12 @@
 -- swap them. Every entry point returns at once for an element that is not the attached one, so an
 -- element whose HUD was not cleaned up does nothing.
 --
--- The states are built at the first attach, with the engine functions Healthbars.lua hands over then:
--- while the world-marker renderer is in use, the element is never created and Path R costs nothing.
+-- The states are built at the first attach, with the engine functions Healthbars.lua hands over then.
 -- Nothing here requires a file. No table, closure or string is created per frame.
 --
 -- Labels in comments: [src F:n] confirmed in the source, [inferred] follows from the cited code but
--- was not observed.
+-- was not observed. 998ccc2's HealthbarMarker.lua, the last with the world-marker template, is
+-- frozen as tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua.
 
 local Runtime = {}
 
@@ -49,11 +49,11 @@ local HUD_CREATED_EVENT = "event_player_hud_created"
 local EXCLUDED_GAME_MODES = Runtime.EXCLUDED_GAME_MODES
 
 -- deps:
---   mod                the Healthbars mod object; mod._renderer is "markers" or "r"
+--   mod                the Healthbars mod object
 --   Records, Sight, Draw  HealthbarsRecords.lua, HealthbarsSight.lua, HealthbarsDraw.lua
 --   Numbers            HealthbarsNumbers.lua, the damage numbers (the records keep them)
 --   HudHealthBarLogic  the game's class (scripts/ui/hud/elements/hud_health_bar_logic)
---   template           HealthbarMarker.lua's template
+--   template           the core's table (HealthbarsCore.lua)
 --   features_of        function(unit): the unit's breed features (Healthbars.lua), or nil, and its
 --                      breed
 --   refresh_behavior   function(): brings the mod's Psykhanium flags up to date, before the
@@ -138,15 +138,15 @@ function Runtime.new(deps)
 		n_grid_icons = 0,
 		n_grid_texts = 0,
 		n_grid_glyphs = 0,
-		-- The status engine and the slot layout of the marker template, for the harness while Path R
-		-- draws (no marker to ask then).
+		-- The status engine and the slot layout of the core (HealthbarsCore.lua), for the harnesses
+		-- (tests/Healthbars/bench, scripts/bench/healthbars).
 		get_status = deps.template.get_status,
 	}
 
 	-- Whether a HUD gets the element. UIHud calls it before it requires the element's file, so a
 	-- false costs nothing per frame [src ui_hud.lua:249-268]. The player HUD's params have no
-	-- renderer name, the spectator HUD's do [src ui_manager.lua:464-494]; the spectator HUD has no
-	-- world markers either, so spectating shows no bars, as today.
+	-- renderer name, the spectator HUD's do [src ui_manager.lua:464-494]; the spectator HUD had no
+	-- Healthbars world markers either, so spectating shows no bars, as it showed none with them.
 	local function validate(params)
 		if not mod:is_enabled() or params and params.renderer_name ~= nil then
 			return false
@@ -252,9 +252,9 @@ function Runtime.new(deps)
 		Records.bind(records, is_server, session_manager, state and state.unit_spawner, state and state.attack_report)
 	end
 
-	-- Tracks every unit the health system holds whose health is alive, as the marker resync does
-	-- (Healthbars.lua, visit_live_health_units). Records.spawn keeps the enabled breeds and reads
-	-- each at once, as the resync's markers do when they are created.
+	-- Tracks every unit the health system holds whose health is alive, as Healthbars.lua's resync
+	-- does (visit_live_health_units). Records.spawn keeps the enabled breeds and reads each at once,
+	-- as the markers that 998ccc2's resync added read theirs when they were created.
 	local function scan()
 		local state = Managers.state
 		local extension_manager = state and state.extension
@@ -387,7 +387,7 @@ function Runtime.new(deps)
 
 		local features, breed = features_of(unit)
 
-		-- Read at once, as the marker the resync would add reads its unit in on_enter.
+		-- Read at once, as a marker that 998ccc2's resync added read its unit in on_enter.
 		return Records_spawn(records, unit, extension, features, true, breed) ~= nil
 	end
 
@@ -490,7 +490,7 @@ function Runtime.new(deps)
 		end,
 	}
 
-	-- Registers or unregisters the HUD-created check (Path R only; teardown unregisters it).
+	-- Registers or unregisters the HUD-created check (teardown unregisters it).
 	function R.listen_hud(on)
 		local event_manager = Managers.event
 
@@ -557,7 +557,7 @@ function Runtime.new(deps)
 		-- The DoT and debuff indicators: states made, the poll lane now, due ticks, burns, slot writes,
 		-- promotions and windows a poll made, records kept visible through an active indicator alone
 		-- (no hit since the entry came, in view or not); the status engine's polls and the buffs they
-		-- read (both renderers share the engine's counters).
+		-- read (Path R and the boss bars share the engine's counters).
 		out.status_states = st and st.n_states or 0
 		out.status_lane = st and st.n_lane or 0
 		out.status_ticks = st and st.n_sticks or 0

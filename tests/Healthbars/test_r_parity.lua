@@ -3,10 +3,11 @@
 -- support/marker_driver.lua: on_enter and update_function on a widget built from the template's
 -- own definition) and through HealthbarsRecords.lua, with the game's own HudHealthBarLogic on both
 -- sides. Path R takes the marker's template and status engine, so both sides read the same
--- constants (test_load checks that the mod's marker file exports the frozen copy's). Every frame it
+-- constants (test_load checks that the mod's core exports the frozen copy's). Every frame it
 -- compares what the marker would draw with what the record says: alpha, the visibility, fade,
 -- post-kill, DPS and removal timers, the damage and line of sight, and for every bar pass (fill,
--- ghost, background, end cap, shield) whether it is drawn and where.
+-- ghost, background, end cap, shield) whether it is drawn and where. HealthbarMarker.lua below is
+-- that frozen copy.
 --
 -- Both sides get the same health, shield, line of sight, deaths and frame times (dt between
 -- 1/144 and 1/30 s, seeded). Hits come with attack reports through a ring like
@@ -28,7 +29,7 @@
 -- info labels, in order (text, font size, position, colour). The host's numbers take their colours,
 -- and its armour labels their zone, from the health extension's last hit; a client's numbers
 -- (client = true) take theirs from the attack reports, which feed the marker's caches through a copy
--- of the mod's hook (support/client_hook.lua) and Path R's through the ring, and its labels never
+-- of 998ccc2's hook (support/client_hook.lua) and Path R's through the ring, and its labels never
 -- name a zone; there every health change comes with its report in the same frame. The enemy's
 -- breed has flak armour, super armour on the head, and a name, all localized.
 --
@@ -244,7 +245,7 @@ local function new_twin(t, options)
 	}, Twin)
 
 	Records.bind(st, not twin.client, G.Managers.state.game_session, G.Managers.state.unit_spawner, twin.manager)
-	-- Healthbars.lua keeps the units it gave a marker; the attack-report hook colours only those.
+	-- 998ccc2's Healthbars.lua kept the units it gave a marker; its attack-report hook coloured those.
 	env.mod._custom_marker_units[d.unit] = true
 	-- The health extension's init hook: the marker's on_enter ran in Driver.new without the extension.
 	Records.spawn(st, d.unit, d.health_extension, d.features, false, d.breed)
@@ -667,9 +668,9 @@ function Twin:set_full_debug(on)
 	self.Records.read_settings(self.st.cfg, self.d.env.mod)
 end
 
--- The resync after a breed's switch (Healthbars.lua:824-825): a unit whose marker went gets a new
--- one, read at once (Driver:renew), and a unit without an entry gets one from the runtime's ensure,
--- read at once (Records.spawn with seed_now).
+-- The resync after a breed's switch, 998ccc2's on the marker's side: a unit whose marker went gets
+-- a new one, read at once (Driver:renew); Healthbars.lua's on Path R's: a unit without an entry
+-- gets one from the runtime's ensure, read at once (Records.spawn with seed_now).
 function Twin:resync()
 	local d = self.d
 

@@ -1,6 +1,7 @@
 -- Path R's damage numbers: the numbers of every record and numbered candidate of
 -- HealthbarsRecords.lua, kept in one pool of tables of a fixed shape, and the marker's rules for
--- adding and merging them (HealthbarMarker.lua, template.update_function).
+-- adding and merging them (template.update_function of 998ccc2's HealthbarMarker.lua, cited below
+-- by its lines in the frozen copy tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua).
 --
 -- An entry's numbers are a list linked through `next` from e.num_head, newest first, which is the
 -- order the marker draws them in [src HealthbarMarker.lua:533]; e.n_num counts them. A number
@@ -14,9 +15,8 @@
 -- (shrink_start_t, -1 = none), ws (hit_weakspot), crit (was_critical), and next, the next older
 -- number (false = none). A free number's next is the next free one.
 --
--- Nothing here requires a file or reads an engine global. A pool makes its first numbers when it
--- is created; after that a number is made only when a hit needs one and none is free, at event
--- rate.
+-- Nothing here requires a file or reads an engine global. A pool makes its first numbers when it is
+-- created; after that a number is made only when a hit needs one and none is free, at event rate.
 
 local Numbers = {}
 

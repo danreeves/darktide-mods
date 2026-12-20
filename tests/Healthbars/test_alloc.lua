@@ -537,7 +537,7 @@ local function churn_world(t, is_server, element, numbers, status)
 		end
 
 		-- A settings revision as Healthbars.lua's on_setting_changed makes it, one that changes no
-		-- value: the marker template's cache and revision, then the snapshot.
+		-- value: the core's cache and revision, then the snapshot.
 		churn.revise = function()
 			w.template.on_settings_changed()
 

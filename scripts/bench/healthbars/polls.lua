@@ -1,7 +1,8 @@
 -- Runs bench.lua and writes the DoT and debuff indicators' poll schedule to a file, before every
 -- frame (warm-up included): a line "# frame N polls=P" with the status engine's poll count so far
--- (HealthbarsStatus.lua's counters, through the marker template's get_status, which Path R's runtime
--- hands out), then one line per tracked enemy with a status state, by its game object id:
+-- (HealthbarsStatus.lua's counters, through the get_status that Path R's runtime hands out: the
+-- core's, HealthbarsCore.lua, or on a tree up to 998ccc2 the marker template's), then one line per
+-- tracked enemy with a status state, by its game object id:
 -- "<id> <timer> <polls> <n> <sig_n>", the state's poll timer (%.17g), its due ticks, its active
 -- indicators and its signature's. The world markers' states are their markers' (healthbars_status),
 -- Path R's its records' and candidates', whose timer is the poll lane's while the state is in it

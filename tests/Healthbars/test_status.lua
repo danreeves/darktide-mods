@@ -7,9 +7,9 @@
 -- the change detection's two baselines, settings resolution, state reuse, Status.step, the poll's
 -- short path for an enemy with nothing on it (D2: its guards with planted defects, and against the
 -- full path), the schedule helpers (also through the marker file, support/marker_driver.lua), the
--- marker file's indicators on 30 markers and 3 boss bars allocating nothing over 1,000 frames (its
--- poll ticks, slot writes and boss bar indicators, which the engine's own allocation test does not
--- run), and the marker template's function fields that hand out the engine. Then the
+-- indicators on 30 markers (998ccc2's marker file) and 3 boss bars (the core) allocating nothing
+-- over 1,000 frames (their poll ticks, slot writes and boss bar indicators, which the engine's own
+-- allocation test does not run), and the core's function fields that hand out the engine. Then the
 -- engine polled in the oracle's poll frames over the parity scenarios
 -- (the oracle's entries, signature changes and slot contents), and planted defects in the engine
 -- (support/status_mutants.lua, Mutants.ENGINE) that this must catch.
@@ -248,7 +248,7 @@ local MARKER_CYCLE = 600
 
 -- 30 markers of one template through support/marker_driver.lua (998ccc2's marker file, frozen),
 -- Flak gunners with the DoTs and debuffs shown, the default settings with Stagger on, Chordclaw's
--- bleed in Time (s) and the boss bar indicators on, and three boss bars (the mod's marker file). A
+-- bleed in Time (s) and the boss bar indicators on, and three boss bars (the mod's core file). A
 -- third of the markers carry the 12 buffs of the performance report's heaviest poll (7.11), a third
 -- two stacking buffs, a third none; every unit gets a Stagger, in Time (s), that comes and goes.
 -- The boss bars: one with the 12 buffs in two rows, one with the two stacking buffs in one row
@@ -309,7 +309,7 @@ local function marker_world(t)
 	end
 
 	local boss_widgets = { d:boss_widget(305, 0), d:boss_widget(305, 0, { offset = { 0, 40 } }), d:boss_widget(305, 0) }
-	-- The boss bars' status engine, the mod's marker file's; the markers' (Status) is the driver's
+	-- The boss bars' status engine, the mod's core file's; the markers' (Status) is the driver's
 	-- marker file's (998ccc2's, frozen). Each file loads its own in this environment.
 	local BossStatus = d:boss_module().get_status()
 	local boss_buffs = { heavy, light, empty }
@@ -2595,8 +2595,8 @@ return {
 			return keys
 		end
 
-		-- The world-marker element deep-clones the template for every marker
-		-- (hud_element_world_markers.lua:76-78, 118-119): its table fields stay those of ddf28d8.
+		-- The world-marker element deep-cloned the template for every marker up to 998ccc2
+		-- (hud_element_world_markers.lua:76-78, 118-119): the core's table fields stay those of ddf28d8.
 		local env, template = templates[2].env, templates[2].template
 
 		t.same(table_fields(template), table_fields(templates[1].template))

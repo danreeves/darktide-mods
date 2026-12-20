@@ -10,8 +10,8 @@ local BuffSettings = require("scripts/settings/buff/buff_settings")
 local BuffTemplates = require("scripts/settings/buff/buff_templates")
 -- The DoT and debuff indicators: which an enemy has and what each shows (the status engine, set up
 -- below the Stagger source), and the slots' ids, positions, packing and writers (set up in the
--- layout section below). This file loads each once; other renderers get the same instances from
--- template.get_status.
+-- layout section below). This file loads each once; Path R and Healthbars.lua get the same
+-- instances from template.get_status.
 local Status = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsStatus")
 local Layout = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsLayout")
 
@@ -36,7 +36,7 @@ local STATUS_COUNTERS = Status.counters
 
 local template = {}
 
--- Settings are read many times per marker and frame. They are cached here and the cache is
+-- Settings are read many times per frame. They are cached here and the cache is
 -- cleared by `template.on_settings_changed`, which Healthbars.lua calls from `on_setting_changed`.
 local settings_cache = {}
 local SETTING_UNSET = {}
@@ -65,8 +65,8 @@ end
 template.on_settings_changed = function()
 	table_clear(settings_cache)
 
-	-- The status engine resolves the settings again, and the markers rewrite their indicator slots,
-	-- when this changes.
+	-- The status engine resolves the settings again, and Path R rewrites its indicator slots, when
+	-- this changes.
 	settings_revision = settings_revision + 1
 end
 
@@ -75,9 +75,9 @@ end
 -- engine passes this same key, so it resolves once per change.
 local status_revision, status_debug = -1, nil
 
--- The status engine and the slot layout this file loaded, and the settings revision, for another
--- renderer. Handed out by functions, as get_bar_style is (see there): the world-marker element's
--- table.clone copies a function by reference, so no marker copies the engine.
+-- The status engine and the slot layout this file loaded, and the settings revision, for Path R
+-- and Healthbars.lua. Handed out by functions, as get_bar_style is (see there): table.clone, which
+-- the world-marker element used on the template, copies a function by reference, not the engine.
 template.get_status = function()
 	return Status, Layout
 end
@@ -86,15 +86,15 @@ template.get_settings_revision = function()
 	return settings_revision
 end
 
--- The bar's look, in UI units before the HUD scale, with ARGB colours. The marker widget is built
--- from it (create_widget_defintion), and a renderer that draws the bars without world markers can
--- read the same values, so both look alike.
+-- The bar's look, in UI units before the HUD scale, with ARGB colours. Path R draws the bars with
+-- it (HealthbarsDraw.lua), and the world-marker widget was built from it, so both look alike
+-- (create_widget_defintion, tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua).
 --
 -- It is handed out by template.get_bar_style rather than kept on the template: the world-marker
--- element copies the template for every marker with table.clone, which copies every nested table
+-- element copied the template for every marker with table.clone, which copies every nested table
 -- and only the reference of a function (hud_element_world_markers.lua:76-78, 118-119; table.lua:
--- 37-52), so a table here would cost each spawn nine tables. The widget clones its style, so the
--- colours are never written through it (ui_widget.lua:31-33).
+-- 37-52), so a table here would have cost each spawn nine tables. The marker widget cloned its
+-- style, so the colours were never written through it (ui_widget.lua:31-33).
 local BAR_WIDTH = 120
 local BAR_HEIGHT = 6
 
@@ -175,9 +175,9 @@ local DEFAULT_HIT_ZONE_NAME = "center_mass"
 local LABEL_DISPLAY_MODE_ENEMY_NAME = "enemy_name"
 
 -- The look of the damage numbers, the DPS report and the info label: the logic pass's style, in UI
--- units before the HUD scale. The marker widget's logic pass is built from it
--- (create_widget_defintion), and a renderer that draws the texts without world markers reads the
--- same values. Handed out by functions, as get_bar_style is (see there), so no marker copies them.
+-- units before the HUD scale. Path R draws the texts with it (HealthbarsDraw.lua), and the marker
+-- widget's logic pass was built from it (create_widget_defintion, in the frozen copy named above).
+-- Handed out by functions, as get_bar_style is (see there), so no clone copies them.
 local TEXT_FONT_SETTINGS = UIFontSettings.nameplates
 local TEXT_STYLE = {
 	font_type = TEXT_FONT_SETTINGS.font_type,
@@ -264,11 +264,11 @@ local function _named_color(name)
 end
 
 -- The damage numbers' colours by name (damage_number_settings' default_color, weakspot_color and
--- crit_color), for another renderer.
+-- crit_color), for Path R (HealthbarsDraw.lua).
 template.named_color = _named_color
 
 -- ---------------------------------------------------------------------------
--- Widget definition
+-- Boss bar indicator widget definition
 -- ---------------------------------------------------------------------------
 
 local ICON_DEFAULT_COLORS = {

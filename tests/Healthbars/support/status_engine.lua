@@ -1,7 +1,7 @@
 -- A standalone status engine (HealthbarsStatus.lua) for unit tests: loaded in its own environment
 -- with the mod's default settings, the fixtures' icons and colours, the BuffSettings stand-in, and a
 -- Stagger source the test sets. Settings change through engine:set, which bumps the settings
--- revision the engine is refreshed with, as HealthbarMarker.lua's settings revision does.
+-- revision the engine is refreshed with, as HealthbarsCore.lua's settings revision does.
 --
 -- Engine.new(t, options):
 --   settings   = settings over the mod's defaults (support/status_parity.lua's UNSET unsets one)

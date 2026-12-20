@@ -4,7 +4,7 @@
 -- or a change, and goes back after a second with nothing to show.
 --
 -- The rules a record follows are a port of the world-marker template's update function
--- (HealthbarMarker.lua, template.update_function): when health is read, the 5 s visibility window
+-- (HM's template.update_function, HM below): when health is read, the 5 s visibility window
 -- and its 0.35 s fade, the line-of-sight fade, the death and post-kill timers and the removal. Each
 -- record's bar runs the game's own HudHealthBarLogic, and the bar geometry uses the marker's
 -- expressions in the marker's order, so both give the same floats.
@@ -30,7 +30,7 @@
 --
 -- The DoT and debuff indicators (R3): an entry whose marker would have a status state has one, made
 -- in the markers' order with their poll phases; its poll timer runs while the marker's would, in a
--- lane of such states, and a due tick polls the buffs through the marker template's status engine
+-- lane of such states, and a due tick polls the buffs through HealthbarsCore.lua's status engine
 -- and writes the entry's slot cache as the marker's writer writes its widget (status_step). As on the
 -- marker, a poll whose indicators changed opens the visibility window, and an active indicator keeps
 -- the record visible and from going back to the candidates (poll_due, records_pass).
@@ -38,9 +38,9 @@
 -- Nothing here requires a file or reads an engine global at load. Records.new gets the game's
 -- functions through `deps`, and ALIVE and HEALTH_ALIVE are read on every call, because the game
 -- creates a new ALIVE table for each game session [src position_lookup_manager.lua:40, 44].
---
 -- Labels in comments: [src F:n] confirmed in the source, [inferred] follows from the cited code
--- but was not observed, [hypothesis] still to be checked in the game. HM = HealthbarMarker.lua.
+-- but was not observed, [hypothesis] still to be checked in the game. HM = 998ccc2's
+-- HealthbarMarker.lua, frozen as tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua.
 
 local Records = {}
 
@@ -1337,11 +1337,11 @@ end
 -- One attack report on a tracked unit. Every result counts for the reads, a 0-damage shield block
 -- too.
 --
--- On a client the reports also colour the damage numbers, as Healthbars.lua's attack-report hook
--- does for the markers [src Healthbars.lua:2337-2348]: only reports with damage, the last one's
--- weak spot, critical hits OR'd within one poll (the hook ORs within one gameplay time), until
--- the next health change uses them up (trigger_damage). The host takes the colours from the
--- health extension (hit_colour) and keeps no such cache, as the hook is off there. On the host a
+-- On a client the reports also colour the damage numbers, as 998ccc2's attack-report hook did for
+-- the markers [src tests/Healthbars/support/client_hook.lua]: only reports with damage, the last
+-- one's weak spot, critical hits OR'd within one poll (the hook ORed within one gameplay time),
+-- until the next health change uses them up (trigger_damage). The host takes the colours from the
+-- health extension (hit_colour) and keeps no such cache, as the hook was off there. On the host a
 -- label that follows the hit zone reads it: a hit without a health change (a shield block, 0
 -- damage) can name another zone, which HM reads in its next update [src HM:1436-1439]. A
 -- candidate's too, as a promotion by a shield change reads none (trigger_shield). Only with the
@@ -1432,7 +1432,7 @@ end
 
 -- deps:
 --   HudHealthBarLogic  the game's class (scripts/ui/hud/elements/hud_health_bar_logic)
---   template           HealthbarMarker.lua's template: get_bar_style, bar_settings,
+--   template           the core's table (HealthbarsCore.lua): get_bar_style, bar_settings,
 --                      damage_number_settings, remove_on_death_duration
 --   cfg                the settings snapshot (Records.read_settings); shared with the runtime
 --   dev                development knobs: force_visible, los_assume_clear; shared with the runtime
@@ -1714,8 +1714,8 @@ end
 -- extension's init takes over the damage at its first update, so spawn damage (the Karnak twins)
 -- is no hit. From the scan and the resync (seed_now true) the unit already has its extension, and
 -- the candidate is read at once, as such a marker reads it at creation: a hit before the next
--- update then shows. On a client that is two or three game-object reads per unit, once, as the
--- marker's on_enter makes. `breed` is the unit's breed, which features_of gives with the features.
+-- update then shows. On a client that is two or three game-object reads per unit, once, as HM's
+-- on_enter makes. `breed` is the unit's breed, which features_of gives with the features.
 function Records.spawn(st, unit, ext, features, seed_now, breed)
 	local old = st.by_unit[unit]
 
@@ -1768,10 +1768,10 @@ function Records.spawn(st, unit, ext, features, seed_now, breed)
 	return e
 end
 
--- The resync's reconcile, for a unit whose marker it takes away (Healthbars.lua:916-939). The
--- markers' path removes that marker at once [src hud_element_world_markers.lua:87-104, 190-227],
--- with no update of it in between, so a marker added since the last update makes no state and
--- takes no phase: a birth still queued is dropped here, not made a burn (born_release).
+-- The resync's reconcile, for a unit whose bar it takes away (Healthbars.lua's reconcile_unit). The
+-- world markers' path removed that marker at once [src hud_element_world_markers.lua:87-104,
+-- 190-227], with no update of it in between, so a marker added since the last update made no state
+-- and took no phase: a birth still queued is dropped here, not made a burn (born_release).
 function Records.drop(st, unit)
 	local e = st.by_unit[unit]
 
@@ -2144,13 +2144,13 @@ end
 -- ---------------------------------------------------------------------------
 
 -- When the settings revision moved: a setting, full debug or the game state changed (Healthbars.lua
--- calls read_settings then, and after a breed's switch also the resync, Healthbars.lua:2450-2477).
+-- calls read_settings then, and after a breed's switch also the resync, mod.on_setting_changed).
 --
 -- A candidate of a breed turned off goes now, as HM removes every marker of the breed at its next
 -- update [src HM:1308-1318] (a record goes in this update's records pass). The resync gives the unit
--- a new entry when the breed is turned on again, as it gives it a new marker, so its damage
+-- a new entry when the breed is turned on again, as 998ccc2's gave it a new marker, so its damage
 -- numbers, DPS report baseline and clock, bar logic and line of sight start afresh, as on the new
--- marker [src HM:866-888; Healthbars.lua:824-825]. Left to the sweep, a candidate the breed came
+-- marker [src HM:866-888]. Left to the sweep, a candidate the breed came
 -- back for within its 0.2 s would keep them. Backwards: a release moves the last candidate, already
 -- visited, into this slot.
 --

@@ -90,9 +90,9 @@
 -- Nothing here requires a file or reads a global except ALIVE, once per frame (the game makes a new
 -- one per game session [src position_lookup_manager.lua:40, 44]). No table, closure or string is
 -- created per frame.
---
 -- Labels in comments: [src F:n] confirmed in the source, [runtime] confirmed in the game,
--- [inferred] follows from the cited code but was not observed.
+-- [inferred] follows from the cited code but was not observed. HealthbarMarker.lua is 998ccc2's,
+-- frozen as tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua.
 
 local Draw = {}
 
@@ -190,8 +190,8 @@ local f_g_cc = false
 local f_gsize = false
 
 -- deps:
---   template            HealthbarMarker.lua's template: get_bar_style, fade_settings, max_distance,
---                       position_offset, unit_node
+--   template            the core's table (HealthbarsCore.lua): get_bar_style, fade_settings,
+--                       max_distance, position_offset, unit_node
 --   Gui2_rect, Gui2_bitmap, Color_create (Color.create), Vector3, Vector3_to_elements,
 --   Unit_world_position, Unit_has_node, Unit_node, Camera_local_position, Camera_local_rotation,
 --   Quaternion_forward, Camera_near_range, Camera_world_to_screen, Camera_inside_frustum
@@ -346,7 +346,7 @@ function Draw.new(deps)
 		fade_span = fade.distance_max - fade.distance_min,
 		fade_delta = fade.fade_to - fade.fade_from,
 		ease = fade.easing_function,
-		-- The bar passes in UI units, as create_widget_defintion builds them: vertically centred on a
+		-- The bar passes in UI units, as create_widget_defintion built them: vertically centred on a
 		-- pivot of size 0, (0 - height) / 2 [src ui_widget.lua:240-256], the fill and shield line at
 		-- -width / 2, the shield line 2 above the fill's centre, the end cap right-aligned
 		-- [src HealthbarMarker.lua:690-786].

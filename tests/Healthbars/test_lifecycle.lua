@@ -934,7 +934,7 @@ return {
 
 	-- The status indicators of Path R (R3) take full debug from the settings snapshot
 	-- (HealthbarsRecords.lua's read_settings), the status engine from the live flag
-	-- (HealthbarMarker.lua's refresh_boss_status). So every path of Healthbars.lua that can give
+	-- (HealthbarsCore.lua's refresh_boss_status). So every path of Healthbars.lua that can give
 	-- mod._psykhanium_full_debug_display a new value while Path R runs refreshes the snapshot. The
 	-- same scan finds nothing of the world-marker renderer left in Healthbars.lua.
 	{ "Path R: every path that moves the Psykhanium's full-debug flag refreshes the settings snapshot; no world-marker renderer is left", function(t)

@@ -53,8 +53,8 @@ local function new_draw(t)
 	return Draw, st, e, env, template
 end
 
--- HM's bar geometry for health fraction fh and ghost fraction fg (HealthbarMarker.lua, update
--- function), as HealthbarsRecords.lua keeps it on a record.
+-- HM's bar geometry for health fraction fh and ghost fraction fg (998ccc2's HealthbarMarker.lua,
+-- update function, frozen in fixtures/legacy/), as HealthbarsRecords.lua keeps it on a record.
 local function geometry(rec, fh, fg)
 	local w_h = 120 * fh
 	local w_g = math.max(120 * fg - w_h, 0)
@@ -245,7 +245,7 @@ test("the distance fade: 1 up to 12.5 m, then the world-marker element's ease-ou
 	local Draw, st, e, env = new_draw(t)
 	local ease = env.G.math.ease_out_quad
 
-	-- hud_element_world_markers.lua:620-643 with HealthbarMarker.lua's fade settings.
+	-- hud_element_world_markers.lua:620-643 with HealthbarsCore.lua's fade settings.
 	local function expected(distance)
 		if distance > 25 then
 			return 0.1
@@ -2377,8 +2377,8 @@ test("parity.lua --texts: the damage numbers, DPS reports and labels are the wor
 end)
 
 -- Without --oracle parity.lua runs the folder's own HealthbarMarker.lua while it holds the
--- world-marker template. The mod's own no longer does (it keeps the shared core only), so its folder
--- is refused by name, as are a folder without that file (the bench's stand-in tree) and an --oracle
+-- world-marker template. The mod's folder has none since its core became HealthbarsCore.lua, so it
+-- is refused as a folder without that file is (the bench's stand-in tree), and so is an --oracle
 -- file without the template.
 test("parity.lua refuses the mod's folder (its marker file holds no template), a folder without one and --oracle without it", function(t)
 	t.need_game_source()

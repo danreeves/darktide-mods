@@ -1,6 +1,6 @@
 -- A small game for HealthbarsRecords.lua: enemies with host or client health extensions, the
--- unit_died event, AttackReportManager's ring, shields and a frame loop. It loads the real
--- HealthbarMarker.lua template and the game's own HudHealthBarLogic, so a test that uses it needs a
+-- unit_died event, AttackReportManager's ring, shields and a frame loop. It loads the real core
+-- (HealthbarsCore.lua) and the game's own HudHealthBarLogic, so a test that uses it needs a
 -- copy of the game's source (t.need_game_source), unless it asks for the logic's stand-in.
 --
 -- The extensions follow the game's: the host's getters return Lua fields
@@ -217,8 +217,8 @@ function World:detach()
 	self.Records.wipe(self.st)
 end
 
--- A setting changed, in the order of Healthbars.lua's on_setting_changed: the marker template's
--- settings cache and revision, then the settings snapshot.
+-- A setting changed, in the order of Healthbars.lua's on_setting_changed: the core's settings
+-- cache and revision, then the settings snapshot.
 function World:set(setting_id, value)
 	self.env.settings[setting_id] = value
 	self.template.on_settings_changed()

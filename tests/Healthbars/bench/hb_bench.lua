@@ -28,6 +28,9 @@
 -- damage-free debuffs on the harness's own enemies (see status_tick), and every recorded frame
 -- counts the status slots each renderer drew (Path R's from its runtime, the world markers' from
 -- their widgets' content). Host in the Psykhanium only.
+--
+-- HealthbarMarker.lua:n cites 998ccc2's marker file, the last with the world-marker template,
+-- frozen as tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua.
 
 local cmd = ... or {}
 local op = cmd.op or "status"
@@ -1288,7 +1291,7 @@ end
 -- The content ids of a Healthbars marker's 16 status slots, each an icon (a texture pass, drawn
 -- while its value is not nil) and a text (a text pass, drawn while it is not "")
 -- (Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua:92-132;
--- Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:330, 806-857). Made here, so a frame
+-- tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua:330, 806-857). Made here, so a frame
 -- builds no string.
 local SLOT_ICON_IDS, SLOT_TEXT_IDS = {}, {}
 
@@ -1846,11 +1849,11 @@ local function install()
 		end
 	end)
 
-	-- Attack reports are timed on the manager instance, not its class: Healthbars registers and
-	-- switches its attack-report hook at runtime, and DMF finds that hook by the class field's
-	-- current value (dmf/scripts/mods/dmf/modules/core/hooks.lua:397). Every call goes through
-	-- the instance (scripts/utilities/attack/attack.lua:396, attack_report_manager.lua:157), and
-	-- the wrapper reads the class field on each call, so later DMF hooks are timed too.
+	-- Attack reports are timed on the manager instance, not its class: Healthbars up to 998ccc2
+	-- registers and switches its attack-report hook at runtime, and DMF finds that hook by the class
+	-- field's current value (dmf/scripts/mods/dmf/modules/core/hooks.lua:397). Every call goes
+	-- through the instance (scripts/utilities/attack/attack.lua:396, attack_report_manager.lua:157),
+	-- and the wrapper reads the class field on each call, so later DMF hooks are timed too.
 	local attack_report = Managers.state and Managers.state.attack_report
 	local attack_report_class = CLASS.AttackReportManager
 
@@ -2779,7 +2782,7 @@ local function describe_boss_element(element)
 			encounter_id = target.encounter_id,
 			alive = ALIVE[target.unit] ~= nil,
 			indicators = state and state.n or nil,
-			-- The name's width Healthbars measured for a top bar's adaptive layout (HealthbarMarker.lua,
+			-- The name's width Healthbars measured for a top bar's adaptive layout (HealthbarsCore.lua,
 			-- measure_boss_name; -1: not measurable); nil before it measured, or before that build.
 			name_width = target.healthbars_name_width,
 		}
@@ -3045,7 +3048,7 @@ local HUD_UTILITY = "scripts/utilities/ui/hud"
 -- the pass hands it over, and as a string; a label of 10 glyphs and a DPS report at 14.4; the empty
 -- string; and a number in its last frame at 60 fps, where the shrink factor is 1 - (3 + 1/60 - 2) =
 -- -1/60, so its size and alpha are below 0
--- (Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua:150-173, 452, 525-558, 573).
+-- (tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua:150-173, 452, 525-558, 573).
 local TEXT_CASES = {
 	{ "text_number_17", 42, 17, 255 },
 	{ "text_number_56", 42, 56.4, 255 },
@@ -3083,7 +3086,7 @@ local STATUS_TEXT_COLOR = { 255, 255, 255, 0 }
 -- (HealthbarMarker.lua:186-193, 225-236).
 local LABEL_LOC_KEY = "loc_glossary_armour_type_resistant"
 
--- A copy of template.bar_settings in Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua.
+-- A copy of template.bar_settings in Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua.
 local BAR_SETTINGS = {
 	animate_on_health_increase = true,
 	bar_spacing = 2,

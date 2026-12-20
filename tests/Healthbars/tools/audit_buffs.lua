@@ -33,11 +33,11 @@
 --     | "$DTCLI" exec --stdin
 --
 -- It reads the live BuffTemplates, gets the loaded Healthbars' status engine from the marker
--- template the world-marker element holds (template.get_status), or else from Path R's runtime,
--- which hands out the same function (get_mod("Healthbars")._hb_runtime.get_status, as
--- tests/Healthbars/bench/hb_bench.lua's marker_get_status does), and returns { candidates = {
--- { category, name, why }, ... }, templates = n, tracked = n }, or { error = text }. The runtime is
--- there from the mod's load, so this works wherever Healthbars is loaded, with either renderer.
+-- template the world-marker element holds on a build up to 998ccc2 (template.get_status), or else
+-- from Path R's runtime, which hands out the same function, the core's on later builds
+-- (get_mod("Healthbars")._hb_runtime.get_status, as hb_bench.lua's marker_get_status does), and
+-- returns { candidates = { { category, name, why }, ... }, templates = n, tracked = n }, or
+-- { error = text }. The runtime is there from the mod's load, so this works on any build with it.
 --
 -- As a library (test_audit.lua): dofile returns the Audit table when the file is not the script
 -- being run.
@@ -56,8 +56,8 @@ Audit.DAMAGE_TAKEN_STATS = {
 }
 Audit.RENDING_STATS = { rending_multiplier = true }
 
--- The marker template's name (HealthbarMarker.lua), the key of the world-marker element's
--- _marker_templates.
+-- The marker template's name (HealthbarMarker.lua, up to 998ccc2), the key of the world-marker
+-- element's _marker_templates.
 local MARKER_TYPE = "custom_healthbar"
 
 local function template_of(templates, name)

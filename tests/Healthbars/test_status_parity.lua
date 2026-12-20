@@ -6,7 +6,7 @@
 -- side by side on one buff extension and compares both after every frame; see there for the frame,
 -- the schedules and what is compared. The current side's marker is 998ccc2's marker file, frozen
 -- (fixtures/legacy/HealthbarMarker_998ccc2.lua), which runs the mod's status engine and layout; its
--- boss bars are the mod's own HealthbarMarker.lua. support/status_scenarios.lua has the scenarios
+-- boss bars are the mod's own HealthbarsCore.lua. support/status_scenarios.lua has the scenarios
 -- and support/status_mutants.lua the planted defects that the scenarios must catch.
 --
 -- The seeded runs (group R) run 40 seeds of 600 frames; HB_PARITY_SEEDS=600 runs 600, as each
