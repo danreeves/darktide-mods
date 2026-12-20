@@ -60,7 +60,7 @@ Conditions:
 | `{ enabled = false }` | Healthbars off, through DMF. This removes its markers, or since R4 its element; turning it back on recreates them in the dropped frames. |
 | `{ sleep = true }` | Every Healthbars marker is out of reach (`max_distance = -1`): the world-marker system skips its projection and drawing, but still calls its update. With Path R: its draw returns before any camera work (`dev.sleep`), its update still runs. |
 | `{ visible = true }` | Every Healthbars bar stays visible, as if it had just taken damage. With Path R: every tracked enemy becomes a record whose window stays open (`dev.force_visible`). |
-| `{ renderer = "r" }`, `{ renderer = "markers" }` | On a build with the renderer switch (up to R4's third commit), switches the renderer through Healthbars' development switch `dev_set_renderer` while Healthbars is on (a condition that turns it off switches nothing). The renderer stays for the following blocks until another condition names one. A Healthbars with Path R's runtime and no renderer switch (no `_renderer`, as from R4 on) draws with Path R alone: `"r"` holds there as it is, and `start` refuses `"markers"` (see "Protocol: R4, the default renderer"). The protocols below that name `renderer = "markers"` need a build before R4. |
+| `{ renderer = "r" }`, `{ renderer = "markers" }` | On a build with the renderer switch (before `ca4ac56`, R4-4), switches the renderer through Healthbars' development switch `dev_set_renderer` while Healthbars is on (a condition that turns it off switches nothing). The renderer stays for the following blocks until another condition names one. A Healthbars with Path R's runtime and no renderer switch (no `_renderer`, as from R4 on) draws with Path R alone: `"r"` holds there as it is, and `start` refuses `"markers"` (see "Protocol: R4, the default renderer"). The protocols below that name `renderer = "markers"` need a build before R4. |
 | `{ los_assume_clear = true }` | Path R's new records start in clear view instead of hiding until their first ray's result (`dev.los_assume_clear`). Only the start value: a blocked result still fades the bar out within 0.1 s. |
 | `{ los_clear = true }` | Every line-of-sight result of Path R counts as clear for the whole block (`dev.los_clear`), so every bar in view is drawn; the rays still go out and their cost stays in the numbers |
 | `{ frustum_check = true }` | Path R's draw also asks `Camera.inside_frustum` for every record in reach (`dev.frustum_check`), behind the camera and before its near plane too, and counts where the engine disagrees with its own test on the pixel and the depth: `frustum_checks` and `frustum_mismatches` in the Path R counters, the mismatches split into `frustum_draw_only` (drawn, the engine says outside), `frustum_engine_only_screen` (the engine says inside, the pixel is off the screen: pixel space or field of view) and `frustum_engine_only_near` (the engine says inside, the depth is not past `Camera.near_range`). It adds that call's cost, so leave it out of timed blocks |
@@ -215,7 +215,7 @@ iteration.
 | `world_to_screen`, `world_to_screen_to_elements` | `Camera.world_to_screen` of the minion's head, without and with `to_elements` |
 | `inside_frustum` | `Camera.inside_frustum` of the same position |
 | `rotation_to_elements` | `Quaternion.to_elements(Camera.local_rotation(camera))` |
-| `hhbl_update_idle` | `HudHealthBarLogic:update` with an unchanged value, with the marker template's `bar_settings` |
+| `hhbl_update_idle` | `HudHealthBarLogic:update` with an unchanged value, with a copy of `HealthbarsCore.lua`'s `bar_settings` (the marker template's before R4) |
 
 - `hhbl_update_idle_bytes` is the Lua memory one idle `HudHealthBarLogic:update` allocates, in bytes.
 - The unit calls need a live minion: the harness's own enemies first, then any other. Without a minion, a game object
@@ -554,10 +554,12 @@ is wanted. The regression tests' rows give what each must show.
    markers: forced visible at most 250 µs (207-232 µs before R4), idle about 11 µs.
 3. **LC-01, LC-02, LC-03** (A): spawn, hits, an overkill, despawn: one bar per Rager from its first damage, none for
    Poxwalkers; the kill's number and DPS report; gone at despawn.
-4. **LC-06, R-13** (A): the player HUD destroyed and created three times mid-fight through `dt-cli exec`, as at
-   checkpoint C (LC-06's Evidence, as `HumanGameplay.on_reload` does it,
+4. **LC-06, R-13, LC-05** (A): the player HUD destroyed and created three times mid-fight through `dt-cli exec`,
+   as at checkpoint C (LC-06's Evidence, as `HumanGameplay.on_reload` does it,
    `scripts/managers/player/player_game_states/human_gameplay.lua:106-118`): one attach per HUD (`status`'s
-   `path_r.counters.attaches`), damage kept, no fake kill numbers.
+   `path_r.counters.attaches`), damage kept, no fake kill numbers. Then a Crusher (`chaos_ogryn_executor`) with
+   Bleed and Brittleness killed, and during its death animation the HUD rebuilt the same way and **Show health bar**
+   toggled: no bar for the dying Crusher, its icons gone when its death is finalized, no "destroyed object" error.
 5. **LC-10** (H): Healthbars off in the mod options mid-fight with 8 bars and the boss-bar setup, 10 s, then on:
    off, the game's own bars back on the Ragers and the boss indicators gone; on, one bar each.
 6. **R-09, FT-18** (A sets, H looks): the range's own enemy loop on; each **Psykhanium Healthbar Behavior**; the full
