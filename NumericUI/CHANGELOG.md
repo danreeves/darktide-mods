@@ -1,5 +1,17 @@
 # NumericUI Changelog
 
+## 26.12.20
+
+Added `Show team's Whip Into Frenzy stacks` to the `Team HUD`, off by default: shows how many Whip Into Frenzy stacks each teammate has, next to the buff's icon, which runs down the time until the next stack drops. "~2" is an estimate, exact ("2") only when your own game hosts the mission, as with SoloPlay, and "?" means some whips may have been missed, for example after joining a mission in progress. Suggested by MaxxJubblies.
+Added `Show pickup Stimm duration while active` to the `Stimm Cooldown HUD`, off by default: for every class, the Stimm slot counts down the Combat, Celerity, Concentration and Med Stimms injected into you, each in its own colour, and shows the running Stimm's icon while the slot is empty. Each Stimm's colour and the timer's size and position can be changed. Suggested by Conceptual69.
+Added `Show Stimm ready notification` to the `Stimm Cooldown HUD`, on by default: shows a "Cartel Special is ready!" notification when your Cartel Special has recharged. Suggested by Lenser.
+Added `Show Gilded Health text` to the `Team HUD`: teammates' Gilded Health ("+N") no longer needs `Show health text`. Your `Show health text` setting is copied to it. Suggested by r4ul0r.
+Added `Show proportional Gilded Health bar` to the `Team HUD`, off by default: a bar over the top half of your own and your teammates' health bars shows how much Gilded Health is left, instead of colouring the whole bar gold. Its `Gilded Health colour`, also used for the Gilded Health text, can be the game's gold, a darker gold, a warm gold (default) or a custom colour. Suggested by r4ul0r.
+Added `Hide unused Acts of Faith` to the `Ability Cooldown HUD`, on by default: when you play a Sister Novitiate, hides your empty Ability or Blitz slot. Suggested by r4ul0r.
+Added translations of the new settings and the Stimm ready notification for every language the game supports. They are partially AI-generated, because the game has no text for most of them.
+Fixed the team panels' coherency icon staying out of place after turning off both `Show health text` and `Show toughness text`, until the game was restarted.
+Fixed possible errors in other mods while NumericUI rebuilds the HUD, for example after a mods reload or a settings change.
+
 ## 26.12.09.1
 
 Changed the Acts of Faith half circle on Sister Novitiate teammates' panels to light the Act in her Ability slot yellow, like her Faith bar, and the one in her Blitz slot white.
