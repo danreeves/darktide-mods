@@ -77,6 +77,8 @@ Context:
 
 Test note: a mod that rebuilds the player HUD after all mods have loaded hides L1's duplicates, because the new world-marker element resets the caches and resyncs. NumericUI does this (`NumericUI/scripts/mods/NumericUI/NumericUI.lua:104-126, 141-167`) [source]. Lifecycle tests run without such mods.
 
+A mod that rebuilds the player HUD with `hud:destroy()` and then `Managers.ui:create_player_hud(...)`, without clearing `Managers.ui._hud` as vanilla's `UIManager.destroy_player_hud` does (`scripts/managers/ui/ui_manager.lua:506-514`), leaves `get_hud()` on the destroyed HUD while the new one is built, as the new HUD is assigned only after it is built (`ui_manager.lua:464-477`); `UIHud.destroy` sets no flag and `UIHud.element` then errors (`scripts/managers/ui/ui_hud.lua:271-276, 482-511`) [source]. NumericUI up to `27e429e` and Flux do this. Since `bc2e0d6` (behind the Path R flag; reachable by default from `e35c909`, unconditional from `ca4ac56`) Healthbars' init hook looked the world-marker element up through `get_hud()` and logged an error on every such rebuild, skipping the rest of that resync; the commit after `1734f74` keeps the element the init hook tracks and treats a destroyed HUD as none (`Healthbars/scripts/mods/Healthbars/Healthbars.lua`, `live_hud`), checked in the game (regression tests LC-06) [runtime]. 26.10.24 is not affected: its init hook reads only `mod._world_markers`.
+
 ## 3. #252: the hot-reload crash
 
 ### 3.1 The report

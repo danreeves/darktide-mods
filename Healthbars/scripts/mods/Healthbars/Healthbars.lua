@@ -687,9 +687,24 @@ local function usable_element(element)
 	return element ~= nil and not element.destroyed
 end
 
+-- The HUD, or nil once it was destroyed. UIHud.destroy sets no destroyed flag: it nils _elements,
+-- _elements_array, _ui_renderer and _element_definitions (scripts/managers/ui/ui_hud.lua:482-511),
+-- and UIHud.element then errors (:271-276). Vanilla forgets a HUD as it destroys it
+-- (scripts/managers/ui/ui_manager.lua:496-514), but mods that rebuild the player HUD themselves
+-- (Flux; NumericUI up to 27e429e) call its destroy and then create_player_hud, so get_hud() hands
+-- out the destroyed HUD until the new one is assigned (ui_manager.lua:474). rawget, as a deleted
+-- object errors on every field read (scripts/foundation/utilities/class.lua:5-11).
+local function live_hud(hud)
+	if hud and rawget(hud, "_elements") ~= nil then
+		return hud
+	end
+
+	return nil
+end
+
 local function current_world_markers()
 	local ui_manager = Managers.ui
-	local hud = ui_manager and ui_manager:get_hud()
+	local hud = live_hud(ui_manager and ui_manager:get_hud())
 	local world_markers = hud and hud:element("HudElementWorldMarkers")
 
 	return usable_element(world_markers) and world_markers or nil
@@ -746,7 +761,15 @@ local function resync_existing_healthbars()
 
 	local behavior = current_psykhanium_behavior()
 
-	track_world_markers(current_world_markers())
+	-- The tracked element is the newest one: the init hook tracks each new element before it calls
+	-- this (on_enabled tracks the HUD's), and the destroy hook or the teardown forgets it. Asking
+	-- the HUD instead goes wrong in that init hook, as UIManager assigns the new HUD only once it
+	-- is built (ui_manager.lua:474): get_hud() returns nil, an older HUD or one a mod destroyed
+	-- (live_hud). So the HUD is asked only when nothing usable is tracked, a fallback for
+	-- on_setting_changed after the element went.
+	if not usable_element(mod._world_markers) then
+		track_world_markers(current_world_markers())
+	end
 
 	local world_markers = mod._world_markers
 
@@ -2045,11 +2068,12 @@ local function hide_boss_indicators_of(boss_health)
 	restore_boss_push(boss_health)
 end
 
--- The live HUDs: the player's own and, while spectating, the spectator HUD.
+-- The live HUDs: the player's own and, while spectating, the spectator HUD; a destroyed one is
+-- left out (live_hud).
 local function hud_elements(element_name)
 	local ui_manager = Managers.ui
-	local hud = ui_manager and ui_manager:get_hud()
-	local spectator_hud = ui_manager and rawget(ui_manager, "_spectator_hud")
+	local hud = live_hud(ui_manager and ui_manager:get_hud())
+	local spectator_hud = live_hud(ui_manager and rawget(ui_manager, "_spectator_hud"))
 
 	return hud and hud:element(element_name), spectator_hud and spectator_hud:element(element_name)
 end

@@ -4,10 +4,12 @@
 --
 -- The fakes follow the game's own code: markers are registered and removed like
 -- scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:106-227 does, and HUD
--- elements are looked up per HUD like UIHud.element (scripts/managers/ui/ui_hud.lua:271). A HUD
+-- elements are looked up per HUD like UIHud.element (scripts/managers/ui/ui_hud.lua:271-276). A HUD
 -- creates, updates, draws and destroys added elements as UIHud does (ui_hud.lua:249-268, 339-498),
 -- and DMF's HUD element registry registers, injects and removes them as
--- dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:40-111, 177-265 does.
+-- dmf/scripts/mods/dmf/modules/gui/custom_hud_elements.lua:40-111, 177-265 does. A HUD is created,
+-- rebuilt and destroyed in the game's order (ui_manager.lua:464-477, 506-514): while its
+-- world-marker element is created, get_hud() does not return the new HUD.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local HB_TYPE = "custom_healthbar"
@@ -140,15 +142,23 @@ local function new_boss_health()
 	}
 end
 
+-- A HUD with the fields UIHud.init sets (ui_hud.lua:19-52) that its destroy clears or keeps.
 local function new_hud(game, elements, params)
 	local hud = {
 		_elements = elements,
 		_elements_array = {},
 		_params = params or { peer_id = "me", local_player_id = 1 },
+		_player = { viewport_name = "player1" },
+		_ui_renderer = { gui = "hud gui" },
+		_element_definitions = {},
 	}
 
+	-- As UIHud.element, which errors once UIHud.destroy has cleared _elements (destroy_hud).
 	function hud:element(name)
-		return self._elements[name]
+		local elements = self._elements
+		local element = elements[name]
+
+		return element
 	end
 
 	function hud:player_unit()
@@ -276,7 +286,8 @@ local function new_dmf(game)
 end
 
 -- A game with one HUD (optionally a spectator HUD too) and some enemies, shared by every
--- Healthbars instance loaded into it.
+-- Healthbars instance loaded into it. The spectator HUD has no world-marker element, as vanilla's
+-- has none (scripts/ui/hud/hud_elements_spectator.lua).
 local function new_game(options)
 	options = options or {}
 
@@ -291,12 +302,9 @@ local function new_game(options)
 	game.hud = new_hud(game, { HudElementWorldMarkers = game.world_markers, HudElementBossHealth = game.boss_health })
 
 	if options.spectator then
-		game.spectator_world_markers = new_world_markers()
 		game.spectator_boss_health = new_boss_health()
-		game.spectator_hud = new_hud(game, {
-			HudElementWorldMarkers = game.spectator_world_markers,
-			HudElementBossHealth = game.spectator_boss_health,
-		}, { renderer_name = "spectator_hud_ui_renderer", peer_id = "me", local_player_id = 1 })
+		game.spectator_hud = new_hud(game, { HudElementBossHealth = game.spectator_boss_health },
+			{ renderer_name = "spectator_hud_ui_renderer", peer_id = "me", local_player_id = 1 })
 	end
 
 	game.health_alive = {}
@@ -438,8 +446,8 @@ local function load_healthbars(t, game, persistent, extra, modules)
 		G[name] = value
 	end
 
-	-- Markers are added through the event manager, which reaches every world-marker element,
-	-- and through Healthbars' hook on event_add_world_marker_unit, found once the mod has loaded.
+	-- Markers are added through the event manager, which reaches the world-marker element, and
+	-- through Healthbars' hook on event_add_world_marker_unit, found once the mod has loaded.
 	-- The event manager is there before: Path R's element registers unit_died when it is created,
 	-- which can happen while the mod loads.
 	local add_hook
@@ -462,12 +470,9 @@ local function load_healthbars(t, game, persistent, extra, modules)
 				local marker_type, unit = ...
 
 				add_hook = add_hook or find_hook(env, "hook", "HudElementWorldMarkers", "event_add_world_marker_unit")
-
-				for _, element in ipairs({ game.world_markers, game.spectator_world_markers }) do
-					add_hook(function(self, type_, unit_)
-						self:add_marker(type_, unit_)
-					end, element, marker_type, unit)
-				end
+				add_hook(function(self, type_, unit_)
+					self:add_marker(type_, unit_)
+				end, game.world_markers, marker_type, unit)
 			end
 
 			for object, callback_name in pairs(listeners[event_name] or {}) do
@@ -493,15 +498,15 @@ local function listener_count(game, event_name)
 	return n
 end
 
--- The HUD's world-marker element is created: Healthbars' init hook runs for it.
+-- The HUD's world-marker element is created: Healthbars' init hook runs for it. Meanwhile get_hud()
+-- returns nil, as UIManager forgets the old HUD as it destroys it and assigns the new one only once
+-- it is built (ui_manager.lua:464-477, 506-514).
 local function init_hud(env, game)
-	local init_hook = find_hook(env, "hook_safe", "HudElementWorldMarkers", "init")
+	local hud = game.hud
 
-	init_hook(game.world_markers)
-
-	if game.spectator_world_markers then
-		init_hook(game.spectator_world_markers)
-	end
+	game.hud = nil
+	find_hook(env, "hook_safe", "HudElementWorldMarkers", "init")(game.world_markers)
+	game.hud = hud
 end
 
 -- The player HUD is created: its world-marker element first, then DMF injects the mods' elements
@@ -511,6 +516,44 @@ local function create_hud(env, game)
 	init_hud(env, game)
 	game.dmf.setup_elements(game.hud)
 	env.G.Managers.event:trigger("event_player_hud_created")
+end
+
+-- UIHud.destroy (ui_hud.lua:482-511). DMF's hook on it first removes the mods' elements from the
+-- player HUD and forgets that HUD, whichever HUD is destroyed (custom_hud_elements.lua:234-239).
+-- Then every element is destroyed, which marks it (hud_element_base.lua:276) before Healthbars'
+-- destroy hook runs, and the HUD drops its element tables and renderer but stays an object, which a
+-- UIManager that was not told can still hand out.
+local function destroy_hud(env, game, hud)
+	game.dmf.remove_injected_hud_elements()
+	game.dmf.player_hud = false
+
+	for name, element in pairs(hud._elements) do
+		element.destroyed = true
+		find_hook(env, "hook_safe", name, "destroy")(element)
+	end
+
+	-- UIHud.destroy's own clean-up (ui_hud.lua:500-506); _player and _params survive.
+	hud._elements, hud._elements_array, hud._ui_renderer, hud._element_definitions = nil, nil, nil, nil
+end
+
+-- A new player HUD, built as UIManager.create_player_hud builds one (ui_manager.lua:464-477): its
+-- world-marker element is created (Healthbars' init hook runs), DMF injects the mods' elements
+-- after the game's own, and only then is the HUD assigned and the event triggered. Until then
+-- get_hud() returns `during_init`. Returns the init hook's pcall results: DMF's hook_safe would log
+-- the error and go on, so the build goes on here too.
+local function build_hud(env, game, during_init)
+	local world_markers, boss_health = new_world_markers(), new_boss_health()
+	local hud = new_hud(game, { HudElementWorldMarkers = world_markers, HudElementBossHealth = boss_health })
+
+	game.hud = during_init
+
+	local ok, err = pcall(find_hook(env, "hook_safe", "HudElementWorldMarkers", "init"), world_markers)
+
+	game.dmf.setup_elements(hud)
+	game.hud, game.world_markers, game.boss_health = hud, world_markers, boss_health
+	env.G.Managers.event:trigger("event_player_hud_created")
+
+	return ok, err
 end
 
 -- Path R's element in the player HUD, if there is one.
@@ -544,6 +587,115 @@ local function load_r(t, game, persistent)
 	env.mod.on_enabled()
 
 	return env
+end
+
+-- A player HUD rebuilt in the Psykhanium. While UIHud.init creates the new world-marker element,
+-- UIManager has not assigned the new HUD yet (ui_manager.lua:474), so get_hud() returns:
+--   "nil"       vanilla's rebuild, which forgets the old HUD as it destroys it
+--               (ui_manager.lua:506-514);
+--   "destroyed" the old HUD, destroyed: mods that rebuild the HUD themselves (Flux; NumericUI up to
+--               27e429e) call its destroy and create_player_hud without clearing it;
+--   "live"      in theory, an older HUD that is still live.
+-- Healthbars' init hook raises no error, tracks the new element, and its resync hands the vanilla
+-- bar of an enemy whose breed has its bars off to that element.
+local function rebuild_case(during_init)
+	return function(t)
+		local game = new_game({ mode = "shooting_range" })
+
+		game.settings.chaos_hound_enabled = false
+		add_enemy(game, "rager_1")
+		add_enemy(game, "hound_1", { breed = "chaos_hound" })
+
+		local env = load_r(t, game)
+		local runtime = env.mod._hb_runtime
+
+		create_hud(env, game)
+
+		local old_hud, old_markers = game.hud, game.world_markers
+
+		t.eq(env.mod._world_markers, old_markers)
+		t.eq(old_markers:count("damage_indicator"), 1, "the first HUD's resync gave the hound its vanilla bar")
+
+		if during_init ~= "live" then
+			destroy_hud(env, game, old_hud)
+			t.eq(env.mod._world_markers, nil, "the destroyed element is forgotten")
+			t.eq(runtime.attached, false, "Path R's element went with the HUD")
+		end
+
+		if during_init == "destroyed" then
+			t.raises(function()
+				old_hud:element("HudElementWorldMarkers")
+			end, "attempt to index local 'elements' (a nil value)", "the destroyed HUD errors as vanilla's does")
+		end
+
+		local ok, err = build_hud(env, game, during_init ~= "nil" and old_hud or nil)
+		local new_markers = game.world_markers
+
+		t.ok(ok, "the init hook raised " .. tostring(err))
+		t.eq(env.mod._world_markers, new_markers, "the new element is tracked")
+		t.eq(new_markers:count("damage_indicator"), 1, "the new element got the hound's vanilla bar")
+		t.eq(new_markers._markers_by_type.damage_indicator[1].unit, "hound_1")
+		t.eq(old_markers:count("damage_indicator"), 1, "the old element got nothing")
+
+		-- A live old HUD keeps Path R's element, which DMF then does not inject again
+		-- (custom_hud_elements.lua:90-97).
+		if during_init ~= "live" then
+			t.eq(runtime.attached, r_element(game), "Path R's element of the new HUD attached")
+			t.eq(runtime.has("rager_1"), true)
+		end
+	end
+end
+
+-- A destroyed HUD that UIManager still hands out, as get_hud() ("player") or as _spectator_hud
+-- ("spectator"), is no HUD to the lookups through current_world_markers and hud_elements; the live
+-- HUD beside it is still found. Each caller is called in the Psykhanium, where teardown_r looks the
+-- world-marker element up too.
+local function destroyed_hud_case(which)
+	return function(t)
+		local game = new_game({ mode = "shooting_range", spectator = true })
+
+		game.settings.show_vanilla_boss_bar_indicators = false
+		add_enemy(game, "rager_1")
+
+		local env = load_r(t, game)
+
+		create_hud(env, game)
+
+		local live_boss = which == "player" and game.spectator_boss_health or game.boss_health
+
+		destroy_hud(env, game, which == "player" and game.hud or game.spectator_hud)
+
+		local raised = {}
+
+		for _, call in ipairs({
+			{ "on_setting_changed (hide_existing_boss_indicators)", function()
+				env.mod.on_setting_changed("show_vanilla_boss_bar_indicators")
+			end },
+			-- DMF: the hooks go, the element is removed, then on_disabled (toggling.lua:19-21).
+			{ "on_disabled (teardown_r, then hide_existing_boss_indicators)", function()
+				env.mod._enabled = false
+				game.dmf.remove_injected_hud_elements(env.mod)
+				env.mod.on_disabled()
+			end },
+			{ "on_enabled (current_world_markers, then the resync)", function()
+				env.mod._enabled = true
+				game.dmf.inject_hud_elements(env.mod)
+				env.mod.on_enabled()
+			end },
+		}) do
+			local ok, err = pcall(call[2])
+
+			if not ok then
+				raised[#raised + 1] = call[1] .. ": " .. tostring(err)
+			end
+		end
+
+		t.eq(table.concat(raised, "; "), "", "the callers' errors")
+		t.eq(live_boss.widget.visible, false, "the live HUD's boss indicators are hidden")
+		t.eq(live_boss.dynamic.visible, false)
+		t.eq(env.mod._world_markers, which == "spectator" and game.world_markers or nil,
+			"on_enabled tracks the live player HUD's element only")
+	end
 end
 
 return {
@@ -654,6 +806,35 @@ return {
 
 		find_hook(env, "hook_safe", "HudElementWorldMarkers", "destroy")(game.world_markers)
 		t.eq(env.mod._world_markers, nil)
+	end },
+
+	{ "a HUD rebuilt while get_hud() returns nil (vanilla): the init hook tracks the new element and hands it the vanilla bars", rebuild_case("nil") },
+	{ "a HUD rebuilt while get_hud() returns the destroyed HUD (a mod's rebuild): the init hook raises no error, tracks the new element and hands it the vanilla bars", rebuild_case("destroyed") },
+	{ "a HUD built while get_hud() returns an older live HUD: the init hook tracks the new element, not the older one, and hands it the vanilla bars", rebuild_case("live") },
+	{ "a destroyed player HUD that get_hud() still returns is skipped by on_enabled, the teardown and the boss indicators' hiding", destroyed_hud_case("player") },
+	{ "a destroyed spectator HUD still in _spectator_hud is skipped by the teardown and the boss indicators' hiding", destroyed_hud_case("spectator") },
+
+	-- The resync's own lookup is a fallback: the init hook and on_enabled track an element before
+	-- they call it. In the game nothing is tracked only while no HUD has the element; the test
+	-- forgets the tracked one to reach the lookup from on_setting_changed.
+	{ "a resync with no world-marker element tracked looks up the HUD's and hands it the vanilla bars", function(t)
+		local game = new_game({ mode = "shooting_range" })
+
+		game.settings.chaos_hound_enabled = false
+		add_enemy(game, "rager_1")
+		add_enemy(game, "hound_1", { breed = "chaos_hound" })
+
+		local env = load_r(t, game)
+
+		create_hud(env, game)
+		t.eq(game.world_markers:count("damage_indicator"), 1, "the hound's vanilla bar")
+		game.world_markers:event_remove_world_marker(game.world_markers._markers_by_type.damage_indicator[1].id)
+		env.mod._world_markers = nil
+
+		env.mod.on_setting_changed("chaos_hound_enabled")
+		t.eq(env.mod._world_markers, game.world_markers, "the resync looked the element up")
+		t.eq(game.world_markers:count("damage_indicator"), 1, "and gave the hound its vanilla bar again")
+		t.eq(game.world_markers._markers_by_type.damage_indicator[1].unit, "hound_1")
 	end },
 
 	{ "the boss definitions hook tolerates missing tables and fills complete ones", function(t)
