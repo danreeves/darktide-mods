@@ -2503,7 +2503,7 @@ return {
 		end
 	end },
 
-	{ "the marker file's indicators allocate nothing: 30 markers and 3 boss bars over 1,000 frames", function(t)
+	{ "the indicators allocate nothing: 30 markers of 998ccc2's marker file and 3 boss bars of HealthbarsCore.lua over 1,000 frames", function(t)
 		local w = marker_world(t)
 		local Status, BossStatus, markers, boss_targets = w.Status, w.BossStatus, w.markers, w.boss_targets
 
@@ -2571,7 +2571,7 @@ return {
 		t.eq((after - before) * 1024, 0, "bytes allocated by 1,000 frames")
 	end },
 
-	{ "the marker template hands out the engine through functions only (template clone)", function(t)
+	{ "HealthbarsCore.lua hands out the engine through functions only (template clone)", function(t)
 		local templates = {}
 
 		for i, path in ipairs({ ORACLE_PATH, "Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua" }) do

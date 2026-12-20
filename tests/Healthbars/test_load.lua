@@ -165,7 +165,7 @@ return {
 		t.eq(type(data.options.widgets), "table")
 	end },
 
-	{ "the marker file loads, with its settings and boss bar functions", function(t)
+	{ "HealthbarsCore.lua loads, with its settings and boss bar functions", function(t)
 		local env = t.Env.new()
 
 		load_localization(env)
@@ -182,7 +182,7 @@ return {
 	-- world-marker template's: the fields only the game's world-marker element reads (name,
 	-- screen_clamp and check_line_of_sight, hud_element_world_markers.lua:42, 280, 289) and the three
 	-- functions it calls (:126, 157, 231, 511). The next test compares the values it keeps.
-	{ "the marker file exports the keys of 998ccc2's, less the world-marker template's six", function(t)
+	{ "HealthbarsCore.lua exports the keys of 998ccc2's marker file, less the world-marker template's six", function(t)
 		local env = t.Env.new()
 
 		load_localization(env)
@@ -217,7 +217,7 @@ return {
 	-- HealthbarsDraw.lua's Draw.new, Healthbars.lua's boss definitions) against 998ccc2's marker file,
 	-- frozen as the tests' oracle, which the twin, parity.lua and the status pair run with its own
 	-- values. Both load in one environment, each with its own status engine and layout.
-	{ "the marker file exports the values of 998ccc2's, the tests' frozen oracle", function(t)
+	{ "HealthbarsCore.lua exports the values of 998ccc2's marker file, the tests' frozen oracle", function(t)
 		local env = t.Env.new()
 
 		load_localization(env)

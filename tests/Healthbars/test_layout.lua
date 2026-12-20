@@ -2309,7 +2309,7 @@ return {
 		end
 	end },
 
-	{ "the marker file's widget definitions are the oracle's", function(t)
+	{ "the widget definitions of 998ccc2's marker file and HealthbarsCore.lua are the oracle's", function(t)
 		local definitions = {}
 
 		-- Each side's marker from its marker file and its boss bars from its boss file: the oracle's

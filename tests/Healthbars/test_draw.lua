@@ -2380,7 +2380,7 @@ end)
 -- world-marker template. The mod's folder has none since its core became HealthbarsCore.lua, so it
 -- is refused as a folder without that file is (the bench's stand-in tree), and so is an --oracle
 -- file without the template.
-test("parity.lua refuses the mod's folder (its marker file holds no template), a folder without one and --oracle without it", function(t)
+test("parity.lua refuses the mod's folder (its core is HealthbarsCore.lua, no marker file), a folder without one and --oracle without a template", function(t)
 	t.need_game_source()
 
 	local source = t.Env.game_source():gsub("[/\\]+$", "")
