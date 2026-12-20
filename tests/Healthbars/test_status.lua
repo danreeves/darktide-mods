@@ -109,6 +109,18 @@ local function contains(list, value)
 	return false
 end
 
+-- The index of the entry `id` in `registry` (an engine's own is engine.index), so a test names an
+-- entry by id and an entry added later moves none.
+local function index_of(registry, id)
+	for i = 1, #registry do
+		if registry[i].id == id then
+			return i
+		end
+	end
+
+	error("no registry entry " .. tostring(id))
+end
+
 -- Every toggle of the registry.
 local function toggles(engine)
 	local list = {}
@@ -545,7 +557,7 @@ return {
 			end
 		end
 
-		t.same(Status.REGISTRY[3].sources, { { "flamer_assault" } }, "Burn reads flamer_assault only")
+		t.same(Status.REGISTRY[engine.index.burn].sources, { { "flamer_assault" } }, "Burn reads flamer_assault only")
 		t.eq(Status.tracked_templates({}).holy, nil, "Sanctification counts for no indicator")
 	end },
 
@@ -591,37 +603,44 @@ return {
 		end
 
 		-- The DoTs without a display rule: DoT numbers only hides their icons in every mode.
-		t.eq(Status.REGISTRY[2].dot_display, nil, "Chordclaw Bleed")
-		t.eq(Status.REGISTRY[5].dot_display, nil, "Warpfire")
+		t.eq(Status.REGISTRY[engine.index.chordclaw_bleed].dot_display, nil, "Chordclaw Bleed")
+		t.eq(Status.REGISTRY[engine.index.warpfire].dot_display, nil, "Warpfire")
 	end },
 
 	{ "a registry entry that fails validation raises in tests, and otherwise only it is off and logged", function(t)
 		local base = support(t, "status_engine")
 		local defaults = new_engine(t).Status.DEFAULT_REGISTRY
+		-- { name, the id of the entry the case breaks, the edit, the error }
 		local cases = {
-			{ "a second id", 2, function(e) e.id = "bleed" end, "a second entry with id bleed" },
-			{ "a rule", 1, function(e) e.rule = "sum" end, "unknown rule sum" },
-			{ "a text without _", 1, function(e) e.text._ = nil end, "text has no _" },
-			{ "a text kind", 1, function(e) e.text.stacks = "count" end, "unknown text kind count" },
-			{ "a stat", 8, function(e) e.stat = nil end, "stat is not a stat name" },
-			{ "a product's stats", 9, function(e) e.stat = "damage_taken_modifier" end, "stat is not a list of stat names" },
-			{ "a stat on stacks", 1, function(e) e.stat = "rending_multiplier" end, "stacks and active read no stat" },
-			{ "a literal", 8, function(e) e.sources[1].per = 2.5 end,
+			{ "a second id", "chordclaw_bleed", function(e) e.id = "bleed" end, "a second entry with id bleed" },
+			{ "a rule", "bleed", function(e) e.rule = "sum" end, "unknown rule sum" },
+			{ "a text without _", "bleed", function(e) e.text._ = nil end, "text has no _" },
+			{ "a text kind", "bleed", function(e) e.text.stacks = "count" end, "unknown text kind count" },
+			{ "a stat", "brittleness", function(e) e.stat = nil end, "stat is not a stat name" },
+			{ "a product's stats", "damage_taken", function(e) e.stat = "damage_taken_modifier" end,
+				"stat is not a list of stat names" },
+			{ "a stat on stacks", "bleed", function(e) e.stat = "rending_multiplier" end,
+				"stacks and active read no stat" },
+			{ "a literal", "brittleness", function(e) e.sources[1].per = 2.5 end,
 				"source 1 has a field per; values come from BuffTemplates" },
-			{ "a duration", 8, function(e) e.sources[1].duration = 5 end, "source 1 has a field duration" },
-			{ "a group", 9, function(e) e.sources[12].group = "enfeeble" end, "source 12 has a field group" },
-			{ "a time text on product", 9, function(e) e.text.time = "time" end, "the product rule has no Time (s)" },
-			{ "a keyword", 15, function(e) e.keyword = "jammed" end, "no keyword for jammed" },
-			{ "a provider", 7, function(e) e.provider = "sway" end, "no provider function sway" },
-			{ "a ladder", 8, function(e) e.color.ge[2] = "red" end, "colour ladder step 1" },
-			{ "a time kind", 1, function(e) e.time = "per_stack" end, "time must be" },
-			{ "no sources", 3, function(e) e.sources = {} end, "a buff rule without sources" },
+			{ "a duration", "brittleness", function(e) e.sources[1].duration = 5 end, "source 1 has a field duration" },
+			{ "a group", "damage_taken", function(e) e.sources[12].group = "enfeeble" end,
+				"source 12 has a field group" },
+			{ "a time text on product", "damage_taken", function(e) e.text.time = "time" end,
+				"the product rule has no Time (s)" },
+			{ "a keyword", "weapon_malfunction", function(e) e.keyword = "jammed" end, "no keyword for jammed" },
+			{ "a provider", "stagger", function(e) e.provider = "sway" end, "no provider function sway" },
+			{ "a ladder", "brittleness", function(e) e.color.ge[2] = "red" end, "colour ladder step 1" },
+			{ "a time kind", "bleed", function(e) e.time = "per_stack" end, "time must be" },
+			{ "no sources", "burn", function(e) e.sources = {} end, "a buff rule without sources" },
 		}
 
 		for _, case in ipairs(cases) do
 			local registry = deep_copy(defaults)
+			-- From the default registry: a case may change the entry's id.
+			local broken = index_of(defaults, case[2])
 
-			case[3](registry[case[2]])
+			case[3](registry[broken])
 			t.raises(function()
 				base.new(t, { registry = registry })
 			end, case[4], case[1])
@@ -652,7 +671,7 @@ return {
 				active[st.list[k]] = true
 			end
 
-			t.eq(active[case[2]], nil, case[1] .. ": the broken entry is off")
+			t.eq(active[broken], nil, case[1] .. ": the broken entry is off")
 			t.eq(st.n, engine.Status.COUNT - 1, case[1] .. ": every other entry is active")
 		end
 	end },
@@ -672,7 +691,8 @@ return {
 		local fake = engine:fake()
 		local st = engine:state(engine.BREEDS.gunner)
 
-		t.same(engine.logs, { "Healthbars: status indicator 14 (electrocuted) is disabled: no keyword for electrocuted" })
+		t.same(engine.logs, { "Healthbars: status indicator " .. engine.index.electrocuted ..
+			" (electrocuted) is disabled: no keyword for electrocuted" })
 		fake:add("shock_effect", 0)
 		fake:add("psyker_protectorate_spread_chain_lightning_interval", 0)
 		fake:add("minion_weapon_malfunction", 0)
@@ -859,7 +879,8 @@ return {
 		end
 
 		-- An entry none of whose sources counts is never enabled.
-		local only = { deep_copy(new_engine(t).Status.DEFAULT_REGISTRY[12]) }
+		local defaults = new_engine(t).Status.DEFAULT_REGISTRY
+		local only = { deep_copy(defaults[index_of(defaults, "thunderstrike")]) }
 		local buff_settings = settings({ enum = t.Env.enum })
 
 		buff_settings.stat_buff_types.impact_modifier = "max_value"

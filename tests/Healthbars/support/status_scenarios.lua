@@ -112,6 +112,28 @@ end
 
 Scenarios.TOGGLES = TOGGLES
 
+-- The indicators the seeded runs (Scenarios.fuzz) draw a toggle and a display setting from: the 15
+-- that INDICATORS listed before increment 13, by id in its order. A draw is an index into these
+-- lists, so they stay frozen: an indicator added to INDICATORS later changes no seed's draws, and
+-- its own events in the fuzz need a generator of their own. Groups A and C still walk every
+-- indicator.
+local FUZZ_IDS = { "stagger", "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "warpfire", "toxin", "electrocuted",
+	"weapon_malfunction", "brittleness", "skullcrusher", "thunderstrike", "melee_damage_taken", "damage_taken",
+	"empyric_shock" }
+local FUZZ_INDICATORS = {}
+local FUZZ_TOGGLES = {}
+
+for i = 1, #FUZZ_IDS do
+	for k = 1, #INDICATORS do
+		if INDICATORS[k].id == FUZZ_IDS[i] then
+			FUZZ_INDICATORS[i] = INDICATORS[k]
+		end
+	end
+
+	assert(FUZZ_INDICATORS[i], "no indicator " .. FUZZ_IDS[i])
+	FUZZ_TOGGLES[i] = FUZZ_INDICATORS[i].toggle
+end
+
 -- The settings a status scenario changes, in a fixed order (the reset walks them in it).
 local STATUS_SETTINGS = { "dot_numbers_only", "dot_text_font_size", "debuff_text_font_size",
 	"show_vanilla_boss_bar_indicators" }
@@ -1143,10 +1165,11 @@ function Scenarios.fuzz(t, count, frames, first)
 	local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 	local names = fixture.names
 	local breeds = { "executor", "gunner", "poxwalker", "crusher" }
+	-- The frozen indicators' display settings (FUZZ_IDS).
 	local modes = {}
 
-	for i = 1, #INDICATORS do
-		local indicator = INDICATORS[i]
+	for i = 1, #FUZZ_INDICATORS do
+		local indicator = FUZZ_INDICATORS[i]
 
 		if indicator.mode then
 			modes[#modes + 1] = { indicator.mode, mode_values(t, indicator.mode, indicator.outside) }
@@ -1191,7 +1214,7 @@ function Scenarios.fuzz(t, count, frames, first)
 			end
 
 			if rnd(140) == 0 then
-				at(f, { "set", TOGGLES[1 + rnd(#TOGGLES)], rnd(4) ~= 0 })
+				at(f, { "set", FUZZ_TOGGLES[1 + rnd(#FUZZ_TOGGLES)], rnd(4) ~= 0 })
 			end
 
 			if rnd(200) == 0 then
