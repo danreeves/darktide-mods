@@ -959,7 +959,9 @@ return {
 	-- else the world markers; a named renderer the tree does not draw with is refused. The stand-in
 	-- trees (fixtures/bench_trees/) hold only what decides it and draw nothing: path_r_only is a
 	-- Healthbars from R4 on, switch_r one whose switch defaults to Path R, markers_only one before
-	-- Path R. record.lua --compare's header and the result line both name the renderer that drew.
+	-- Path R, and switch_fixed one whose switch ignores the session flag and chooses the world
+	-- markers, so that renderer=r has Path R's runtime and still is not what draws.
+	-- record.lua --compare's header and the result line both name the renderer that drew.
 	{ "the bench draws with the tree's own renderer unless one is named, and the header names it", function(t)
 		t.need_game_source()
 
@@ -974,6 +976,8 @@ return {
 			{ "markers_only", nil, "markers" },
 			{ "markers_only", "markers", "markers" },
 			{ "markers_only", "r", false, "renderer=r: this Healthbars has no Path R runtime" },
+			{ "switch_fixed", nil, "markers" },
+			{ "switch_fixed", "r", false, "renderer=r: this Healthbars draws with markers" },
 		}
 
 		for _, case in ipairs(cases) do
