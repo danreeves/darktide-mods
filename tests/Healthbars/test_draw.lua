@@ -2328,6 +2328,12 @@ test("parity.lua --grid: the DoT and debuff slots are the world-marker element's
 	t.eq(count("view_differences"), 0, output)
 	t.eq(count("frames"), 300, "every cell and the floor's frames")
 
+	-- The grid is the same every run, so its counts are pinned: they include Sanctification's slots,
+	-- from holy among its DoTs (without holy: 34451 icons, 30142 texts and 93401 calls).
+	t.eq(count("icons"), 35990, "icons drawn: " .. line)
+	t.eq(count("texts"), 32225, "texts drawn: " .. line)
+	t.eq(count("calls"), 97023, "draw calls: " .. line)
+
 	-- Every counted state was reached.
 	for _, name in ipairs({ "icons", "texts", "centred", "numbers_only", "label_row", "labels", "two_rows", "ninth",
 		"grid_only", "dead", "transparent", "floor", "font_floor", "capped_frames" }) do

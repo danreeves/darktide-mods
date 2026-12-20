@@ -245,7 +245,8 @@ local KILL = {}
 -- hit two frames after each hit merges into its number.
 --
 -- With `status`, every enemy carries Bleed at its cap, Skullcrusher counting down in Time (s), Focus
--- Target and 5 stacks of Sanctification (support/fake_buff_extension.lua): Bleed refreshed at its cap
+-- Target and 5 stacks of Sanctification in Time (s), its stacks x 1 s, the only Time (s) worked out
+-- per stack (support/fake_buff_extension.lua): Bleed refreshed at its cap
 -- every 30 frames, before it runs out, Sanctification's 1 s started again every 15, and
 -- Skullcrusher's time left started again every 120 (the same texts come back), and
 -- the records poll them (R3): due polls, slot
@@ -487,11 +488,12 @@ local function churn_world(t, is_server, element, numbers, status)
 	}
 
 	if status then
-		for _, kind in ipairs({ "bleed", "skullcrusher", "damage_taken", "stagger" }) do
+		for _, kind in ipairs({ "bleed", "skullcrusher", "damage_taken", "stagger", "sanctification" }) do
 			options.settings[kind] = true
 		end
 
 		options.settings.skullcrusher_display = "time"
+		options.settings.sanctification_display = "time"
 		options.features = { show_dots = true, show_debuffs = true }
 	end
 	local w
@@ -719,8 +721,9 @@ local function measure_churn(t, is_server, element, numbers, status)
 			t.ok(churn.slots - slots >= FRAMES, where .. ": status slots drawn in the measured frames")
 		end
 
-		-- Skullcrusher counts down in Time (s) on the live enemies.
-		local counting = 0
+		-- Skullcrusher counts down in Time (s) on the live enemies, and Sanctification shows its 5 stacks
+		-- x 1 s.
+		local counting, sanctified = 0, 0
 
 		for i = 1, #churn.units do
 			local e = st.by_unit[churn.units[i]]
@@ -728,14 +731,18 @@ local function measure_churn(t, is_server, element, numbers, status)
 
 			for k = 1, state and state.n or 0 do
 				local entry = state.list[k]
+				local id = st.Status.IDS[entry]
 
-				if st.Status.IDS[entry] == "skullcrusher" and state.time[entry] then
+				if id == "skullcrusher" and state.time[entry] then
 					counting = counting + 1
+				elseif id == "sanctification" and state.time[entry] == 5 then
+					sanctified = sanctified + 1
 				end
 			end
 		end
 
 		t.ok(counting >= 40, where .. ": Skullcrusher counting down on " .. counting .. " enemies")
+		t.ok(sanctified >= 40, where .. ": Sanctification in Time (s) on " .. sanctified .. " enemies")
 	else
 		t.eq(st.n_states, 0, where .. ": no status state")
 	end

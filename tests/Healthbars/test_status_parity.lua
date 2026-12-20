@@ -103,7 +103,9 @@ local function scenarios_of(t)
 	return support(t, "status_scenarios").load(t)
 end
 
--- Every scenario shows an indicator in some frame, except those named in `empty`.
+-- Every scenario shows an indicator in some frame, except those named in `empty`. A call passes
+-- run_all's first result alone, in parentheses: its second (the overflow counts, one for every
+-- scenario) would become `empty` and exempt them all.
 local function all_shown(t, shown, empty)
 	for name, frames in pairs(shown) do
 		if not (empty and empty[name]) then
@@ -578,7 +580,7 @@ return {
 	end },
 
 	{ "group A: every indicator in every display mode", function(t)
-		all_shown(t, run_all(t, scenarios_of(t).group_a(t)))
+		all_shown(t, (run_all(t, scenarios_of(t).group_a(t))))
 	end },
 
 	{ "group B: combinations", function(t)
@@ -595,11 +597,11 @@ return {
 	end },
 
 	{ "group C: settings timing", function(t)
-		all_shown(t, run_all(t, scenarios_of(t).group_c(t)))
+		all_shown(t, (run_all(t, scenarios_of(t).group_c(t))))
 	end },
 
 	{ "group D: lifecycle", function(t)
-		all_shown(t, run_all(t, scenarios_of(t).group_d(t)))
+		all_shown(t, (run_all(t, scenarios_of(t).group_d(t))))
 	end },
 
 	{ "group E: breeds", function(t)
@@ -608,11 +610,11 @@ return {
 	end },
 
 	{ "group F: Stagger", function(t)
-		all_shown(t, run_all(t, scenarios_of(t).group_f(t)))
+		all_shown(t, (run_all(t, scenarios_of(t).group_f(t))))
 	end },
 
 	{ "group G: boss bars", function(t)
-		all_shown(t, run_all(t, scenarios_of(t).group_g(t)))
+		all_shown(t, (run_all(t, scenarios_of(t).group_g(t))))
 	end },
 
 	{ "group H: boss targets of their own trading the boss bars", function(t)

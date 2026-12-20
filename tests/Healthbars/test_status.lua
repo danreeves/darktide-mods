@@ -301,6 +301,24 @@ local function states_differ_by_id(ea, a, eb, b, breed)
 	return nil
 end
 
+-- How many entries a poll walks in each combo (1 to 3): HealthbarsStatus.lua's LIST_N, read through
+-- Status.refresh, which fills it.
+local function list_n(Status)
+	local k = 1
+
+	while true do
+		local name, value = debug.getupvalue(Status.refresh, k)
+
+		assert(name, "Status.refresh reads no LIST_N")
+
+		if name == "LIST_N" then
+			return value
+		end
+
+		k = k + 1
+	end
+end
+
 -- ---------------------------------------------------------------------------
 -- The indicators of 998ccc2's marker file and the core's boss bars over many frames, for their allocation test
 -- ---------------------------------------------------------------------------
@@ -1494,6 +1512,9 @@ return {
 				engines[e]:refresh()
 			end
 
+			-- A's polls walk B's entries: the switched-off entry is in no combo's list.
+			t.same(list_n(a.Status), list_n(b.Status), "step " .. step .. ": the entries a poll walks, per combo")
+
 			carried = carried + ((fakes[1][1]:current_stacks("holy") or 0) > 0 and 1 or 0)
 
 			for v = 1, #variants do
@@ -2079,7 +2100,9 @@ return {
 	end },
 
 	{ "a poll allocates nothing, and keeps no buff or extension (UT-11)", function(t)
-		local engine = new_engine(t, { settings = { chordclaw_bleed_display = "time", stagger = true } })
+		-- Sanctification in Time (s): its stacks x 1 s, the only Time (s) worked out per stack.
+		local engine = new_engine(t, { settings = { chordclaw_bleed_display = "time", stagger = true,
+			sanctification_display = "time" } })
 		local Status, Layout = engine.Status, engine.env:load("Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua")
 		local fake = engine:fake({ expire = false })
 		local st = engine:state(engine.BREEDS.gunner)
@@ -2100,6 +2123,7 @@ return {
 
 		-- The buffs change through their fields, as the game writes them (the fake's helpers allocate).
 		local bleed, rending, long = fake:instance("bleed"), fake:instance("rending_debuff"), fake:instance("bleed_long")
+		local holy = fake:instance("holy")
 
 		local function set_stacks(buff, stacks)
 			buff.__d.stacks, buff._template_context.stack_count = stacks, stacks
@@ -2111,6 +2135,7 @@ return {
 
 				set_stacks(bleed, 1 + k % 8)
 				set_stacks(rending, 1 + k % 5)
+				set_stacks(holy, 1 + k % 20)
 				long.__d.progress, long._duration_progress = progress, progress
 				engine.stagger_left = 3 - (k % 30) / 10
 				engine:poll(st, fake)
@@ -2131,6 +2156,8 @@ return {
 		t.eq(allocated(function()
 			run(1000)
 		end), 0, "KB allocated by 1,000 polls")
+		-- The last poll's 1 + 1000 % 20 stacks.
+		t.eq(st.time[engine.index.sanctification], 1, "Sanctification's Time (s)")
 
 		local weak = setmetatable({}, { __mode = "k" })
 		local kept = engine:state(engine.BREEDS.gunner)

@@ -150,6 +150,9 @@ for i = 1, #MODE_SETTINGS do
 	STATUS_SETTINGS[#STATUS_SETTINGS + 1] = MODE_SETTINGS[i]
 end
 
+-- Sanctification's colour, which is not its mode (Warpfire's colour is Warpfire's).
+STATUS_SETTINGS[#STATUS_SETTINGS + 1] = "sanctification_color_option"
+
 table.sort(STATUS_SETTINGS)
 
 local function new_events()
@@ -765,14 +768,16 @@ function Scenarios.group_c(t)
 
 	do
 		-- A settings reset in DMF's order (one change per setting, all in one frame), and a slider
-		-- dragged: a revision every frame.
+		-- dragged: a revision every frame. Sanctification shows in its third colour until the reset.
 		local defaults = Parity.defaults(t)
 		local events, at = new_events()
 		local settings = { dot_numbers_only = true, dot_text_font_size = 20, debuff_text_font_size = 11,
-			skullcrusher_display = "percent", bleed_display = "icon_only", stagger = true }
+			skullcrusher_display = "percent", bleed_display = "icon_only", stagger = true,
+			sanctification_color_option = "sanctification_color_option_three" }
 
 		at(2, { "add", "bleed", 3 })
 		at(2, { "add", "increase_damage_received_while_staggered", 4 })
+		at(2, { "add", "holy", 3 })
 		at(2, { "stagger", "end", 10 })
 
 		for i = 1, #STATUS_SETTINGS do
