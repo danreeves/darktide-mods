@@ -1,6 +1,6 @@
 -- Every mod file loads in the test environment, and what it registers at load is what the
--- current version registers. A deliberate change to hooks, packages or widget passes updates
--- the expected lists here in the same commit.
+-- current version registers. A deliberate change to hooks or packages updates the expected lists
+-- here in the same commit.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 -- 998ccc2's HealthbarMarker.lua, frozen as the tests' oracle (test_status_parity pins it).
