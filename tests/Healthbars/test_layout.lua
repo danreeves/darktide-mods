@@ -2202,13 +2202,19 @@ return {
 	end },
 
 	{ "the writers allocate nothing", function(t)
+		-- The marker's writer through 998ccc2's file (frozen), the boss bars' through the mod's: in one
+		-- environment two engines and two layouts (mod:io_dofile loads each file anew), each side with
+		-- its own, from its own state to its own widget.
 		local env, template, Status, Layout = load_marker(t, FROZEN_PATH)
+		local boss_module = env:load(MARKER_PATH)
+		local BossStatus, BossLayout = boss_module.get_status()
 		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
 		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
 		local fake = Fake.new({ templates = fixture.templates, expire = false })
 		local widget = new_widget(env, template.create_widget_defintion(template, "pivot"))
 		local st = Status.new_state(Parity.BREEDS.gunner, 0)
+		local boss_st = BossStatus.new_state(Parity.BREEDS.gunner, 0)
 		local grid = Layout.overhead_grid(120, 6)
 
 		for _, name in ipairs({ "bleed", "flamer_assault", "warp_fire", "rending_debuff", "increase_damage_taken",
@@ -2219,11 +2225,13 @@ return {
 		fake:update(0)
 		env.settings.dot_numbers_only = true
 		template.on_settings_changed()
+		boss_module.on_settings_changed()
 
 		local revision = template.get_settings_revision()
+		local boss_revision = boss_module.get_settings_revision()
 
-		local boss = new_widget(env, template.create_vanilla_boss_indicator_definition(305, 0))
-		local empty = Status.new_state(Parity.BREEDS.plague_ogryn, 0)
+		local boss = new_widget(env, boss_module.create_vanilla_boss_indicator_definition(305, 0))
+		local empty = BossStatus.new_state(Parity.BREEDS.plague_ogryn, 0)
 		-- Every row key: two rows, one row, a name the rows reach (above it) and one they clear. A bar
 		-- 83 wide holds 3 at full size, so the writer shrinks the rows in every one of them.
 		local rows = { false, true, -1000, 1000 }
@@ -2233,21 +2241,24 @@ return {
 		boss.content.healthbars_row_width = 83
 
 		local function frame(i)
-			local target = i % 5 == 0 and empty or st
+			local target = i % 5 == 0 and empty or boss_st
 
 			Status.refresh(revision, false)
 			Status.poll(st, fake, "enemy", 3)
 			Layout.apply_overhead(widget.content, widget.style, st, grid, i % 2 == 0, revision)
+			BossStatus.refresh(boss_revision, false)
+			BossStatus.poll(boss_st, fake, "enemy", 3)
 			written_n = target.n
-			Layout.apply_boss(boss, target, rows[i % 4 + 1], Status.counters.resolves)
+			BossLayout.apply_boss(boss, target, rows[i % 4 + 1], BossStatus.counters.resolves)
 
 			if i % 3 == 0 then
 				Status.clear(st)
 				Layout.clear_overhead(widget.content, st)
+				BossStatus.clear(boss_st)
 			end
 
 			if i % 7 == 0 then
-				Layout.hide_boss(boss)
+				BossLayout.hide_boss(boss)
 			end
 		end
 
@@ -2259,7 +2270,7 @@ return {
 		end
 
 		local before = collectgarbage("count")
-		local shrinks = Layout.counters.boss_shrinks
+		local shrinks = BossLayout.counters.boss_shrinks
 
 		for i = 1, 1000 do
 			frame(i)
@@ -2270,8 +2281,8 @@ return {
 		collectgarbage("restart")
 		t.ok(st.n >= 7, "indicators: " .. st.n)
 		t.eq(after - before, 0, "KB allocated")
-		t.ok(Layout.counters.boss_shrinks > shrinks, "shrunk rows in the window: " ..
-			(Layout.counters.boss_shrinks - shrinks))
+		t.ok(BossLayout.counters.boss_shrinks > shrinks, "shrunk rows in the window: " ..
+			(BossLayout.counters.boss_shrinks - shrinks))
 
 		-- A frame of the window's kind with the name the rows reach: every indicator above it, shrunk to
 		-- the bar from slot 2; slot 1 empty, where the definition has it.
