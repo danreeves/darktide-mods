@@ -2258,12 +2258,17 @@ local function quote(text)
 	return '"' .. text:gsub('"', '\\"') .. '"'
 end
 
+-- The marker file parity.lua runs as the world-marker oracle (its --oracle), named explicitly.
+local function oracle(t)
+	return t.root .. "Healthbars/scripts/mods/Healthbars/HealthbarMarker.lua"
+end
+
 test("parity.lua: the bars are the world-marker element's, call for call, over the render settings", function(t)
 	t.need_game_source()
 
 	local source = t.Env.game_source():gsub("[/\\]+$", "")
-	local command = string.format("%s -joff %s %s %s 2>&1", quote(t.interpreter), quote(t.root ..
-		"scripts/bench/healthbars/parity.lua"), quote(source), quote(t.root .. "Healthbars"))
+	local command = string.format("%s -joff %s %s %s --oracle %s 2>&1", quote(t.interpreter), quote(t.root ..
+		"scripts/bench/healthbars/parity.lua"), quote(source), quote(t.root .. "Healthbars"), quote(oracle(t)))
 
 	-- cmd.exe drops the outer quotes of a command line that starts with one.
 	if package.config:sub(1, 1) == "\\" then
@@ -2296,8 +2301,8 @@ test("parity.lua --grid: the DoT and debuff slots are the world-marker element's
 	t.need_game_source()
 
 	local source = t.Env.game_source():gsub("[/\\]+$", "")
-	local command = string.format("%s -joff %s %s %s --grid 2>&1", quote(t.interpreter), quote(t.root ..
-		"scripts/bench/healthbars/parity.lua"), quote(source), quote(t.root .. "Healthbars"))
+	local command = string.format("%s -joff %s %s %s --grid --oracle %s 2>&1", quote(t.interpreter), quote(t.root ..
+		"scripts/bench/healthbars/parity.lua"), quote(source), quote(t.root .. "Healthbars"), quote(oracle(t)))
 
 	-- cmd.exe drops the outer quotes of a command line that starts with one.
 	if package.config:sub(1, 1) == "\\" then
@@ -2332,8 +2337,8 @@ test("parity.lua --texts: the damage numbers, DPS reports and labels are the wor
 	t.need_game_source()
 
 	local source = t.Env.game_source():gsub("[/\\]+$", "")
-	local command = string.format("%s -joff %s %s %s --texts 2>&1", quote(t.interpreter), quote(t.root ..
-		"scripts/bench/healthbars/parity.lua"), quote(source), quote(t.root .. "Healthbars"))
+	local command = string.format("%s -joff %s %s %s --texts --oracle %s 2>&1", quote(t.interpreter), quote(t.root ..
+		"scripts/bench/healthbars/parity.lua"), quote(source), quote(t.root .. "Healthbars"), quote(oracle(t)))
 
 	-- cmd.exe drops the outer quotes of a command line that starts with one.
 	if package.config:sub(1, 1) == "\\" then
@@ -2367,6 +2372,57 @@ test("parity.lua --texts: the damage numbers, DPS reports and labels are the wor
 	end
 
 	t.ok(count("numbered") > count("numbered_in_view"), "numbered candidates out of view too: " .. line)
+end)
+
+-- Without --oracle parity.lua runs the folder's own HealthbarMarker.lua while it holds the
+-- world-marker template; a folder without it (a Healthbars from R4 on, here the bench's stand-in
+-- tree without that file) and an --oracle file without the template are refused by name.
+test("parity.lua runs the folder's marker file by default and refuses a folder or --oracle without the template", function(t)
+	t.need_game_source()
+
+	local source = t.Env.game_source():gsub("[/\\]+$", "")
+
+	local function parity(folder, ...)
+		local parts = { quote(t.interpreter), "-joff", quote(t.root .. "scripts/bench/healthbars/parity.lua"), quote(source),
+			quote(folder) }
+
+		for i = 1, select("#", ...) do
+			parts[#parts + 1] = quote((select(i, ...)))
+		end
+
+		local command = table.concat(parts, " ") .. " 2>&1"
+
+		-- cmd.exe drops the outer quotes of a command line that starts with one.
+		if package.config:sub(1, 1) == "\\" then
+			command = '"' .. command .. '"'
+		end
+
+		local pipe = assert(io.popen(command, "r"))
+		local output = pipe:read("*a")
+
+		pipe:close()
+
+		return output
+	end
+
+	-- The first 4 render-setting cells, with the folder's own marker file.
+	local output = parity(t.root .. "Healthbars", "4")
+	local line = output:match("parity: [^\n]*")
+
+	t.ok(line, "parity.lua printed no result:\n" .. output)
+	t.eq(tonumber(line:match("frames=(%d+)")), 4, line)
+	t.eq(tonumber(line:match(" differences=(%d+)")), 0, line)
+
+	local tree = t.root .. "tests/Healthbars/fixtures/bench_trees/path_r_only"
+
+	output = parity(tree, "4")
+	t.ok(not output:find("parity: ", 1, true), output)
+	t.ok(output:find("HealthbarMarker.lua holds no world-marker template; name the marker file to run as the oracle " ..
+		"with --oracle <file>", 1, true), output)
+
+	output = parity(tree, "4", "--oracle", tree .. "/scripts/mods/Healthbars/Healthbars.lua")
+	t.ok(not output:find("parity: ", 1, true), output)
+	t.ok(output:find("Healthbars.lua holds no world-marker template\n", 1, true), output)
 end)
 
 return tests

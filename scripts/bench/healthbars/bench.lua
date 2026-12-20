@@ -11,7 +11,8 @@
 --     setting changed); see README.md
 --   mode: time (default) | count
 --   options, as key=value, anywhere after the Healthbars folder:
---     renderer=markers (default) | r: the world-marker template, or Path R's HUD element
+--     renderer=markers | r: the world-marker template, or Path R's HUD element; without it the
+--       renderer the tree draws with by default (see README.md)
 --     los=default | assume_clear: new bars start in clear view (see README.md)
 --     peer=default | client: client takes away what only a host knows (see README.md)
 --     schedule=staggered (default) | legacy: the DoT and debuff indicators' poll schedule, through the
@@ -41,7 +42,8 @@ end
 local SCENARIO, CONFIG = POSITIONAL[1] or "heavy", POSITIONAL[2] or "bars"
 local FRAMES = tonumber(POSITIONAL[3] or "3600")
 local MODE = POSITIONAL[4] or "time"
-local RENDERER = OPTIONS.renderer or "markers"
+-- Nil until the mod has loaded when no renderer is given (see "Load the mod").
+local RENDERER = OPTIONS.renderer
 local LOS = OPTIONS.los or "default"
 local PEER = OPTIONS.peer or "default"
 local SCHEDULE = OPTIONS.schedule or "staggered"
@@ -77,7 +79,8 @@ for key in pairs(OPTIONS) do
 end
 
 if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (MODE ~= "time" and MODE ~= "count")
-	or bad_option or (RENDERER ~= "markers" and RENDERER ~= "r") or (LOS ~= "default" and LOS ~= "assume_clear")
+	or bad_option or (RENDERER ~= nil and RENDERER ~= "markers" and RENDERER ~= "r")
+	or (LOS ~= "default" and LOS ~= "assume_clear")
 	or (PEER ~= "default" and PEER ~= "client") or (SCHEDULE ~= "staggered" and SCHEDULE ~= "legacy")
 	or not BOSS or BOSS < 0 or BOSS > 12 or BOSS % 1 ~= 0
 	or (OCCUPANT ~= nil and OCCUPANT ~= "compass") or not MARKS or MARKS < 0 or MARKS > 3 or MARKS % 1 ~= 0
@@ -149,7 +152,8 @@ end
 
 local N = require("natives")
 
--- What record.lua writes in the header of a file for compare.lua.
+-- What record.lua writes in the header of a file for compare.lua. The renderer is the one that
+-- draws, set once the mod has loaded (see "Load the mod").
 N.bench_info = { renderer = RENDERER, config = CONFIG, draw_layer = DRAW_LAYER }
 
 if RENDER_PASS then
@@ -1163,9 +1167,10 @@ if WITH_MOD then
 	collect_defaults(data.options and data.options.widgets, mod_settings)
 	apply_config(mod_settings)
 
-	-- The renderer is a session flag the mod reads at load (Healthbars.lua, mod._renderer).
-	if RENDERER == "r" then
-		mod_object:persistent_table("dev").renderer = "r"
+	-- The renderer is a session flag the mod reads at load (Healthbars.lua, mod._renderer), set when
+	-- renderer= names one; a tree without the switch ignores it.
+	if RENDERER then
+		mod_object:persistent_table("dev").renderer = RENDERER
 	end
 
 	-- So is the indicators' poll schedule (Healthbars.lua, status_schedule); older trees ignore it.
@@ -1179,17 +1184,33 @@ if WITH_MOD then
 		mod_object.on_all_mods_loaded()
 	end
 
-	runtime = RENDERER == "r" and mod_object._hb_runtime or nil
+	-- The renderer that draws, now that the mod has loaded: the one the tree's renderer switch chose
+	-- (mod._renderer, from the session flag or the tree's default) where the tree has the switch;
+	-- else Path R where it has Path R's runtime, its only renderer; else the world markers (a tree
+	-- before Path R). A renderer named by renderer= must be the one that draws.
+	local hb_runtime = mod_object._hb_runtime
+	local drawing = rawget(mod_object, "_renderer") or (hb_runtime and "r") or "markers"
 
-	if RENDERER == "r" and not runtime then
+	if RENDERER == "r" and not hb_runtime then
 		error("renderer=r: this Healthbars has no Path R runtime (mod._hb_runtime)")
+	elseif RENDERER == "markers" and drawing ~= "markers" then
+		error("renderer=markers: this Healthbars has no world-marker renderer (no renderer switch, mod._renderer)")
+	elseif RENDERER and RENDERER ~= drawing then
+		error("renderer=" .. RENDERER .. ": this Healthbars draws with " .. drawing)
 	end
+
+	RENDERER = drawing
+	runtime = RENDERER == "r" and hb_runtime or nil
 
 	-- New records start in clear view (los=assume_clear; for the markers see settle_new_markers).
 	if runtime and LOS == "assume_clear" then
 		runtime.dev.los_assume_clear = true
 	end
+else
+	RENDERER = RENDERER or "markers"
 end
+
+N.bench_info.renderer = RENDERER
 
 -- HUD init after the mod, as in a mission: DMF hooks on HudElementWorldMarkers.init are in place.
 create_hud()
@@ -1689,43 +1710,51 @@ local marker_samples, visible_samples = 0, 0
 local truth_on_screen, truth_damaged_on_screen = 0, 0
 local truth_debuffed_on_screen, truth_debuffs_on_screen = 0, 0
 local shown_debuff_bars, shown_debuffs = 0, 0
--- The status engine's counters (HealthbarsStatus.lua) when measuring starts, through the marker
--- template's get_status, which Path R's runtime hands out too (renderer=r: no marker to ask); nil
--- for a tree without the engine, or whose runtime does not hand it out.
+-- The status engine's counters (HealthbarsStatus.lua) when measuring starts, through the get_status
+-- that Path R's runtime hands out (the marker template's, so one engine whichever renderer draws),
+-- or else a world marker's template's (a tree before Path R, or whose runtime does not hand it
+-- out); nil for a tree without the engine.
 local status_at_start
 
-local function status_counters()
-	local get_status = runtime and runtime.get_status
+-- That get_status (see status_at_start), or nil.
+local function engine_getter()
+	local hb_runtime = mod_object and mod_object._hb_runtime
+	local get_status = hb_runtime and hb_runtime.get_status
 
-	if not runtime then
-		for _, m in ipairs(world_markers and world_markers._markers or {}) do
-			get_status = m.template and m.template.get_status
+	if type(get_status) == "function" then
+		return get_status
+	end
 
-			if type(get_status) == "function" then
-				break
-			end
+	for _, m in ipairs(world_markers and world_markers._markers or {}) do
+		get_status = m.template and m.template.get_status
+
+		if type(get_status) == "function" then
+			return get_status
 		end
 	end
 
-	local status = type(get_status) == "function" and get_status()
+	return nil
+end
+
+local function status_counters()
+	local get_status = engine_getter()
+	local status = get_status and get_status()
 	local counters = status and status.counters
 
 	return counters and { polls = counters.polls, buffs_scanned = counters.buffs_scanned } or nil
 end
 
 -- A boss bar counter so far, from the layout's counters (HealthbarsLayout.lua's Layout.counters, the
--- second value of the marker template's get_status): boss_writes, the widgets written, or
--- boss_shrinks, the writes whose row was shrunk; nil for a tree without it.
+-- second value of get_status, see engine_getter): boss_writes, the widgets written, or boss_shrinks,
+-- the writes whose row was shrunk; nil for a tree without it.
 local function boss_counter(name)
-	for _, m in ipairs(world_markers and world_markers._markers or {}) do
-		local get_status = m.template and m.template.get_status
+	local get_status = engine_getter()
 
-		if type(get_status) == "function" then
-			local _, layout = get_status()
-			local counters = type(layout) == "table" and layout.counters
+	if get_status then
+		local _, layout = get_status()
+		local counters = type(layout) == "table" and layout.counters
 
-			return type(counters) == "table" and counters[name] or nil
-		end
+		return type(counters) == "table" and counters[name] or nil
 	end
 
 	return nil

@@ -1,7 +1,8 @@
 -- The buff audit, tools/audit_buffs.lua (regression test UT-17): its scan of the game's buff
 -- template files, and the list of templates with a DoT keyword, a damage-taken stat or a rending
 -- stat that the status engine does not track, each of which must be reviewed in
--- fixtures/audit_review.lua. Its live mode (dt-cli, in the game) is not run here.
+-- fixtures/audit_review.lua. Its live mode (dt-cli, in the game) runs here only against stand-ins,
+-- for where it finds the status engine.
 
 local function audit(t)
 	return dofile(t.root .. "tests/Healthbars/tools/audit_buffs.lua")
@@ -103,6 +104,104 @@ return {
 			"rending later stat rending_multiplier",
 			"rending single stat rending_multiplier (via later)",
 		})
+	end },
+
+	-- The live mode, as dt-cli runs the file in the game (Managers set, no arg): the live templates,
+	-- and the engine from the world markers' Healthbars template, or else from Path R's runtime, which
+	-- hands out the same function. Stand-ins: the templates, the HUD's world-marker element, and two
+	-- engines that track different templates, so the result shows which one was asked.
+	{ "the live mode takes the engine from the world markers' template, else from Path R's runtime", function(t)
+		local BuffTemplates = {
+			bleed = { keywords = { "bleeding" } },
+			flames = { keywords = { "burning" } },
+			brittle = { stat_buffs = { rending_multiplier = 0.1 } },
+			plain = { stat_buffs = { max_health_modifier = 0.1 } },
+		}
+
+		local function engine(...)
+			local names = { ... }
+
+			return {
+				tracked_templates = function(out)
+					for i = 1, #names do
+						out[names[i]] = true
+					end
+
+					return out
+				end,
+			}
+		end
+
+		local marker_engine, runtime_engine = engine("bleed", "flames"), engine("bleed")
+
+		local function live(marker_templates, healthbars)
+			local env = setmetatable({}, { __index = _G })
+			local element = { _marker_templates = marker_templates }
+
+			env._G = env
+			env.Managers = {
+				ui = {
+					get_hud = function()
+						return {
+							element = function(_, name)
+								return name == "HudElementWorldMarkers" and element or nil
+							end,
+						}
+					end,
+				},
+			}
+			env.get_mod = function(name)
+				return name == "Healthbars" and healthbars or nil
+			end
+			env.require = function(path)
+				return path == "scripts/settings/buff/buff_templates" and BuffTemplates or require(path)
+			end
+
+			local chunk = assert(loadfile(t.root .. "tests/Healthbars/tools/audit_buffs.lua"))
+
+			setfenv(chunk, env)
+
+			return chunk()
+		end
+
+		local function names(result)
+			local list = {}
+
+			for i, candidate in ipairs(result.candidates or {}) do
+				list[i] = candidate[1] .. " " .. candidate[2]
+			end
+
+			return list
+		end
+
+		local function get_status_of(Status)
+			return function()
+				return Status, {}
+			end
+		end
+
+		-- The world markers hold Healthbars' template: its engine, even with a runtime.
+		local result = live({ custom_healthbar = { get_status = get_status_of(marker_engine) } },
+			{ _hb_runtime = { get_status = get_status_of(runtime_engine) } })
+
+		t.eq(result.error, nil)
+		t.eq(result.templates, 4)
+		t.eq(result.tracked, 2)
+		t.same(names(result), { "rending brittle" })
+
+		-- No Healthbars template in the world markers (Path R draws, or a Healthbars without the world
+		-- markers): Path R's runtime's engine.
+		result = live({}, { _hb_runtime = { get_status = get_status_of(runtime_engine) } })
+		t.eq(result.error, nil)
+		t.eq(result.tracked, 1)
+		t.same(names(result), { "dot flames", "rending brittle" })
+
+		-- Neither: an error, no candidates.
+		for _, healthbars in ipairs({ {}, { _hb_runtime = {} }, false }) do
+			result = live({}, healthbars or nil)
+			t.ok(result.error and result.error:find("no Healthbars status engine", 1, true), tostring(result.error))
+			t.eq(result.candidates, nil)
+		end
 	end },
 
 	{ "the audit of the game's templates lists the known untracked sources and no tracked one (game source)", function(t)

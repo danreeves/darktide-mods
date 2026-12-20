@@ -16,8 +16,10 @@
 -- Path R (the HUD element HudElementHealthbarsOverhead) is measured through its runtime table,
 -- get_mod("Healthbars")._hb_runtime: its update and draw are swapped there (the element reads them
 -- at every call), its knobs are the runtime's dev table, its counters come from dev_snapshot, and a
--- condition switches the renderer through Healthbars' dev_set_renderer. Its text counters are also
--- read in every recorded frame, after its timed draw.
+-- condition switches the renderer through Healthbars' dev_set_renderer. A Healthbars with Path R's
+-- runtime and no renderer switch (no _renderer) draws with Path R alone: a condition's renderer
+-- "r" holds there without a switch, and "markers" is refused (see healthbars_renderer). Its text
+-- counters are also read in every recorded frame, after its timed draw.
 --
 -- The condition { numbers = true } hits the harness's own enemies, one at a time, so that each bar
 -- keeps about one damage number (see numbers_tick). Host in the Psykhanium only.
@@ -269,9 +271,27 @@ local function set_healthbars_enabled(enabled)
 	end
 end
 
+-- The renderer a Healthbars draws with: its renderer switch's choice (_renderer) where it has the
+-- switch; else "r" where it has Path R's runtime, its only renderer; else nil (a Healthbars before
+-- Path R, or none).
+local function healthbars_renderer(healthbars)
+	if not healthbars then
+		return nil
+	end
+
+	local current = rawget(healthbars, "_renderer")
+
+	if current == nil and rawget(healthbars, "_hb_runtime") ~= nil then
+		return "r"
+	end
+
+	return current
+end
+
 -- Switches the renderer through Healthbars' development switch, which needs the mod on; the
 -- renderer from before the harness's first switch comes back on remove. Returns whether the
--- renderer is `name` now.
+-- renderer is `name` now. A Healthbars without the switch is never switched (see
+-- healthbars_renderer), so remove has nothing to switch back.
 local function set_renderer(name)
 	local healthbars = get_mod("Healthbars")
 
@@ -279,7 +299,7 @@ local function set_renderer(name)
 		return false
 	end
 
-	local current = rawget(healthbars, "_renderer")
+	local current = healthbars_renderer(healthbars)
 
 	if current == name then
 		return true
@@ -3566,7 +3586,7 @@ local function probe()
 		game_mode = game_mode and game_mode:game_mode_name(),
 		is_server = game_session and game_session:is_server() or false,
 		healthbars_enabled = get_mod("Healthbars") and get_mod("Healthbars"):is_enabled(),
-		healthbars_renderer = get_mod("Healthbars") and rawget(get_mod("Healthbars"), "_renderer") or nil,
+		healthbars_renderer = healthbars_renderer(get_mod("Healthbars")),
 		path_r = path_r_runtime() ~= nil,
 		uithrottle_loaded = throttle ~= nil,
 		uithrottle_enabled = throttle ~= nil and throttle:is_enabled(),
@@ -3686,7 +3706,7 @@ local function status()
 
 	return {
 		swaps = swaps,
-		renderer = healthbars and rawget(healthbars, "_renderer") or nil,
+		renderer = healthbars_renderer(healthbars),
 		healthbar_markers = { alive = alive, drawn = drawn, visible = visible },
 		path_r = path_r,
 		status_engine = status_info(),
@@ -3729,7 +3749,8 @@ end
 -- A measurement plan: blocks of `frames` recorded frames, each after `drop` frames that are
 -- discarded. `pattern` lists condition names in order; `abba` repeats ABBA `repeats` times.
 -- Conditions: { enabled = false } turns Healthbars off through DMF; renderer = "markers" or "r"
--- switches the renderer through Healthbars' dev_set_renderer (while Healthbars is on); sleep = true
+-- switches the renderer through Healthbars' dev_set_renderer (while Healthbars is on; on a
+-- Healthbars without the switch "r" holds as it is and "markers" is refused); sleep = true
 -- puts every Healthbars marker out of reach (template.max_distance = -1) and has Path R's draw
 -- return at once (dev.sleep); visible = true keeps every Healthbars bar visible as if it had just
 -- taken damage (Path R: dev.force_visible); los_assume_clear = true starts Path R's new records in
@@ -3785,6 +3806,11 @@ local function start(options)
 	local plan = {}
 	local frames = options.frames or 300
 	local load, numbers
+	-- A Healthbars without the renderer switch has no world markers to switch to (see
+	-- healthbars_renderer).
+	local healthbars = get_mod("Healthbars")
+	local no_markers = healthbars ~= nil and rawget(healthbars, "_renderer") == nil
+		and healthbars_renderer(healthbars) == "r"
 
 	for i = 1, #pattern do
 		local name = pattern[i]
@@ -3822,6 +3848,11 @@ local function start(options)
 
 		if condition.renderer ~= nil and condition.renderer ~= "markers" and condition.renderer ~= "r" then
 			return { error = "condition " .. tostring(name) .. ": renderer must be \"markers\" or \"r\"" }
+		end
+
+		if condition.renderer == "markers" and no_markers then
+			return { error = "condition " .. tostring(name) .. ": this Healthbars has no world-marker renderer (no " ..
+				"renderer switch), only Path R" }
 		end
 
 		if condition.numbers == true then

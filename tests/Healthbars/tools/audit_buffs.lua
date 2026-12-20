@@ -33,10 +33,11 @@
 --     | "$DTCLI" exec --stdin
 --
 -- It reads the live BuffTemplates, gets the loaded Healthbars' status engine from the marker
--- template the world-marker element holds (template.get_status), and returns { candidates = {
--- { category, name, why }, ... }, templates = n, tracked = n }, or { error = text }. The world
--- markers must hold Healthbars' template: in a mission or the Psykhanium, with the world-marker
--- renderer.
+-- template the world-marker element holds (template.get_status), or else from Path R's runtime,
+-- which hands out the same function (get_mod("Healthbars")._hb_runtime.get_status, as
+-- tests/Healthbars/bench/hb_bench.lua's marker_get_status does), and returns { candidates = {
+-- { category, name, why }, ... }, templates = n, tracked = n }, or { error = text }. The runtime is
+-- there from the mod's load, so this works wherever Healthbars is loaded, with either renderer.
 --
 -- As a library (test_audit.lua): dofile returns the Audit table when the file is not the script
 -- being run.
@@ -329,8 +330,15 @@ function Audit.live()
 	local get_status = template and template.get_status
 
 	if type(get_status) ~= "function" then
-		return { error = "the world markers hold no Healthbars template with get_status (a mission or the " ..
-			"Psykhanium, world-marker renderer)" }
+		local healthbars = get_mod("Healthbars")
+		local runtime = healthbars and rawget(healthbars, "_hb_runtime")
+
+		get_status = runtime and rawget(runtime, "get_status")
+	end
+
+	if type(get_status) ~= "function" then
+		return { error = "no Healthbars status engine: the world markers hold no Healthbars template with " ..
+			"get_status, and Healthbars has no Path R runtime that hands it out" }
 	end
 
 	local templates, count = {}, 0

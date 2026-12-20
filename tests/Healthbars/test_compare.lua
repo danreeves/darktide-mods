@@ -1,6 +1,8 @@
 -- The offline bench's compare.lua, which compares two recordings of record.lua --compare frame by
 -- frame (scripts/bench/healthbars/README.md): on small recordings written here, and on the bench's
--- own fight drawn by the world markers and by Path R (needs the game source). Last, the bench's
+-- own fight drawn by the world markers and by Path R (needs the game source), each run naming its
+-- renderer. Then the renderer the bench resolves from the tree it runs (record.lua --compare's
+-- header and the result line), on the stand-in trees of fixtures/bench_trees/. Last, the bench's
 -- natives.lua and its count mode.
 
 local function quote(text)
@@ -529,12 +531,20 @@ return {
 		local source = t.Env.game_source():gsub("[/\\]+$", "")
 		local markers, r = temp_path("markers.txt"), temp_path("r.txt")
 		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-			t.root .. "Healthbars", "heavy", "bars", "60", "los=assume_clear")
+			t.root .. "Healthbars", "heavy", "bars", "60", "renderer=markers", "los=assume_clear")
 
 		t.ok(ok, "record.lua, markers:\n" .. output)
 		output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", r, source, t.root .. "Healthbars",
 			"heavy", "bars", "60", "renderer=r", "los=assume_clear")
 		t.ok(ok, "record.lua, Path R:\n" .. output)
+
+		-- Each header names the renderer that drew.
+		for path, renderer in pairs({ [markers] = "markers", [r] = "r" }) do
+			local file = assert(io.open(path, "rb"))
+
+			t.eq(file:read("*l"), "# bench renderer=" .. renderer .. " config=bars draw_layer=0")
+			file:close()
+		end
 
 		local compared
 
@@ -558,7 +568,7 @@ return {
 		local source = t.Env.game_source():gsub("[/\\]+$", "")
 		local markers, moved = temp_path("text.txt"), temp_path("text_moved.txt")
 		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-			t.root .. "Healthbars", "heavy", "text", "60", "los=assume_clear")
+			t.root .. "Healthbars", "heavy", "text", "60", "renderer=markers", "los=assume_clear")
 
 		t.ok(ok, "record.lua, markers:\n" .. output)
 
@@ -619,7 +629,7 @@ return {
 			local markers, r = temp_path("text_markers.txt"), temp_path("text_r.txt")
 			local options = { "los=assume_clear", unpack(case, 2) }
 			local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-				t.root .. "Healthbars", "heavy", config, "60", unpack(options))
+				t.root .. "Healthbars", "heavy", config, "60", "renderer=markers", unpack(options))
 
 			t.ok(ok, where .. ": record.lua, markers:\n" .. output)
 			output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", r, source, t.root .. "Healthbars",
@@ -671,7 +681,7 @@ return {
 		for _, config in ipairs({ "status", "status_alt" }) do
 			local markers, moved = temp_path(config .. ".txt"), temp_path(config .. "_moved.txt")
 			local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-				t.root .. "Healthbars", "heavy", config, "60", "los=assume_clear")
+				t.root .. "Healthbars", "heavy", config, "60", "renderer=markers", "los=assume_clear")
 
 			t.ok(ok, config .. ": record.lua, markers:\n" .. output)
 
@@ -765,7 +775,7 @@ return {
 		for _, config in ipairs({ "status", "status_alt" }) do
 			local markers, r = temp_path(config .. "_markers.txt"), temp_path(config .. "_r.txt")
 			local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-				t.root .. "Healthbars", "heavy", config, "60", "los=assume_clear")
+				t.root .. "Healthbars", "heavy", config, "60", "renderer=markers", "los=assume_clear")
 
 			t.ok(ok, config .. ": record.lua, markers:\n" .. output)
 			output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", r, source, t.root .. "Healthbars",
@@ -890,7 +900,8 @@ return {
 		local source = t.Env.game_source():gsub("[/\\]+$", "")
 		local markers = temp_path("text_client.txt")
 		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-			t.root .. "Healthbars", "heavy", "text", "60", "los=assume_clear", "peer=client", "reports=full")
+			t.root .. "Healthbars", "heavy", "text", "60", "renderer=markers", "los=assume_clear", "peer=client",
+			"reports=full")
 
 		t.ok(ok, "record.lua, markers:\n" .. output)
 
@@ -922,7 +933,8 @@ return {
 		local source = t.Env.game_source():gsub("[/\\]+$", "")
 		local markers = temp_path("status_client.txt")
 		local output, ok = run(t, "scripts/bench/healthbars/record.lua", "--compare", markers, source,
-			t.root .. "Healthbars", "heavy", "status", "60", "los=assume_clear", "peer=client", "reports=full")
+			t.root .. "Healthbars", "heavy", "status", "60", "renderer=markers", "los=assume_clear", "peer=client",
+			"reports=full")
 
 		t.ok(ok, "record.lua, markers:\n" .. output)
 
@@ -940,6 +952,59 @@ return {
 
 		t.eq(lines[1]:match("config=(%S+)"), "status")
 		t.ok(kinds.yellow > 0 and kinds.orange > 0, kinds.yellow .. " " .. kinds.orange)
+	end },
+
+	-- The bench resolves the renderer that draws once the mod has loaded (bench.lua, "Load the mod"):
+	-- the tree's switch (mod._renderer) where it has one, else Path R where it has Path R's runtime,
+	-- else the world markers; a named renderer the tree does not draw with is refused. The stand-in
+	-- trees (fixtures/bench_trees/) hold only what decides it and draw nothing: path_r_only is a
+	-- Healthbars from R4 on, switch_r one whose switch defaults to Path R, markers_only one before
+	-- Path R. record.lua --compare's header and the result line both name the renderer that drew.
+	{ "the bench draws with the tree's own renderer unless one is named, and the header names it", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source():gsub("[/\\]+$", "")
+		local trees = t.root .. "tests/Healthbars/fixtures/bench_trees/"
+		local cases = {
+			{ "path_r_only", nil, "r" },
+			{ "path_r_only", "r", "r" },
+			{ "path_r_only", "markers", false, "renderer=markers: this Healthbars has no world-marker renderer" },
+			{ "switch_r", nil, "r" },
+			{ "switch_r", "markers", "markers" },
+			{ "markers_only", nil, "markers" },
+			{ "markers_only", "markers", "markers" },
+			{ "markers_only", "r", false, "renderer=r: this Healthbars has no Path R runtime" },
+		}
+
+		for _, case in ipairs(cases) do
+			local tree, named, drawn, refusal = case[1], case[2], case[3], case[4]
+			local where = tree .. (named and " renderer=" .. named or "")
+			local path = temp_path("renderer.txt")
+			local args = { "--compare", path, source, trees .. tree, "light", "bars", "1" }
+
+			if named then
+				args[#args + 1] = "renderer=" .. named
+			end
+
+			local output, ok = run(t, "scripts/bench/healthbars/record.lua", unpack(args))
+			local file = io.open(path, "rb")
+			local header = file and file:read("*l")
+
+			if file then
+				file:close()
+				os.remove(path)
+			end
+
+			if drawn then
+				t.ok(ok, where .. ":\n" .. output)
+				t.eq(header, "# bench renderer=" .. drawn .. " config=bars draw_layer=0", where)
+				t.ok(output:find("\trenderer=" .. drawn .. "\t", 1, true), where .. ":\n" .. output)
+			else
+				t.ok(not ok, where .. ": refused")
+				t.ok(output:find(refusal, 1, true), where .. ":\n" .. output)
+				t.ok(not output:find("mod=Healthbars", 1, true), where .. ": no result line")
+			end
+		end
 	end },
 
 	-- natives.lua's globals go into an environment of their own, so the tests' stand-ins stay.

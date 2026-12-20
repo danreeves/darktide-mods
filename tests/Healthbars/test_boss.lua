@@ -6653,15 +6653,18 @@ return {
 		end
 	end },
 
+	-- With Path R (renderer=r), which registers no world-marker template: the bench reads the layout's
+	-- counters through Path R's runtime's get_status (bench.lua, engine_getter).
 	{ "the offline bench's boss scene runs, prints its boss numbers and records the same in two processes", function(t)
 		t.need_game_source()
 
 		local source = t.Env.game_source():gsub("[/\\]+$", "")
 		local folder = t.root .. "Healthbars"
 		local output, ok = bench_script(t, "scripts/bench/healthbars/bench.lua", source, folder, "heavy", "debuffs",
-			"60", "count", "boss=2")
+			"60", "count", "renderer=r", "boss=2")
 
 		t.ok(ok, "bench.lua boss=2:\n" .. output)
+		t.ok(output:find("\trenderer=r\t", 1, true), "renderer=r not in the output:\n" .. output)
 		t.ok(output:find("\tboss=2\t", 1, true), "boss=2 not in the output:\n" .. output)
 
 		for _, field in ipairs({ "boss_us", "boss_update_us", "boss_draw_us", "boss_writes" }) do
@@ -6683,7 +6686,7 @@ return {
 			local path = temp_path(k .. ".txt")
 
 			output, ok = bench_script(t, "scripts/bench/healthbars/record.lua", path, source, folder, "heavy", "debuffs",
-				"120", boss)
+				"120", "renderer=r", boss)
 			recordings[k] = take(path)
 			t.ok(ok, "record.lua " .. boss .. ":\n" .. output)
 			t.ok(recordings[k] and #recordings[k] > 0, "record.lua " .. boss .. " wrote nothing")

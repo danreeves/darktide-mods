@@ -60,7 +60,7 @@ Conditions:
 | `{ enabled = false }` | Healthbars off, through DMF. This removes its markers; turning it back on recreates them in the dropped frames. |
 | `{ sleep = true }` | Every Healthbars marker is out of reach (`max_distance = -1`): the world-marker system skips its projection and drawing, but still calls its update. With Path R: its draw returns before any camera work (`dev.sleep`), its update still runs. |
 | `{ visible = true }` | Every Healthbars bar stays visible, as if it had just taken damage. With Path R: every tracked enemy becomes a record whose window stays open (`dev.force_visible`). |
-| `{ renderer = "r" }`, `{ renderer = "markers" }` | Switches the renderer through Healthbars' development switch `dev_set_renderer` while Healthbars is on (a condition that turns it off switches nothing). The renderer stays for the following blocks until another condition names one. |
+| `{ renderer = "r" }`, `{ renderer = "markers" }` | Switches the renderer through Healthbars' development switch `dev_set_renderer` while Healthbars is on (a condition that turns it off switches nothing). The renderer stays for the following blocks until another condition names one. A Healthbars with Path R's runtime and no renderer switch (no `_renderer`, as from R4 on) draws with Path R alone: `"r"` holds there as it is, and `start` refuses `"markers"` (see "Protocol: R4, the default renderer"). |
 | `{ los_assume_clear = true }` | Path R's new records start in clear view instead of hiding until their first ray's result (`dev.los_assume_clear`). Only the start value: a blocked result still fades the bar out within 0.1 s. |
 | `{ los_clear = true }` | Every line-of-sight result of Path R counts as clear for the whole block (`dev.los_clear`), so every bar in view is drawn; the rays still go out and their cost stays in the numbers |
 | `{ frustum_check = true }` | Path R's draw also asks `Camera.inside_frustum` for every record in reach (`dev.frustum_check`), behind the camera and before its near plane too, and counts where the engine disagrees with its own test on the pixel and the depth: `frustum_checks` and `frustum_mismatches` in the Path R counters, the mismatches split into `frustum_draw_only` (drawn, the engine says outside), `frustum_engine_only_screen` (the engine says inside, the pixel is off the screen: pixel space or field of view) and `frustum_engine_only_near` (the engine says inside, the depth is not past `Camera.near_range`). It adds that call's cost, so leave it out of timed blocks |
@@ -160,9 +160,9 @@ left out for a Healthbars without the counters, and while the status engine is.
 
 | `op` | Does |
 |---|---|
-| `probe` | LuaJIT version and JIT state, `jit.profile` availability, clock resolution and cost, `Profiler.lua_stats()`, Lua heap, game mode, host or client, Healthbars and UIThrottle state, Healthbars' renderer and whether it has Path R, markers by type; engine call costs, the 1-px floor and the HUD render pass (see below) |
-| `status` | Installed swaps, Healthbars' renderer, Healthbars markers alive, drawn and visible, Path R's knobs, the mode UIThrottle gave its element (`exempt` expected) and its counters (`dev_snapshot`), the status engine's poll schedule and counters (`status_engine`, below), the boss bars (`boss`: `force_writes`, whether a renderer is kept for `boss_names`, the boss bar writes so far, `progress_bar_open`: whether a stand-in progress bar is open), the numbers condition (`numbers`: `on`, its `targets` and `interval_s` while on, its counters `hits`, `kb`, `late`, `skipped_guard`, `skipped_gone`, `skipped_aware` and `skipped_foreign`, `max_hit` (the largest hit since it last went on), why it `stopped`, and the harness's live enemies: `live_units`, the first one's `max_health` and the `lowest_health_share`), the status condition (`status_load`: `on`, its `load`, `targets` and `period_s` while on, its counters `visits`, `adds`, `refreshes`, `skipped_gone`, `late`, `health_changes`, `kb`, `focus_added`, `focus_removed` and `made_killable`, why it `stopped`, `unkillable`: the `dots` load's enemies still unkillable, and `health_quiet_s`), spawned units, knobs, changed settings, the run's progress |
-| `install`, `remove` | Install or remove the timing wrappers (Path R's two only with a Healthbars that has it) and the `UIManager.update` swap that applies the conditions; `start` refuses to run without that swap. `remove` also ends a run, drops a condition not yet applied, restores the knobs (Path R's too, once the harness set them), turns Healthbars back on if the harness turned it off, switches back to the renderer from before the harness's first switch, closes a stand-in progress bar (`progress_bar`), and turns the numbers and status conditions off (the status condition removes its Focus Targets; the `dots` load's enemies whose DoTs still run stay unkillable, and `remove` says how many). Each swap records the harness version that installed it; `start` refuses swaps of an older harness, whose wrappers run that harness's own code: those of the harness before R2 neither hit nor read Path R's texts, the first with the numbers condition let its hits raise the character's procs, and those before R3 count no status slots (`remove`, then `install`). |
+| `probe` | LuaJIT version and JIT state, `jit.profile` availability, clock resolution and cost, `Profiler.lua_stats()`, Lua heap, game mode, host or client, Healthbars and UIThrottle state, Healthbars' renderer (`"r"` for a Healthbars with Path R and no renderer switch) and whether it has Path R, markers by type; engine call costs, the 1-px floor and the HUD render pass (see below) |
+| `status` | Installed swaps, Healthbars' renderer (as `probe` gives it), Healthbars markers alive, drawn and visible, Path R's knobs, the mode UIThrottle gave its element (`exempt` expected) and its counters (`dev_snapshot`), the status engine's poll schedule and counters (`status_engine`, below), the boss bars (`boss`: `force_writes`, whether a renderer is kept for `boss_names`, the boss bar writes so far, `progress_bar_open`: whether a stand-in progress bar is open), the numbers condition (`numbers`: `on`, its `targets` and `interval_s` while on, its counters `hits`, `kb`, `late`, `skipped_guard`, `skipped_gone`, `skipped_aware` and `skipped_foreign`, `max_hit` (the largest hit since it last went on), why it `stopped`, and the harness's live enemies: `live_units`, the first one's `max_health` and the `lowest_health_share`), the status condition (`status_load`: `on`, its `load`, `targets` and `period_s` while on, its counters `visits`, `adds`, `refreshes`, `skipped_gone`, `late`, `health_changes`, `kb`, `focus_added`, `focus_removed` and `made_killable`, why it `stopped`, `unkillable`: the `dots` load's enemies still unkillable, and `health_quiet_s`), spawned units, knobs, changed settings, the run's progress |
+| `install`, `remove` | Install or remove the timing wrappers (Path R's two only with a Healthbars that has it) and the `UIManager.update` swap that applies the conditions; `start` refuses to run without that swap. `remove` also ends a run, drops a condition not yet applied, restores the knobs (Path R's too, once the harness set them), turns Healthbars back on if the harness turned it off, switches back to the renderer from before the harness's first switch (a Healthbars without the switch was never switched), closes a stand-in progress bar (`progress_bar`), and turns the numbers and status conditions off (the status condition removes its Focus Targets; the `dots` load's enemies whose DoTs still run stay unkillable, and `remove` says how many). Each swap records the harness version that installed it; `start` refuses swaps of an older harness, whose wrappers run that harness's own code: those of the harness before R2 neither hit nor read Path R's texts, the first with the numbers condition let its hits raise the character's procs, and those before R3 count no status slots (`remove`, then `install`). |
 | `wrap_fn`, `unwrap_fn` | Time every Healthbars marker update |
 | `start` | Start a run: `pattern` (condition names in order) or `a`, `b` and `repeats` for ABBA, plus `conditions`, `frames` (300), `drop` (60) and `clear_results` (true). Refuses a `numbers` or `status` condition outside the Psykhanium, as a client, or without a live minion the harness spawned; a `status` other than the four loads, two loads in one run, and the `dots` load in a run with a numbers condition |
 | `results`, `raw`, `clear` | Per-block summaries (mean, median, P95, P99, min, max; with Path R also its counters when the block's recording started and ended, `r_at_start` and `r_at_end`, `r_us_per_drawn_bar`, its text counters per recorded frame (`r_text_counters`: `texts_drawn` min, median, max and mean, `numbers_live`, `numbered_candidates`, `numbered_in_view` and `dps_reports` min, median and max) and `r_us_per_text`, the median of `r_upd + r_drw` over the median of `texts_drawn` where that is above 0; the status engine's counters at the same two points, `status_at_start` and `status_at_end`, and `status_per_frame`; with the numbers condition its hits in the recorded frames, `numbers`: `hits`, `hits_per_s`, `kb` and `kb_per_hit` (Lua KB allocated inside the hits, outside every timed section; a GC step inside one lowers it), `late` (frames that found the schedule more than an interval behind) and the skips by reason; `grid_counters`: min, median, max and mean per recorded frame of `r_grid_records`, `r_grid_icons`, `r_grid_texts`, `r_grid_glyphs`, `r_lane`, `r_status_only`, `m_grid_records`, `m_grid_icons`, `m_grid_texts` and `m_grid_glyphs`; with Path R since R3 `r_status_per_frame`, its status events per recorded frame from its counters at the block's start and end: `status_states` (states made), `status_ticks` (due poll ticks), `status_burns`, `status_repacks` (slot writes), `status_promotions` and `status_windows` (by a poll), and `reports` (the attack reports it read); with the status condition its work in the recorded frames, `status_load`: `load`, `visits`, `adds`, `refreshes`, `skipped_gone`, `late`, `health_changes`, `kb` and `kb_per_visit`, the Lua KB allocated inside the visits, outside every timed section) and per-condition means with standard errors, with Path R's bars drawn (`r_drawn_mean`, and `r_drawn_min`, the fewest in any frame) and texts drawn (`r_texts_mean`); one block's raw series (`block = n`); forget the results |
@@ -491,6 +491,104 @@ Settings change with `settings_apply` between runs, never during a measured one.
 10. Clean up: `remove`, `settings_restore`, `despawn`, `start_enemies_loop`; `remove` switches back to the renderer
     from before the run. Then a save of the mod settings, and the settings file checked against the maintainer's own
     values.
+
+## Protocol: R4, the default renderer
+
+R4 makes Path R the only renderer. From the R4 commit that removes the renderer switch on, Healthbars has its runtime
+(`_hb_runtime`) and neither `_renderer` nor `dev_set_renderer`. The harness counts such a Healthbars as Path R:
+`{ renderer = "r" }` holds without a switch, so the conditions above keep working as written; `start` refuses
+`{ renderer = "markers" }`; `probe`'s `healthbars_renderer` and `status`'s `renderer` read `"r"`; `remove` has nothing
+to switch back. The world-marker probes (`upd`, `calc`, `fn`, `drw`, `m_grid_*`) stay for runs on older builds; on R4's
+they time the game's world-marker element without Healthbars markers. The rows that compare the two renderers need an
+older build for their world-marker half, which R4's session does not deploy: those halves are Not applicable there.
+
+Set-up:
+
+1. The build: R4's mod files in the Vortex staging copy with LF endings, `HealthbarMarker.lua` deleted there and
+   `HealthbarsCore.lua` added; a new and a removed file need the maintainer's Deploy click.
+2. A fresh game start in the minimal load order (DMF, Healthbars, LuaExec; see "Rules"), as step 14's reloads run only
+   there and a load order changes only with a restart. With an extra mod, part 1 runs with it but for step 14, which
+   then runs last, after a restart without it. UIThrottle only for its optional rows, after a restart.
+3. Frame generation off (see "Rules").
+4. Settings change through `settings_apply` and go back with `settings_restore`; at the end a save of the mod settings,
+   and the settings file checked against the maintainer's own values.
+5. Ask before any DMF reload; reloads only in the minimal load order, in the Psykhanium or the Mourningstar.
+
+A: the harness or `dt-cli exec` does it; H: the maintainer by hand, with the harness recording frames where a number
+is wanted. The regression tests' rows give what each must show.
+
+**Part 1, the Psykhanium as host.**
+
+1. **Smoke** (A): the log; then this `dt-cli exec` in the Mourningstar right after the fresh start (before the first
+   mission HUD), and again in the Psykhanium:
+
+   ```lua
+   local hb = get_mod("Healthbars")
+   local runtime = rawget(hb, "_hb_runtime")
+   local hud = Managers.ui:get_hud()
+   local markers = hud and hud:element("HudElementWorldMarkers")
+   local info = debug.getinfo(CLASS.AttackReportManager.add_attack_result, "S")
+
+   return {
+     renderer = rawget(hb, "_renderer"),
+     dev_set_renderer = rawget(hb, "dev_set_renderer") ~= nil,
+     listening = runtime and runtime.listening,
+     attached = runtime and runtime.attached ~= false,
+     hud_warned = runtime and runtime.hud_warned,
+     template = markers and markers._marker_templates.custom_healthbar ~= nil,
+     markers = markers and markers._markers_by_type.custom_healthbar ~= nil,
+     add_attack_result = info and info.source,
+   }
+   ```
+
+   Expected: `renderer` absent, `dev_set_renderer` false, `listening` true in both places, `attached` false in the
+   Mourningstar (no element in a hub) and true in the Psykhanium, `hud_warned` false, `template` and `markers` false,
+   and `add_attack_result` the game's own `attack_report_manager.lua` (a hook's wrapper would name DMF's file; only
+   Healthbars could hook it in the minimal load order) [expected]. No Healthbars warning in the log.
+2. **R-03, PF-04's Path R part** (A): "Protocol: Path R (R1 gate)" on this build, steps 1-6, without step 4's world
+   markers: forced visible at most 250 µs (207-232 µs before R4), idle about 11 µs.
+3. **LC-01, LC-02, LC-03** (A): spawn, hits, an overkill, despawn: one bar per Rager from its first damage, none for
+   Poxwalkers; the kill's number and DPS report; gone at despawn.
+4. **LC-06, R-13** (A): the player HUD destroyed and created three times mid-fight through `dt-cli exec`, as at
+   checkpoint C (LC-06's Evidence, as `HumanGameplay.on_reload` does it,
+   `scripts/managers/player/player_game_states/human_gameplay.lua:106-118`): one attach per HUD (`status`'s
+   `path_r.counters.attaches`), damage kept, no fake kill numbers.
+5. **LC-10** (H): Healthbars off in the mod options mid-fight with 8 bars and the boss-bar setup, 10 s, then on:
+   off, the game's own bars back on the Ragers and the boss indicators gone; on, one bar each.
+6. **R-09, FT-18** (A sets, H looks): the range's own enemy loop on; each **Psykhanium Healthbar Behavior**; the full
+   debug display: never two bars; `Vanilla Healthbars only` shows the game's bars only.
+7. **LC-12** (A): settings changed mid-fight with `settings_apply`, then a reset: each change shows at the next update.
+8. **R-06** (H): a Rager behind a pillar, hit by a bot, a DoT, an explosion; peeking: no bar through the wall.
+9. **R-08, FT-10** (H): Vanguards and a Bulwark, shields worn down: the shield line follows the shield.
+10. **R-12** (H): the tactical overlay and the system menu, 2-5 s each: timers stand; hits meanwhile show after.
+11. **R-07 (DPS report off), R-16's enemy-name label** (H): post-kill 0 with the DPS report off, one-hit kills: no
+    two-frame flash (I2); the label set to the enemy's name with a Rager in view: the localized name.
+12. **R-15, R-16, R-26, Path R's side, at 1920×1080 and HUD scale 75 %** (H sets the resolution and the scale, A forces
+    the bars visible): R3's R-26 step above with Path R alone (a fixed camera; full, damaged, animating and shielded
+    bars; `free6`, then `dots`; R-16's hits and its Scab Mauler), with screenshots; then back to the maintainer's own
+    resolution and scale. Expected: R3's screenshots at 2560×1440 and 100 %, scaled.
+13. **I15** (H): ping a Rager whose bar shows; a screenshot: which is on top is recorded, nothing else expected.
+14. **R-10, LC-11, MEM-02, MEM-03** (A): 100 spawn-and-kill cycles, then Path R's caches and the HUD's
+    `_widgets_by_name` read; then, asked first, `remove` and 10 reloads 20 s apart with 8 Ragers (minimal load order):
+    entries only for live enemies, no Healthbars widget, one element and one attach per reload, icons after each.
+
+Between the parts, **LC-09** (A sets, H looks): the full debug display in the Psykhanium, then the Mourningstar, then
+the mission: the debug display only inside the Psykhanium.
+
+**Part 2, a private Mission Board mission as a client** (all H; the harness passive, see "Rules"):
+
+15. **R-04, PF-16:** a 10-minute fight with bots: no error, no ring warning; bars follow damage from every source;
+    the client's cost per bar reported.
+16. **R-18, Path R's half:** own hits on body and head, critical hits, bursts, bots' hits, kills: white, yellow,
+    orange; merges within 0.2 s.
+17. **R-14, LC-13, LC-04:** die and spectate a bot for 60 s: no overhead bars; rescued: the bars back, also for enemies
+    that spawned meanwhile, no fake kill numbers.
+18. **LC-07:** finish the mission; start another and leave mid-fight: no error.
+19. **LC-08, LC-14:** the Mourningstar for 5 minutes with the mod options open (no element, near-zero work); quit from
+    the menu: a clean exit.
+
+Optional, if the maintainer wants them: R-05 and CMP-08 (UIThrottle, after a restart). Clean up as in R3's protocol:
+`remove`, `settings_restore`, `despawn`, `start_enemies_loop`, then the settings file checked.
 
 ## Profiling in the game
 

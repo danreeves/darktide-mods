@@ -4,7 +4,9 @@
 -- probe's engine call costs against engine stand-ins that spend known times. With
 -- options.path_r the fake Healthbars has Path R too: a runtime table whose update and draw the
 -- frame calls through the table, as the element does, a dev table of knobs, dev_snapshot, and a
--- dev_set_renderer that moves the bars between the renderers. With options.status the marker
+-- dev_set_renderer that moves the bars between the renderers; with options.no_switch as well it has
+-- no renderer switch (no _renderer, no dev_set_renderer) and draws with Path R alone, as Healthbars
+-- does from R4 on. With options.status the marker
 -- template hands out a status engine (get_status) whose counters each marker update raises, and
 -- with options.layout_counters also the layout's counters (boss_writes). With options.boss the HUD
 -- has a boss health element after the world markers (new_boss_element). The HUD's objective
@@ -204,7 +206,8 @@ local function new_game(t, options)
 
 	game.element, game.master = element, master
 
-	local healthbars = { enabled = true, _renderer = "markers" }
+	-- options.no_switch: no _renderer (see the header).
+	local healthbars = { enabled = true, _renderer = not options.no_switch and "markers" or nil }
 
 	function healthbars:is_enabled()
 		return self.enabled
@@ -302,22 +305,23 @@ local function new_game(t, options)
 	end
 
 	-- The bars of the renderer in use: markers in the world-marker element, or Path R's element
-	-- attached to the runtime.
+	-- attached to the runtime (always Path R's without the switch).
 	local function sync_markers()
 		local markers = element._markers_by_type[HB_TYPE]
+		local drawing = healthbars._renderer or (runtime and "r")
 
 		for i = #markers, 1, -1 do
 			markers[i] = nil
 		end
 
-		if healthbars.enabled and healthbars._renderer == "markers" then
+		if healthbars.enabled and drawing == "markers" then
 			for _ = 1, game.unit_count or 4 do
 				markers[#markers + 1] = new_marker(master)
 			end
 		end
 
 		if runtime then
-			local attach = healthbars.enabled and healthbars._renderer == "r"
+			local attach = healthbars.enabled and drawing == "r"
 
 			if attach and not runtime.attached then
 				runtime.attached = game.r_element
@@ -333,7 +337,7 @@ local function new_game(t, options)
 
 	game.sync_markers = sync_markers
 
-	if runtime then
+	if runtime and not options.no_switch then
 		function healthbars.dev_set_renderer(name)
 			if name ~= "markers" and name ~= "r" or name == healthbars._renderer then
 				return false
@@ -2287,6 +2291,66 @@ return {
 		game.exec({ op = "remove" })
 		t.eq(game.healthbars._renderer, "markers")
 		t.eq(#game.elements_array, 1)
+	end },
+
+	-- From R4 on Healthbars has Path R's runtime and no renderer switch: the harness counts it as Path
+	-- R (hb_bench.lua's healthbars_renderer), so the conditions that name "r" run as written and
+	-- nothing is switched, also not back at remove; "markers" is refused at start.
+	{ "a Healthbars with Path R and no renderer switch counts as Path R: r holds, markers is refused", function(t)
+		local game = new_game(t, { path_r = true, no_switch = true })
+		local runtime = game.runtime
+
+		t.eq(rawget(game.healthbars, "_renderer"), nil)
+		t.eq(game.healthbars.dev_set_renderer, nil)
+		t.eq(runtime.attached, game.r_element, "Path R draws from the start")
+		t.eq(#game.element._markers_by_type[HB_TYPE], 0, "no markers")
+
+		game.exec({ op = "install" })
+		t.eq(game.exec({ op = "status" }).renderer, "r")
+		add_engine(game, {})
+		t.eq(game.exec({ op = "probe" }).healthbars_renderer, "r")
+
+		local reply = game.exec({ op = "start", pattern = { "m" },
+			conditions = { m = { renderer = "markers", visible = true } } })
+
+		t.ok(reply.error and reply.error:find("condition m: this Healthbars has no world-marker renderer", 1, true),
+			tostring(reply.error))
+		t.eq(game.persistent.healthbars_bench.state.run, nil, "nothing started")
+
+		local started = game.exec({
+			op = "start",
+			conditions = { vis = { renderer = "r", visible = true }, off = { enabled = false } },
+			a = "vis",
+			repeats = 1,
+			frames = 5,
+			drop = 2,
+		})
+
+		t.eq(started.started, 4)
+
+		for _ = 1, 40 do
+			game.frame()
+		end
+
+		local results = game.exec({ op = "results" })
+		local vis, off = results.blocks[1], results.blocks[2]
+
+		t.eq(results.run.done, true)
+		t.eq(results.run.error, nil)
+		t.eq(vis.label, "vis")
+		t.eq(vis.stats.r_drawn.min, 4, "Path R drew in every vis frame")
+		t.eq(off.stats.r_drawn.max, 0)
+		t.eq(game.switches, 0, "nothing to switch")
+		t.eq(game.toggles, 2)
+
+		local report = game.exec({ op = "remove" })
+
+		for i = 1, #report do
+			t.ok(not report[i]:find("Healthbars renderer", 1, true), report[i])
+		end
+
+		t.eq(rawget(game.healthbars, "_renderer"), nil)
+		t.eq(runtime.attached, game.r_element, "Path R still draws after remove")
 	end },
 
 	{ "the boss element: update and draw timed apart, their sum as boss, its memory and its writes", function(t)

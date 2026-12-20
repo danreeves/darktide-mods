@@ -34,27 +34,43 @@
 -- the widget, against Path R's draw of slot caches written from the same states. The last line is
 -- then "parity-grid: ...".
 --
--- Usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid]
+-- Usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid] [--oracle <file>]
 --   frames: the number of render-setting cells to run, from the first (default: all)
+--   --oracle: the marker file whose template the world-marker element runs, and whose constants and
+--     status engine Path R's draw is handed (default: the folder's HealthbarMarker.lua, while it
+--     holds the world-marker template). It loads the folder's own HealthbarsStatus.lua and
+--     HealthbarsLayout.lua through mod:io_dofile, as the mod's marker file does.
 -- The last line is "parity: ..." with the counts; the exit code is 1 on any difference.
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 local TEXTS = false
 local GRID = false
 local MAX_FRAMES
+local ORACLE
+local BAD_ARGUMENT = false
 
-for i = 3, #arg do
-	if arg[i] == "--texts" then
-		TEXTS = true
-	elseif arg[i] == "--grid" then
-		GRID = true
-	else
-		MAX_FRAMES = tonumber(arg[i])
+do
+	local i = 3
+
+	while i <= #arg do
+		if arg[i] == "--texts" then
+			TEXTS = true
+		elseif arg[i] == "--grid" then
+			GRID = true
+		elseif arg[i] == "--oracle" then
+			ORACLE = arg[i + 1]
+			BAD_ARGUMENT = BAD_ARGUMENT or ORACLE == nil
+			i = i + 1
+		else
+			MAX_FRAMES = tonumber(arg[i])
+		end
+
+		i = i + 1
 	end
 end
 
-if not SOURCE_ROOT or not MOD_ROOT then
-	io.stderr:write("usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid]\n")
+if not SOURCE_ROOT or not MOD_ROOT or BAD_ARGUMENT then
+	io.stderr:write("usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid] [--oracle <file>]\n")
 	os.exit(1)
 end
 
@@ -283,7 +299,26 @@ get_mod = function(name)
 	return name == "Healthbars" and mod or nil
 end
 
-local template = dofile(MOD_DIR .. "HealthbarMarker.lua")
+-- The oracle: the world-marker template (see --oracle). Without --oracle, the folder's own marker
+-- file, while it holds the world-marker template (its update_function); a folder without it needs
+-- --oracle.
+local template
+
+do
+	local path = ORACLE or MOD_DIR .. "HealthbarMarker.lua"
+	local file = io.open(path, "rb")
+
+	if file then
+		file:close()
+		template = dofile(path)
+	end
+
+	if type(template) ~= "table" or type(template.update_function) ~= "function" then
+		error(path .. " holds no world-marker template" .. (ORACLE and "" or
+			"; name the marker file to run as the oracle with --oracle <file>"))
+	end
+end
+
 local Draw = dofile(MOD_DIR .. "HealthbarsDraw.lua")
 local Numbers = dofile(MOD_DIR .. "HealthbarsNumbers.lua")
 -- The records' own DPS report text (dps_text_of with HM's format).

@@ -77,7 +77,8 @@ N.boss_draw_hook = function(starting)
 end
 
 if COMPARE then
-	-- bench.lua calls it at the start of every frame, and has set bench_info by then.
+	-- bench.lua calls it at the start of every frame, and has set bench_info by then, with the
+	-- renderer that draws: the one renderer= names, else the tree's own (bench.lua, "Load the mod").
 	N.frame_hook = function(frame)
 		if frame == 1 then
 			local info = N.bench_info or {}
