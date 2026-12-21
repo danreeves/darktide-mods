@@ -266,6 +266,120 @@ Corrections.LIST = {
 				"-- increment 14\n",
 		} },
 	},
+	-- Increment 14 (#159, its decision D2): Bleed, Burn, Warpfire and Toxin gain Time (s), each a drain
+	-- as Chordclaw Bleed's (the host's: from the window's end to the first tick after it, then an
+	-- interval per further stack), with the setting each already had, Warpfire's new one
+	-- (warpfire_display, Stacks or Time (s)), where the oracle showed their stacks in every mode but
+	-- Icon only. Burn is unknown ("?") while flamer_assault's infinite-duration keyword holds, as
+	-- Sanctification is (timer_paused); Toxin's time is its last template's.
+	{
+		name = "time_bleed",
+		commit = "14-4",
+		scenarios = "A bleed bleed_display=time",
+		edits = {
+			{
+				"\t\t\tlocal stacks = buff_extension:current_stacks(\"bleed\") or 0\n" ..
+					"\t\t\treturn stacks > 0 and { stacks = stacks } or nil\n",
+				"\t\t\tlocal stacks = buff_extension:current_stacks(\"bleed\") or 0\n" ..
+					"\t\t\tif stacks <= 0 then\n" ..
+					"\t\t\t\treturn nil\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\tlocal time_left = (_setting(\"bleed_display\") or \"stacks\") == \"time\" and\n" ..
+					"\t\t\t\thb_timer.drain(buff_extension, \"bleed\") or nil -- increment 14\n\n" ..
+					"\t\t\treturn { stacks = stacks, time_left = time_left }\n",
+			},
+			{
+				"\t\t\treturn (_setting(\"bleed_display\") or \"stacks\") == \"icon_only\" and \"\" or " ..
+					"tostring(data.stacks or \"\")\n",
+				"\t\t\tlocal mode = _setting(\"bleed_display\") or \"stacks\"\n\n" ..
+					"\t\t\tif mode == \"time\" then\n" ..
+					"\t\t\t\treturn hb_timer.text(data.time_left) -- increment 14\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\treturn mode == \"icon_only\" and \"\" or tostring(data.stacks or \"\")\n",
+			},
+		},
+	},
+	{
+		name = "time_burn",
+		commit = "14-4",
+		scenarios = "A burn burn_display=time",
+		edits = {
+			{
+				"\t\t\tlocal stacks = buff_extension:current_stacks(\"flamer_assault\") or 0\n" ..
+					"\t\t\treturn stacks > 0 and { stacks = stacks } or nil\n",
+				"\t\t\tlocal stacks = buff_extension:current_stacks(\"flamer_assault\") or 0\n" ..
+					"\t\t\tif stacks <= 0 then\n" ..
+					"\t\t\t\treturn nil\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\tlocal time_left = (_setting(\"burn_display\") or \"stacks\") == \"time\" and\n" ..
+					"\t\t\t\t(hb_timer.paused(buff_extension, \"flamer_assault\") or\n" ..
+					"\t\t\t\t\thb_timer.drain(buff_extension, \"flamer_assault\")) or nil -- increment 14\n\n" ..
+					"\t\t\treturn { stacks = stacks, time_left = time_left }\n",
+			},
+			{
+				"\t\t\treturn (_setting(\"burn_display\") or \"stacks\") == \"icon_only\" and \"\" or " ..
+					"tostring(data.stacks or \"\")\n",
+				"\t\t\tlocal mode = _setting(\"burn_display\") or \"stacks\"\n\n" ..
+					"\t\t\tif mode == \"time\" then\n" ..
+					"\t\t\t\treturn hb_timer.text(data.time_left) -- increment 14\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\treturn mode == \"icon_only\" and \"\" or tostring(data.stacks or \"\")\n",
+			},
+		},
+	},
+	{
+		name = "time_warpfire",
+		commit = "14-4",
+		scenarios = "A warpfire warpfire_display=time",
+		edits = {
+			{
+				"\t\t\tlocal stacks = buff_extension:current_stacks(\"warp_fire\") or 0\n" ..
+					"\t\t\treturn stacks > 0 and { stacks = stacks } or nil\n",
+				"\t\t\tlocal stacks = buff_extension:current_stacks(\"warp_fire\") or 0\n" ..
+					"\t\t\tif stacks <= 0 then\n" ..
+					"\t\t\t\treturn nil\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\tlocal time_left = (_setting(\"warpfire_display\") or \"stacks\") == \"time\" and\n" ..
+					"\t\t\t\thb_timer.drain(buff_extension, \"warp_fire\") or nil -- increment 14\n\n" ..
+					"\t\t\treturn { stacks = stacks, time_left = time_left }\n",
+			},
+			{
+				"\t\ttext = function(data) return tostring(data.stacks or \"\") end,\n\t},\n\t{\n\t\tid = \"toxin\",\n",
+				"\t\ttext = function(data)\n" ..
+					"\t\t\tif (_setting(\"warpfire_display\") or \"stacks\") == \"time\" then\n" ..
+					"\t\t\t\treturn hb_timer.text(data.time_left) -- increment 14\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\treturn tostring(data.stacks or \"\")\n" ..
+					"\t\tend,\n\t},\n\t{\n\t\tid = \"toxin\",\n",
+			},
+		},
+	},
+	{
+		name = "time_toxin",
+		commit = "14-4",
+		scenarios = "A toxin toxin_display=time",
+		edits = {
+			{
+				"\t\t\treturn toxin_stacks > 0 and { stacks = toxin_stacks } or nil\n",
+				"\t\t\tif toxin_stacks <= 0 then\n" ..
+					"\t\t\t\treturn nil\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\tlocal time_left = (_setting(\"toxin_display\") or \"stacks\") == \"time\" and\n" ..
+					"\t\t\t\thb_timer.last(buff_extension, \"neurotoxin_interval_buff\", \"neurotoxin_interval_buff2\",\n" ..
+					"\t\t\t\t\t\"neurotoxin_interval_buff3\", \"exploding_toxin_interval_buff\") or nil -- increment 14\n\n" ..
+					"\t\t\treturn { stacks = toxin_stacks, time_left = time_left }\n",
+			},
+			{
+				"\t\t\treturn (_setting(\"toxin_display\") or \"stacks\") == \"icon_only\" and \"\" or " ..
+					"tostring(data.stacks or \"\")\n",
+				"\t\t\tlocal mode = _setting(\"toxin_display\") or \"stacks\"\n\n" ..
+					"\t\t\tif mode == \"time\" then\n" ..
+					"\t\t\t\treturn hb_timer.text(data.time_left) -- increment 14\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\treturn mode == \"icon_only\" and \"\" or tostring(data.stacks or \"\")\n",
+			},
+		},
+	},
 }
 
 -- support/status_mutants.lua, loaded on first use: it loads this file in turn.

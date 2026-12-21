@@ -23,6 +23,10 @@
 -- poll, states, calls and counters, and no read of a field only the timer reads), and the main
 -- chunk's locals and Status.refresh's upvalues within LuaJIT's limits.
 --
+-- Bleed, Burn, Warpfire and Toxin (#159): the registry times them as support/timed_registry.lua did
+-- for the client tests, and on a host their drains with the game's ticks, Burn's multiplier and
+-- pause, Toxin's last template, Warpfire's stacks by default.
+--
 -- On a client (#157): Time (s) case by case against the reference (UT-12; Bleed, Burn, Warpfire and
 -- Toxin timed as increment 14 gives them, support/timed_registry.lua), the silent points, the stall
 -- counter per state and entry, the server's truth over the fake pair with latency, jitter and the
@@ -2858,6 +2862,99 @@ return {
 
 	-- Increment 14: the timer model on a client (#157) ---------------------------------------------
 
+	{ "the registry times Bleed, Burn, Warpfire and Toxin as the client tests' timed registry did: drains, the silent points, Warpfire's display (#159)",
+		function(t)
+		local default = new_engine(t).Status.DEFAULT_REGISTRY
+
+		-- support/timed_registry.lua applied increment 14's design (section 4.1) to the registry before
+		-- the registry had it: on today's it changes nothing.
+		t.same(timed_registry(t), default, "the registry is the timed registry")
+
+		for _, id in ipairs({ "bleed", "burn", "warpfire", "toxin" }) do
+			for _, entry in ipairs(default) do
+				if entry.id == id then
+					t.eq(entry.time, "drain", id)
+					t.eq(entry.text.time, "time", id .. "'s Time (s) text")
+					t.eq(entry.mode[2], "stacks", id .. "'s default display")
+				end
+			end
+		end
+	end },
+
+	{ "Time (s) of Bleed, Burn, Warpfire and Toxin on a host: drains with the game's ticks, Burn's multiplier and pause, Toxin's last template, never 0 (UT-12, #159)",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local engine = new_engine(t, { settings = { bleed_display = "time", burn_display = "time", warpfire_display = "time",
+			toxin_display = "time" } })
+		local model = timer_model(t, engine)
+		local fake = engine:fake({ timing = "game" })
+		local st = engine:state(engine.BREEDS.executor)
+		local now, next_poll, checks, paused = 0, 0, 0, 0
+		local texts = {}
+
+		-- Polls at gameplay time `now`: every timed entry against the reference model, its text.
+		local function poll()
+			engine:poll(st, fake)
+
+			for id, time in pairs(model.poll(st, fake, "host", now)) do
+				local text = engine:present(st, id).text
+
+				t.eq(st.time[engine.index[id]], time, string.format("%s at %.4f", id, now))
+				t.ok(text == "" or text == "?" or text:match("^[1-9]%d*$"), id .. ": " .. text)
+				texts[id] = text
+				checks = checks + 1
+			end
+		end
+
+		-- Bleed at 4, Burn at 3 from an owner with Mortis' four burning-duration boons (x2.6), Warpfire
+		-- at 2, Toxin's 4 s template at 2 and its 0.35 s one at 3, all at 0 s.
+		fake:add("bleed", 0, 4)
+		fake:add("flamer_assault", 0, 3, 2.6)
+		fake:add("warp_fire", 0, 2)
+		fake:add("neurotoxin_interval_buff", 0, 2)
+		fake:add("neurotoxin_interval_buff2", 0, 3)
+		now = 0.1
+		engine:at(now, fake)
+		poll()
+		-- Worked out: the first tick at or after the window's end, then an interval a stack.
+		-- Bleed: 1.5 s window, ticks every 0.5 s from 0.5 s: 1.5 - 0.1 + 3 x 0.5 = 2.9.
+		-- Burn: 4 x 2.6 = 10.4 s, ticks from 0.5 s, the first after it at 10.5 s: 10.4 + 2 x 0.5 = 11.4.
+		-- Warpfire: 8 s, ticks every 0.75 s from 0.75 s, the first after it at 8.25 s: 8.15 + 0.75 = 8.9.
+		-- Toxin: its 4 s template's 3.9 + 0.5 = 4.4 against the 0.35 s one's 0.25 + 2 x 0.35 = 0.95.
+		t.same(texts, { bleed = "3", burn = "12", warpfire = "9", toxin = "5" })
+
+		-- Frames until every stack is gone; Burn paused by its infinite-duration keyword from 3 s to 4 s
+		-- (flamer_assault's conditional_infinite_duration_func; no game file grants it at 1.14.3).
+		while fake:instance("flamer_assault") or fake:instance("warp_fire") do
+			now = now + 1 / 60
+			fake:set_keyword("infinite_flamer_assault_debuff", now >= 3 and now < 4)
+			engine:at(now, fake)
+
+			if now >= next_poll then
+				next_poll = next_poll + 0.1
+				poll()
+
+				if texts.burn == "?" then
+					paused = paused + 1
+				end
+			end
+		end
+
+		t.ok(checks > 300, "times checked: " .. checks)
+		t.ok(paused >= 9 and paused <= 11, "Burn unknown while paused, polls: " .. paused)
+
+		-- Warpfire's display defaults to its stacks: nothing of its time is read.
+		local plain = new_engine(t)
+		local other = plain:fake()
+		local plain_st = plain:state()
+
+		other:add("warp_fire", 0, 2)
+		other:reset_calls()
+		plain:poll(plain_st, other)
+		t.eq(plain:present(plain_st, "warpfire").text, "2", "Warpfire's stacks")
+		t.eq(other.calls["buff:duration"], nil, "no duration() outside Time (s)")
+	end },
+
 	{ "Time (s) on a client, case by case: windows below and at their silent points, floors, drains short and long, the tail, the pause (UT-12)",
 		function(t)
 		local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t) })
@@ -3022,7 +3119,7 @@ return {
 			end
 		end
 
-		t.eq(seen, 1 + 4, "Brittleness's in the registry, and the four of timed_registry")
+		t.eq(seen, 4 + 4, "the registry's four (Burn, Warpfire, Toxin, Brittleness), and timed_registry's")
 
 		for name, k in pairs(Ref.SILENT_AT) do
 			local template = templates[name]
@@ -4322,12 +4419,14 @@ return {
 			"weapon_malfunction" })
 
 		-- Time (s): duration_progress is the method (a proc buff overrides it), and duration() (the
-		-- timer model's), for timed sources only: Brittleness's rending_debuff (Bleed has no Time (s)).
+		-- timer model's), for timed sources only: Brittleness's rending_debuff and Bleed's (increment 14
+		-- gave it Time (s)), not Increased damage taken's, which has none.
 		engine:set("brittleness_indicator_display", "time")
 		engine:set("bleed_display", "time")
+		engine:set("damage_taken_display", "time")
 		fake:reset_calls()
 		engine:poll(st, fake)
-		t.same(fake.calls, { ["buff:duration_progress"] = 1, ["buff:duration"] = 1 })
+		t.same(fake.calls, { ["buff:duration_progress"] = 2, ["buff:duration"] = 2 })
 
 		-- Without the raw buff fields, the getters.
 		local methods = engine:fake({ variant = "methods_only" })

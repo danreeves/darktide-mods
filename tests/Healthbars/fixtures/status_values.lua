@@ -23,27 +23,28 @@
 -- templates' values.
 
 return {
-	-- DoTs: only Chordclaw Bleed's, Phosphor Burn's and Sanctification's durations show (in Time (s)), as drains.
+	-- DoTs: every one's duration shows in Time (s), as a drain (increment 14: Chordclaw Bleed's, Phosphor
+	-- Burn's and Sanctification's, then Bleed's, Burn's, Warpfire's and Toxin's).
 	{ id = "bleed", name = "bleed", rule = "stacks", cap = 16, duration = 1.5,
-		kind = false, interval = 0.5, drain = true, short = true, pause = false, silent = 16, off = false },
+		kind = "drain", interval = 0.5, drain = true, short = true, pause = false, silent = 16, off = false },
 	{ id = "chordclaw_bleed", name = "bleed_long", rule = "stacks", cap = 18, duration = 9.5,
 		kind = "drain", interval = 0.375, drain = true, short = false, pause = false, silent = 18, off = false },
 	{ id = "burn", name = "flamer_assault", rule = "stacks", cap = 31, duration = 4,
-		kind = false, interval = 0.5, drain = true, short = false, pause = true, silent = 31, off = false },
+		kind = "drain", interval = 0.5, drain = true, short = false, pause = true, silent = 1, off = false },
 	{ id = "phosphor_burn", name = "phosphor_burn", rule = "active", cap = 1, duration = 20,
 		kind = "drain", interval = 0.55, drain = true, short = false, pause = false, silent = 1, off = false },
 	{ id = "sanctification", name = "holy", rule = "stacks", cap = 20, duration = 1,
 		kind = "drain", interval = 1, drain = true, short = true, pause = true, silent = 20, off = false },
 	{ id = "warpfire", name = "warp_fire", rule = "stacks", cap = 31, duration = 8,
-		kind = false, interval = 0.75, drain = true, short = false, pause = false, silent = 31, off = false },
+		kind = "drain", interval = 0.75, drain = true, short = false, pause = false, silent = 1, off = false },
 	{ id = "toxin", name = "neurotoxin_interval_buff", rule = "stacks", cap = 30, duration = 4,
-		kind = false, interval = 0.5, drain = true, short = false, pause = false, silent = 30, off = false },
+		kind = "drain", interval = 0.5, drain = true, short = false, pause = false, silent = 30, off = false },
 	{ id = "toxin", name = "neurotoxin_interval_buff2", rule = "stacks", cap = 30, duration = 0.35,
-		kind = false, interval = 0.35, drain = true, short = true, pause = false, silent = 30, off = false },
+		kind = "drain", interval = 0.35, drain = true, short = true, pause = false, silent = 30, off = false },
 	{ id = "toxin", name = "neurotoxin_interval_buff3", rule = "stacks", cap = 30, duration = 2.6,
-		kind = false, interval = 0.35, drain = true, short = false, pause = false, silent = 30, off = false },
+		kind = "drain", interval = 0.35, drain = true, short = false, pause = false, silent = 2, off = false },
 	{ id = "toxin", name = "exploding_toxin_interval_buff", rule = "stacks", cap = 31, duration = 4,
-		kind = false, interval = 0.5, drain = true, short = false, pause = false, silent = 31, off = false },
+		kind = "drain", interval = 0.5, drain = true, short = false, pause = false, silent = 31, off = false },
 
 	-- Brittleness.
 	{ id = "brittleness", name = "rending_debuff", rule = "rending", per = 2.5, cap = 16, duration = 5,

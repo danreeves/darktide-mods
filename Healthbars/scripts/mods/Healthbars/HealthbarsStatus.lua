@@ -162,17 +162,24 @@ Status.counters = counters
 -- Warpfire have no dot_display, so DoT numbers only hides their icons in every mode.
 local REGISTRY = {
 	{ id = "bleed", category = "dot", toggle = "bleed", rule = "stacks", sources = { { "bleed" } },
-		mode = { "bleed_display", "stacks" }, text = { stacks = "stacks", icon_only = "none", _ = "stacks" },
-		dot_display = { "bleed_display", "stacks" }, color = "bleed" },
+		mode = { "bleed_display", "stacks" },
+		text = { stacks = "stacks", icon_only = "none", time = "time", _ = "stacks" },
+		dot_display = { "bleed_display", "stacks" }, time = "drain", color = "bleed" },
 	{ id = "chordclaw_bleed", category = "dot", toggle = "chordclaw_bleed", rule = "stacks",
 		sources = { { "bleed_long" } },
 		mode = { "chordclaw_bleed_display", "stacks" }, text = { stacks = "stacks", time = "time", _ = "stacks" },
 		time = "drain", color = "chordclaw_bleed" },
 	-- Only flamer_assault: Sanctification (holy), Warpfire and Phosphor Burn share its burning
-	-- keyword but are never Burn.
+	-- keyword but are never Burn. The flamers renew it at their own maxima, Immortal Flame at 2 and
+	-- the leftover live event's applier from 1 (action_shoot_flamer_gas.lua:79-82, 381-415;
+	-- dauntless_buff_templates.lua:2577-2611; live_event_leftover_buff_templates.lua:102, 146-156), and
+	-- a client's copy of another player's burn has no burning-duration multiplier
+	-- (player_husk_buff_extension.lua:88-90): silent from 1 stack.
 	{ id = "burn", category = "dot", toggle = "burn", rule = "stacks", sources = { { "flamer_assault" } },
-		mode = { "burn_display", "stacks" }, text = { stacks = "stacks", icon_only = "none", _ = "stacks" },
-		dot_display = { "burn_display", "stacks" }, color = "burn" },
+		mode = { "burn_display", "stacks" },
+		text = { stacks = "stacks", icon_only = "none", time = "time", _ = "stacks" },
+		dot_display = { "burn_display", "stacks" }, time = "drain", silent_at = { flamer_assault = 1 },
+		color = "burn" },
 	{ id = "phosphor_burn", category = "dot", toggle = "phosphor_burn", rule = "active",
 		sources = { { "phosphor_burn" } },
 		mode = { "phosphor_burn_display", "icon_only" }, text = { icon_only = "none", time = "time", _ = "none" },
@@ -185,14 +192,23 @@ local REGISTRY = {
 		mode = { "sanctification_display", "stacks" },
 		text = { stacks = "stacks", time = "time", icon_only = "none", _ = "stacks" },
 		dot_display = { "sanctification_display", "stacks" }, time = "drain", color = "sanctification" },
+	-- Purgatus renews warp_fire at its own maximum and its blessings from 3 stacks
+	-- (weapon_burninating_templates.lua:37-47; burninating_trait_templates.lua:31-46;
+	-- base_weapon_trait_buff_templates.lua:2249-2304), and a client's copy of another player's has no
+	-- burning-duration multiplier either: silent from 1 stack, as Burn.
 	{ id = "warpfire", category = "dot", toggle = "warpfire", rule = "stacks", sources = { { "warp_fire" } },
-		text = { _ = "stacks" }, color = "warpfire" },
-	-- exploding_toxin_interval_buff has no toxin keyword: only its name finds it.
+		mode = { "warpfire_display", "stacks" }, text = { stacks = "stacks", time = "time", _ = "stacks" },
+		time = "drain", silent_at = { warp_fire = 1 }, color = "warpfire" },
+	-- exploding_toxin_interval_buff has no toxin keyword: only its name finds it. Its Time (s) runs
+	-- until the last of its templates ends. Hive Scum's toxin spread renews neurotoxin_interval_buff3
+	-- from 2 stacks (broker_buff_templates.lua:3026-3033, 3049-3072).
 	{ id = "toxin", category = "dot", toggle = "toxin", rule = "stacks",
 		sources = { { "neurotoxin_interval_buff" }, { "neurotoxin_interval_buff2" }, { "neurotoxin_interval_buff3" },
 			{ "exploding_toxin_interval_buff" } },
-		mode = { "toxin_display", "stacks" }, text = { stacks = "stacks", icon_only = "none", _ = "stacks" },
-		dot_display = { "toxin_display", "stacks" }, color = "toxin" },
+		mode = { "toxin_display", "stacks" },
+		text = { stacks = "stacks", icon_only = "none", time = "time", _ = "stacks" },
+		dot_display = { "toxin_display", "stacks" }, time = "drain", silent_at = { neurotoxin_interval_buff3 = 2 },
+		color = "toxin" },
 
 	{ id = "stagger", category = "debuff", toggle = "stagger", rule = "provider", provider = "stagger",
 		mode = { "stagger_display", "time" }, text = { icon_only = "none", time = "time", _ = "none" },

@@ -8,7 +8,8 @@
 --      the five Warpfire tints; each run ramps its buffs past their caps, steps the progress from 1
 --      to 0.5 to 0, and removes them stack by stack; then Time (s) of the timer model (increment 14):
 --      windows lengthened by add_duration_of_stacking_buff, drains of a burning owner, and the Mortis
---      grenade's Brittleness, without a duration, alone
+--      grenade's Brittleness, without a duration, alone; then the display values added since (Time (s)
+--      of Bleed, Burn and Toxin, Warpfire's display)
 --   B  combinations: everything at once (a ninth debuff dropped), DoTs only, debuffs only and the
 --      row swap, Electrocuted from a constant keyword, a conditional one and a keyword one frame
 --      late, the keyword's buff changing (also while both categories are off), Sanctification with
@@ -18,7 +19,8 @@
 --      swap between two damage taken values that print the same, inside a categories off/on cycle
 --      and before a death; with the game's buff timing (ticks that drift, stacks that drain),
 --      Sanctification paused by its infinite-duration keyword, and drains in Time (s) refreshed
---      mid-drain at uneven frame times
+--      mid-drain at uneven frame times, Bleed, Burn (paused, of a burning owner), Warpfire and Toxin
+--      among them
 --   C  settings timing: a mode switch between polls, a toggle off mid-effect, per-enemy categories
 --      off and on with steady values, a full-debug flip without a settings revision, every toggle
 --      off and the categories on again with a stale signature, a settings reset (every setting back
@@ -57,8 +59,8 @@ local NEAR = { "context", BANNER, "source_unit", "banner_near" }
 
 -- The indicators of ddf28d8 with the buffs that show them, in the order of its DEBUFF_DEFS, then the
 -- ones added since (appended, as group A's settings combinations rotate with a running index).
--- `mode` is the display setting and `outside` a value outside its dropdown. Warpfire's "modes" are
--- its five tints.
+-- `mode` is the display setting and `outside` a value outside its dropdown. Warpfire's is its display
+-- (increment 14); group A still walks its five tints, its frozen values (FROZEN_MODES).
 local INDICATORS = {
 	{ id = "stagger", toggle = "stagger", mode = "stagger_display", stagger = true },
 	{ id = "bleed", toggle = "bleed", mode = "bleed_display", templates = { "bleed" } },
@@ -68,7 +70,7 @@ local INDICATORS = {
 		templates = { "bleed_long" } },
 	{ id = "burn", toggle = "burn", mode = "burn_display", templates = { "flamer_assault", "holy" } },
 	{ id = "phosphor_burn", toggle = "phosphor_burn", mode = "phosphor_burn_display", templates = { "phosphor_burn" } },
-	{ id = "warpfire", toggle = "warpfire", mode = "warpfire_color_option", templates = { "warp_fire" } },
+	{ id = "warpfire", toggle = "warpfire", mode = "warpfire_display", templates = { "warp_fire" } },
 	{ id = "toxin", toggle = "toxin", mode = "toxin_display",
 		templates = { "neurotoxin_interval_buff", "neurotoxin_interval_buff2", "neurotoxin_interval_buff3",
 			"exploding_toxin_interval_buff", "saw_rending_debuff" } },
@@ -169,6 +171,16 @@ local FROZEN_MODES = {
 	{ "sanctification", "sanctification_display", { "stacks", "time", "icon_only", "percent" } },
 }
 
+-- The display values increment 14 added (#159): Time (s) of Bleed, Burn and Toxin, and Warpfire's
+-- display setting, with a value outside each dropdown, frozen as FROZEN_MODES are. The seeded runs
+-- draw them from a generator of their own (fuzz), so no seed's other draws move.
+local ADDED_MODES = {
+	{ "bleed", "bleed_display", { "stacks", "icon_only", "time", "not_an_option" } },
+	{ "burn", "burn_display", { "stacks", "icon_only", "time", "not_an_option" } },
+	{ "warpfire", "warpfire_display", { "stacks", "time", "not_an_option" } },
+	{ "toxin", "toxin_display", { "stacks", "icon_only", "time", "not_an_option" } },
+}
+
 -- Indicator id -> its FROZEN_MODES entry.
 local FROZEN_BY_ID = {}
 
@@ -188,11 +200,11 @@ for i = 1, #MODE_SETTINGS do
 	STATUS_SETTINGS[#STATUS_SETTINGS + 1] = MODE_SETTINGS[i]
 end
 
--- Sanctification's colour, which is not its mode (Warpfire's colour is Warpfire's).
+-- Sanctification's colour, which is not its mode.
 STATUS_SETTINGS[#STATUS_SETTINGS + 1] = "sanctification_color_option"
 
--- And every frozen display setting no indicator's `mode` names any more (Warpfire's colour, should
--- its `mode` become a display setting), so the reset keeps walking it.
+-- And every frozen display setting no indicator's `mode` names any more (Warpfire's colour, since
+-- its `mode` became its display in increment 14), so the reset keeps walking it.
 for i = 1, #FROZEN_MODES do
 	local setting = FROZEN_MODES[i][2]
 	local listed = false
@@ -414,10 +426,10 @@ function Scenarios.load(t)
 end
 
 -- Every indicator in its frozen display values (FROZEN_MODES; the live dropdown for an indicator
--- appended to INDICATORS since, none without a display setting), then the values added since:
--- each value of an indicator's `mode` that its frozen list lacks, every value of a `mode` that is
--- not the frozen setting. The running index k goes on, so the earlier runs keep their settings
--- combinations.
+-- appended to INDICATORS since, none without a display setting), then increment 14's timer runs,
+-- then the values added since: each value of an indicator's `mode` that its frozen list lacks, every
+-- value of a `mode` that is not the frozen setting. The running index k goes on, so the earlier runs
+-- keep their settings combinations.
 function Scenarios.group_a(t)
 	local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 	local list = {}
@@ -446,30 +458,6 @@ function Scenarios.group_a(t)
 			end
 		else
 			run(indicator, nil, false)
-		end
-	end
-
-	for i = 1, #INDICATORS do
-		local indicator = INDICATORS[i]
-		local frozen = FROZEN_BY_ID[indicator.id]
-
-		if frozen and indicator.mode then
-			local values = mode_values(t, indicator.mode, indicator.outside)
-			local known = {}
-
-			if frozen[2] == indicator.mode then
-				for j = 1, #frozen[3] do
-					known[frozen[3][j]] = true
-				end
-
-				known[UNSET] = true
-			end
-
-			for j = 1, #values do
-				if not known[values[j]] then
-					run(indicator, indicator.mode, values[j])
-				end
-			end
 		end
 	end
 
@@ -542,6 +530,32 @@ function Scenarios.group_a(t)
 			options = { settings = { brittleness_indicator_display = "time" }, fake = { expire = false },
 				bosses = { { 305, 0 } } },
 			frames = 120, events = events }
+	end
+
+	-- The values added since, last, so every earlier run keeps its place (increment 14: Time (s) of
+	-- Bleed, Burn and Toxin, and Warpfire's display setting).
+	for i = 1, #INDICATORS do
+		local indicator = INDICATORS[i]
+		local frozen = FROZEN_BY_ID[indicator.id]
+
+		if frozen and indicator.mode then
+			local values = mode_values(t, indicator.mode, indicator.outside)
+			local known = {}
+
+			if frozen[2] == indicator.mode then
+				for j = 1, #frozen[3] do
+					known[frozen[3][j]] = true
+				end
+
+				known[UNSET] = true
+			end
+
+			for j = 1, #values do
+				if not known[values[j]] then
+					run(indicator, indicator.mode, values[j])
+				end
+			end
+		end
 	end
 
 	return list
@@ -891,6 +905,33 @@ function Scenarios.group_b(t)
 			options = { settings = { chordclaw_bleed_display = "time", phosphor_burn_display = "time",
 				sanctification_display = "time", brittleness_indicator_display = "time" }, fake = { timing = "game" },
 				bosses = { { 305, 0 } } },
+			dt = function(frame)
+				return frame % 5 == 0 and 1 / 30 or frame % 3 == 0 and 1 / 144 or 1 / 60
+			end,
+			frames = 1100, events = events }
+	end
+
+	do
+		-- Increment 14 (#159): Bleed, Burn, Warpfire and Toxin in Time (s) with the game's buff timing,
+		-- at uneven frame times: Burn from an owner with Mortis' four burning-duration boons (x2.6), held
+		-- for a while by its infinite-duration keyword (flamer_assault's
+		-- conditional_infinite_duration_func; no game file grants it at 1.14.3), Toxin's long and short
+		-- templates (its time is the last one's), each renewed mid-drain.
+		local events, at = new_events()
+
+		at(2, { "add", "bleed", 5 })
+		at(2, { "add", "flamer_assault", 4, 2.6 })
+		at(2, { "add", "warp_fire", 3 })
+		at(2, { "add", "neurotoxin_interval_buff", 3 })
+		at(2, { "add", "neurotoxin_interval_buff2", 4 })
+		at(150, { "keyword", "infinite_flamer_assault_debuff", true })
+		at(200, { "add", "bleed", 2 })
+		at(260, { "keyword", "infinite_flamer_assault_debuff", false })
+		at(320, { "add", "neurotoxin_interval_buff3", 2 })
+		at(400, { "add", "warp_fire", 1 })
+		list[#list + 1] = { name = "B timer Bleed, Burn, Warpfire and Toxin drain with the game's ticks", group = "B",
+			options = { settings = { bleed_display = "time", burn_display = "time", warpfire_display = "time",
+				toxin_display = "time" }, fake = { timing = "game" }, bosses = { { 305, 0 } } },
 			dt = function(frame)
 				return frame % 5 == 0 and 1 / 30 or frame % 3 == 0 and 1 / 144 or 1 / 60
 			end,
@@ -1397,7 +1438,8 @@ end
 
 -- Group R: `count` seeded runs of `frames` frames each, from seed `first` (default 1). The settings
 -- of the indicators added after FUZZ_IDS (Sanctification's toggle, display and colour) change from a
--- generator of their own, so every seed's other events stay as they were.
+-- generator of their own, and the display values increment 14 added (ADDED_MODES) from a third, each
+-- frame's after the others, so every seed's other events stay as they were.
 function Scenarios.fuzz(t, count, frames, first)
 	local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 	local names = fixture.names
@@ -1416,6 +1458,12 @@ function Scenarios.fuzz(t, count, frames, first)
 	local sanctification_modes = frozen_values(FROZEN_BY_ID.sanctification)
 	local sanctification_colors = { "sanctification_color_option_one", "sanctification_color_option_two",
 		"sanctification_color_option_three" }
+	local added_modes = {}
+
+	for i = 1, #ADDED_MODES do
+		added_modes[i] = { ADDED_MODES[i][2], frozen_values(ADDED_MODES[i]) }
+	end
+
 	local list = {}
 
 	first = first or 1
@@ -1423,6 +1471,7 @@ function Scenarios.fuzz(t, count, frames, first)
 	for seed = first, first + count - 1 do
 		local rnd = lcg(seed * 7919)
 		local rnd_added = lcg(seed * 104729)
+		local rnd_time = lcg(seed * 1299709)
 		local events, at = new_events()
 		local dts = {}
 		local death = seed % 3 == 0 and math.floor(frames * (0.6 + rnd(30) / 100)) or nil
@@ -1515,6 +1564,12 @@ function Scenarios.fuzz(t, count, frames, first)
 
 			if f == death then
 				at(f, { "kill" })
+			end
+
+			if rnd_time(50) == 0 then
+				local mode = added_modes[1 + rnd_time(#added_modes)]
+
+				at(f, { "set", mode[1], mode[2][1 + rnd_time(#mode[2])] })
 			end
 
 			-- 1/165 to 1/30 s, with UIThrottle-like 1/30 steps and 0.25-0.35 s hitches.

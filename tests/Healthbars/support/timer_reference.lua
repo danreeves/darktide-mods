@@ -531,6 +531,9 @@ end
 --   drain(buff_extension, name)     the encoded host time of a draining instance (Ref.source): the
 --                                   drain, or its estimate without the fields; the pause left out,
 --                                   which is a rule of its own
+--   last(buff_extension, ...)       the same for an entry of several drains (Toxin's): the encoded
+--                                   time of the last of the named templates' instances to end
+--                                   (Ref.combine's "max"); nil without one
 --   paused(buff_extension, name)    true while the instance's pause flag is set
 --   text(value)                     Ref.text, and "" for nil (the oracle's no time)
 -- Without an instance: nil.
@@ -577,6 +580,42 @@ function Ref.oracle(time)
 		r.paused = false
 
 		local value = Ref.encode(Ref.source(f, r, "host"))
+
+		if value == false then
+			return nil
+		end
+
+		return value
+	end
+
+	function helpers.last(buff_extension, ...)
+		local results = {}
+
+		for k = 1, select("#", ...) do
+			local name = select(k, ...)
+			local buff, template = instance(buff_extension, name)
+
+			if buff then
+				local f = facts[name]
+
+				if not f then
+					f = Ref.facts(template)
+					facts[name] = f
+				end
+
+				local r = Ref.read(buff, time(), reading)
+
+				r.paused = false
+
+				if r.stacks > 0 then
+					local class, seconds, floor = Ref.source(f, r, "host")
+
+					results[#results + 1] = { class, seconds, floor }
+				end
+			end
+		end
+
+		local value = Ref.encode(Ref.combine("max", results))
 
 		if value == false then
 			return nil

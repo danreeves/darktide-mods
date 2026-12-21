@@ -249,6 +249,7 @@ local widgets = {
 						options = {
 							dropdown_option("display_stacks", "stacks", ICON_BLEED, ICON_COLOUR_BLEED),
 							dropdown_option("display_icon_only", "icon_only", ICON_BLEED, ICON_COLOUR_BLEED),
+							dropdown_option("display_time", "time", ICON_BLEED, ICON_COLOUR_BLEED),
 						},
 					},
 				},
@@ -285,6 +286,7 @@ local widgets = {
 						options = {
 							dropdown_option("display_stacks", "stacks", ICON_BURN, ICON_COLOUR_BURN),
 							dropdown_option("display_icon_only", "icon_only", ICON_BURN, ICON_COLOUR_BURN),
+							dropdown_option("display_time", "time", ICON_BURN, ICON_COLOUR_BURN),
 						},
 					},
 				},
@@ -349,6 +351,15 @@ local widgets = {
 
 				sub_widgets = {
 					{
+						setting_id = "warpfire_display",
+						type = "dropdown",
+						default_value = "stacks",
+						options = {
+							dropdown_option("display_stacks", "stacks", ICON_WARPFIRE, ICON_COLOUR_WARPFIRE_THREE),
+							dropdown_option("display_time", "time", ICON_WARPFIRE, ICON_COLOUR_WARPFIRE_THREE),
+						},
+					},
+					{
 						setting_id = "warpfire_color_option",
 						type = "dropdown",
 						default_value = "warpfire_color_option_three",
@@ -380,6 +391,7 @@ local widgets = {
 						options = {
 							dropdown_option("display_stacks", "stacks", ICON_TOXIN, ICON_COLOUR_TOXIN),
 							dropdown_option("display_icon_only", "icon_only", ICON_TOXIN, ICON_COLOUR_TOXIN),
+							dropdown_option("display_time", "time", ICON_TOXIN, ICON_COLOUR_TOXIN),
 						},
 					},
 				},

@@ -2,7 +2,8 @@
 -- type, default value, dropdown values and numeric range, so saved settings keep working (UT-03).
 -- Sanctification's settings (increment 13): its options, its icon and colours against
 -- Healthbars.lua's, and its texts in the 12 languages with the game's term or each language's own
--- (UT-20).
+-- (UT-20). Increment 14's (#159): Time (s) for Bleed, Burn and Toxin, Warpfire's display setting,
+-- every display default kept, and the setting's text in the 12 languages (UT-20).
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local LANGUAGES = { "en", "de", "it", "es", "pl", "pt-br", "ja", "ko", "zh-cn", "zh-tw", "ru", "fr" }
@@ -170,7 +171,8 @@ return {
 		end
 	end },
 
-	{ "the settings beyond 26.10.24's are Sanctification's three, with their defaults (UT-03)", function(t)
+	{ "the settings beyond 26.10.24's are Sanctification's three and Warpfire's display, with their defaults (UT-03)",
+		function(t)
 		local Settings, data = load(t)
 		local released = {}
 		local added = {}
@@ -186,7 +188,7 @@ return {
 		end
 
 		t.same(added, { sanctification = true, sanctification_display = "stacks",
-			sanctification_color_option = "sanctification_color_option_one" })
+			sanctification_color_option = "sanctification_color_option_one", warpfire_display = "stacks" })
 
 		local features = t.Env.new():load(MOD_DIR .. "HealthbarsEnemyFeatures.lua")
 
@@ -298,6 +300,73 @@ return {
 		t.ok(checked >= 40, "options checked: " .. checked)
 	end },
 
+	{ "Time (s) for Bleed, Burn and Toxin and Warpfire's display: the option last in the entry's icon and colour, Warpfire's display before its colour, every display default kept, no tooltip (UT-03, #159)",
+		function(t)
+		local Settings, data = load(t)
+		local mod = healthbars(t)
+		local defaults = {}
+
+		-- Every display dropdown's default: db47550's (increment 13), and Warpfire's new one, its stacks
+		-- as before. None has a tooltip: players learn "~" and "?" from the README (decision D4).
+		Settings.walk(data.options.widgets, function(widget)
+			if widget.setting_id and widget.setting_id:match("_display$") then
+				defaults[widget.setting_id] = widget.default_value
+				t.eq(widget.tooltip, nil, widget.setting_id .. ": a tooltip")
+			end
+		end)
+
+		t.same(defaults, { bleed_display = "stacks", chordclaw_bleed_display = "stacks", burn_display = "stacks",
+			phosphor_burn_display = "icon_only", sanctification_display = "stacks", warpfire_display = "stacks",
+			toxin_display = "stacks", brittleness_indicator_display = "icon_text", stagger_display = "time",
+			skullcrusher_display = "stacks", thunderstrike_display = "stacks", melee_damage_taken_display = "icon_only",
+			damage_taken_display = "icon_text", empyric_shock_display = "stacks" })
+
+		-- Bleed, Burn and Toxin: Time (s) after their two options, in their icon and colour.
+		for _, case in ipairs({ { "bleed_display", "bleed" }, { "burn_display", "burn" }, { "toxin_display", "toxin" } }) do
+			local widget = widget_of(Settings, data, case[1])
+			local values = {}
+
+			for i, option in ipairs(widget.options) do
+				values[i] = option.value
+			end
+
+			t.same(values, { "stacks", "icon_only", "time" }, case[1])
+
+			local option = widget.options[3]
+
+			t.eq(option.text, "display_time", case[1])
+			t.eq(option.icon, mod.textures[case[2]], case[1] .. ": the icon")
+			t.same(option.icon_colour, mod.colors[case[2]], case[1] .. ": the colour")
+		end
+
+		-- Warpfire: its display first, then its colour, as Sanctification's; Stacks and Time (s) in
+		-- Warpfire's icon and its default colour (option three).
+		local checkbox = widget_of(Settings, data, "warpfire")
+		local default_colour = healthbars(t, { warpfire_color_option = "warpfire_color_option_three" }).colors.warpfire
+
+		t.eq(#checkbox.sub_widgets, 2)
+
+		local display, colour = checkbox.sub_widgets[1], checkbox.sub_widgets[2]
+
+		t.eq(display.setting_id, "warpfire_display")
+		t.eq(display.type, "dropdown")
+		t.eq(display.default_value, "stacks")
+		t.eq(#display.options, 2)
+
+		for i, expected in ipairs({ { "display_stacks", "stacks" }, { "display_time", "time" } }) do
+			local option = display.options[i]
+
+			t.eq(option.text, expected[1])
+			t.eq(option.value, expected[2])
+			t.eq(option.icon, mod.textures.warpfire)
+			t.same(option.icon_colour, default_colour, option.value .. ": the default colour")
+		end
+
+		t.same(mod.colors.warpfire, default_colour, "the default is option three")
+		t.eq(colour.setting_id, "warpfire_color_option")
+		t.eq(colour.default_value, "warpfire_color_option_three")
+	end },
+
 	{ "Sanctification's texts: all 12 languages, each with its own term without the game's (UT-20)", function(t)
 		local localization = load_localization(t)
 
@@ -393,6 +462,75 @@ return {
 					end
 				end
 			end
+		end
+	end },
+
+	{ "Warpfire display's text: all 12 languages as written, each with its colour dropdown's word for warpfire, in its own script, no % (UT-20)",
+		function(t)
+		local localization = load_localization(t)
+		local entry = localization.warpfire_display
+		local TEXTS = {
+			en = "Warpfire display", de = "Warpfeueranzeige", it = "Visualizzazione del fuoco Warp",
+			es = "Visualización del fuego disforme", pl = "Wyświetlanie spaczonego ognia",
+			["pt-br"] = "Exibição do fogo disforme", ja = "ワープファイア表示", ko = "워프파이어 표시",
+			["zh-cn"] = "亚空间火焰显示", ["zh-tw"] = "亞空間火焰顯示", ru = "Отображение варп-огня",
+			fr = "Affichage du feu du Warp",
+		}
+		-- Each language's word for warpfire in warpfire_color_option, so the two sub-widgets agree.
+		local WORDS = {
+			en = "warpfire", de = "warpfeuer", it = "fuoco warp", es = "fuego disforme", pl = "spaczonego ognia",
+			["pt-br"] = "fogo disforme", ja = "ワープファイア", ko = "워프파이어", ["zh-cn"] = "亚空间火焰",
+			["zh-tw"] = "亞空間火焰", ru = "варп-огня", fr = "feu du warp",
+		}
+		-- The scripts a language's letters may come from.
+		local LATIN = { latin = true }
+		local SCRIPTS = { en = LATIN, de = LATIN, it = LATIN, es = LATIN, pl = LATIN, ["pt-br"] = LATIN, fr = LATIN,
+			ru = { cyrillic = true }, ja = { kana = true, han = true }, ko = { hangul = true }, ["zh-cn"] = { han = true },
+			["zh-tw"] = { han = true } }
+
+		-- The script of a UTF-8 character's code point; nil for spaces and punctuation.
+		local function script_of(char)
+			local b1, b2, b3 = char:byte(1, 3)
+			local cp = #char == 1 and b1 or #char == 2 and (b1 % 32) * 64 + b2 % 64 or
+				(b1 % 16) * 4096 + (b2 % 64) * 64 + b3 % 64
+
+			if char:match("^%a$") or cp >= 0xC0 and cp < 0x250 then
+				return "latin"
+			elseif cp >= 0x400 and cp < 0x530 then
+				return "cyrillic"
+			elseif cp >= 0x3040 and cp < 0x3100 then
+				return "kana"
+			elseif cp >= 0x4E00 and cp < 0xA000 then
+				return "han"
+			elseif cp >= 0xAC00 and cp < 0xD7A4 then
+				return "hangul"
+			elseif #char == 1 and char:match("^[%s%-]$") then
+				return nil
+			end
+
+			return "other"
+		end
+
+		t.ok(entry, "no text warpfire_display")
+
+		for _, lang in ipairs(LANGUAGES) do
+			local text = entry[lang]
+
+			t.eq(text, TEXTS[lang], lang)
+			t.ok(not text:find("%", 1, true), lang .. ": a %")
+			t.ok(text:lower():find(WORDS[lang], 1, true), lang .. ": the word for warpfire")
+			t.ok(localization.warpfire_color_option[lang]:lower():find(WORDS[lang], 1, true),
+				lang .. ": the colour dropdown's word")
+
+			for char in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+				local script = script_of(char)
+
+				t.ok(script == nil or SCRIPTS[lang][script], lang .. ": " .. char .. " is " .. tostring(script))
+			end
+
+			local ok, formatted = pcall(string.format, text)
+
+			t.ok(ok and formatted == text, lang .. ": DMF's string.format")
 		end
 	end },
 }

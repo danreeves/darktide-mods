@@ -7211,6 +7211,110 @@ return {
 		t.eq(fake:instance("bleed_long"), nil, "Chordclaw Bleed drained")
 	end },
 
+	{ "Time (s) of Bleed, Burn, Warpfire and Toxin on a Plague Ogryn's bar: the host's drains, Toxin's last template, a write per changed text, never 0 (#159)",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local world = world_of(t, { settings = { bleed_display = "time", burn_display = "time", warpfire_display = "time",
+			toxin_display = "time" }, buffs_on_gameplay_time = true })
+		local Status, Layout = world:status()
+		local env = world.env
+		local templates = world.buff_templates
+		local SOURCES = { bleed = { "bleed" }, burn = { "flamer_assault" }, warpfire = { "warp_fire" },
+			toxin = { "neurotoxin_interval_buff", "neurotoxin_interval_buff2", "neurotoxin_interval_buff3",
+				"exploding_toxin_interval_buff" } }
+		local index = {}
+
+		for k = 1, Status.COUNT do
+			index[Status.IDS[k]] = k
+		end
+
+		-- The buffs and the engine's clock on gameplay time, 50 s ahead of the HUD's main time.
+		env:set_gameplay_clock({ offset = 50 })
+
+		local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { timing = "game" })
+		local now = env:gameplay_time()
+
+		-- Bleed at 6, Burn at 4 from an owner with Mortis' four burning-duration boons (x2.6), Warpfire
+		-- at 3, Toxin's 4 s template at 2 and its 0.35 s one at 5.
+		fake:add("bleed", now, 6)
+		fake:add("flamer_assault", now, 4, 2.6)
+		fake:add("warp_fire", now, 3)
+		fake:add("neurotoxin_interval_buff", now, 2)
+		fake:add("neurotoxin_interval_buff2", now, 5)
+		world:start(unit)
+
+		local last, polls, checks, changes, writes, seen = nil, nil, 0, 0, 0, {}
+
+		for _ = 1, 60 * 16 do
+			local before = Layout.counters.boss_writes
+
+			world:frame()
+
+			local bar = world:mapping()[1]
+			local widget = bar and world:indicator(bar.group)
+			local state = bar and bar.target.healthbars_vanilla_boss_indicator_state
+
+			writes = writes + Layout.counters.boss_writes - before
+
+			if state and state.polls ~= polls then
+				polls = state.polls
+
+				-- The engine's times are the reference model's at the gameplay clock: a drain each, Toxin's
+				-- the last of its templates to end.
+				for id, names in pairs(SOURCES) do
+					local active = false
+
+					for k = 1, state.n do
+						active = active or state.list[k] == index[id]
+					end
+
+					if active then
+						local results = {}
+
+						for _, name in ipairs(names) do
+							local buff = fake:instance(name)
+
+							if buff then
+								local class, seconds, floor = Ref.source(Ref.facts(templates[name]),
+									Ref.read(buff, env:gameplay_time()), "host")
+
+								results[#results + 1] = { class, seconds, floor }
+							end
+						end
+
+						t.eq(state.time[index[id]], Ref.encode(Ref.combine("max", results)), id .. " at " .. world.now)
+						checks = checks + 1
+						seen[id] = true
+					end
+				end
+			end
+
+			-- The slots' texts: never "0"; a write exactly when one changes.
+			local texts = {}
+
+			for slot = 1, 16 do
+				local text = widget and widget.content["boss_status_stacks_" .. slot] or ""
+
+				t.ok(text == "" or text:match("^[1-9]%d*$"), "a slot's text: " .. text)
+				texts[slot] = text
+			end
+
+			local snapshot = table.concat(texts, "|")
+
+			if last ~= nil and snapshot ~= last then
+				changes = changes + 1
+			end
+
+			last = snapshot
+		end
+
+		t.eq(writes, changes + 1, "writes: one per changed text, after the first")
+		t.ok(changes >= 20, "texts changed: " .. changes)
+		t.ok(checks >= 300, "times checked: " .. checks)
+		t.same(seen, { bleed = true, burn = true, warpfire = true, toxin = true })
+		t.eq(fake:instance("flamer_assault"), nil, "Burn drained")
+	end },
+
 	{ "Time (s) on a client's boss bar: ? at a silent point, a number below it, a drain's estimate and its stalled tail, a write per changed text, never 0",
 		function(t)
 		local world = world_of(t, { settings = { skullcrusher_display = "time", chordclaw_bleed_display = "time" } })

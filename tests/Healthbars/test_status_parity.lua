@@ -1892,12 +1892,13 @@ return {
 
 		t.ok(frames > 0, "frames beyond the oracle's slots: " .. frames)
 
-		-- Pinned (increment 13's 331 and 5, which increment 14's timer model keeps): the five are frames
-		-- 379 to 383, where Chordclaw Bleed's display has just switched to Time (s) (frame 379) and the
-		-- boss state, whose next poll is in frame 384, holds no time for it yet. They are not drains'
-		-- tails, which now always count their stacks down on a host.
+		-- Pinned (increment 13's 331 and 5, which increment 14's timer model keeps, and two more from its
+		-- third generator's draws): frames 379 to 383, where Chordclaw Bleed's display has just switched
+		-- to Time (s) (frame 379) and the boss state, whose next poll is in frame 384, holds no time for it
+		-- yet; and frames 81 and 82 the same for Bleed's, which the third generator switches to Time (s)
+		-- at frame 81. They are not drains' tails, which now always count their stacks down on a host.
 		t.eq(overflow["R fuzz 176"], 331, "seed 176: frames beyond the oracle's slots")
-		t.eq(blank["R fuzz 176"], 5, "seed 176: frames of them with a numbers-only DoT that draws nothing")
+		t.eq(blank["R fuzz 176"], 7, "seed 176: frames of them with a numbers-only DoT that draws nothing")
 	end },
 
 	{ "the forced schedule makes the oracle poll in the frames the current side polled", function(t)
