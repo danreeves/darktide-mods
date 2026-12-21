@@ -20,6 +20,7 @@
   - **Chordclaw Bleed** stacks or remaining time
   - **Burn** stacks or icon-only display
   - **Phosphor Burn** icon or remaining time
+  - **Sanctification** stacks, remaining time, or icon-only display
   - **Warpfire / Soulblaze** stacks
   - **Toxin** stacks or icon-only display
 - **Debuff indicators**
@@ -42,7 +43,7 @@ Open the Healthbars page in the mod options.
 
 Healthbars uses the current Darktide Mod Framework settings system and organizes its options into three main sections:
 - **General** - general feature toggles, Psykhanium behavior, post-kill timing, and damage-number settings
-- **DoT & Debuffs** - status indicators, display modes, text sizing, and Warpfire color
+- **DoT & Debuffs** - status indicators, display modes, text sizing, and Warpfire and Sanctification colors
 - **Enemies** - per-enemy enable and feature controls
 
 The settings use native DMF groups and nested `sub_widgets`, so child settings are shown only when their parent option is enabled where applicable.
@@ -67,6 +68,7 @@ Neither issue affects Healthbars gameplay behavior or the saved feature settings
 - Show Chordclaw Bleed
 - Show Burn
 - Show Phosphor Burn
+- Show Sanctification
 - Show warpfire (Soulblaze) stacks
 - Show Toxin
 - Show brittleness indicator
@@ -132,6 +134,7 @@ When **Only active in Psykhanium** is enabled, custom Healthbars markers and Hea
 
 ### Color selection
 - **Warpfire**: `Warp-Core` / `Soulblaze Cyan` / `Sanctified Cerulean` (default) / `Ethereal Blue` / `Peril Purple`
+- **Sanctification**: `Old Gold` (default) / `Pale Gold` / `Amber Gold`
 
 ### Damage-number colors
 - **Normal hit**: white
@@ -158,7 +161,7 @@ The marker remains alive for the longer active timer. The DPS duration does not 
 Both durations only apply while the enemy unit still exists in the world. Healthbars are anchored to the enemy unit's head node, so when the game removes the body, the marker loses its world anchor and cannot continue rendering in the current implementation.
 
 ### Readability options
-- **DOT stack number size**: adjusts the font size for Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Warpfire / Soulblaze, and Toxin status text. Range: `10-24`, default: `14`.
+- **DOT stack number size**: adjusts the font size for Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Sanctification, Warpfire / Soulblaze, and Toxin status text. Range: `10-24`, default: `14`.
 - **Debuff stack/time text size**: adjusts the font size for debuff `Stacks` and `Time (s)` display modes. Range: `10-24`, default: `14`.
 - **DOT numbers only**: hides eligible DOT icons and shows only their number, tinted with the DOT effect color. Effects explicitly configured as `Icon only`, and Phosphor Burn, retain their icon.
 
@@ -186,7 +189,7 @@ The vanilla boss indicators reuse the existing status settings:
 - DOT stack number size
 - Debuff stack/time text size
 - DOT numbers only
-- Warpfire color
+- Warpfire and Sanctification colors
 
 ### Display modes (per effect)
 Some effects have a display dropdown:
@@ -195,6 +198,7 @@ Some effects have a display dropdown:
 - **Chordclaw Bleed**: `Stacks` / `Time (s)`
 - **Burn**: `Stacks` / `Icon only`
 - **Phosphor Burn**: `Icon only` / `Time (s)` (defaults to `Icon only`)
+- **Sanctification**: `Stacks` / `Time (s)` / `Icon only`
 - **Toxin**: `Stacks` / `Icon only`
 - **Brittleness**: `Stacks` / `Icon + text %` / `Icon only` / `Time (s)`
 - **Stagger**: `Icon only` / `Time (s)` (defaults to `Time (s)`; the feature itself is disabled by default)
@@ -204,7 +208,7 @@ Some effects have a display dropdown:
 - **Increased damage taken**: `Icon + text %` / `Icon only`
 - **Empyric Shock**: `Stacks` / `Percent %` / `Time (s)`
 
-With **Alf's DMF Mod Settings Extensions**, the Warpfire color and DoT/debuff display dropdowns include matching colored status icons. Dynamic-color debuffs use their base active color in the dropdown. These icons are a settings-menu enhancement only and do not change indicator behavior.
+With **Alf's DMF Mod Settings Extensions**, the Warpfire and Sanctification color dropdowns and the DoT/debuff display dropdowns include matching colored status icons. Dynamic-color debuffs use their base active color in the dropdown. These icons are a settings-menu enhancement only and do not change indicator behavior.
 
 ### Text placement behavior
 - `Percent` and `Icon + text %` modes render the text **centered and smaller** inside the icon.
@@ -246,7 +250,7 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire color and DoT/debuff di
 - With **Literal Blight Marks**, which shows grudge marks as lines of icons and text, its lines move under the boss's name like the game's grudge marks. It spaces the top bars out by its own rules; with three or more bosses every smaller bar under a top bar's name or lines moves down below them, bars 5 and 6 included.
 
 ### Ordering
-- DoTs: `Bleed` -> `Chordclaw Bleed` -> `Burn` -> `Phosphor Burn` -> `Warpfire` -> `Toxin`
+- DoTs: `Bleed` -> `Chordclaw Bleed` -> `Burn` -> `Phosphor Burn` -> `Sanctification` -> `Warpfire` -> `Toxin`
 - Debuffs: `Stagger` -> `Brittleness` -> `Damage Taken` -> `Melee Damage Taken` -> `Skullcrusher` -> `Thunderstrike` -> `Empyric Shock` -> `Electrocuted` -> `Weapon Malfunction`
 
 ---
@@ -259,6 +263,7 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire color and DoT/debuff di
 | **Chordclaw Bleed** | <img src="icons/chordclaw_bleed.png" width="50" alt="Chordclaw Bleed icon"> | Skitarii Chordclaw `bleed_long`: **9.5s** duration, **18** maximum stacks | `Stacks` / `Time (s)` | Fixed color, blood red tint. Tracked separately from regular Bleed. |
 | **Burn** | <img src="icons/burn.png" width="50"> | Regular burn stacks from `flamer_assault`, including compatible companion-applied burn | `Stacks` / `Icon only` | Fixed color, orange flame tint. |
 | **Phosphor Burn** | <img src="icons/phosphor_burn.png" width="50" alt="Phosphor Burn icon"> | Phosphor Blast Pistol `phosphor_burn`: **20s** duration, maximum **1** stack | `Icon only` / `Time (s)` | Fixed Phosphor-orange tint. Tracked separately from regular Burn and defaults to icon-only. |
+| **Sanctification** | <img src="icons/sanctification_color_option_one.png" width="50" alt="Sanctification icon"> | Sister Novitiate's Sanctification stacks from `holy`: maximum **20** stacks, one stack wears off per second, so `Time (s)` shows one second per stack. Tracked separately from Burn, although the game treats it as burning. On by default. | `Stacks` / `Time (s)` / `Icon only` | <img src="icons/sanctification_color_option_one.png" width="25"> **Old Gold** (default)<br/><img src="icons/sanctification_color_option_two.png" width="25"> **Pale Gold**<br/><img src="icons/sanctification_color_option_three.png" width="25"> **Amber Gold** |
 | **Warpfire (Soulblaze)** | <img src="icons/warpfire_color_option_three.png" width="50"> | DoT stacks from `warp_fire` | Stacks | <img src="icons/warpfire_color_option_one.png" width="25"> **Warp-Core**<br/><img src="icons/warpfire_color_option_two.png" width="25"> **Soulblaze Cyan**<br/><img src="icons/warpfire_color_option_three.png" width="25"> **Sanctified Cerulean** (default)<br/><img src="icons/warpfire_color_option_four.png" width="25"> **Ethereal Blue**<br/><img src="icons/warpfire_color_option_five.png" width="25"> **Peril Purple** |
 | **Toxin** | <img src="icons/toxin.png" width="50"> | Combined DoT stacks from the tracked neurotoxin and exploding toxin interval buffs | `Stacks` / `Icon only` | Fixed color, toxic green tint. |
 | **Stagger** | <img src="icons/stagger.png" width="50" alt="Stagger icon"> | Authoritative active stagger state and remaining time in the Psykhanium, solo play, and host games; optional Animation Events estimate for public non-host clients | `Icon only` / `Time (s)` | Fixed weapon-inspection blue `{95, 152, 180}`. Public non-host estimates are always icon-only. |
