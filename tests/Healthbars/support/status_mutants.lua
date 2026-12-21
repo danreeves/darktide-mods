@@ -548,7 +548,7 @@ Mutants.ENGINE = {
 -- Warpfire and Toxin timed (support/timed_registry.lua): windows below and at their silent points,
 -- a copy run out, silent_at, Brittleness's floors, short and long drains, Toxin's maximum, the stall
 -- counter (per state, set at the first tail poll, its budgets, the long windows' stacks), the texts,
--- the peer read per poll. Values worked out by hand. Returns nil or the first problem; an error is a
+-- the hot-join mark, the peer read per poll. Values worked out by hand. Returns nil or the first problem; an error is a
 -- problem too.
 function Mutants.client_check(t, sources)
 	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
@@ -654,6 +654,23 @@ function Mutants.client_check(t, sources)
 			expect(st, fake, "toxin", k <= 9 and -1.4 or true, nil, "Toxin's tail poll " .. k)
 		end
 
+		-- A hot join, the mark at 0 s: a copy that started by its end (2 s) is unknown, a window and a
+		-- short drain alike, until its start moves past it; with the mark cleared the copies count again.
+		fake:clear()
+		engine.Status.set_join_anchor(0)
+		set(fake, "increase_damage_received_while_staggered", 3, 0.5)
+		set(fake, "bleed", 4, 0.5)
+		expect(st, fake, "skullcrusher", true, "?", "Skullcrusher from the join")
+		expect(st, fake, "bleed", true, "?", "Bleed from the join")
+
+		local renewed = fake:instance("increase_damage_received_while_staggered")
+
+		renewed.__d.start, renewed._start_time = 2.5, 2.5
+		expect(st, fake, "skullcrusher", 2.5, "3", "Skullcrusher renewed after the mark")
+		engine.Status.set_join_anchor(false)
+		expect(st, fake, "bleed", -2.75, "~3", "Bleed without the mark")
+		fake:clear()
+
 		-- The peer per poll: a host's extension first, then the client's again.
 		local host = engine:fake({ expire = false })
 
@@ -753,6 +770,10 @@ Mutants.CLIENT = {
 	{
 		name = "client: an unknown time shows nothing",
 		edits = { { "\t\telseif time == true then\n\t\t\treturn \"?\"\n", "\t\telseif time == true then\n\t\t\treturn \"\"\n" } },
+	},
+	{
+		name = "client: a copy from a hot join counts",
+		edits = { { "\t\t\t\tif start and start <= join then\n", "\t\t\t\tif false then\n" } },
 	},
 	{
 		name = "client: the peer inverted",

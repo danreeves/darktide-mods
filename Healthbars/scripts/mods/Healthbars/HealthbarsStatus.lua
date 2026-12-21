@@ -34,6 +34,8 @@
 --   Status.set_clock(fn)                  the gameplay clock Time (s) reads (Status.init's time)
 --   Status.set_peer(name)                 "host" or "client": Time (s) by that peer's rules; nil:
 --                                         by the buff extension's own (see the timer model)
+--   Status.set_join_anchor(t)             a client's hot-join mark: the gameplay time of its game
+--                                         session's first bind (HealthbarsRuntime.lua), or false
 --
 -- Polls never nest, and neither the providers nor the per-access fallbacks call back into the
 -- engine, so the module's scratch arrays are shared by every poll. A poll creates no table, string
@@ -442,6 +444,13 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 --   jitter, so a drain that goes on never shows "?" between its removals. A short window's own
 --   removals do not count: Toxin's 0.35 s template would hide a renewal of its 2.6 s one.
 -- * Paused: unknown, on either peer.
+-- * After a hot join: a client that joins a mission in progress gets every minion buff again, each
+--   copy starting at its arrival (minion_buff_extension.lua:33-74; buff_extension_base.lua:
+--   1481-1502), so a copy would count a full window from the join. Its game session's first bind of
+--   the HUD (HealthbarsRuntime.lua) marks the gameplay time then (Status.set_join_anchor), and a copy
+--   whose _start_time is at most JOIN_GRACE seconds after the mark is unknown, with a floor of 0,
+--   until a replicated stack add moves its start (buff.lua:680-700). Copies the client's own early
+--   hits made in those seconds share the mark until their next stack add.
 -- An entry's time is the soonest exact window when it ends no later than every unknown source's
 -- floor, else unknown if a source is; a drain entry's on a client: unknown if a source is, else the
 -- largest estimate.
@@ -493,8 +502,11 @@ do
 	-- its gameplay time (nil: not read yet; false: no clock), and its state (for the stall counter).
 	local T_GEN, T_SERVER, T_NOW, T_ST = 0, false, nil, nil
 	-- The gameplay clock (a function, or nil) and the peer Status.set_peer chose (nil, "host" or
-	-- "client"); Status.init keeps both.
-	local CLOCK, PEER = nil, nil
+	-- "client"); Status.init keeps both. The hot-join mark: false, or the last gameplay time at which a
+	-- client's copy may still have come with a join (Status.set_join_anchor); Status.init keeps it too.
+	local CLOCK, PEER, JOIN_UNTIL = nil, nil, false
+	-- Seconds after a client's first bind in which a copy still counts as a hot join's.
+	local JOIN_GRACE = 2
 
 	local function report(message)
 		if LOG then
@@ -570,7 +582,19 @@ do
 		end
 
 		if not T_SERVER then
-			-- A client's copy (see above).
+			-- A client's copy (see above). One that came with a hot join is unknown.
+			local join = JOIN_UNTIL
+
+			if join then
+				local start = buff._start_time
+
+				if start and start <= join then
+					S_Q[s], S_FLOOR[s] = 3, 0
+
+					return fallbacks
+				end
+			end
+
 			if S_KIND[s] == 1 then
 				local floor = progress * duration
 
@@ -944,6 +968,13 @@ do
 		PEER = name
 
 		return true
+	end
+
+	-- A client's hot-join mark (see above): `t` the gameplay time of its game session's first bind,
+	-- after which copies still count as a hot join's for JOIN_GRACE seconds, or false (a host, a new
+	-- session not yet marked). HealthbarsRuntime.lua sets it at every bind; nothing saves it.
+	function Status.set_join_anchor(t)
+		JOIN_UNTIL = type(t) == "number" and t + JOIN_GRACE or false
 	end
 end
 

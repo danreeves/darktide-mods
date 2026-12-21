@@ -1,7 +1,7 @@
 -- Path R's HUD element (HudElementHealthbarsOverhead.lua) and its runtime (HealthbarsRuntime.lua):
--- the registration, in which HUDs the element exists, attach and detach, the forwarding of the
--- element's update, draw and unit_died, the intake, the settings snapshot, the development knobs and
--- the HUD-created check. They run in support/runtime_world.lua's small game with the stand-in of
+-- the registration, in which HUDs the element exists, attach and detach, a client's hot-join mark
+-- (increment 14), the forwarding of the element's update, draw and unit_died, the intake, the
+-- settings snapshot, the development knobs and the HUD-created check. They run in support/runtime_world.lua's small game with the stand-in of
 -- HudHealthBarLogic, so they need no copy of the game's source.
 
 local tests = {}
@@ -361,6 +361,156 @@ test("a client runtime binds as a client", function(t)
 	w:create_hud()
 	t.eq(w.st.is_server, false)
 	t.eq(w.st.ring_ok, true)
+end)
+
+-- Increment 14 (#157, D8): a client's first bind in a game session marks the status engine's hot-join
+-- mark (HealthbarsStatus.lua's timer model) with the gameplay time; a host's bind clears it.
+
+-- Records every mark the runtime hands the status engine (false or a time) in `marks`.
+local function spy_marks(w, marks)
+	local Status = w.runtime.get_status()
+	local set_join_anchor = Status.set_join_anchor
+
+	Status.set_join_anchor = function(anchor)
+		marks[#marks + 1] = anchor
+		set_join_anchor(anchor)
+	end
+
+	return Status
+end
+
+-- Entry `id`'s text on `unit`'s status state, or nil while the entry is not active there.
+local function status_text(w, Status, unit, id)
+	local e = w.st.by_unit[unit]
+	local st = e and e.status
+
+	for i = 1, Status.COUNT do
+		if Status.IDS[i] == id then
+			return st and st.on[i] and Status.present(st, i).text or nil
+		end
+	end
+end
+
+test("a client's bind marks the effects a hot join brought: ? from the gameplay time of the bind until a stack add after the mark", function(t)
+	local w = world(t, { is_server = false, buffs = true, buffs_on_gameplay_time = true,
+		settings = { skullcrusher = true, skullcrusher_display = "time", chordclaw_bleed = true,
+			chordclaw_bleed_display = "time" },
+		features = { show_dots = true, show_debuffs = true } })
+	local env = w.env
+	local marks = {}
+	local Status = spy_marks(w, marks)
+
+	-- A client's gameplay clock runs on its server's time base, far from its main clock.
+	env:set_gameplay_clock({ offset = 100 })
+
+	local joined, later = w:spawn(), w:spawn()
+
+	-- A client's buff extensions (minion_buff_extension.lua:393-441).
+	w:buff_ext(joined)._is_server = false
+	w:buff_ext(later)._is_server = false
+
+	-- The join's buffs arrive before the HUD exists, each copy starting at its arrival.
+	w:frames(3)
+	w:add_buff(joined, "increase_damage_received_while_staggered", 3)
+	w:add_buff(joined, "bleed_long", 5)
+	w:frames(6)
+	w:create_hud()
+
+	local bind_t = env:gameplay_time()
+
+	t.same(marks, { false, bind_t }, "cleared, then the gameplay time of the bind")
+	t.ok(bind_t > 100 and w.t < 1, "the gameplay time " .. bind_t .. ", not the main time " .. w.t)
+	w:frames(12)
+	t.eq(status_text(w, Status, joined, "skullcrusher"), "?", "Skullcrusher from the join")
+	t.eq(status_text(w, Status, joined, "chordclaw_bleed"), "?", "Chordclaw Bleed from the join")
+
+	-- Past the mark's 2 s: a stack add moves Skullcrusher's start, a new enemy's buff is a new copy.
+	w:run(2.2)
+	w:add_buff(joined, "increase_damage_received_while_staggered", 1)
+	w:add_buff(later, "increase_damage_received_while_staggered", 2)
+	w:frames(12)
+	t.eq(status_text(w, Status, joined, "skullcrusher"), "5", "renewed after the mark")
+	t.eq(status_text(w, Status, later, "skullcrusher"), "5", "applied after the mark")
+	t.eq(status_text(w, Status, joined, "chordclaw_bleed"), "?", "never renewed")
+	t.same(marks, { false, bind_t }, "no bind since")
+end)
+
+test("the hot-join mark: once per game session and kept for its later binds, tried again without the gameplay timer, cleared by a host's bind, no ended session kept", function(t)
+	local w = world(t, { is_server = false })
+	local env, G = w.env, w.env.G
+	local marks, reads = {}, 0
+
+	spy_marks(w, marks)
+
+	local time_manager = G.Managers.time
+	local time = time_manager.time
+
+	time_manager.time = function(self, name)
+		if name == "gameplay" then
+			reads = reads + 1
+		end
+
+		return time(self, name)
+	end
+
+	-- A session whose bind finds no gameplay timer (a client registers it at its clock sync,
+	-- adaptive_clock_handler_client.lua:59-73): no mark, nothing read.
+	env:set_gameplay_clock(false)
+	w:create_hud()
+	t.same(marks, { false }, "no gameplay timer: no mark")
+	t.eq(reads, 0)
+
+	-- The next bind of that session tries again.
+	env:set_gameplay_clock({ offset = 50 })
+	w:frames(3)
+	w:destroy_hud()
+	w:create_hud()
+
+	local anchor = 50 + w.t
+
+	t.same(marks, { false, false, anchor }, "the second bind marks the session")
+	t.eq(reads, 1)
+
+	-- A HUD rebuild later in the session (a respawn, spectating): the session's mark again, not a new
+	-- reading.
+	w:frames(30)
+	w:destroy_hud()
+	w:create_hud()
+	t.same(marks, { false, false, anchor, false, anchor }, "the session's mark at a rebuild")
+	t.eq(reads, 1, "no new reading")
+
+	-- The next session is a host's: the mark cleared, nothing read.
+	local probe = setmetatable({ w.session_manager }, { __mode = "v" })
+
+	local function new_session(is_server)
+		w.is_server = is_server
+		w.session_manager = {
+			game_session = function()
+				return "game_session"
+			end,
+			is_server = function()
+				return w.is_server
+			end,
+		}
+		G.Managers.state.game_session = w.session_manager
+		w:destroy_hud()
+		w:frames(3)
+		w:create_hud()
+	end
+
+	new_session(true)
+	t.same(marks, { false, false, anchor, false, anchor, false }, "a host's bind clears the mark")
+	t.eq(reads, 1)
+
+	-- Then a client's session: its own reading.
+	new_session(false)
+	t.same(marks, { false, false, anchor, false, anchor, false, false, 50 + w.t }, "a new client session's mark")
+	t.eq(reads, 2)
+
+	-- The first session's manager is held by nothing but the runtime's weak table.
+	collectgarbage("collect")
+	collectgarbage("collect")
+	t.eq(probe[1], nil, "the ended session's manager collected")
 end)
 
 -- ---------------------------------------------------------------------------

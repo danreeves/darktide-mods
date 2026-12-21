@@ -27,8 +27,9 @@
 -- Toxin timed as increment 14 gives them, support/timed_registry.lua), the silent points, the stall
 -- counter per state and entry, the server's truth over the fake pair with latency, jitter and the
 -- appliers' start offsets (the client's bounds, no "?" while a drain goes on), never "0" on either
--- peer with every event and hot joins, one load hosting and then joining, a client's polls
--- allocating nothing, and the client mutants (Mutants.CLIENT).
+-- peer with every event and hot joins, the hot-join mark (copies that came with a join unknown until
+-- a stack add after it, with the pair and in a fuzz), one load hosting and then joining, a client's
+-- polls allocating nothing, and the client mutants (Mutants.CLIENT).
 
 local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
 
@@ -396,10 +397,11 @@ local function all_timed(t)
 end
 
 -- The reference model (support/timer_reference.lua) of `engine`'s timed entries: model.poll(st, fake,
--- peer, now), right after the engine polled `st` on `fake`, returns id -> the encoded time the engine
--- must give each active entry whose display is Time (s), at gameplay time `now` (a host's drains).
--- It runs a client's stall counters per state and entry, as the engine does: an entry not active or
--- not in Time (s) at a poll starts its counter again at its next.
+-- peer, now, join_until), right after the engine polled `st` on `fake`, returns id -> the encoded time
+-- the engine must give each active entry whose display is Time (s), at gameplay time `now` (a host's
+-- drains), with a client's hot-join mark `join_until` (false or nil: none; Status.set_join_anchor's
+-- time plus Ref.JOIN_GRACE). It runs a client's stall counters per state and entry, as the engine
+-- does: an entry not active or not in Time (s) at a poll starts its counter again at its next.
 local function timer_model(t, engine)
 	local Ref = support(t, "timer_reference")
 	local Status = engine.Status
@@ -412,7 +414,7 @@ local function timer_model(t, engine)
 
 	local model = { Ref = Ref, facts = facts, budgets = budgets }
 
-	function model.poll(st, fake, peer, now)
+	function model.poll(st, fake, peer, now, join_until)
 		local expected, active = {}, {}
 		local own = stalls[st]
 
@@ -447,8 +449,8 @@ local function timer_model(t, engine)
 						end
 					end
 
-					expected[id] = Ref.encode(Ref.entry(entry.time == "drain" and "max" or "min", sources, peer, false,
-						stall, budgets[id]))
+					expected[id] = Ref.encode(Ref.entry(entry.time == "drain" and "max" or "min", sources, peer,
+						join_until or false, stall, budgets[id]))
 				else
 					Ref.stall_inactive(stall)
 				end
@@ -3666,6 +3668,226 @@ return {
 		end
 	end },
 
+	{ "Time (s) on a client after a hot join: copies that came with it are unknown until a stack add after the mark moves their start; a host keeps its numbers (UT-12, D8)",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t) })
+		local model = timer_model(t, engine)
+		local Status = engine.Status
+		local pair = engine.Fake.pair({ templates = engine.fixture.templates, latency = 0.05 })
+		local host, client = engine:state(), engine:state()
+		local now, join_until = 0, false
+
+		local function run_to(t_end)
+			while now < t_end - 1e-9 do
+				local dt = math.min(1 / 60, t_end - now)
+
+				now = now + dt
+				engine.env.t = now
+				pair:update(now, dt)
+			end
+		end
+
+		-- Polls both peers, checks every timed entry against the reference model (the client's with the
+		-- mark), and returns the client's texts and the host's, by entry id.
+		local function poll(label)
+			local texts = { host = {}, client = {} }
+
+			for peer, st in pairs({ host = host, client = client }) do
+				local fake = peer == "host" and pair.server or pair.client
+
+				engine:poll(st, fake)
+
+				for id, time in pairs(model.poll(st, fake, peer, now, peer == "client" and join_until)) do
+					t.eq(st.time[engine.index[id]], time, label .. ": " .. peer .. "'s " .. id .. ", the reference model")
+					texts[peer][id] = engine:present(st, id).text
+				end
+			end
+
+			return texts.client, texts.host
+		end
+
+		-- Before the join: Skullcrusher at 3, Chordclaw Bleed at 5, Bleed at 4 and Brittleness at 2
+		-- (rending_debuff), applied at 3.5 s; the client joins at 4 s.
+		run_to(3.5)
+		pair:add("increase_damage_received_while_staggered", now, 3)
+		pair:add("bleed_long", now, 5)
+		pair:add("bleed", now, 4)
+		pair:add("rending_debuff", now, 2)
+		run_to(4)
+		pair:hot_join(now)
+		client = engine:state()
+
+		local kinds = {}
+
+		for _, message in ipairs(pair.sent) do
+			if message.sent == now then
+				kinds[message.name] = message.kind
+			end
+		end
+
+		t.same(kinds, { increase_damage_received_while_staggered = "rpc_add_buff_with_stacks",
+			bleed_long = "rpc_add_buff_with_stacks", bleed = "rpc_add_buff_with_stacks",
+			rending_debuff = "rpc_add_buff_with_stacks" }, "every buff again, its stacks at once (hot_join_sync)")
+
+		-- Without a mark the copies count a full window from their arrival: today's numbers, too long.
+		run_to(4.3)
+
+		local texts = poll("no mark yet")
+
+		t.eq(texts.skullcrusher, "5", "Skullcrusher's copy counts its whole window from the join")
+		t.eq(texts.brittleness, "5", "and so does Brittleness's")
+
+		-- The client's first bind at 4.5 s marks it: every copy that started up to 2 s later is unknown,
+		-- windows (with a floor of 0, so Brittleness is unknown too) and drains, short ones included.
+		Status.set_join_anchor(4.5)
+		join_until = 4.5 + Ref.JOIN_GRACE
+		run_to(4.6)
+
+		local host_texts
+
+		texts, host_texts = poll("after the mark")
+		t.same(texts, { skullcrusher = "?", chordclaw_bleed = "?", bleed = "?", brittleness = "?" }, "every copy unknown")
+		t.eq(host_texts.skullcrusher, "4", "the host's own buff: 5 s from 3.5 s, at 4.6 s")
+		t.eq(host_texts.brittleness, "4", "the host's Brittleness")
+		t.eq(engine:present(client, "skullcrusher").icon, engine.mod.textures.skullcrusher, "the icon stays")
+
+		-- A stack add inside the grace moves the copy's start to its arrival, still before the mark's end:
+		-- unknown (an early hit of the joining client's own shares the mark until its next stack add).
+		run_to(5.5)
+		pair:add("increase_damage_received_while_staggered", now, 1)
+		run_to(5.7)
+		texts = poll("a stack add at 5.5 s")
+		t.eq(texts.skullcrusher, "?", "renewed within the grace")
+
+		-- A stack add after it: exact again (4 + 1 stacks, below the cap of 8). Bleed's instance ran out on
+		-- the server (removed at its last tick) and a new one came after the mark: its estimate.
+		run_to(7)
+		pair:add("increase_damage_received_while_staggered", now, 1)
+		t.eq(pair.server:instance("bleed"), nil, "the joined Bleed drained away on the server")
+		pair:add("bleed", now, 2)
+		pair:add("increase_impact_received_while_staggered", now, 2)
+		run_to(7.2)
+		texts = poll("stack adds at 7 s")
+		t.eq(texts.skullcrusher, "5", "renewed after the mark: its own window again")
+		t.eq(texts.bleed, "~3", "a new Bleed after the mark: its window and an interval a stack")
+		t.eq(texts.thunderstrike, "5", "a debuff first applied after the mark")
+		t.eq(texts.chordclaw_bleed, "?", "Chordclaw Bleed, never renewed, stays unknown")
+		t.eq(texts.brittleness, "?", "and so does Brittleness")
+
+		-- The mark cleared (a host's bind, a new session): the copies count again.
+		Status.set_join_anchor(false)
+		join_until = false
+		run_to(7.3)
+		texts = poll("the mark cleared")
+		t.eq(texts.chordclaw_bleed, "~9", "Chordclaw Bleed's estimate: its window from 4.07 s and 5 intervals")
+		t.eq(texts.brittleness, "2", "Brittleness's copy: 5 s from 4.07 s")
+	end },
+
+	{ "Time (s) after hot joins: the pair with every event and the mark at each joining client's bind, the reference at every poll, ? for every copy the join brought, never 0 (S5, D8)",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local Scenarios = scenarios_of(t)
+		local NAMES = { "bleed", "bleed_long", "exploding_toxin_interval_buff", "flamer_assault", "holy",
+			"hordes_buff_grenade_explosion_applies_rending_debuff_effect", "increase_damage_received_while_staggered",
+			"increase_impact_received_while_staggered", "neurotoxin_interval_buff", "neurotoxin_interval_buff2",
+			"neurotoxin_interval_buff3", "phosphor_burn", "psyker_force_staff_quick_attack_debuff", "rending_debuff",
+			"rending_debuff_medium", "saw_rending_debuff", "shotgun_special_rending_debuff", "warp_fire" }
+		local KEYWORDS = { "infinite_holy_debuff", "infinite_flamer_assault_debuff" }
+		local counts = { joins = 0, marked = 0, after = 0 }
+
+		for seed = 1, 4 do
+			local rnd = Scenarios.lcg(9400 + seed)
+			local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t) })
+			local model = timer_model(t, engine)
+			local Status = engine.Status
+			local pair = engine.Fake.pair({ templates = engine.fixture.templates, latency = rnd(301) / 1000,
+				jitter = rnd(301) / 1000, seed = seed })
+			local host, client = engine:state(), engine:state()
+			local now, next_poll, bind_at, join_until = 0, 0.1, false, false
+
+			for _ = 1, 3000 do
+				local dt = rnd(40) == 0 and 0.2 or 1 / 165 + rnd(1000) / 1000 * (1 / 30 - 1 / 165)
+				local roll = rnd(100)
+				local name = NAMES[1 + rnd(#NAMES)]
+				local buff = pair.server:instance(name)
+
+				now = now + dt
+
+				if roll < 5 then
+					pair:add(name, now, 1 + rnd(3), rnd(4) == 0 and 2.6 or nil, rnd(2) == 0,
+						model.facts[name].offset * rnd(2))
+				elseif roll < 7 and buff then
+					pair:refresh(name, now)
+				elseif roll < 8 and buff then
+					pair:add_duration(name, rnd(2) == 0 and 1.5 or -0.5, now)
+				elseif roll < 9 and buff then
+					pair:remove(name, 1 + rnd(2), now)
+				elseif roll < 10 then
+					pair:set_keyword(KEYWORDS[1 + rnd(2)], rnd(2) == 0, now)
+				elseif roll < 11 and rnd(3) == 0 then
+					-- A new client joins: a new game's states, no mark until its first bind, 0 to 0.5 s later.
+					pair:hot_join(now)
+					client = engine:state()
+					Status.set_join_anchor(false)
+					bind_at, join_until = now + rnd(501) / 1000, false
+					counts.joins = counts.joins + 1
+				end
+
+				engine.env.t = now
+				pair:update(now, dt)
+
+				if bind_at and now >= bind_at then
+					Status.set_join_anchor(now)
+					bind_at, join_until = false, now + Ref.JOIN_GRACE
+				end
+
+				if now >= next_poll then
+					next_poll = next_poll + 0.1
+
+					for peer, st in pairs({ host = host, client = client }) do
+						local fake = peer == "host" and pair.server or pair.client
+						local label = string.format("seed %d, %s at %.4f", seed, peer, now)
+
+						engine:poll(st, fake)
+
+						for id, time in pairs(model.poll(st, fake, peer, now, peer == "client" and join_until)) do
+							local text = engine:present(st, id).text
+
+							t.eq(st.time[engine.index[id]], time, label .. ": " .. id)
+							t.ok(text == "" or text == "?" or text:match("^~?[1-9]%d*$"), label .. ": " .. id .. " " .. text)
+
+							-- A copy the join brought (started up to the mark's end) makes its entry unknown.
+							if peer == "client" and join_until then
+								local joined = false
+
+								for _, source in ipairs(Status.REGISTRY[engine.index[id]].sources) do
+									local copy = fake:instance(source[1])
+
+									if copy and copy._template_context.stack_count > 0 and copy._start_time <= join_until and
+										Ref.facts(copy._template).timed then
+										joined = true
+									end
+								end
+
+								if joined then
+									t.eq(text, "?", label .. ": " .. id .. " with a copy from the join")
+									counts.marked = counts.marked + 1
+								elseif text ~= "" then
+									counts.after = counts.after + 1
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		t.ok(counts.joins >= 8, "hot joins: " .. counts.joins)
+		t.ok(counts.marked > 100, "entries unknown for a copy from a join: " .. counts.marked)
+		t.ok(counts.after > 200, "entries with a time while a mark holds: " .. counts.after)
+	end },
+
 	{ "off costs nothing: outside Time (s) a poll runs db47550's engine's bytecodes and calls, and reads no timer field (S2)",
 		function(t)
 		local Scenarios = scenarios_of(t)
@@ -4402,6 +4624,23 @@ return {
 		end), 0, "KB allocated by 1,000 polls of a client")
 		t.ok(classes.exact > 100 and classes.estimate > 100 and classes.unknown > 100, string.format("Skullcrusher " ..
 			"exact %d times; Chordclaw Bleed estimated %d, unknown %d", classes.exact, classes.estimate, classes.unknown))
+
+		-- The same polls with a hot-join mark at 0 s (copies started up to 2 s count as the join's):
+		-- Chordclaw Bleed's copy started after it, the others with it, so every read compares its start.
+		long._start_time = 5
+		Status.set_join_anchor(0)
+		run_client(100)
+
+		local estimates = classes.estimate
+
+		t.eq(allocated(function()
+			run_client(1000)
+		end), 0, "KB allocated by 1,000 polls of a client with a hot-join mark")
+		t.eq(st.time[engine.index.skullcrusher], true, "Skullcrusher's copy came with the join")
+		t.ok(classes.estimate > estimates + 100, "Chordclaw Bleed's copy, started after the mark, estimated " ..
+			classes.estimate - estimates .. " times")
+		Status.set_join_anchor(false)
+		long._start_time = 0
 		Status.set_peer(nil)
 
 		local weak = setmetatable({}, { __mode = "k" })

@@ -167,10 +167,13 @@ local function reusing_natives(world)
 	}, function() end
 end
 
--- options (on top of records_world's: is_server, settings, features, los_policy, ring, logic):
+-- options (on top of records_world's: is_server, settings, features, los_policy, ring, logic, buffs):
 --   natives   = "recording" (default) | "reusing"
 --   game_mode = the game mode's name ("coop_complete_objective")
 --   physics   = false: the game mode manager can make no raycast object
+--   buffs_on_gameplay_time = true: the buff extensions keep the environment's gameplay time
+--               (Env:set_gameplay_clock), as the game's buffs do (state_game.lua:383, 426-431): a
+--               frame updates them at it and add_buff starts a buff at it
 function RWorld.new(t, options)
 	options = options or {}
 
@@ -214,6 +217,7 @@ function RWorld.new(t, options)
 	w.blocked = {}
 	w.camera = { pos = { 0, 0, 2 } }
 	w.game_mode_name = options.game_mode or "coop_complete_objective"
+	w.buffs_on_gameplay_time = options.buffs_on_gameplay_time == true
 	w.Sight = env:load(MOD_DIR .. "HealthbarsSight.lua")
 	w.Draw = env:load(MOD_DIR .. "HealthbarsDraw.lua")
 	w.Runtime = env:load(MOD_DIR .. "HealthbarsRuntime.lua")
@@ -575,6 +579,11 @@ function RWorld:kill(unit, options)
 	self.G.HEALTH_ALIVE[unit] = nil
 end
 
+-- records_world's add_buff, at the time the buffs keep (options.buffs_on_gameplay_time).
+function RWorld:add_buff(unit, name, count)
+	self.buff_exts[unit]:add(name, self.buffs_on_gameplay_time and self.env:gameplay_time() or self.t, count)
+end
+
 function RWorld:remove_extension(unit)
 	self.health_map[unit] = nil
 	getmetatable(RWorld).__index.remove_extension(self, unit)
@@ -595,8 +604,10 @@ function RWorld:frame(dt)
 	-- Managers.time:time("gameplay"), and the buff extensions' update in the game's update (records_world).
 	self.env.t = t
 
+	local buff_t = self.buffs_on_gameplay_time and self.env:gameplay_time() or t
+
 	for _, ext in pairs(self.buff_exts) do
-		ext:update(t)
+		ext:update(buff_t)
 	end
 
 	self.game_mode:resolve_rays()
