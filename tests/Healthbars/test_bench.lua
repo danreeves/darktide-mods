@@ -12,6 +12,9 @@
 -- has a boss health element after the world markers (new_boss_element). The HUD's objective
 -- progress bar element is game.progress, which a test sets (new_progress_element). add_psykhanium
 -- gives the numbers condition its Psykhanium: units with health, Attack.execute and the host.
+-- add_timer_world gives increment 14's timer session its Psykhanium: buff extensions with the game's
+-- timing (support/fake_buff_extension.lua), the status engine itself, polled as Path R polls it, and
+-- a gameplay clock apart from main time; tools/timer_check.lua checks what the recorder dumped.
 
 local HB_TYPE = "custom_healthbar"
 
@@ -1162,7 +1165,7 @@ end
 
 -- The status condition's buff templates, with the game's stack counts and durations
 -- (scripts/settings/buff/weapon_buff_templates.lua:65-96, 119-252, 253-332, 343-367, 384-394,
--- 1467-1492, 2482-2514; archetype_buff_templates/ogryn_buff_templates.lua:3180-3189,
+-- 1467-1492, 2482-2514, 3120-3144; archetype_buff_templates/ogryn_buff_templates.lua:3180-3189,
 -- psyker_buff_templates.lua:3566-3575, veteran_buff_templates.lua:3460-3467;
 -- scripts/settings/talent/talent_settings_ogryn.lua:124-127). dot marks a DoT.
 local STATUS_TEMPLATES = {
@@ -1178,6 +1181,7 @@ local STATUS_TEMPLATES = {
 	phosphor_burn = { max_stacks = 1, max_stacks_cap = 1, duration = 20, dot = true },
 	warp_fire = { max_stacks = 31, max_stacks_cap = 31, duration = 8, dot = true },
 	neurotoxin_interval_buff = { max_stacks = 30, max_stacks_cap = 30, duration = 4, dot = true },
+	holy = { max_stacks = 20, max_stacks_cap = 20, duration = 1, dot = true },
 }
 
 -- A minion's buff extension for the status condition: stacks and start times by template, the
@@ -1373,6 +1377,483 @@ local function add_status_world(game)
 			game.status_step()
 		end
 	end
+end
+
+-- Increment 14's timer session --------------------------------------------------------------------
+
+-- The DoT templates of the indicators (HealthbarsStatus.lua's registry): an enemy that has one and is
+-- not unkillable dies (add_timer_world).
+local TIMER_DOTS = { "bleed", "bleed_long", "flamer_assault", "phosphor_burn", "holy", "warp_fire",
+	"neurotoxin_interval_buff", "neurotoxin_interval_buff2", "neurotoxin_interval_buff3", "exploding_toxin_interval_buff" }
+
+-- The gameplay frame lengths of a timer world in turn: 60, 144, 30, 60 and 90 fps.
+local TIMER_DTS = { 1 / 60, 1 / 144, 1 / 30, 1 / 60, 1 / 90 }
+
+-- A server's minion buff extension for the census (MinionBuffExtension's methods the census swaps,
+-- minion_buff_extension.lua:266-283, 403-452; buff_extension_base.lua:614-657): stacking buffs by
+-- template with their stacks, start and extra duration; an add checks the cap
+-- (_check_max_stacks_cap: at the cap the start moves with a refresh flag and nothing is sent), then
+-- sends (_add_rpc_synced_buff: a stack, the start with a refresh flag, an index per stack); its
+-- update drains a finished drain template one stack per interval after its window, every tick at an
+-- interval from its start, each removal through _remove_rpc_synced_buff, and removes a finished
+-- window whole. Each instance has the game's _unit, _stacking_buffs and _buffs_by_index fields.
+local function census_class(templates)
+	local Class = {}
+
+	Class.__index = Class
+
+	local Instance = {}
+
+	Instance.__index = Instance
+
+	function Instance:template_name()
+		return self.template.name
+	end
+
+	function Instance:stack_count()
+		return self.stacks
+	end
+
+	function Class.new(unit)
+		return setmetatable({ _unit = unit, _stacking_buffs = {}, _buffs_by_index = {}, n_index = 0 }, Class)
+	end
+
+	function Class:current_stacks(name)
+		local instance = self._stacking_buffs[name]
+
+		return instance and instance.stacks or 0
+	end
+
+	function Class:_check_max_stacks_cap(template, t)
+		local instance = self._stacking_buffs[template.name]
+
+		if instance and instance.stacks == (template.max_stacks_cap or template.max_stacks) then
+			if template.refresh_duration_on_stack then
+				instance.start = t
+			end
+
+			return false
+		end
+
+		return true
+	end
+
+	function Class:_add_rpc_synced_buff(template, t)
+		local instance = self._stacking_buffs[template.name]
+
+		if instance then
+			instance.stacks = instance.stacks + 1
+
+			if template.refresh_duration_on_stack then
+				instance.start = t
+			end
+		else
+			instance = setmetatable({ template = template, stacks = 1, start = t, extra = 0, indexes = {},
+				next_tick = t + (template.interval or 0) }, Instance)
+			self._stacking_buffs[template.name] = instance
+		end
+
+		self.n_index = self.n_index + 1
+		self._buffs_by_index[self.n_index] = instance
+		instance.indexes[#instance.indexes + 1] = self.n_index
+
+		return self.n_index
+	end
+
+	function Class:add_internally_controlled_buff(name, t)
+		local template = templates[name]
+
+		if self:_check_max_stacks_cap(template, t) then
+			self:_add_rpc_synced_buff(template, t)
+		end
+	end
+
+	function Class:refresh_duration_of_stacking_buff(name, t)
+		self._stacking_buffs[name].start = t
+	end
+
+	function Class:add_duration_of_stacking_buff(name, amount)
+		local instance = self._stacking_buffs[name]
+
+		instance.extra = instance.extra + amount
+	end
+
+	function Class:_remove_rpc_synced_buff(index)
+		local instance = self._buffs_by_index[index]
+
+		self._buffs_by_index[index] = nil
+		instance.stacks = instance.stacks - 1
+
+		if instance.stacks == 0 then
+			self._stacking_buffs[instance.template.name] = nil
+		end
+	end
+
+	function Class:update(t)
+		for name, instance in pairs(self._stacking_buffs) do
+			local template = instance.template
+			-- Without a duration it stays.
+			local window_end = template.duration and instance.start + template.duration + instance.extra
+
+			if window_end and template.interval_stack_removal then
+				while instance.next_tick < t and self._stacking_buffs[name] do
+					if instance.next_tick > window_end then
+						self:_remove_rpc_synced_buff(table.remove(instance.indexes))
+					end
+
+					instance.next_tick = instance.next_tick + template.interval
+				end
+			elseif window_end and t > window_end then
+				while self._stacking_buffs[name] do
+					self:_remove_rpc_synced_buff(table.remove(instance.indexes))
+				end
+			end
+		end
+	end
+
+	return Class
+end
+
+-- A Psykhanium for increment 14's timer session (on a game from new_game with path_r and no_switch;
+-- options.boss also with a boss element): add_psykhanium's four enemies u1-u4, whose buff extensions
+-- are the game-timing fake (support/fake_buff_extension.lua, timing = "game": durations, drifting
+-- ticks, the server's removals, the infinite-duration pause), with the game's methods the harness
+-- calls (game.buff_calls lists them); a gameplay clock of their own (game.gt, 100 s ahead of the HUD's
+-- main time); the status engine (support/status_engine.lua, HealthbarsStatus.lua itself) on that
+-- clock, with every timed indicator in Time (s) unless options.settings says otherwise, handed out
+-- through Path R's runtime as the core does (game.engine); the runtime's update polls each enemy's
+-- state every 0.1 s of main time and writes its slot when it is dirty (Status.mark_shown), as
+-- HealthbarsRecords.lua's poll_due and write_grid do (game.state[unit]); with options.boss, boss bar
+-- 1 shows u4 with a state of its own, which the boss element's update polls (game.boss_state).
+-- options.census: the buff extensions are instances of census_class, CLASS.MinionBuffExtension,
+-- and nothing polls. Every enemy under a DoT writes a death into the attack reports in every frame,
+-- as an unkillable unit under a DoT does, and dies (game.killed) unless it is unkillable.
+-- game.burning_duration[unit] is an owner's stat for a hold's owner. game.timer_frames(n, dts) runs n
+-- frames: the buffs' update at the frame's gameplay time (the lengths of dts in turn, TIMER_DTS unless
+-- given; main time goes on by 0.016 s a frame), then the frame (UIManager.update, the HUD's update and
+-- draw).
+local function add_timer_world(game, options)
+	options = options or {}
+
+	local t = game.tester
+	local G = game.globals
+	local units = { "u1", "u2", "u3", "u4" }
+
+	add_psykhanium(game, { units = units })
+
+	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+	local timed = dofile(t.root .. "tests/Healthbars/support/timed_registry.lua")
+	local engine = Engine.new(t, { settings = options.settings or timed.SETTINGS, clock = function()
+		return game.gt
+	end })
+	local Status = engine.Status
+	local extensions = {}
+
+	game.gt, game.engine, game.buff_calls, game.burning_duration = 100, engine, {}, {}
+	game.unkillable, game.unkillable_calls, game.killed, game.death_reports = {}, {}, {}, 0
+
+	local Census = options.census and census_class(engine.fixture.templates)
+
+	if Census then
+		G.CLASS.MinionBuffExtension = Census
+		game.Census = Census
+	end
+
+	for _, unit in ipairs(units) do
+		local extension
+
+		if Census then
+			extension = Census.new(unit)
+		else
+			extension = engine:fake({ timing = "game" })
+
+			local function record(op, name, value)
+				game.buff_calls[#game.buff_calls + 1] = { unit = unit, op = op, name = name, value = value, t = game.gt,
+					frame = game.frames, walking = game.walking == true, unkillable = game.unkillable[unit] == true }
+			end
+
+			function extension:add_internally_controlled_buff(name, at, key, owner)
+				record("add", name, key == "owner_unit" and owner or nil)
+				self:add(name, at, 1, key == "owner_unit" and game.burning_duration[owner] or nil)
+			end
+
+			function extension:refresh_duration_of_stacking_buff(name, at)
+				record("refresh", name)
+				self:refresh(name, at)
+			end
+
+			function extension:add_duration_of_stacking_buff(name, amount)
+				record("add_duration", name, amount)
+				self:add_duration(name, amount)
+			end
+		end
+
+		extensions[unit] = extension
+	end
+
+	game.extensions = extensions
+
+	local inner = G.ScriptUnit.has_extension
+
+	G.ScriptUnit.has_extension = function(unit, system)
+		if system == "buff_system" then
+			return extensions[unit]
+		end
+
+		local extension = inner(unit, system)
+
+		if system == "health_system" and extension and not extension.set_unkillable then
+			function extension.set_unkillable(_, unkillable)
+				game.unkillable[unit] = unkillable
+				game.unkillable_calls[#game.unkillable_calls + 1] = { unit = unit, unkillable = unkillable,
+					frame = game.frames }
+			end
+		end
+
+		return extension
+	end
+
+	local previous = G.require
+
+	G.require = function(path)
+		if path == "scripts/settings/buff/buff_templates" then
+			return engine.fixture.templates
+		elseif path == "scripts/utilities/fixed_frame" then
+			return {
+				get_latest_fixed_time = function()
+					return game.gt
+				end,
+			}
+		elseif path == "scripts/settings/buff/buff_settings" then
+			return engine.env.G.require(path)
+		end
+
+		return previous(path)
+	end
+	G.Managers.time = {
+		time = function(_, name)
+			return name == "gameplay" and game.gt or game.t
+		end,
+		has_timer = function(_, name)
+			return name ~= "gameplay" or game.no_gameplay_timer ~= true
+		end,
+	}
+	game.healthbars.get = function(_, id)
+		return engine.mod:get(id)
+	end
+
+	-- One HUD, as the game's UIManager keeps it (new_game's makes one per call).
+	local hud = G.Managers.ui.get_hud()
+
+	G.Managers.ui.get_hud = function()
+		return hud
+	end
+
+	-- Path R: the runtime hands out the engine, and its update polls each enemy's state.
+	local runtime = game.runtime
+	local by_unit = {}
+
+	game.state = {}
+	runtime.records = { by_unit = by_unit }
+	runtime.get_status = function()
+		return Status, {}
+	end
+
+	local function poll(st, unit)
+		Status.step(st, G.HEALTH_ALIVE[unit] and extensions[unit] or nil, unit, 3)
+		st.polls = st.polls + 1
+
+		if st.dirty then
+			Status.mark_shown(st)
+		end
+	end
+
+	if not Census then
+		for i, unit in ipairs(units) do
+			local st = engine:state(nil, 0)
+
+			by_unit[unit] = { status = st, due = (i - 1) * 0.025 }
+			game.state[unit] = st
+		end
+	end
+
+	function runtime.update(r_element, dt)
+		if r_element ~= runtime.attached then
+			return
+		end
+
+		game.spend(0.004)
+		engine:refresh()
+
+		for _, unit in ipairs(units) do
+			local entry = by_unit[unit]
+
+			if entry then
+				entry.due = entry.due - dt
+
+				if entry.due <= 0 then
+					entry.due = entry.due + 0.1
+					poll(entry.status, unit)
+				end
+			end
+		end
+	end
+
+	if options.boss then
+		local st = engine:state(nil, 0)
+		local target = game.boss._active_targets_array[1]
+
+		target.unit, target.healthbars_vanilla_boss_indicator_state, target.due = "u4", st, 0.05
+		game.boss_state = st
+
+		function game.Boss.update(_, dt)
+			engine:refresh()
+			target.due = target.due - dt
+
+			if target.due <= 0 then
+				target.due = target.due + 0.1
+				poll(st, "u4")
+			end
+		end
+	end
+
+	function game.timer_frames(n, dts)
+		dts = dts or TIMER_DTS
+
+		for _ = 1, n do
+			local dt = dts[game.frames % #dts + 1]
+
+			game.gt = game.gt + dt
+
+			for _, unit in ipairs(units) do
+				local extension = extensions[unit]
+
+				if G.HEALTH_ALIVE[unit] then
+					extension:update(game.gt, dt)
+
+					local dot = false
+
+					for _, name in ipairs(TIMER_DOTS) do
+						local instance = extension._stacking_buffs[name]
+
+						dot = dot or instance ~= nil and (instance.__d and instance.__d.stacks or instance.stacks) > 0
+					end
+
+					if dot then
+						game.death_reports = game.death_reports + 1
+						game.attack_report:add_attack_result(nil, unit, nil, nil, nil, false, 0, "died", "buff", "full", false)
+
+						if not game.unkillable[unit] then
+							game.killed[unit] = true
+						end
+					end
+				end
+			end
+
+			game.frame()
+		end
+	end
+
+	game.exec({ op = "status" })
+end
+
+-- Runs t's timer world through a scenario of holds, a re-add, add_duration and a pause, recorded by
+-- timer_rec on u1-u3 and boss bar 1 (u4), with a flood of death reports (300 a frame on top of the
+-- DoTs' own); returns the game, timer_rec's start and stop replies, the frames run in the section,
+-- and per watch and indicator the frames in which the state's slot showed a text (the test's own
+-- count of what the rows must hold).
+local function timer_section(t)
+	local game = new_game(t, { path_r = true, no_switch = true, boss = true })
+
+	add_timer_world(game, { boss = true })
+	game.exec({ op = "install" })
+	game.reports_per_frame = 300
+
+	local started = game.exec({ op = "timer_rec", start = true, units = { 1, 2, 3 }, boss = 1, frames = 3000 })
+	local shown, ids = {}, {}
+
+	for e, entry in ipairs(started.entries or {}) do
+		ids[e] = entry.id
+	end
+
+	local watched = { game.state.u1, game.state.u2, game.state.u3, game.boss_state }
+	local frames = 0
+
+	local function run(n)
+		for _ = 1, n do
+			game.timer_frames(1)
+			frames = frames + 1
+
+			for w, st in ipairs(watched) do
+				shown[w] = shown[w] or {}
+
+				for e, id in ipairs(ids) do
+					local i = game.engine.index[id]
+
+					if st.shown_on[i] and game.engine.mod:get(game.engine.Status.REGISTRY[i].mode[1]) == "time" then
+						shown[w][e] = (shown[w][e] or 0) + 1
+					end
+				end
+			end
+		end
+	end
+
+	local function exec(command)
+		local reply = game.exec(command)
+
+		t.eq(reply.error, nil, command.op)
+
+		return reply
+	end
+
+	-- u1: Chordclaw Bleed held at 12 for 1 s, then its drain, a re-add of 3 mid-drain and 3 s more.
+	exec({ op = "hold", unit = 1, name = "bleed_long", count = 12, seconds = 1 })
+	-- u2: Brittleness from two templates for 1 s, and the Mortis grenade's (no duration).
+	exec({ op = "hold", unit = 2, name = "rending_debuff", count = 16, seconds = 1 })
+	exec({ op = "hold", unit = 2, name = "rending_debuff_medium", count = 1, seconds = 0.5 })
+	exec({ op = "hold", unit = 2, name = "hordes_buff_grenade_explosion_applies_rending_debuff_effect", add = 1 })
+	-- u3: Sanctification at 5 for 0.5 s; u4 (the boss): Burn at 6, and Toxin from two templates (4 and 3
+	-- stacks, the second's ending first) for 0.5 s.
+	exec({ op = "hold", unit = 3, name = "holy", count = 5, seconds = 0.5 })
+	exec({ op = "hold", unit = 4, name = "flamer_assault", count = 6, seconds = 0.5 })
+	exec({ op = "hold", unit = 4, name = "neurotoxin_interval_buff", count = 4, seconds = 0.5 })
+	exec({ op = "hold", unit = 4, name = "neurotoxin_interval_buff2", count = 3, seconds = 0.5 })
+	run(240)
+	-- Sanctification paused for 1 s mid-drain; 3 s more on Chordclaw Bleed.
+	exec({ op = "pause_kw", unit = 3, keyword = "infinite_holy_debuff", seconds = 1 })
+	exec({ op = "hold", unit = 1, name = "bleed_long", add_duration = 3 })
+	run(360)
+	exec({ op = "hold", unit = 1, name = "bleed_long", add = 3 })
+	run(1500)
+
+	local stopped = exec({ op = "timer_rec", stop = true })
+
+	return game, started, stopped, frames, shown
+end
+
+-- The chunks timer_dump hands out for the last section (its header, then its rows `count` frames a
+-- chunk), each loaded as timer_check.lua loads a dumped file.
+local function dumped_chunks(game, count)
+	local chunks, from = {}, 1
+
+	local function load(reply)
+		local fn = assert(loadstring(reply.lua))
+
+		setfenv(fn, { math = math })
+
+		return fn()
+	end
+
+	chunks[1] = load(game.exec({ op = "timer_dump", part = "header" }))
+
+	repeat
+		local reply = game.exec({ op = "timer_dump", from = from, count = count })
+
+		chunks[#chunks + 1] = load(reply)
+		from = reply.to + 1
+	until not reply.more
+
+	return chunks
 end
 
 return {
@@ -3747,7 +4228,7 @@ return {
 		game, reply = start({ units = {}, strangers = { "s1" } })
 		refused(reply, "condition s: status: no live enemy the harness spawned")
 		game, reply = start({}, { s = { status = "free3" } })
-		refused(reply, "condition s: status must be \"free2\", \"free4\", \"free6\" or \"dots\"")
+		refused(reply, "condition s: status must be \"free2\", \"free4\", \"free6\", \"dots\" or \"dots7\"")
 		game, reply = start({}, { a = { status = "free2" }, b = { status = "free4" } }, { "a", "b" })
 		refused(reply, "status: one load per run, not free2 and free4")
 
@@ -4465,5 +4946,888 @@ return {
 
 		t.same(plain.exec({ op = "results" }).blocks[1].status_per_frame, { polls = 2, buffs_scanned = 0, fallbacks = 0 })
 		plain.exec({ op = "remove" })
+	end },
+
+	{ "timer_rec: every frame's texts, each poll's fields and the removals on harness enemies and a boss bar, through a flood of death reports, which timer_check passes", function(t)
+		local game, started, stopped, frames, shown = timer_section(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+
+		-- Three harness enemies and the boss bar's target, every timed indicator (Time (s) for all), each
+		-- enemy made unkillable when the section started.
+		t.eq(started.started, 1)
+		t.eq(#started.watch, 4)
+		t.same(started.watch[4], { unit = 4, bar = 1, breed = false })
+		t.eq(#started.entries, 11)
+
+		for i = 1, 4 do
+			t.eq(game.unkillable_calls[i].unkillable, true)
+			t.eq(game.unkillable_calls[i].frame, 0, "made unkillable at the start")
+		end
+
+		-- Every frame recorded, through 300 death reports a frame and one per DoT'd enemy: the rows of
+		-- each watched indicator hold every frame its slot showed a text in Time (s).
+		t.eq(stopped.frames, frames)
+		t.eq(stopped.stop_reason, "stop")
+		t.ok(game.death_reports > 1000, "death reports " .. game.death_reports)
+		t.eq(next(game.killed), nil, "nobody killed")
+
+		local counted = 0
+
+		for w, watch in ipairs(stopped.watch) do
+			for e, entry in ipairs(watch.entries) do
+				t.eq(entry.frames, shown[w] and shown[w][e] or 0, watch.unit .. " " .. entry.id)
+				t.eq(entry.zero, 0, entry.id)
+				counted = counted + entry.frames
+			end
+		end
+
+		local by_id = {}
+
+		for _, entry in ipairs(stopped.watch[1].entries) do
+			by_id[entry.id] = entry
+		end
+
+		t.ok(by_id.chordclaw_bleed.frames > 1000, "Chordclaw Bleed's rows: " .. by_id.chordclaw_bleed.frames)
+		t.ok(counted > 3000, "rows " .. counted)
+
+		-- The section's dump passes timer_check's model and truth checks, read back in chunks.
+		local report = Check.run(Check.load(dumped_chunks(game, 700)))
+		local checked = { model = 0, truth = 0 }
+
+		for _, watch in ipairs(report.watches) do
+			for _, entry in ipairs(watch.entries) do
+				checked.model = checked.model + entry.model
+				checked.truth = checked.truth + entry.truth
+			end
+		end
+
+		t.eq(report.n_failures, 0, table.concat(Check.lines(report, 10), "\n"))
+		t.eq(report.frames, frames)
+		t.ok(checked.model > 3000 and checked.truth > 1000, "model " .. checked.model .. ", truth " .. checked.truth)
+
+		-- Sanctification's pause shows "?" while it lasts, on u3.
+		local sanctification
+
+		for _, entry in ipairs(report.watches[3].entries) do
+			if entry.id == "sanctification" then
+				sanctification = entry
+			end
+		end
+
+		t.ok(sanctification.truth > 0 and sanctification.unsettled > 0, "judged, and paused frames left out")
+
+		for _, entry in ipairs(stopped.watch[3].entries) do
+			if entry.id == "sanctification" then
+				t.ok(entry.unknown > 30, "\"?\" frames " .. entry.unknown)
+			end
+		end
+
+		-- The enemies stayed unkillable through the section (status_ending waits while it records).
+		for _, call in ipairs(game.unkillable_calls) do
+			t.eq(call.unkillable, true, call.unit .. " at frame " .. call.frame)
+		end
+
+		-- A second section starts afresh. A recorded frame allocates nothing; a full column ends it.
+		game.exec({ op = "hold", unit = 1, name = "bleed_long", count = 4, seconds = 1 })
+		started = game.exec({ op = "timer_rec", start = true, units = { 1 }, boss = 1, frames = 2000 })
+		t.eq(started.started, 2)
+		game.timer_frames(5)
+
+		local state = game.persistent.healthbars_bench.state
+
+		collectgarbage("stop")
+
+		local kb = collectgarbage("count")
+
+		for _ = 1, 1000 do
+			state.impl.timer_frame(game.runtime)
+		end
+
+		kb = collectgarbage("count") - kb
+		collectgarbage("restart")
+		t.eq(kb, 0, "no allocation")
+		game.timer_frames(1200)
+
+		local summary = game.exec({ op = "timer_rec" })
+
+		t.eq(summary.on, false)
+		t.eq(summary.frames, 2000)
+		t.eq(summary.stop_reason, "full: frames")
+		game.exec({ op = "remove" })
+	end },
+
+	{ "timer_check: a section's rows pass; a wrong text or one more than a poll late, a 0, a blank or a ? without a reason, a wrong engine value, a removal moved and a changed display mode each fail", function(t)
+		local game = timer_section(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+		local chunks = dumped_chunks(game, 2000)
+		local header = chunks[1]
+		local index = {}
+
+		for e, entry in ipairs(header.entries) do
+			index[entry.id] = e
+		end
+
+		local function copy(value)
+			if type(value) ~= "table" then
+				return value
+			end
+
+			local result = {}
+
+			for k, v in pairs(value) do
+				result[k] = copy(v)
+			end
+
+			return result
+		end
+
+		-- Runs the check on a copy of the chunks that `change` edited; the failures by kind.
+		local function failures(change)
+			local edited = copy(chunks)
+
+			if change then
+				change(edited)
+			end
+
+			local report = Check.run(Check.load(edited))
+			local kinds = {}
+
+			for _, failure in ipairs(report.failures) do
+				kinds[failure.kind] = (kinds[failure.kind] or 0) + 1
+			end
+
+			return kinds, report
+		end
+
+		-- The rows' text changes of watch w's indicator `id` that show a number, in the order dumped.
+		local function numbers(edited, w, id)
+			local list = {}
+
+			for c = 2, #edited do
+				for _, x in ipairs(edited[c].texts) do
+					if x[2] == w and x[3] == index[id] and tostring(x[4]):match("^%d+$") then
+						list[#list + 1] = x
+					end
+				end
+			end
+
+			return list
+		end
+
+		local kinds, report = failures()
+
+		t.eq(next(kinds), nil, table.concat(Check.lines(report, 10), "\n"))
+
+		-- A text one higher for a while: the model check.
+		kinds = failures(function(edited)
+			local x = numbers(edited, 1, "chordclaw_bleed")[5]
+
+			x[4] = tostring(tonumber(x[4]) + 1)
+		end)
+		t.ok((kinds.model or 0) > 0, "a wrong text")
+
+		-- A text may lag its poll by at most a poll interval (0.1 s): a recording of its own, Skullcrusher
+		-- at 2 stacks on a host polled every 0.14 s of gameplay time (frames of 0.02 s), its text "5" and
+		-- from the second poll "4". Shown at the second poll it passes; shown at the third, the frames
+		-- 0.1 s and more after the second poll fail.
+		local function lagging(change_frame)
+			local t_of, dt, polls = {}, {}, {}
+
+			for k = 1, 20 do
+				t_of[k], dt[k] = 0.02 * k, 0.02
+			end
+
+			for _, frame in ipairs({ 1, 8, 15 }) do
+				local left = 4.05 - (t_of[frame] - 0.02)
+
+				polls[#polls + 1] = { frame = frame, w = 1, peer = "host", on = { true }, time = { left },
+					rows = { { 1, 2, left / 5, 5, 0, false, false, false } } }
+			end
+
+			return Check.run(Check.load({
+				{ part = "header", section = 1, frames = 20, poll_interval = 0.1, settings_changed = false,
+					watch = { { unit = 1, bar = false, breed = false } },
+					entries = { { id = "skullcrusher", kind = "min", time_mode = true, mode = "time", sources = { 1 } } },
+					sources = { { name = "increase_damage_received_while_staggered", duration = 5, interval = false,
+						interval_stack_removal = false, max_stacks = 8, max_stacks_cap = false, pause = false } } },
+				{ part = "rows", section = 1, from = 1, to = 20, t = t_of, dt = dt, transitions = { { 1, 1, 1, true } },
+					polls = polls, texts = { { 1, 1, 1, "5" }, { change_frame, 1, 1, "4" } } },
+			}))
+		end
+
+		t.eq(lagging(8).n_failures, 0)
+		t.eq(lagging(12).n_failures, 0, "within 0.1 s of its poll")
+
+		local late = lagging(15)
+
+		t.eq(late.n_failures, 2, "frames 13 and 14, 0.1 s and more after the poll")
+		t.eq(late.failures[1].kind, "model")
+		t.eq(late.failures[1].frame, 13)
+
+		-- A "0", a blank and a "?" where Burn shows a number on the boss's host: each its own failure.
+		for text, kind in pairs({ ["0"] = "zero", [""] = "blank", ["?"] = "unknown" }) do
+			kinds = failures(function(edited)
+				numbers(edited, 4, "burn")[3][4] = text
+			end)
+			t.ok((kinds[kind] or 0) > 0, kind)
+		end
+
+		-- The engine's own value at a poll, one second off.
+		kinds = failures(function(edited)
+			for c = 2, #edited do
+				for _, poll in ipairs(edited[c].polls) do
+					local e = index.chordclaw_bleed
+
+					if poll.w == 1 and type(poll.time[e]) == "number" then
+						poll.time[e] = poll.time[e] + 1
+
+						return
+					end
+				end
+			end
+		end)
+		t.eq(kinds.engine, 1, "a wrong engine value")
+
+		-- Chordclaw Bleed's last removal 30 frames (about 0.5 s) earlier, or later: the truth check.
+		for _, shift in ipairs({ -30, 30 }) do
+			kinds = failures(function(edited)
+				local s = header.entries[index.chordclaw_bleed].sources[1]
+				local last
+
+				for c = 2, #edited do
+					for _, transition in ipairs(edited[c].transitions) do
+						if transition[2] == 1 and transition[3] == s and not transition[4] then
+							last = transition
+						end
+					end
+				end
+
+				last[1] = last[1] + shift
+			end)
+			t.ok((kinds.truth or 0) > 0, "the removal moved by " .. shift .. " frames")
+		end
+
+		-- A display mode changed during the section.
+		kinds = failures(function(edited)
+			edited[1].settings_changed = true
+		end)
+		t.eq(kinds.settings, 1)
+
+		-- Missing frames are refused.
+		local partial = copy(chunks)
+
+		table.remove(partial, 2)
+		t.ok(not pcall(Check.load, partial), "frames missing")
+		game.exec({ op = "remove" })
+	end },
+
+	{ "hold: up to its count, then a refresh every 0.3 s once its instance is there, outside the HUD's walk, until released; one-off adds and add_duration; an owner's multiplier; refusals", function(t)
+		local game = new_game(t, { path_r = true, no_switch = true })
+
+		add_timer_world(game)
+		game.exec({ op = "install" })
+
+		-- The gameplay clock runs at half the HUD's main time (120 fps of it, 0.016 s of main time a frame):
+		-- a hold keeps gameplay time, as the buffs do.
+		local dts = { 1 / 120 }
+		local reply = game.exec({ op = "hold", unit = 1, name = "bleed_long", count = 6, seconds = 2 })
+
+		t.eq(reply.hold, "bleed_long")
+		t.eq(reply.holds, 1)
+		game.timer_frames(1, dts)
+
+		-- The first frame: unkillable first, then six adds at the frame's gameplay time, with no owner.
+		local calls = game.buff_calls
+
+		t.eq(#calls, 6)
+		t.eq(game.unkillable_calls[1].unit, "u1")
+		t.eq(game.unkillable_calls[1].frame, 1)
+
+		for _, call in ipairs(calls) do
+			t.eq(call.op, "add")
+			t.eq(call.unit, "u1")
+			t.eq(call.walking, false, "outside the HUD's walk")
+			t.eq(call.unkillable, true, "unkillable before the DoT")
+			t.eq(call.value, nil, "no owner")
+			t.eq(call.t, game.gt)
+		end
+
+		-- Held: a refresh every 0.3 s of gameplay time, no add, the stacks at 6, no stack lost.
+		local first_frame = game.frames
+
+		for _ = 1, 230 do
+			game.timer_frames(1, dts)
+			t.eq(game.extensions.u1:current_stacks("bleed_long"), 6)
+		end
+
+		local refreshes = {}
+
+		for i = 7, #calls do
+			t.eq(calls[i].op, "refresh")
+			refreshes[#refreshes + 1] = calls[i].t
+		end
+
+		t.ok(#refreshes >= 6, "refreshes " .. #refreshes)
+
+		for i = 2, #refreshes do
+			local gap = refreshes[i] - refreshes[i - 1]
+
+			t.ok(gap >= 0.3 - 1e-9 and gap < 0.3 + 1 / 120 + 1e-9, "gap " .. gap)
+		end
+
+		-- Released after its 2 s of gameplay time: nothing more, its start where the last refresh left it;
+		-- it drains once its 9.5 s window is over.
+		game.timer_frames(10, dts)
+
+		local count = #calls
+
+		game.timer_frames(200)
+		t.eq(#calls, count, "released")
+		t.eq(game.exec({ op = "status" }).timer.holds, 0)
+		t.eq(game.extensions.u1:instance("bleed_long")._start_time, calls[count].t)
+		game.timer_frames(600)
+		t.ok(game.extensions.u1:current_stacks("bleed_long") < 6, "draining")
+		t.ok(game.frames > first_frame)
+
+		-- A refresh needs the instance: a stack count that says 6 without one gets no refresh, and no
+		-- error.
+		local fake = game.extensions.u2
+		local current_stacks = fake.current_stacks
+
+		game.exec({ op = "hold", unit = 2, name = "rending_debuff", count = 2 })
+		game.timer_frames(1)
+		fake.current_stacks = function()
+			return 2
+		end
+		fake._stacking_buffs.rending_debuff = nil
+		count = #calls
+		game.timer_frames(40)
+		t.eq(#calls, count, "no refresh without the instance")
+		t.eq(game.exec({ op = "status" }).timer.hold_error, nil)
+		fake.current_stacks = current_stacks
+		game.exec({ op = "hold", stop = true, unit = 2 })
+
+		-- One-off: three stacks once; add_duration once, which duration() shows.
+		count = #calls
+		t.eq(game.exec({ op = "hold", unit = 3, name = "bleed_long", add = 3 }).add, "bleed_long")
+		game.timer_frames(30)
+		t.eq(#calls, count + 3)
+		t.eq(game.extensions.u3:current_stacks("bleed_long"), 3)
+		game.exec({ op = "hold", unit = 3, name = "bleed_long", add_duration = 3 })
+		game.timer_frames(2)
+		t.eq(calls[#calls].op, "add_duration")
+		t.eq(calls[#calls].value, 3)
+		t.eq(game.extensions.u3:instance("bleed_long"):duration(), 12.5)
+		t.eq(game.exec({ op = "status" }).timer.holds, 0, "one-offs leave")
+
+		-- A hold that starts below its count adds only what is missing.
+		count = #calls
+		game.exec({ op = "hold", unit = 3, name = "bleed_long", count = 5, seconds = 0.1 })
+		game.timer_frames(1)
+		t.eq(#calls, count + 2)
+		t.eq(game.extensions.u3:current_stacks("bleed_long"), 5)
+		game.timer_frames(10)
+
+		-- An owner: another harness enemy, whose burning_duration a new burn takes (x2.6).
+		game.burning_duration.u2 = 2.6
+		game.exec({ op = "hold", unit = 4, name = "flamer_assault", count = 2, owner = 2, seconds = 0.1 })
+		game.timer_frames(12)
+		t.eq(calls[#calls].value, "u2")
+		t.near(game.extensions.u4:instance("flamer_assault"):duration(), 4 * 2.6, 1e-9)
+
+		-- A dead enemy: the hold ends with the reason kept; a new hold replaces the old one.
+		game.exec({ op = "hold", unit = 1, name = "rending_debuff", count = 3 })
+		t.eq(game.exec({ op = "hold", unit = 1, name = "rending_debuff", count = 4 }).replaced, true)
+		t.eq(game.exec({ op = "status" }).timer.holds, 1)
+		game.globals.HEALTH_ALIVE.u1 = nil
+		game.timer_frames(2)
+		t.eq(game.exec({ op = "status" }).timer.holds, 0)
+		t.ok(game.exec({ op = "status" }).timer.hold_error:find("rending_debuff on enemy 1: the enemy is gone", 1, true))
+
+		-- Refusals.
+		local function refused(command, text)
+			local answer = game.exec(command)
+
+			t.ok(answer.error and answer.error:find(text, 1, true), tostring(answer.error))
+		end
+
+		refused({ op = "hold", unit = 1, name = "bleed", count = 1 }, "no live harness enemy 1")
+		refused({ op = "hold", unit = 2, name = "taunted", count = 1 }, "does not stack")
+		refused({ op = "hold", unit = 2, name = "no_such_buff", count = 1 }, "no buff template")
+		refused({ op = "hold", unit = 2, name = "bleed", count = 17 }, "a count from 1 to bleed's 16")
+		refused({ op = "hold", unit = 2, name = "bleed", count = 1, owner = 2 }, "another live harness enemy")
+		game.globals.Managers.state.game_session.is_server = function()
+			return false
+		end
+		refused({ op = "hold", unit = 2, name = "bleed", count = 1 }, "only as host")
+
+		-- remove releases every hold.
+		game.globals.Managers.state.game_session.is_server = function()
+			return true
+		end
+		game.exec({ op = "hold", unit = 2, name = "bleed", count = 2 })
+		t.eq(game.exec({ op = "hold", stop = true }).released, 1)
+		game.exec({ op = "hold", unit = 2, name = "bleed", count = 2 })
+
+		local said = {}
+
+		for _, line in ipairs(game.exec({ op = "remove" })) do
+			said[line] = true
+		end
+
+		t.ok(said["hold: released 1"], "remove releases it")
+		count = #calls
+		game.timer_frames(60)
+		t.eq(#calls, count)
+	end },
+
+	{ "pause_kw: the keyword after each buff update for its span pauses the buff, Time (s) shows ? and then counts on; refused without the keyword; remove ends it", function(t)
+		local game = new_game(t, { path_r = true, no_switch = true })
+
+		add_timer_world(game)
+		game.exec({ op = "install" })
+		game.exec({ op = "hold", unit = 3, name = "holy", count = 5, seconds = 0.3 })
+		game.timer_frames(60)
+
+		local fake, st = game.extensions.u3, game.state.u3
+		local i = game.engine.index.sanctification
+		local buff = fake:instance("holy")
+		local before = buff._start_time
+
+		t.ok(st.shown_text[i]:match("^%d+$"), "a number before: " .. tostring(st.shown_text[i]))
+		t.eq(game.exec({ op = "pause_kw", unit = 3, keyword = "infinite_holy_debuff", seconds = 1 }).pauses, 1)
+
+		-- Each frame of its span: the keyword after the buffs' update, read by the next update, whose
+		-- rebuild takes it off again; the start moves with the frames and the engine shows "?".
+		local paused, unknown = 0, 0
+
+		for _ = 1, 50 do
+			game.timer_frames(1)
+			t.eq(fake._keywords.infinite_holy_debuff, true, "written after the update")
+
+			if buff._infinite_duration_enabled then
+				paused = paused + 1
+			end
+
+			if st.shown_text[i] == "?" then
+				unknown = unknown + 1
+			end
+		end
+
+		t.ok(paused >= 49, "paused " .. paused)
+		t.ok(unknown > 40, "\"?\" " .. unknown)
+		t.ok(buff._start_time > before + 0.5, "its start moved")
+
+		-- After the span: the next update takes the keyword off, the buff counts on, a number again.
+		game.timer_frames(30)
+		t.eq(fake._keywords.infinite_holy_debuff, nil)
+		t.eq(buff._infinite_duration_enabled, false)
+		t.ok(st.shown_text[i]:match("^%d+$"), "a number after: " .. tostring(st.shown_text[i]))
+		t.eq(game.exec({ op = "status" }).timer.pauses, 0)
+
+		-- Refused: a keyword the game does not have, an enemy the harness did not spawn.
+		local answer = game.exec({ op = "pause_kw", unit = 3, keyword = "infinite_bleed" })
+
+		t.ok(answer.error:find("no keyword infinite_bleed", 1, true), answer.error)
+		answer = game.exec({ op = "pause_kw", unit = 9, keyword = "infinite_holy_debuff" })
+		t.ok(answer.error:find("no live harness enemy 9", 1, true), answer.error)
+
+		-- remove ends a pause.
+		game.exec({ op = "pause_kw", unit = 3, keyword = "infinite_holy_debuff", seconds = 5 })
+
+		local said = {}
+
+		for _, line in ipairs(game.exec({ op = "remove" })) do
+			said[line] = true
+		end
+
+		t.ok(said["pause_kw: ended 1"], "remove ends it")
+		game.timer_frames(2)
+		t.eq(fake._keywords.infinite_holy_debuff, nil)
+	end },
+
+	{ "peer: Status.set_peer through the engine Path R hands out, so the host's buffs show a client's ~N and ?; none goes back to the extensions' own; remove resets it", function(t)
+		local game = new_game(t, { path_r = true, no_switch = true })
+
+		add_timer_world(game)
+		game.exec({ op = "install" })
+
+		local Status = game.engine.Status
+		local set_peer = Status.set_peer
+		local peers = {}
+
+		Status.set_peer = function(name)
+			peers[#peers + 1] = name or "nil"
+
+			return set_peer(name)
+		end
+
+		-- Chordclaw Bleed at its cap (18, a client's silent point) and Bleed at 4 on u1, held.
+		game.exec({ op = "hold", unit = 1, name = "bleed_long", count = 18 })
+		game.exec({ op = "hold", unit = 1, name = "bleed", count = 4 })
+		game.timer_frames(30)
+
+		local st = game.state.u1
+		local chordclaw, bleed = game.engine.index.chordclaw_bleed, game.engine.index.bleed
+
+		t.ok(st.shown_text[chordclaw]:match("^%d+$"), "a host's number")
+		t.ok(st.shown_text[bleed]:match("^%d+$"), "a host's number")
+		t.eq(game.exec({ op = "peer", peer = "client" }).peer, "client")
+		game.timer_frames(12)
+		t.eq(st.shown_text[chordclaw], "?", "a client's long window at its silent point")
+		t.ok(st.shown_text[bleed]:match("^~%d+$"), "a client's estimate: " .. st.shown_text[bleed])
+		t.eq(game.exec({ op = "status" }).timer.peer, "client")
+
+		-- A section under client rules: released, both drain to their ends; timer_check follows the peer
+		-- the engine followed (a client's model, its stall counter, its bounds at no latency).
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+
+		game.exec({ op = "timer_rec", start = true, units = { 1 }, entries = { "bleed", "chordclaw_bleed" } })
+		game.timer_frames(30)
+		game.exec({ op = "hold", stop = true })
+		game.timer_frames(1500)
+		game.exec({ op = "timer_rec", stop = true })
+
+		local report = Check.run(Check.load(dumped_chunks(game, 2000)))
+		local judged, estimates = 0, 0
+
+		for _, entry in ipairs(report.watches[1].entries) do
+			judged = judged + entry.truth
+		end
+
+		for _, poll in ipairs(Check.load(dumped_chunks(game, 2000)).polls) do
+			t.eq(poll.peer, "client")
+
+			for _, value in ipairs(poll.time) do
+				if type(value) == "number" and value < 0 then
+					estimates = estimates + 1
+				end
+			end
+		end
+
+		t.eq(report.n_failures, 0, table.concat(Check.lines(report, 10), "\n"))
+		t.ok(judged > 300 and estimates > 50, "judged " .. judged .. ", estimates " .. estimates)
+
+		-- None: the buff extensions' own (_is_server, the host's).
+		game.exec({ op = "hold", unit = 1, name = "bleed_long", count = 18 })
+		game.timer_frames(30)
+		t.eq(st.shown_text[chordclaw], "?")
+		t.eq(game.exec({ op = "peer" }).peer, "the buff extensions' own")
+		game.timer_frames(12)
+		t.ok(st.shown_text[chordclaw]:match("^%d+$"), "a host's number again")
+
+		-- An unknown name is refused and changes nothing.
+		t.ok(game.exec({ op = "peer", peer = "server" }).error, "refused")
+
+		-- remove resets it.
+		game.exec({ op = "peer", peer = "client" })
+
+		local said = {}
+
+		for _, line in ipairs(game.exec({ op = "remove" })) do
+			said[line] = true
+		end
+
+		t.ok(said["peer: back to the buff extensions' own"], "remove says so")
+		t.same(peers, { "client", "nil", "client", "nil" })
+		t.eq(game.exec({ op = "status" }).timer.peer, nil)
+
+		-- Without the engine's switch: refused.
+		Status.set_peer = nil
+		t.ok(game.exec({ op = "peer", peer = "client" }).error:find("no Status.set_peer", 1, true))
+		Status.set_peer = set_peer
+	end },
+
+	{ "glyphs: each time text at sizes 10 to 24 through UIRenderer.text_size in the nameplates' font at the HUD scale, in the slot's box and on one line; reads only", function(t)
+		local game = new_game(t)
+		local calls = {}
+
+		add_engine(game)
+
+		local G = game.globals
+		local require_engine = G.require
+		local renderer = {
+			text_size = function(ui_renderer, text, font_type, font_size, box, options)
+				calls[#calls + 1] = { ui_renderer = ui_renderer, text = text, font_type = font_type, font_size = font_size,
+					box = box, options = options }
+
+				-- About half an em a glyph; wrapped to one glyph a line in a box narrower than the text.
+				local width = #text * font_size * 0.55
+
+				if box and width > box[1] then
+					return box[1], font_size * 1.2 * #text, nil
+				end
+
+				return width, font_size * 1.2, nil
+			end,
+		}
+
+		G.require = function(path)
+			if path == "scripts/managers/ui/ui_renderer" then
+				return renderer
+			end
+
+			return require_engine(path)
+		end
+
+		local reply = game.exec({ op = "glyphs" })
+
+		t.eq(reply.font, "proxima_nova_bold")
+		t.eq(reply.hud_scale, HUD_SCALE)
+		t.near(reply.box, 25 * HUD_SCALE, 1e-9)
+		t.eq(#reply.rows, 5 * 15)
+		t.eq(#calls, 2 * 5 * 15, "in the box, and on one line")
+
+		local seen = {}
+
+		for _, row in ipairs(reply.rows) do
+			seen[row.text] = (seen[row.text] or 0) + 1
+		end
+
+		t.same(seen, { ["8"] = 15, ["88"] = 15, ["~8"] = 15, ["~88"] = 15, ["?"] = 15 })
+
+		local first, last = reply.rows[1], reply.rows[15]
+
+		t.eq(first.text, "8")
+		t.eq(first.size, 10)
+		t.eq(last.size, 24)
+		t.eq(calls[1].font_type, "proxima_nova_bold")
+		t.near(calls[1].font_size, 10 * HUD_SCALE, 1e-9)
+		t.same(calls[1].box, { 25 * HUD_SCALE, 25 * HUD_SCALE })
+		t.eq(calls[2].box, nil, "one line, without a box")
+		t.eq(calls[1].options.horizontal_alignment, ALIGN.right)
+		t.eq(calls[1].options.vertical_alignment, ALIGN.bottom)
+		t.eq(calls[1].ui_renderer, game.globals.Managers.ui.get_hud():ui_renderer())
+
+		-- "~88" at 24 is wider than the box: it does not fit, and wraps.
+		local wide
+
+		for _, row in ipairs(reply.rows) do
+			if row.text == "~88" and row.size == 24 then
+				wide = row
+			end
+		end
+
+		t.eq(wide.fits, false)
+		t.eq(wide.wraps, true)
+		t.eq(first.fits, true)
+		t.eq(first.wraps, false)
+
+		-- Sizes and texts given.
+		reply = game.exec({ op = "glyphs", from = 14, to = 14, texts = { "~16" } })
+		t.eq(#reply.rows, 1)
+		t.eq(reply.rows[1].text, "~16")
+
+		-- Without a HUD renderer: an error.
+		G.Managers.ui.get_hud = function()
+			return nil
+		end
+		t.ok(game.exec({ op = "glyphs" }).error)
+	end },
+
+	{ "status: dots7 keeps dots's DoTs and Sanctification at 8 stacks on unkillable enemies, each visited every 0.5 s; refused with a numbers condition", function(t)
+		local game = new_game(t, { path_r = true })
+
+		add_psykhanium(game, { units = { "u1", "u2" } })
+		add_status_world(game)
+		game.exec({ op = "install" })
+
+		local reply = game.exec({ op = "start", pattern = { "d" }, conditions = { d = { renderer = "r", status = "dots7" } },
+			frames = 300, drop = 1 })
+
+		t.eq(reply.error, nil)
+
+		local state = game.persistent.healthbars_bench.state
+
+		while not state.run.done do
+			game.status_frames(1)
+		end
+
+		local wanted = { bleed = 8, bleed_long = 8, flamer_assault = 8, phosphor_burn = 1, warp_fire = 8,
+			neurotoxin_interval_buff = 8, holy = 8 }
+
+		t.eq(game.exec({ op = "results" }).run.error, nil)
+		t.eq(#game.expired, 0, "nothing ran out, Sanctification's 1 s included")
+		t.eq(next(game.killed), nil)
+
+		for _, unit in ipairs({ "u1", "u2" }) do
+			local visits = {}
+
+			for name, stacks in pairs(wanted) do
+				t.eq(game.buff_ext[unit].stacks[name], stacks, unit .. " " .. name)
+			end
+
+			for _, call in ipairs(game.buff_ext[unit].calls) do
+				if visits[#visits] ~= call.frame then
+					visits[#visits + 1] = call.frame
+				end
+			end
+
+			for i = 2, #visits do
+				t.ok(math.abs((visits[i] - visits[i - 1]) * 0.016 - 0.5) <= 0.016 + 1e-9, unit .. " gap " ..
+					visits[i] - visits[i - 1])
+			end
+
+			t.eq(game.unkillable[unit], true)
+		end
+
+		t.eq(game.unkillable_calls[1].dots, 0, "unkillable before its first DoT")
+
+		-- Its enemies stay unkillable until Sanctification ran out too.
+		game.status_frames(1)
+		t.eq(game.exec({ op = "status" }).status_load.unkillable, 2)
+		game.exec({ op = "remove" })
+
+		-- With a numbers condition: refused, as dots is.
+		game = new_game(t, { path_r = true })
+		add_psykhanium(game, {})
+		add_status_world(game)
+		game.exec({ op = "install" })
+		reply = game.exec({ op = "start", pattern = { "d", "n" }, conditions = { d = { status = "dots7" }, n = { numbers = true } } })
+		t.eq(reply.error, "status: the dots7 load's damage would stop a numbers condition's hits: not in one run")
+		game.exec({ op = "remove" })
+	end },
+
+	{ "census: swaps on MinionBuffExtension count the server's silent renewals and log its buff RPCs, whose shadow timer_check passes; remove restores every swap and the peer", function(t)
+		local game = new_game(t, { path_r = true, no_switch = true })
+
+		add_timer_world(game, { census = true })
+
+		local Census, G = game.Census, game.globals
+		local originals = {}
+
+		for _, key in ipairs({ "_check_max_stacks_cap", "refresh_duration_of_stacking_buff", "add_duration_of_stacking_buff",
+			"_add_rpc_synced_buff", "_remove_rpc_synced_buff" }) do
+			originals[key] = Census[key]
+		end
+
+		local before = { WM = G.CLASS.HudElementWorldMarkers.update, UIManager = G.CLASS.UIManager.update,
+			r_update = game.runtime.update, r_draw = game.runtime.draw }
+
+		game.exec({ op = "install" })
+
+		-- On: five swaps on the class (class() copies a base class's methods, so the subclass's).
+		local reply = game.exec({ op = "census", on = true })
+
+		t.eq(#reply.swaps, 5)
+
+		for _, line in ipairs(reply.swaps) do
+			t.ok(line:find(": installed$"), line)
+		end
+
+		for key, original in pairs(originals) do
+			t.ok(Census[key] ~= original, key .. " swapped")
+		end
+
+		-- Chordclaw Bleed held at its cap of 18 on u1 (refreshes at 18), then a re-add at the cap (no
+		-- RPC) and an add_duration, then its drain; Bleed at 4 on u2 for 0.3 s, then its drain; a buff no
+		-- indicator times, and an enemy the harness did not spawn, are not logged.
+		game.exec({ op = "hold", unit = 1, name = "bleed_long", count = 18, seconds = 1 })
+		game.exec({ op = "hold", unit = 2, name = "bleed", count = 4, seconds = 0.3 })
+		game.timer_frames(30)
+		game.exec({ op = "hold", unit = 1, name = "bleed_long", add = 1 })
+		game.exec({ op = "hold", unit = 1, name = "bleed_long", add_duration = 1 })
+		game.timer_frames(10)
+		game.extensions.u3:add_internally_controlled_buff("taunted", game.gt)
+
+		local stranger = Census.new("stranger")
+
+		stranger:add_internally_controlled_buff("bleed", game.gt)
+		game.timer_frames(1500)
+
+		local answer = game.exec({ op = "census", on = false })
+		local long, short = answer.templates.bleed_long, answer.templates.bleed
+
+		t.eq(long.rpc_adds, 18)
+		t.eq(long.rpc_removes, 18)
+		t.eq(long.cap_refreshes, 1, "the re-add at the cap")
+		t.same(long.refreshed_at, { ["18"] = long.applier_refreshes + 1 }, "every renewal at 18")
+		t.ok(long.applier_refreshes >= 2, "the hold's refreshes")
+		t.eq(long.add_durations, 1)
+		t.eq(short.rpc_adds, 4)
+		t.eq(short.rpc_removes, 4)
+		t.eq(answer.templates.taunted, nil, "not a timed indicator's")
+		t.ok(answer.longest_dt > 1 / 30 - 1e-9 and answer.longest_dt < 1 / 30 + 1e-9, "the longest frame")
+		t.eq(answer.error, nil)
+
+		-- Off: the census's swaps restored, the others kept.
+		for key, original in pairs(originals) do
+			t.eq(Census[key], original, key .. " restored")
+		end
+
+		t.ok(G.CLASS.UIManager.update ~= before.UIManager, "install's swaps stay")
+
+		-- The dump: the events in order, and the shadow passes: a client at no latency counts within its
+		-- bounds, a miss only after a renewal it was not told of.
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+		local chunks, from = {}, 1
+
+		repeat
+			local dump = game.exec({ op = "timer_dump", part = "census", from = from, count = 20 })
+			local fn = assert(loadstring(dump.lua))
+
+			setfenv(fn, { math = math })
+			chunks[#chunks + 1] = fn()
+			from = dump.to + 1
+		until not dump.more
+
+		t.ok(#chunks > 1, "in chunks")
+
+		local census = Check.load(chunks).census
+
+		t.eq(#census.events, answer.events)
+
+		for i = 2, #census.events do
+			t.ok(census.events[i].t >= census.events[i - 1].t, "in order")
+		end
+
+		local report = Check.run(Check.load(chunks))
+		local shadow = report.shadow
+
+		t.eq(report.n_failures, 0, table.concat(Check.lines(report, 10), "\n"))
+		t.ok(shadow.checked > 50, "checked " .. shadow.checked)
+		t.ok(shadow.unknown > 0, "Chordclaw Bleed at its silent point: unknown")
+
+		-- A server whose removals come 0.5 s later than its stream says fails the shadow.
+		for _, chunk in ipairs(chunks) do
+			for _, event in ipairs(chunk.events) do
+				if event[5] == 2 then
+					event[1] = event[1] + 0.5
+				end
+			end
+		end
+
+		t.ok(Check.run(Check.load(chunks)).shadow.failed > 0, "late removals")
+
+		-- remove restores every swap and the peer, the census's included when it is on.
+		game.exec({ op = "census", on = true })
+		game.exec({ op = "peer", peer = "client" })
+
+		local said = {}
+
+		for _, line in ipairs(game.exec({ op = "remove" })) do
+			said[line] = true
+		end
+
+		t.ok(said["census: off"], "census off")
+		t.ok(said["peer: back to the buff extensions' own"], "peer reset")
+		t.ok(said["MinionBuffExtension._check_max_stacks_cap: restored"], "census swaps")
+
+		for key, original in pairs(originals) do
+			t.eq(Census[key], original, key)
+		end
+
+		t.eq(G.CLASS.HudElementWorldMarkers.update, before.WM)
+		t.eq(G.CLASS.UIManager.update, before.UIManager)
+		t.eq(game.runtime.update, before.r_update)
+		t.eq(game.runtime.draw, before.r_draw)
+		t.eq(#game.exec({ op = "status" }).swaps, 0)
+		t.eq(game.exec({ op = "status" }).timer.peer, nil)
+
+		-- Refused as a client.
+		G.Managers.state.game_session.is_server = function()
+			return false
+		end
+		t.ok(game.exec({ op = "census", on = true }).error:find("only as host", 1, true))
 	end },
 }

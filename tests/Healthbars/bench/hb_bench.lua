@@ -24,10 +24,18 @@
 -- The condition { numbers = true } hits the harness's own enemies, one at a time, so that each bar
 -- keeps about one damage number (see numbers_tick). Host in the Psykhanium only.
 --
--- The condition { status = "free2" | "free4" | "free6" | "dots" } keeps a load of DoTs or
+-- The condition { status = "free2" | "free4" | "free6" | "dots" | "dots7" } keeps a load of DoTs or
 -- damage-free debuffs on the harness's own enemies (see status_tick), and every recorded frame
 -- counts the status slots each renderer drew (Path R's from its runtime, the world markers' from
 -- their widgets' content). Host in the Psykhanium only.
+--
+-- Increment 14's timer session (#157, #159) has its own commands: timer_rec records what Time (s)
+-- shows on watched enemies frame by frame, with the buffs' fields at each poll and their removals,
+-- and timer_dump hands the rows out for tests/Healthbars/tools/timer_check.lua, which checks them
+-- offline; hold keeps a buff on an enemy, pause_kw holds an infinite-duration keyword, peer has the
+-- status engine follow a host's or a client's rules (Status.set_peer), glyphs measures the time
+-- texts' widths, and census counts the server's silent renewals and the stream of buff RPCs (see the
+-- timer session's sections). Host in the Psykhanium only, but for peer and glyphs.
 --
 -- HealthbarMarker.lua:n cites 998ccc2's marker file, the last with the world-marker template,
 -- frozen as tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua.
@@ -102,8 +110,9 @@ end
 
 -- Swaps record the version of the harness that installed them: a wrapper from an older one runs
 -- that harness's own code (version 1 neither hits nor reads Path R's texts; version 2's hits raise
--- the character's procs; version 3 counts no status slots), so start refuses it.
-local SWAP_VERSION = 4
+-- the character's procs; version 3 counts no status slots; version 4 records no timer rows), so
+-- start and timer_rec refuse it.
+local SWAP_VERSION = 5
 
 -- The numbers condition's state (see numbers_tick). Its counters run over the life of the state;
 -- a block keeps them at its recording's start and end.
@@ -183,6 +192,22 @@ if not B.status_load then
 		stopped = false,
 	}
 end
+
+-- The timer session's state (see its sections below): the recording (timer_rec, made in full when
+-- a section starts), the holds, the keyword pauses, the peer the harness chose (nil: the buff
+-- extensions' own) and the census. A state from an older harness gets the fields it lacks.
+if not B.timer then
+	B.timer = { on = false, section = 0, n_frames = 0, header = false }
+end
+
+if not B.census then
+	B.census = { on = false, n_events = 0, counts = {}, longest_dt = 0, last_t = false, header = false }
+end
+
+B.holds = B.holds or {}
+B.n_holds = B.n_holds or 0
+B.pauses = B.pauses or {}
+B.n_pauses = B.n_pauses or 0
 
 local QPC = Application.query_performance_counter
 local SINCE = Application.time_since_query
@@ -697,12 +722,16 @@ end
 local STATUS_VISITS_PER_FRAME = 4
 
 -- The loads: each buff as { template, stacks }, and n_buffs; `period`, the seconds between two
--- visits of one enemy; Focus Target in free6; unkillable enemies in dots. The debuffs are held at
--- their stack caps or max_stacks, the DoTs at 8 stacks (Phosphor Burn at its 1). Their indicators
--- in the default display modes (Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua:
--- 153-253): free2 2 icons and 1 text (Brittleness's centred "40%"; Melee damage taken an icon);
+-- visits of one enemy; Focus Target in free6; unkillable enemies in dots and dots7. The debuffs are
+-- held at their stack caps or max_stacks, the DoTs at 8 stacks (Phosphor Burn at its 1). Their
+-- indicators in the default display modes (Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua:
+-- 163-290): free2 2 icons and 1 text (Brittleness's centred "40%"; Melee damage taken an icon);
 -- free4 4 and 3 (Skullcrusher's and Thunderstrike's "8"); free6 6 and 5 (Increased damage taken's
--- percent, Empyric Shock's "5"); dots 6 and 5 (every DoT's "8" but Phosphor Burn's icon).
+-- percent, Empyric Shock's "5"); dots 6 and 5 (every DoT's "8" but Phosphor Burn's icon); dots7
+-- dots's and Sanctification's "8", 7 and 6. dots7 is dots with Sanctification (holy) added, a load
+-- of its own so that R-22's dots runs stay comparable; holy lasts 1 s before its drain
+-- (scripts/settings/buff/weapon_buff_templates.lua:3120-3144), so its enemies are visited every
+-- 0.5 s.
 local STATUS_LOADS = {
 	free2 = {
 		period = 2,
@@ -732,10 +761,30 @@ local STATUS_LOADS = {
 		},
 		unkillable = true,
 	},
+	dots7 = {
+		period = 0.5,
+		buffs = {
+			{ "bleed", 8 }, { "bleed_long", 8 }, { "flamer_assault", 8 }, { "phosphor_burn", 1 }, { "warp_fire", 8 },
+			{ "neurotoxin_interval_buff", 8 }, { "holy", 8 },
+		},
+		unkillable = true,
+	},
 }
 
 for _, spec in pairs(STATUS_LOADS) do
 	spec.n_buffs = #spec.buffs
+end
+
+-- The templates of Healthbars' DoT indicators (HealthbarsStatus.lua's registry, its first seven
+-- entries), whose ticks deal damage: an enemy the harness gives one of them is made unkillable first,
+-- and is made killable again only once none of them is left on it (status_end_unit).
+local DOT_TEMPLATES = { "bleed", "bleed_long", "flamer_assault", "phosphor_burn", "holy", "warp_fire",
+	"neurotoxin_interval_buff", "neurotoxin_interval_buff2", "neurotoxin_interval_buff3", "exploding_toxin_interval_buff" }
+local DOT_TEMPLATE_COUNT = #DOT_TEMPLATES
+local IS_DOT_TEMPLATE = {}
+
+for i = 1, DOT_TEMPLATE_COUNT do
+	IS_DOT_TEMPLATE[DOT_TEMPLATES[i]] = true
 end
 
 -- The condition's counters, which a block keeps at its recording's start and end.
@@ -759,6 +808,31 @@ local function status_remove_focus(sl, i)
 	end
 
 	sl.focus[i] = false
+end
+
+-- Makes `unit` unkillable (scripts/extension_systems/health/health_extension.lua:208-218) and lists
+-- it once among the enemies the harness keeps so until their DoTs ran out (status_ending). The
+-- caller checked that its health extension can be made unkillable.
+local function make_unkillable(sl, unit)
+	ScriptUnit.has_extension(unit, "health_system"):set_unkillable(true)
+
+	local units = sl.unkillable
+
+	for k = 1, sl.n_unkillable do
+		if units[k] == unit then
+			return
+		end
+	end
+
+	sl.n_unkillable = sl.n_unkillable + 1
+	units[sl.n_unkillable] = unit
+end
+
+-- Whether `unit`'s health extension can be made unkillable.
+local function can_be_unkillable(unit)
+	local health_extension = ScriptUnit.has_extension(unit, "health_system")
+
+	return health_extension ~= nil and type(health_extension.set_unkillable) == "function"
 end
 
 -- Turns the condition off: no more visits, and every Focus Target removed by its index. The dots
@@ -811,7 +885,7 @@ local function status_on(name)
 	local spec = STATUS_LOADS[name]
 
 	if not spec then
-		error("status: no load " .. tostring(name) .. " (free2, free4, free6 or dots)", 0)
+		error("status: no load " .. tostring(name) .. " (free2, free4, free6, dots or dots7)", 0)
 	end
 
 	local refusal = status_refusal()
@@ -852,12 +926,8 @@ local function status_on(name)
 		local unit = B.units[i]
 
 		if is_live_minion(unit) and ScriptUnit.has_extension(unit, "buff_system") then
-			if spec.unkillable then
-				local health_extension = ScriptUnit.has_extension(unit, "health_system")
-
-				if not (health_extension and type(health_extension.set_unkillable) == "function") then
-					error("status: an enemy's health extension can't be made unkillable", 0)
-				end
+			if spec.unkillable and not can_be_unkillable(unit) then
+				error("status: an enemy's health extension can't be made unkillable", 0)
 			end
 
 			targets[#targets + 1] = unit
@@ -880,31 +950,13 @@ local function status_on(name)
 		end
 	end
 
-	-- The dots load: every target unkillable before its first DoT, and listed once for status_ending.
+	-- The dots loads: every target unkillable before its first DoT, and listed once for status_ending.
 	if spec.unkillable then
 		last_health = {}
 
-		local units = sl.unkillable
-
 		for i = 1, n do
-			local unit = targets[i]
-			local listed = false
-
 			last_health[i] = false
-			ScriptUnit.has_extension(unit, "health_system"):set_unkillable(true)
-
-			for k = 1, sl.n_unkillable do
-				if units[k] == unit then
-					listed = true
-
-					break
-				end
-			end
-
-			if not listed then
-				sl.n_unkillable = sl.n_unkillable + 1
-				units[sl.n_unkillable] = unit
-			end
+			make_unkillable(sl, targets[i])
 		end
 	end
 
@@ -1043,7 +1095,7 @@ local function status_tick(sl, t)
 end
 
 -- Whether enemy i of the unkillable list is done: despawned, or killable again once none of the
--- dots load's DoTs is left on it.
+-- DoT templates is left on it (the dots loads' and those the timer session's holds give).
 local function status_end_unit(sl, i)
 	local unit = sl.unkillable[i]
 
@@ -1054,10 +1106,8 @@ local function status_end_unit(sl, i)
 	local buff_extension = ScriptUnit.has_extension(unit, "buff_system")
 
 	if buff_extension then
-		local dots = STATUS_LOADS.dots
-
-		for b = 1, dots.n_buffs do
-			if buff_extension:has_buff_using_buff_template(dots.buffs[b][1]) then
+		for b = 1, DOT_TEMPLATE_COUNT do
+			if buff_extension:has_buff_using_buff_template(DOT_TEMPLATES[b]) then
 				return false
 			end
 		end
@@ -1073,9 +1123,10 @@ local function status_end_unit(sl, i)
 	return true
 end
 
--- Every frame while the dots load is off and an enemy it made unkillable is left, from the
--- UIManager.update swap: one enemy in turn, made killable again once its DoTs ran out. An enemy
--- whose check raises leaves the list as it is, unkillable, and the reason is kept.
+-- Every frame while no load is on, no timer section records and nothing is held, and an enemy the
+-- harness made unkillable is left, from the UIManager.update swap: one enemy in turn, made killable
+-- again once its DoTs ran out. An enemy whose check raises leaves the list as it is, unkillable, and
+-- the reason is kept.
 local function status_ending(sl)
 	local n = sl.n_unkillable
 	local i = sl.ending_cursor % n + 1
@@ -1107,6 +1158,209 @@ local function snapshot_status_load(out)
 		local name = STATUS_LOAD_COUNTERS[i]
 
 		out[name] = sl[name]
+	end
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- The timer session in the frame (increment 14; tests/Healthbars/bench/README.md, "Protocol:
+-- increment 14, timers (D1)"): holds, keyword pauses and the census's frame clock. Their commands
+-- run as host in the Psykhanium only. They run in the UIManager.update swap at the start of the
+-- frame, as the status condition's visits do: after the gameplay update, in which the buffs updated,
+-- and before the HUD's (scripts/game_states/state_game.lua:426-431, 513), outside every timed
+-- section, on the gameplay clock the buffs keep (buff.lua:29-62). Without a gameplay timer (a state
+-- change left the Psykhanium) they end. Nothing here kills: a hold touches only the harness's own
+-- enemies and makes one unkillable before its first DoT.
+--
+-- Externally controlled buffs still end on their durations, so a hold keeps a buff up as the status
+-- condition does: every `period` seconds (0.3) it adds the buff up to its count, or at the count
+-- refreshes it after checking that its instance exists (refresh_duration_of_stacking_buff errors
+-- without one, scripts/extension_systems/buff/buff_extension_base.lua:646-651), until it is
+-- released. Its adds have no owner unit, or another harness enemy as the owner
+-- (scripts/extension_systems/buff/utility/buff_args.lua), whose burning_duration stat a new burning
+-- interval buff's duration takes (scripts/extension_systems/buff/buffs/interval_buff.lua:66-118). A
+-- hold can instead add stacks once (`add`), or call add_duration_of_stacking_buff once
+-- (`add_duration`, buff_extension_base.lua:653-657).
+--
+-- A pause holds an infinite-duration keyword in the enemy's _keywords for a span. The minion's update
+-- rebuilds them at its end (buff_extension_base.lua:380-404; minion_buff_extension.lua:100-105), so
+-- the pause writes the keyword again after every update, and the next update's buffs read it
+-- (conditional_infinite_duration_func, scripts/settings/buff/weapon_buff_templates.lua:78-80,
+-- 3137-3139; buff.lua:29-50).
+-- ---------------------------------------------------------------------------------------------
+
+local function gameplay_time()
+	return Managers.time:time("gameplay")
+end
+
+-- The gameplay time, or nil without a gameplay timer (time_manager.lua:40-42).
+local function gameplay_clock()
+	local time_manager = Managers.time
+
+	if time_manager and time_manager:has_timer("gameplay") then
+		return time_manager:time("gameplay")
+	end
+
+	return nil
+end
+
+-- One visit of `hold`: up to its count, else a refresh at it; or its one-off add or add_duration.
+-- Raises when the enemy is gone, or when it would get a DoT and can't be made unkillable.
+local function hold_visit(hold, sl)
+	local unit = hold.unit
+	local buff_extension = HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, "buff_system")
+
+	if not buff_extension then
+		error("the enemy is gone", 0)
+	end
+
+	local name, kind = hold.name, hold.kind
+	local instance = rawget(buff_extension, "_stacking_buffs")[name]
+	local fixed_t = hold.fixed_time()
+	local adds = 0
+
+	if kind == "add_duration" then
+		if not instance then
+			error("no " .. name .. " to add a duration to", 0)
+		end
+
+		buff_extension:add_duration_of_stacking_buff(name, hold.amount)
+		hold.done = hold.done + 1
+
+		return
+	elseif kind == "add" then
+		adds = hold.count
+	else
+		local current = buff_extension:current_stacks(name)
+
+		if current < hold.count then
+			adds = hold.count - current
+		elseif instance then
+			buff_extension:refresh_duration_of_stacking_buff(name, fixed_t)
+			hold.refreshes = hold.refreshes + 1
+		end
+	end
+
+	if adds > 0 then
+		if IS_DOT_TEMPLATE[name] then
+			if not can_be_unkillable(unit) then
+				error("the enemy can't be made unkillable", 0)
+			end
+
+			make_unkillable(sl, unit)
+		end
+
+		local owner = hold.owner
+
+		for _ = 1, adds do
+			if owner then
+				buff_extension:add_internally_controlled_buff(name, fixed_t, "owner_unit", owner)
+			else
+				buff_extension:add_internally_controlled_buff(name, fixed_t)
+			end
+		end
+
+		hold.adds = hold.adds + adds
+		hold.done = hold.done + 1
+	end
+end
+
+-- Takes entry i out of a list of n (swap-remove); returns the new count.
+local function drop_at(list, i, n)
+	list[i] = list[n]
+	list[n] = nil
+
+	return n - 1
+end
+
+-- The holds that are due visit their enemies; a released hold, a one-off one once done and one
+-- whose visit raised (B.hold_error keeps why) leave the list. Nothing is allocated unless a visit
+-- adds or fails.
+local function hold_tick(now)
+	local holds, sl = B.holds, B.status_load
+	local i = 1
+
+	while i <= B.n_holds do
+		local hold = holds[i]
+		local over = hold.until_t and now >= hold.until_t
+
+		if not over and now >= hold.next_t then
+			local ok, err = pcall(hold_visit, hold, sl)
+
+			hold.next_t = now + hold.period
+
+			if not ok then
+				B.hold_error = hold.name .. " on enemy " .. hold.index .. ": " .. tostring(err)
+				over = true
+			elseif hold.kind ~= "hold" then
+				over = true
+			end
+		end
+
+		if over then
+			B.n_holds = drop_at(holds, i, B.n_holds)
+		else
+			i = i + 1
+		end
+	end
+end
+
+-- Every pause writes its keyword into its enemy's keywords until its span ends or the enemy is gone.
+local function pause_tick(now)
+	local pauses = B.pauses
+	local i = 1
+
+	while i <= B.n_pauses do
+		local pause = pauses[i]
+		local unit = pause.unit
+		local buff_extension = now < pause.until_t and HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, "buff_system")
+		local keywords = buff_extension and rawget(buff_extension, "_keywords")
+
+		if keywords then
+			keywords[pause.keyword] = true
+			pause.frames = pause.frames + 1
+			i = i + 1
+		else
+			B.n_pauses = drop_at(pauses, i, B.n_pauses)
+		end
+	end
+end
+
+-- The timer session's work at the start of the frame (see above). The census's frame clock keeps
+-- the longest gameplay frame while it counts, for timer_check's shadow.
+local function timer_frame_start()
+	local census = B.census
+	local now = gameplay_clock()
+
+	if not now then
+		B.n_holds, B.n_pauses, census.on = 0, 0, false
+
+		for k in pairs(B.holds) do
+			B.holds[k] = nil
+		end
+
+		for k in pairs(B.pauses) do
+			B.pauses[k] = nil
+		end
+
+		return
+	end
+
+	if B.n_holds > 0 then
+		hold_tick(now)
+	end
+
+	if B.n_pauses > 0 then
+		pause_tick(now)
+	end
+
+	if census.on then
+		local last = census.last_t
+
+		if last and now - last > census.longest_dt then
+			census.longest_dt = now - last
+		end
+
+		census.last_t = now
 	end
 end
 
@@ -1175,7 +1429,8 @@ end
 
 -- The UIManager.update swap's work at the start of every frame: a queued condition, then the
 -- numbers condition's hit, if one is due, then the status condition's visits, or while no load is
--- on, one of the dots load's unkillable enemies checked for its DoTs' end.
+-- on (and no timer section or hold keeps them), one of the unkillable enemies checked for its DoTs'
+-- end; then the timer session's holds, pauses and census clock.
 local function frame_start(t)
 	B.last_frame_t = t
 	apply_pending()
@@ -1190,8 +1445,12 @@ local function frame_start(t)
 
 	if sl.on then
 		status_tick(sl, t)
-	elseif sl.n_unkillable > 0 then
+	elseif sl.n_unkillable > 0 and not B.timer.on and B.n_holds == 0 then
 		status_ending(sl)
+	end
+
+	if B.n_holds > 0 or B.n_pauses > 0 or B.census.on then
+		timer_frame_start()
 	end
 end
 
@@ -1564,6 +1823,293 @@ local function force_boss_writes(element)
 	end
 end
 
+-- ---------------------------------------------------------------------------------------------
+-- The timer recorder's frames (timer_rec, increment 14): from the Path R draw swap after its timed
+-- section, once a frame for the attached element, while a section records. By then the frame's
+-- gameplay update has updated the buffs and the HUD's update has polled the states and written
+-- their slots (scripts/game_states/state_game.lua:426-431, 513; the draw walk follows every
+-- element's update, scripts/managers/ui/ui_hud.lua:373-375, 427-429). Per watch, a harness enemy (its
+-- Path R entry's status state, HealthbarsRecords.lua's by_unit and entry.status) or a boss bar (its
+-- target's healthbars_vanilla_boss_indicator_state, HealthbarsCore.lua):
+-- * every frame: the gameplay time and the frame's length; each watched entry's text when it
+--   changed, which is the state's shown baseline (shown_on, shown_text: what the writer last wrote
+--   into the slot, HealthbarsStatus.lua's Status.mark_shown, at each write of Path R's slot cache or
+--   of the boss bar's widget); each source's appearance and removal (its stacking instance with
+--   stacks, or none);
+-- * at each poll of the state (its due-tick count, st.polls, moved; the first after a new state is
+--   left out, as no earlier reading goes with it): the peer the engine followed (the harness's
+--   peer, else the extension's _is_server), each watched entry's activity and engine value
+--   (st.time), and each present source's stacks, duration progress, duration(), _start_time,
+--   _next_interval_t, _finished and _infinite_duration_enabled.
+-- Reads only, into the columns timer_rec made, so nothing is allocated; a full column ends the
+-- section. The in-game summary per watch and entry counts the frames in Time (s) that showed a
+-- text, and those that showed "0", "" or "?": a smoke view; tests/Healthbars/tools/timer_check.lua
+-- runs the checks on the dumped rows.
+-- ---------------------------------------------------------------------------------------------
+
+-- The own HUD's boss health element, or nil.
+local function own_boss_element()
+	local ui_manager = Managers.ui
+	local hud = ui_manager and ui_manager:get_hud()
+
+	return hud and hud:element("HudElementBossHealth")
+end
+
+-- Ends the recording section, keeping its rows.
+local function timer_stop(tr, reason)
+	tr.on = false
+	tr.stop_reason = reason
+	tr.stopped_t = gameplay_clock() or false
+end
+
+-- One poll of watch w's state `st` in frame k (see above). Returns the column that is full, or nil.
+local function timer_poll(tr, w, k, st, buff_extension, stacking)
+	local p = tr.n_polls + 1
+
+	if p > tr.cap_polls then
+		return "polls"
+	end
+
+	local n_entries = tr.n_entries
+	local row = tr.n_rows
+	local present, src_name = tr.watch[w].present, tr.src_name
+
+	tr.p_frame[p], tr.p_w[p], tr.p_row[p] = k, w, row + 1
+	tr.p_peer[p] = B.peer or rawget(buff_extension, "_is_server") == true and "host" or "client"
+
+	for s = 1, tr.n_src do
+		if present[s] then
+			local buff = stacking[src_name[s]]
+
+			row = row + 1
+
+			if row > tr.cap_rows then
+				return "rows"
+			end
+
+			tr.r_src[row], tr.r_stacks[row] = s, buff:stack_count()
+			tr.r_progress[row], tr.r_duration[row] = buff:duration_progress(), buff:duration() or false
+			tr.r_start[row] = rawget(buff, "_start_time") or false
+			tr.r_next[row] = rawget(buff, "_next_interval_t") or false
+			tr.r_finished[row] = rawget(buff, "_finished") == true
+			tr.r_paused[row] = rawget(buff, "_infinite_duration_enabled") == true
+		end
+	end
+
+	tr.p_rows[p] = row - tr.n_rows
+	tr.n_rows = row
+
+	local list, n, time = st.list, st.n, st.time
+	local entry_index, pe_on, pe_time = tr.entry_index, tr.pe_on, tr.pe_time
+	local base = (p - 1) * n_entries
+
+	for e = 1, n_entries do
+		local i = entry_index[e]
+		local active = false
+
+		for j = 1, n do
+			if list[j] == i then
+				active = true
+
+				break
+			end
+		end
+
+		pe_on[base + e], pe_time[base + e] = active, time[i]
+	end
+
+	tr.n_polls = p
+
+	return nil
+end
+
+-- One frame's rows (see above). Returns the column that is full, or nil.
+local function timer_rows(tr, runtime)
+	local k = tr.n_frames + 1
+
+	if k > tr.cap_frames then
+		return "frames"
+	end
+
+	local now = gameplay_time()
+	local last = tr.last_t
+
+	tr.f_t[k], tr.f_dt[k] = now, last and now - last or 0
+	tr.last_t, tr.n_frames = now, k
+
+	local records = rawget(runtime, "records")
+	local by_unit = records and records.by_unit
+	local boss = tr.has_boss and own_boss_element()
+	local targets = boss and rawget(boss, "_active_targets_array")
+	local n_entries, n_src, src_name = tr.n_entries, tr.n_src, tr.src_name
+	local entry_index, time_mode = tr.entry_index, tr.time_mode
+	local s_frames, s_zero, s_empty, s_unknown = tr.s_frames, tr.s_zero, tr.s_empty, tr.s_unknown
+
+	for w = 1, tr.n_watch do
+		local watch = tr.watch[w]
+		local unit, st = watch.unit, false
+
+		if watch.bar then
+			local target = targets and targets[watch.bar]
+
+			unit = target and target.unit or false
+			st = target and target.healthbars_vanilla_boss_indicator_state or false
+		else
+			local entry = by_unit and by_unit[unit]
+
+			st = entry and entry.status or false
+		end
+
+		local buff_extension = unit and HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, "buff_system")
+		local stacking = buff_extension and rawget(buff_extension, "_stacking_buffs")
+		local present = watch.present
+
+		for s = 1, n_src do
+			local buff = stacking and stacking[src_name[s]]
+			local here = buff ~= nil and buff:stack_count() > 0
+
+			if here ~= present[s] then
+				local c = tr.n_trans + 1
+
+				if c > tr.cap_trans then
+					return "transitions"
+				end
+
+				tr.c_frame[c], tr.c_w[c], tr.c_s[c], tr.c_present[c] = k, w, s, here
+				tr.n_trans = c
+				present[s] = here
+			end
+		end
+
+		if st and st == watch.st and st.polls ~= watch.polls and stacking then
+			local full = timer_poll(tr, w, k, st, buff_extension, stacking)
+
+			if full then
+				return full
+			end
+		end
+
+		watch.st, watch.polls = st, st and st.polls or -1
+
+		local shown_on, shown_text = st and st.shown_on, st and st.shown_text
+		local texts = watch.text
+		local base = (w - 1) * n_entries
+
+		for e = 1, n_entries do
+			local i = entry_index[e]
+			local text = shown_on and shown_on[i] and shown_text[i] or false
+
+			if text ~= texts[e] then
+				local c = tr.n_texts + 1
+
+				if c > tr.cap_texts then
+					return "texts"
+				end
+
+				tr.x_frame[c], tr.x_w[c], tr.x_e[c], tr.x_text[c] = k, w, e, text
+				tr.n_texts = c
+				texts[e] = text
+			end
+
+			if text and time_mode[e] then
+				local q = base + e
+
+				s_frames[q] = s_frames[q] + 1
+
+				if text == "" then
+					s_empty[q] = s_empty[q] + 1
+				elseif text == "?" then
+					s_unknown[q] = s_unknown[q] + 1
+				elseif text == "0" or text == "~0" then
+					s_zero[q] = s_zero[q] + 1
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+-- The Path R draw swap's call (see above): the frame's rows while a section records. A full column
+-- or an error ends the section.
+local function timer_frame(runtime)
+	local tr = B.timer
+
+	if not tr.on then
+		return
+	end
+
+	local ok, full = pcall(timer_rows, tr, runtime)
+
+	if not ok then
+		timer_stop(tr, "error: " .. tostring(full))
+	elseif full then
+		tr.full = full
+		timer_stop(tr, "full: " .. full)
+	end
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- The census's log (increment 14, step 7 of the timer session): what the server does with the buffs
+-- of Healthbars' timed indicators on the harness's own enemies, through swaps of
+-- MinionBuffExtension's methods (the census command installs them; class() copies a base class's
+-- methods into the subclass, scripts/foundation/utilities/class.lua, so they go on the subclass):
+-- 1 an rpc_add_buff sent (_add_rpc_synced_buff: one per stack added, minion_buff_extension.lua:
+--   403-432), 2 an rpc_remove_buff sent (_remove_rpc_synced_buff and _remove_rpc_synced_buff_stacks,
+--   :434-452), 3 a renewal at the stack cap (_check_max_stacks_cap returned false: the start moved
+--   without an RPC, buff_extension_base.lua:614-644), 4 an applier's renewal
+--   (refresh_duration_of_stacking_buff, :646-651, no RPC either), 5 add_duration_of_stacking_buff
+--   (:653-657). Each event: the gameplay time, the start an add gave (in the future for a flamer's
+--   burn), the enemy, the template, the stacks after it, and an add's burning-duration multiplier or
+--   an add_duration's seconds. The counts per template keep the stacks at which renewals came: the
+--   appliers' maxima. timer_check.lua runs the reference client model on the RPC stream (a client at
+--   no latency) against the server's removals: the would-be client's shadow.
+-- ---------------------------------------------------------------------------------------------
+
+local CENSUS_COUNTS = { "rpc_adds", "rpc_removes", "cap_refreshes", "applier_refreshes", "add_durations" }
+
+-- An event of kind 1-5 (see above) on `buff_extension`'s template `name`, while the census counts
+-- and for a tracked template on a harness enemy. `value`: an add's multiplier or an add_duration's
+-- seconds; `start`: an add's start time. Allocates only a new count of stacks.
+local function census_event(buff_extension, name, kind, value, start)
+	local census = B.census
+
+	if not census.on then
+		return
+	end
+
+	local s = census.tracked[name]
+	local index = s and census.unit_index[rawget(buff_extension, "_unit")]
+
+	if not index then
+		return
+	end
+
+	local stacks = buff_extension:current_stacks(name)
+	local counts = census.counts[name]
+	local key = CENSUS_COUNTS[kind]
+
+	counts[key] = counts[key] + 1
+
+	if kind == 3 or kind == 4 then
+		local at = counts.at
+
+		at[stacks] = (at[stacks] or 0) + 1
+	end
+
+	local c = census.n_events + 1
+
+	if c > census.cap_events then
+		census.full = true
+
+		return
+	end
+
+	census.e_t[c], census.e_start[c], census.e_unit[c], census.e_s[c] = gameplay_time(), start or false, index, s
+	census.e_kind[c], census.e_stacks[c], census.e_value[c] = kind, stacks, value or false
+	census.n_events = c
+end
+
 -- apply_pending stays for a UIManager.update swap of an older harness, which calls it alone.
 B.impl = {
 	frame_boundary = frame_boundary,
@@ -1573,6 +2119,8 @@ B.impl = {
 	sample_r_grid = sample_r_grid,
 	sample_marker_slots = sample_marker_slots,
 	force_boss_writes = force_boss_writes,
+	timer_frame = timer_frame,
+	census_event = census_event,
 }
 
 -- ---------------------------------------------------------------------------------------------
@@ -1716,6 +2264,32 @@ local function install_swap(owner, label, key, make_wrapper)
 	}
 
 	return label .. "." .. key .. ": installed"
+end
+
+-- Restores the swaps labelled `label` (every swap for nil), the last installed first, each only
+-- while it still holds the harness's wrapper, and forgets them; a line per swap into `report`.
+local function restore_swaps(label, report)
+	for i = #B.swaps, 1, -1 do
+		local swap = B.swaps[i]
+
+		if label == nil or swap.label == label then
+			local current = swap.instance_field and rawget(swap.owner, swap.key) or swap.owner[swap.key]
+
+			if current == swap.wrapper then
+				if swap.instance_field then
+					rawset(swap.owner, swap.key, nil)
+				else
+					swap.owner[swap.key] = swap.original
+				end
+
+				report[#report + 1] = swap.label .. "." .. swap.key .. ": restored"
+			else
+				report[#report + 1] = swap.label .. "." .. swap.key .. ": NOT restored, someone replaced it"
+			end
+
+			table.remove(B.swaps, i)
+		end
+	end
 end
 
 local function wrap_template(template)
@@ -1919,11 +2493,12 @@ local function install()
 				acc.kb = acc.kb + kb
 
 				-- After the timed section: the bars and, while a block records, the texts and the
-				-- status counters.
+				-- status counters; while a timer section records, its rows.
 				if element == runtime.attached then
 					acc.r_drawn = runtime.n_drawn or 0
 					B.impl.sample_r_texts(runtime)
 					B.impl.sample_r_grid(runtime)
+					B.impl.timer_frame(runtime)
 				end
 			end
 		end)
@@ -1993,6 +2568,42 @@ local function remove()
 	-- remove restores what a queued condition would have set.
 	B.pending_condition, B.pending_block = nil, nil
 
+	-- The timer session: the section stops (its rows stay for timer_dump), every hold and keyword
+	-- pause ends, the census stops (its swaps go with the others below) and the engine follows the
+	-- buff extensions' own peer again.
+	local tr = B.timer
+
+	if tr.on then
+		timer_stop(tr, "remove")
+		report[#report + 1] = "timer_rec: stopped"
+	end
+
+	if B.n_holds > 0 then
+		report[#report + 1] = "hold: released " .. B.n_holds
+	end
+
+	if B.n_pauses > 0 then
+		report[#report + 1] = "pause_kw: ended " .. B.n_pauses
+	end
+
+	B.holds, B.n_holds, B.pauses, B.n_pauses = {}, 0, {}, 0
+
+	if B.census.on then
+		B.census.on = false
+		report[#report + 1] = "census: off"
+	end
+
+	if B.peer ~= nil then
+		local engine = status_engine()
+		local ok, err = pcall(function()
+			return engine.set_peer(nil)
+		end)
+
+		report[#report + 1] = ok and "peer: back to the buff extensions' own" or
+			"peer: NOT reset (" .. tostring(err) .. "); a reload of Healthbars resets it"
+		B.peer = nil
+	end
+
 	if B.numbers.on then
 		report[#report + 1] = "numbers: off"
 	end
@@ -2041,24 +2652,7 @@ local function remove()
 
 	-- The swaps go first: turning Healthbars back on syncs its hooks, which DMF finds by the
 	-- swapped fields' values.
-	for i = #B.swaps, 1, -1 do
-		local swap = B.swaps[i]
-		local current = swap.instance_field and rawget(swap.owner, swap.key) or swap.owner[swap.key]
-
-		if current == swap.wrapper then
-			if swap.instance_field then
-				rawset(swap.owner, swap.key, nil)
-			else
-				swap.owner[swap.key] = swap.original
-			end
-
-			report[#report + 1] = swap.label .. "." .. swap.key .. ": restored"
-		else
-			report[#report + 1] = swap.label .. "." .. swap.key .. ": NOT restored, someone replaced it"
-		end
-
-		B.swaps[i] = nil
-	end
+	restore_swaps(nil, report)
 
 	if B.healthbars_toggled then
 		set_healthbars_enabled(true)
@@ -2414,10 +3008,6 @@ end
 -- ---------------------------------------------------------------------------------------------
 -- Scene: passive enemies on a grid in front of the camera (host only, e.g. the Psykhanium)
 -- ---------------------------------------------------------------------------------------------
-
-local function gameplay_time()
-	return Managers.time:time("gameplay")
-end
 
 local function spawn(options)
 	local game_session = Managers.state.game_session
@@ -3527,6 +4117,1004 @@ local function protected(fn)
 end
 
 -- ---------------------------------------------------------------------------------------------
+-- The timer session's commands (increment 14; tests/Healthbars/bench/README.md, "Protocol:
+-- increment 14, timers (D1)"). Their work in the frame is in the sections above: holds, pauses and
+-- the census's clock at the frame's start, the recorder's rows in the Path R draw swap, the census's
+-- events in its swaps. Commands allocate freely; the frames do not.
+-- ---------------------------------------------------------------------------------------------
+
+-- The commands, made in a block whose locals end with it (the main chunk is close to Lua's 200
+-- locals): timer_rec, timer_dump, hold, pause_kw, peer, glyphs, census, and timer_status for status.
+local timer_commands = {}
+
+do
+	-- What a section's or the census's header keeps of a template: the BuffTemplates fields the timer
+	-- model reads (tests/Healthbars/support/timer_reference.lua's Ref.facts), the refresh flags a
+	-- client's copy follows (buff_extension_base.lua:484-517), and `pause` for a template with
+	-- conditional_infinite_duration_func.
+	local function timer_template(name, template)
+		if type(template) ~= "table" then
+			return { name = name, missing = true }
+		end
+
+		local interval = template.interval
+
+		if type(interval) == "table" then
+			interval = { interval[1], interval[2] }
+		end
+
+		return {
+			name = name,
+			class_name = template.class_name or false,
+			duration = template.duration or false,
+			interval = interval or false,
+			interval_stack_removal = template.interval_stack_removal == true,
+			max_stacks = template.max_stacks or false,
+			max_stacks_cap = template.max_stacks_cap or false,
+			refresh_duration_on_stack = template.refresh_duration_on_stack == true,
+			refresh_start_time_on_stack = template.refresh_start_time_on_stack == true,
+			refresh_duration_on_stacks_increased = template.refresh_duration_on_stacks_increased == true,
+			pause = template.conditional_infinite_duration_func ~= nil,
+		}
+	end
+
+	-- The status engine's timed indicators: its registry's entries with a `time` (HealthbarsStatus.lua),
+	-- all or those `ids` names, in registry order. Each with its kind ("min": the soonest of its windows,
+	-- "max": until its last drain ends), its display mode now and whether that shows Time (s), and its
+	-- sources as indexes into `sources` (timer_template each). Raises for an id without a time.
+	local function timer_entries(engine, ids)
+		local registry = engine.REGISTRY
+		local healthbars = get_mod("Healthbars")
+		local templates = require("scripts/settings/buff/buff_templates")
+		local entries, sources, source_of, wanted = {}, {}, {}, nil
+
+		if ids then
+			wanted = {}
+
+			for i = 1, #ids do
+				wanted[ids[i]] = true
+			end
+		end
+
+		for i = 1, #registry do
+			local entry = registry[i]
+
+			if entry.time and (not wanted or wanted[entry.id]) then
+				local mode = entry.mode and (healthbars:get(entry.mode[1]) or entry.mode[2])
+				local text = mode ~= nil and entry.text[mode] or entry.text._
+				local list = {}
+
+				for k = 1, #entry.sources do
+					local name = entry.sources[k][1]
+					local s = source_of[name]
+
+					if not s then
+						s = #sources + 1
+						source_of[name] = s
+						sources[s] = timer_template(name, templates[name])
+					end
+
+					list[k] = s
+				end
+
+				entries[#entries + 1] = { id = entry.id, index = i, kind = entry.time == "drain" and "max" or "min",
+					mode = mode or false, time_mode = text == "time", sources = list }
+
+				if wanted then
+					wanted[entry.id] = nil
+				end
+			end
+		end
+
+		local missing = wanted and next(wanted)
+
+		if missing then
+			error("not a timed indicator: " .. tostring(missing), 0)
+		end
+
+		return entries, sources, source_of
+	end
+
+	-- The index of `unit` in the harness's list, or nil.
+	local function harness_index(unit)
+		for i = 1, #B.units do
+			if B.units[i] == unit then
+				return i
+			end
+		end
+
+		return nil
+	end
+
+	local function breed_name(unit)
+		local unit_data = ScriptUnit.has_extension(unit, "unit_data_system")
+		local breed = unit_data and unit_data:breed()
+
+		return breed and breed.name or false
+	end
+
+	-- A column of n values, so that writing [1..n] in a frame grows no table.
+	local function column(n, value)
+		local c = {}
+
+		for i = 1, n do
+			c[i] = value
+		end
+
+		return c
+	end
+
+	-- Whether a watched indicator's display mode changed since its section started (its rows then mix
+	-- two configurations).
+	local function timer_settings_changed(tr)
+		local header = tr.header
+		local ids = {}
+
+		for e = 1, #header.entries do
+			ids[e] = header.entries[e].id
+		end
+
+		local ok, entries = pcall(timer_entries, status_engine(), ids)
+
+		if not ok then
+			return true
+		end
+
+		for e = 1, #entries do
+			if entries[e].mode ~= header.entries[e].mode then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	-- What timer_rec answers: the section's counts, why it stopped, and per watch and indicator the
+	-- frames in Time (s) with a text and those with "0", "" or "?" (see timer_frame).
+	local function timer_summary()
+		local tr = B.timer
+		local header = tr.header
+
+		if not header then
+			return { section = tr.section, on = false }
+		end
+
+		local watches = {}
+
+		for w = 1, tr.n_watch do
+			local entries = {}
+
+			for e = 1, tr.n_entries do
+				local q = (w - 1) * tr.n_entries + e
+
+				entries[e] = { id = header.entries[e].id, time_mode = header.entries[e].time_mode, frames = tr.s_frames[q],
+					zero = tr.s_zero[q], empty = tr.s_empty[q], unknown = tr.s_unknown[q] }
+			end
+
+			local watch = header.watch[w]
+
+			watches[w] = { unit = watch.unit, bar = watch.bar or nil, breed = watch.breed, entries = entries }
+		end
+
+		return {
+			section = tr.section,
+			on = tr.on,
+			frames = tr.n_frames,
+			polls = tr.n_polls,
+			rows = tr.n_rows,
+			texts = tr.n_texts,
+			transitions = tr.n_trans,
+			stop_reason = tr.stop_reason or nil,
+			full = tr.full or nil,
+			settings_changed = not tr.on and timer_settings_changed(tr) or nil,
+			peer = B.peer,
+			watch = watches,
+		}
+	end
+
+	-- timer_rec: { start = true, units = { i, ... }, boss = bar, entries = { id, ... }, frames = n }
+	-- starts a section that watches harness enemies by their index and the target of a boss bar (a
+	-- harness enemy too), each made unkillable first as the dots loads' are (a Poxwalker under Bleed 16
+	-- or Burn 31 would die before its drain is recorded; status_ending leaves them unkillable while a
+	-- section records), and the timed indicators (default: every one). Its columns hold `frames` frames
+	-- (12,000 by default, about 75 s at 160 fps) and, unless given, enough polls, rows and texts for
+	-- them at 60 fps or more. { stop = true } stops it; without either it answers the summary. One
+	-- section at a time; a new one forgets the last one's rows.
+	local function timer_rec(cmd)
+		local tr = B.timer
+
+		if cmd.stop then
+			if tr.on then
+				timer_stop(tr, "stop")
+			end
+
+			return timer_summary()
+		elseif not cmd.start then
+			return timer_summary()
+		end
+
+		if tr.on then
+			return { error = "timer_rec: a section is recording: stop it first ({ op = \"timer_rec\", stop = true })" }
+		end
+
+		local refusal = host_refusal("timer_rec")
+
+		if refusal then
+			return { error = refusal }
+		end
+
+		local runtime = path_r_runtime()
+		local swap = runtime and find_swap(runtime, "draw")
+
+		if not (swap and swap.version == SWAP_VERSION) then
+			return { error = "timer_rec: the rows come from this harness's Path R draw swap: install first (after remove, " ..
+				"if an older harness installed it)" }
+		end
+
+		local engine = status_engine()
+
+		if not (engine and type(engine.REGISTRY) == "table") then
+			return { error = "timer_rec: no status engine with a registry" }
+		end
+
+		local watch, units = {}, cmd.units or {}
+
+		for k = 1, #units do
+			local unit = B.units[units[k]]
+
+			if not (unit and is_live_minion(unit)) then
+				return { error = "timer_rec: no live harness enemy " .. tostring(units[k]) }
+			end
+
+			watch[#watch + 1] = { unit = unit, bar = false, index = units[k] }
+		end
+
+		if cmd.boss then
+			local boss = own_boss_element()
+			local targets = boss and rawget(boss, "_active_targets_array")
+			local target = targets and targets[cmd.boss]
+			local index = target and harness_index(target.unit)
+
+			if not (index and is_live_minion(target.unit)) then
+				return { error = "timer_rec: boss bar " .. tostring(cmd.boss) .. " shows no live harness enemy (spawn, then " ..
+					"show_boss_bars)" }
+			end
+
+			watch[#watch + 1] = { unit = target.unit, bar = cmd.boss, index = index }
+		end
+
+		local n_watch = #watch
+
+		if n_watch == 0 then
+			return { error = "timer_rec: nothing to watch: units = { 1, ... }, boss = 1" }
+		end
+
+		for w = 1, n_watch do
+			if not can_be_unkillable(watch[w].unit) then
+				return { error = "timer_rec: an enemy's health extension can't be made unkillable" }
+			end
+		end
+
+		local ok, entries, sources = pcall(timer_entries, engine, cmd.entries)
+
+		if not ok then
+			return { error = "timer_rec: " .. tostring(entries) }
+		end
+
+		local n_entries, n_src = #entries, #sources
+		local cap_frames = math.max(100, math.min(math.floor(tonumber(cmd.frames) or 12000), 100000))
+		local cap_polls = math.floor(tonumber(cmd.polls) or n_watch * (math.ceil(cap_frames / 6) + 1))
+		local cap_rows = math.floor(tonumber(cmd.rows) or cap_polls * 6)
+		local cap_texts = math.floor(tonumber(cmd.texts) or cap_polls * 2 + n_watch * n_entries)
+		local cap_trans = math.floor(tonumber(cmd.transitions) or 4096)
+		local header_watch, entry_index, time_mode, src_name, ids = {}, {}, {}, {}, {}
+		local sl = B.status_load
+
+		for w = 1, n_watch do
+			local entry = watch[w]
+
+			entry.st, entry.polls = false, -1
+			entry.present, entry.text = column(n_src, false), column(n_entries, false)
+			entry.breed = breed_name(entry.unit)
+			header_watch[w] = { unit = entry.index, bar = entry.bar, breed = entry.breed }
+			make_unkillable(sl, entry.unit)
+		end
+
+		for e = 1, n_entries do
+			entry_index[e], time_mode[e] = entries[e].index, entries[e].time_mode
+			ids[e] = { id = entries[e].id, time_mode = entries[e].time_mode }
+		end
+
+		for s = 1, n_src do
+			src_name[s] = sources[s].name
+		end
+
+		local n_q = n_watch * n_entries
+		local section = tr.section + 1
+
+		tr = {
+			on = true,
+			section = section,
+			watch = watch,
+			n_watch = n_watch,
+			has_boss = cmd.boss ~= nil,
+			n_entries = n_entries,
+			entry_index = entry_index,
+			time_mode = time_mode,
+			n_src = n_src,
+			src_name = src_name,
+			last_t = false,
+			stop_reason = false,
+			stopped_t = false,
+			full = false,
+			cap_frames = cap_frames,
+			n_frames = 0,
+			f_t = column(cap_frames, 0),
+			f_dt = column(cap_frames, 0),
+			cap_texts = cap_texts,
+			n_texts = 0,
+			x_frame = column(cap_texts, 0),
+			x_w = column(cap_texts, 0),
+			x_e = column(cap_texts, 0),
+			x_text = column(cap_texts, false),
+			cap_polls = cap_polls,
+			n_polls = 0,
+			p_frame = column(cap_polls, 0),
+			p_w = column(cap_polls, 0),
+			p_peer = column(cap_polls, false),
+			p_row = column(cap_polls, 0),
+			p_rows = column(cap_polls, 0),
+			pe_on = column(cap_polls * n_entries, false),
+			pe_time = column(cap_polls * n_entries, false),
+			cap_rows = cap_rows,
+			n_rows = 0,
+			r_src = column(cap_rows, 0),
+			r_stacks = column(cap_rows, 0),
+			r_progress = column(cap_rows, 0),
+			r_duration = column(cap_rows, 0),
+			r_start = column(cap_rows, 0),
+			r_next = column(cap_rows, 0),
+			r_finished = column(cap_rows, false),
+			r_paused = column(cap_rows, false),
+			cap_trans = cap_trans,
+			n_trans = 0,
+			c_frame = column(cap_trans, 0),
+			c_w = column(cap_trans, 0),
+			c_s = column(cap_trans, 0),
+			c_present = column(cap_trans, false),
+			s_frames = column(n_q, 0),
+			s_zero = column(n_q, 0),
+			s_empty = column(n_q, 0),
+			s_unknown = column(n_q, 0),
+			header = {
+				harness = "timer_rec",
+				part = "header",
+				version = 1,
+				section = section,
+				watch = header_watch,
+				entries = entries,
+				sources = sources,
+				poll_interval = engine.POLL_INTERVAL or 0.1,
+				peer = B.peer or false,
+				started_t = gameplay_clock() or false,
+				caps = { frames = cap_frames, polls = cap_polls, rows = cap_rows, texts = cap_texts, transitions = cap_trans },
+			},
+		}
+		B.timer = tr
+
+		return { started = section, watch = header_watch, entries = ids, caps = tr.header.caps }
+	end
+
+	-- A Lua constructor for `value` (numbers with every digit, %.17g), into `out`'s pieces: what
+	-- timer_dump hands timer_check.lua, which loads it.
+	local function lua_literal(value, out)
+		local kind = type(value)
+
+		if kind == "number" then
+			if value ~= value then
+				out[#out + 1] = "(0/0)"
+			elseif value == math.huge or value == -math.huge then
+				out[#out + 1] = value > 0 and "math.huge" or "-math.huge"
+			else
+				out[#out + 1] = string.format("%.17g", value)
+			end
+		elseif kind == "string" then
+			out[#out + 1] = string.format("%q", value)
+		elseif kind == "boolean" or kind == "nil" then
+			out[#out + 1] = tostring(value)
+		elseif kind == "table" then
+			local n, keys = #value, {}
+
+			out[#out + 1] = "{"
+
+			for i = 1, n do
+				lua_literal(value[i], out)
+				out[#out + 1] = ","
+			end
+
+			for key in pairs(value) do
+				if type(key) ~= "number" or key < 1 or key > n or key % 1 ~= 0 then
+					keys[#keys + 1] = key
+				end
+			end
+
+			table.sort(keys, function(a, b)
+				return tostring(a) < tostring(b)
+			end)
+
+			for i = 1, #keys do
+				out[#out + 1] = "["
+				lua_literal(keys[i], out)
+				out[#out + 1] = "]="
+				lua_literal(value[keys[i]], out)
+				out[#out + 1] = ","
+			end
+
+			out[#out + 1] = "}"
+		else
+			error("timer_dump: no constructor for a " .. kind)
+		end
+	end
+
+	-- { lua = "return <constructor>" } and the rest of `reply`.
+	local function lua_reply(value, reply)
+		local out = { "return " }
+
+		lua_literal(value, out)
+		reply.lua = table.concat(out)
+
+		return reply
+	end
+
+	local CENSUS_PART = "census"
+
+	-- census's dump: its templates, enemies, longest frame and events `from` to `from + count - 1`.
+	local function census_dump(cmd)
+		local census = B.census
+
+		if not census.header then
+			return { error = "timer_dump: no census yet" }
+		end
+
+		if census.on then
+			return { error = "timer_dump: the census is counting: stop it first ({ op = \"census\", on = false })" }
+		end
+
+		local from = math.max(1, math.floor(tonumber(cmd.from) or 1))
+		local to = math.min(census.n_events, from + math.max(1, math.floor(tonumber(cmd.count) or 5000)) - 1)
+		local events = {}
+
+		for c = from, to do
+			events[#events + 1] = { census.e_t[c], census.e_start[c], census.e_unit[c], census.e_s[c], census.e_kind[c],
+				census.e_stacks[c], census.e_value[c] }
+		end
+
+		local header = census.header
+		local chunk = { harness = "census", part = CENSUS_PART, entries = header.entries, sources = header.sources,
+			units = header.units, poll_interval = header.poll_interval, longest_dt = census.longest_dt, full = census.full,
+			n_events = census.n_events, from = from, to = to, events = events }
+
+		return lua_reply(chunk, { part = CENSUS_PART, from = from, to = to, more = to < census.n_events })
+	end
+
+	-- timer_dump: { part = "header" } the section's header; { from = k, count = n } (2,000 by default)
+	-- the rows of frames k to k + n - 1 (their texts, polls and transitions); { part = "census", from,
+	-- count } the census's. Each reply's `lua` is a chunk returning a table, for timer_check.lua. Only
+	-- while nothing records.
+	local function timer_dump(cmd)
+		local part = cmd.part or "rows"
+
+		if part == CENSUS_PART then
+			return census_dump(cmd)
+		end
+
+		local tr = B.timer
+		local header = tr.header
+
+		if not header then
+			return { error = "timer_dump: no section recorded" }
+		end
+
+		if tr.on then
+			return { error = "timer_dump: the section is recording: stop it first ({ op = \"timer_rec\", stop = true })" }
+		end
+
+		if part == "header" then
+			header.frames, header.polls, header.rows, header.texts = tr.n_frames, tr.n_polls, tr.n_rows, tr.n_texts
+			header.transitions, header.stop_reason, header.stopped_t = tr.n_trans, tr.stop_reason, tr.stopped_t
+			header.full, header.settings_changed = tr.full, timer_settings_changed(tr)
+
+			return lua_reply(header, { part = "header", section = tr.section })
+		elseif part ~= "rows" then
+			return { error = "timer_dump: part \"header\", \"rows\" or \"census\"" }
+		end
+
+		local from = math.max(1, math.floor(tonumber(cmd.from) or 1))
+		local to = math.min(tr.n_frames, from + math.max(1, math.floor(tonumber(cmd.count) or 2000)) - 1)
+		local t, dt, texts, polls, transitions = {}, {}, {}, {}, {}
+		local n_entries = tr.n_entries
+
+		for k = from, to do
+			t[#t + 1], dt[#dt + 1] = tr.f_t[k], tr.f_dt[k]
+		end
+
+		for c = 1, tr.n_texts do
+			local k = tr.x_frame[c]
+
+			if k >= from and k <= to then
+				texts[#texts + 1] = { k, tr.x_w[c], tr.x_e[c], tr.x_text[c] }
+			end
+		end
+
+		for p = 1, tr.n_polls do
+			local k = tr.p_frame[p]
+
+			if k >= from and k <= to then
+				local on, time, rows = {}, {}, {}
+				local base = (p - 1) * n_entries
+
+				for e = 1, n_entries do
+					on[e], time[e] = tr.pe_on[base + e], tr.pe_time[base + e]
+				end
+
+				for r = tr.p_row[p], tr.p_row[p] + tr.p_rows[p] - 1 do
+					rows[#rows + 1] = { tr.r_src[r], tr.r_stacks[r], tr.r_progress[r], tr.r_duration[r], tr.r_start[r],
+						tr.r_next[r], tr.r_finished[r], tr.r_paused[r] }
+				end
+
+				polls[#polls + 1] = { frame = k, w = tr.p_w[p], peer = tr.p_peer[p], on = on, time = time, rows = rows }
+			end
+		end
+
+		for c = 1, tr.n_trans do
+			local k = tr.c_frame[c]
+
+			if k >= from and k <= to then
+				transitions[#transitions + 1] = { k, tr.c_w[c], tr.c_s[c], tr.c_present[c] }
+			end
+		end
+
+		local chunk = { harness = "timer_rec", part = "rows", section = tr.section, from = from, to = to, t = t, dt = dt,
+			texts = texts, polls = polls, transitions = transitions }
+
+		return lua_reply(chunk, { part = "rows", section = tr.section, from = from, to = to, more = to < tr.n_frames })
+	end
+
+	-- hold: { unit = i, name = template, count = n, seconds = s, period = 0.3, owner = j } keeps
+	-- template `name` on harness enemy i at n stacks (see hold_visit) for s seconds, or until stopped;
+	-- owner j, another harness enemy, as its owner unit. { unit, name, add = n } adds n stacks once;
+	-- { unit, name, add_duration = s } calls add_duration_of_stacking_buff once. A new hold of the same
+	-- enemy and template replaces the old one. { stop = true } releases every hold, or those of `unit`
+	-- and `name` when given. The work runs in the next frames (see the frame's section).
+	local function hold(cmd)
+		if cmd.stop then
+			local released, i = 0, 1
+
+			while i <= B.n_holds do
+				local entry = B.holds[i]
+
+				if (cmd.unit == nil or entry.index == cmd.unit) and (cmd.name == nil or entry.name == cmd.name) then
+					B.n_holds = drop_at(B.holds, i, B.n_holds)
+					released = released + 1
+				else
+					i = i + 1
+				end
+			end
+
+			return { released = released, holds = B.n_holds }
+		end
+
+		local refusal = host_refusal("hold")
+
+		if refusal then
+			return { error = refusal }
+		end
+
+		local unit, name = B.units[cmd.unit], cmd.name
+
+		if not (unit and is_live_minion(unit) and ScriptUnit.has_extension(unit, "buff_system")) then
+			return { error = "hold: no live harness enemy " .. tostring(cmd.unit) .. " with a buff extension" }
+		end
+
+		local template = type(name) == "string" and require("scripts/settings/buff/buff_templates")[name]
+
+		if not template then
+			return { error = "hold: no buff template " .. tostring(name) }
+		elseif not template.max_stacks then
+			return { error = "hold: " .. name .. " does not stack, so it can't be refreshed" }
+		elseif IS_DOT_TEMPLATE[name] and not can_be_unkillable(unit) then
+			return { error = "hold: the enemy can't be made unkillable for a DoT" }
+		end
+
+		local kind, count = "hold", math.floor(tonumber(cmd.count) or 0)
+
+		if cmd.add then
+			kind, count = "add", math.floor(tonumber(cmd.add) or 0)
+		elseif cmd.add_duration then
+			kind, count = "add_duration", 0
+
+			if type(cmd.add_duration) ~= "number" then
+				return { error = "hold: add_duration is a number of seconds" }
+			end
+		end
+
+		if kind ~= "add_duration" and (count < 1 or count > template.max_stacks) then
+			return { error = "hold: a count from 1 to " .. name .. "'s " .. template.max_stacks .. " stacks" }
+		end
+
+		local owner = false
+
+		if cmd.owner then
+			owner = B.units[cmd.owner]
+
+			if not (owner and owner ~= unit and is_live_minion(owner)) then
+				return { error = "hold: the owner must be another live harness enemy" }
+			end
+		end
+
+		local now = gameplay_clock()
+		local seconds = tonumber(cmd.seconds)
+		local entry = {
+			index = cmd.unit,
+			unit = unit,
+			name = name,
+			kind = kind,
+			count = count,
+			amount = cmd.add_duration or 0,
+			period = math.max(tonumber(cmd.period) or 0.3, 0.05),
+			next_t = now,
+			until_t = seconds and now + seconds or false,
+			owner = owner,
+			fixed_time = require("scripts/utilities/fixed_frame").get_latest_fixed_time,
+			adds = 0,
+			refreshes = 0,
+			done = 0,
+		}
+
+		if kind == "hold" then
+			for i = 1, B.n_holds do
+				local other = B.holds[i]
+
+				if other.kind == "hold" and other.unit == unit and other.name == name then
+					B.holds[i] = entry
+
+					return { hold = name, unit = cmd.unit, count = count, replaced = true, holds = B.n_holds }
+				end
+			end
+		end
+
+		B.n_holds = B.n_holds + 1
+		B.holds[B.n_holds] = entry
+
+		return { [kind] = name, unit = cmd.unit, count = count, seconds = seconds, holds = B.n_holds }
+	end
+
+	-- pause_kw: { unit = i, keyword = name, seconds = s } holds the infinite-duration keyword on harness
+	-- enemy i for s seconds (3 by default; see pause_tick). { stop = true } ends every pause.
+	local function pause_kw(cmd)
+		if cmd.stop then
+			local ended = B.n_pauses
+
+			B.pauses, B.n_pauses = {}, 0
+
+			return { ended = ended }
+		end
+
+		local refusal = host_refusal("pause_kw")
+
+		if refusal then
+			return { error = refusal }
+		end
+
+		local unit = B.units[cmd.unit]
+		local buff_extension = unit and is_live_minion(unit) and ScriptUnit.has_extension(unit, "buff_system")
+
+		if not (buff_extension and type(rawget(buff_extension, "_keywords")) == "table") then
+			return { error = "pause_kw: no live harness enemy " .. tostring(cmd.unit) .. " with a buff extension's keywords" }
+		end
+
+		local keywords = require("scripts/settings/buff/buff_settings").keywords
+
+		-- BuffSettings.keywords is an enum that raises for a name it lacks (table.enum), so rawget.
+		if type(cmd.keyword) ~= "string" or rawget(keywords, cmd.keyword) == nil then
+			return { error = "pause_kw: no keyword " .. tostring(cmd.keyword) .. " (infinite_holy_debuff, " ..
+				"infinite_flamer_assault_debuff)" }
+		end
+
+		local seconds = tonumber(cmd.seconds) or 3
+
+		B.n_pauses = B.n_pauses + 1
+		B.pauses[B.n_pauses] = { index = cmd.unit, unit = unit, keyword = cmd.keyword, until_t = gameplay_clock() + seconds,
+			frames = 0 }
+
+		return { keyword = cmd.keyword, unit = cmd.unit, seconds = seconds, pauses = B.n_pauses }
+	end
+
+	-- peer: { peer = "client" } or "host" has the status engine follow that peer's rules for Time (s)
+	-- (Status.set_peer, increment 14's D10: a module function, never saved, a reload resets it), through
+	-- the engine the core hands out (HealthbarsCore.lua's get_status, through Path R's runtime);
+	-- without `peer`, each buff extension's own again (_is_server). remove resets it.
+	local function peer(cmd)
+		local engine = status_engine()
+
+		if not (engine and type(engine.set_peer) == "function") then
+			return { error = "peer: this Healthbars has no Status.set_peer" }
+		end
+
+		local name = cmd.peer
+
+		if name ~= nil and name ~= "host" and name ~= "client" then
+			return { error = "peer: \"host\", \"client\", or none for the buff extensions' own" }
+		end
+
+		engine.set_peer(name)
+		B.peer = name
+
+		return { peer = name or "the buff extensions' own" }
+	end
+
+	-- The time texts glyphs measures (increment 14's D3: whole seconds, "~" an estimate, "?" not known)
+	-- and the status texts' font, the nameplates' (HealthbarsDraw.lua's Draw.attach_text;
+	-- scripts/managers/ui/ui_font_settings.lua:193-205).
+	local GLYPH_TEXTS = { "8", "88", "~8", "~88", "?" }
+	local GLYPH_FONT = "proxima_nova_bold"
+
+	-- glyphs: { from = 10, to = 24, texts = { ... } } measures each time text at each text size with
+	-- UIRenderer.text_size (scripts/managers/ui/ui_renderer.lua:1118-1150) as Path R draws a DoT's or
+	-- debuff's number: the font size times the HUD scale, in the slot's 25 x 25 box at the HUD scale,
+	-- with the status texts' options right and bottom (HealthbarsDraw.lua's grid_slots and
+	-- options_for): its width on one line without a box, its height there and in the box, whether
+	-- that width fits the box, and whether it wraps (taller in the box than on one line). Input for
+	-- #158 (increment 16); it changes nothing. Reads only.
+	local function glyphs(cmd)
+		local ui_manager = Managers.ui
+		local hud = ui_manager and ui_manager:get_hud()
+		local ui_renderer = hud and hud:ui_renderer()
+
+		if not ui_renderer then
+			return { error = "glyphs: no HUD renderer" }
+		end
+
+		local UIRenderer = require("scripts/managers/ui/ui_renderer")
+		local text_style = require(DEFAULT_PASS_STYLES).text
+		local scale = require(HUD_UTILITY).hud_scale()
+		local box = 25 * scale
+		local options = require(UI_FONTS).get_font_options_by_style({
+			line_spacing = text_style.line_spacing,
+			character_spacing = text_style.character_spacing,
+			drop_shadow = text_style.drop_shadow,
+			text_horizontal_alignment = "right",
+			text_vertical_alignment = "bottom",
+		}, {})
+		local texts = cmd.texts or GLYPH_TEXTS
+		local rows = {}
+
+		for k = 1, #texts do
+			local text = texts[k]
+
+			for size = math.floor(tonumber(cmd.from) or 10), math.floor(tonumber(cmd.to) or 24) do
+				local font_size = math.max(size * scale, 1)
+				-- In the box only its height counts: a text wider than the box wraps inside it.
+				local ok, boxed, height = pcall(UIRenderer.text_size, ui_renderer, text, GLYPH_FONT, font_size, { box, box },
+					options)
+				local line_ok, width, line_height = pcall(UIRenderer.text_size, ui_renderer, text, GLYPH_FONT, font_size,
+					nil, options)
+
+				if ok and line_ok then
+					rows[#rows + 1] = { text = text, size = size, width = width, height = height, line_height = line_height,
+						fits = width <= box, wraps = height > line_height * 1.5 }
+				else
+					rows[#rows + 1] = { text = text, size = size, error = tostring(ok and width or boxed) }
+				end
+			end
+		end
+
+		return { font = GLYPH_FONT, hud_scale = scale, box = box, rows = rows }
+	end
+
+	-- census: { on = true, entries = { id, ... }, events = n } counts, on the harness's own enemies, what
+	-- the server does with the timed indicators' templates (all, or those of `entries`; see
+	-- census_event) and logs up to n events (20,000 by default), through swaps of MinionBuffExtension's
+	-- methods; { on = false } stops it and restores them (remove does too); without `on` it answers
+	-- the counts so far. As host in the Psykhanium, against harness enemies, with the tester's own
+	-- weapons.
+	local CENSUS_LABEL = "MinionBuffExtension"
+
+	local function census_answer()
+		local census = B.census
+		local templates = {}
+
+		for name, counts in pairs(census.counts) do
+			local at = {}
+
+			for stacks, n in pairs(counts.at) do
+				at[tostring(stacks)] = n
+			end
+
+			templates[name] = { rpc_adds = counts.rpc_adds, rpc_removes = counts.rpc_removes,
+				cap_refreshes = counts.cap_refreshes, applier_refreshes = counts.applier_refreshes,
+				add_durations = counts.add_durations, refreshed_at = at }
+		end
+
+		return { on = census.on, events = census.n_events, full = census.full or nil, longest_dt = census.longest_dt,
+			error = census.error or nil, templates = templates }
+	end
+
+	-- A census swap's call of census_event, protected: the swaps run inside the game's buff code.
+	local function census_call(buff_extension, name, kind, value, start)
+		local ok, err = pcall(B.impl.census_event, buff_extension, name, kind, value, start)
+
+		if not ok then
+			B.census.error = tostring(err)
+		end
+	end
+
+	local function census(cmd)
+		local state = B.census
+
+		if cmd.on == false then
+			local report = {}
+
+			state.on = false
+			restore_swaps(CENSUS_LABEL, report)
+
+			local answer = census_answer()
+
+			answer.swaps = report
+
+			return answer
+		elseif cmd.on ~= true then
+			return census_answer()
+		end
+
+		if state.on then
+			return { error = "census: on already" }
+		end
+
+		local refusal = host_refusal("census")
+
+		if refusal then
+			return { error = refusal }
+		end
+
+		local MBE = CLASS.MinionBuffExtension
+
+		if type(MBE) ~= "table" then
+			return { error = "census: no MinionBuffExtension class" }
+		end
+
+		local ok, entries, sources, source_of = pcall(timer_entries, status_engine(), cmd.entries)
+
+		if not ok then
+			return { error = "census: " .. tostring(entries) }
+		end
+
+		local counts, unit_index, units = {}, {}, {}
+
+		for name in pairs(source_of) do
+			counts[name] = { rpc_adds = 0, rpc_removes = 0, cap_refreshes = 0, applier_refreshes = 0, add_durations = 0, at = {} }
+		end
+
+		for i = 1, #B.units do
+			local unit = B.units[i]
+
+			if is_live_minion(unit) then
+				unit_index[unit] = i
+				units[i] = breed_name(unit)
+			end
+		end
+
+		local cap = math.floor(tonumber(cmd.events) or 20000)
+		local engine = status_engine()
+
+		state = {
+			on = true,
+			tracked = source_of,
+			unit_index = unit_index,
+			counts = counts,
+			cap_events = cap,
+			n_events = 0,
+			e_t = column(cap, 0),
+			e_start = column(cap, false),
+			e_unit = column(cap, 0),
+			e_s = column(cap, 0),
+			e_kind = column(cap, 0),
+			e_stacks = column(cap, 0),
+			e_value = column(cap, false),
+			longest_dt = 0,
+			last_t = false,
+			full = false,
+			error = false,
+			header = { entries = entries, sources = sources, units = units, poll_interval = engine.POLL_INTERVAL or 0.1 },
+		}
+		B.census = state
+
+		local report = {}
+
+		report[#report + 1] = install_swap(MBE, CENSUS_LABEL, "_check_max_stacks_cap", function(original)
+			return function(self, template, t)
+				local can_add = original(self, template, t)
+
+				if can_add == false then
+					census_call(self, template.name, 3)
+				end
+
+				return can_add
+			end
+		end)
+		report[#report + 1] = install_swap(MBE, CENSUS_LABEL, "refresh_duration_of_stacking_buff", function(original)
+			return function(self, buff_name, t)
+				original(self, buff_name, t)
+				census_call(self, buff_name, 4)
+			end
+		end)
+		report[#report + 1] = install_swap(MBE, CENSUS_LABEL, "add_duration_of_stacking_buff", function(original)
+			return function(self, buff_name, amount)
+				original(self, buff_name, amount)
+				census_call(self, buff_name, 5, amount)
+			end
+		end)
+		report[#report + 1] = install_swap(MBE, CENSUS_LABEL, "_add_rpc_synced_buff", function(original)
+			return function(self, template, t, ...)
+				local index = original(self, template, t, ...)
+				local instance = rawget(self, "_buffs_by_index")[index]
+
+				census_call(self, template.name, 1, instance and rawget(instance, "_duration_bonus_multiplier") or 1, t)
+
+				return index
+			end
+		end)
+		report[#report + 1] = install_swap(MBE, CENSUS_LABEL, "_remove_rpc_synced_buff", function(original)
+			return function(self, index)
+				local instance = rawget(self, "_buffs_by_index")[index]
+				local name = instance and instance:template_name()
+
+				original(self, index)
+
+				if name then
+					census_call(self, name, 2)
+				end
+			end
+		end)
+
+		local live = 0
+
+		for _ in pairs(units) do
+			live = live + 1
+		end
+
+		return { census = "on", swaps = report, templates = #sources, units = live }
+	end
+
+	-- What status shows of the timer session.
+	local function timer_status()
+		local tr, state = B.timer, B.census
+
+		return {
+			section = tr.section,
+			on = tr.on,
+			frames = tr.n_frames,
+			stop_reason = tr.stop_reason or nil,
+			holds = B.n_holds,
+			hold_error = B.hold_error,
+			pauses = B.n_pauses,
+			peer = B.peer,
+			census = state.on,
+			census_events = state.n_events,
+		}
+	end
+
+	timer_commands.timer_rec = timer_rec
+	timer_commands.timer_dump = timer_dump
+	timer_commands.hold = hold
+	timer_commands.pause_kw = pause_kw
+	timer_commands.peer = peer
+	timer_commands.glyphs = glyphs
+	timer_commands.census = census
+	timer_commands.timer_status = timer_status
+end
+
+-- ---------------------------------------------------------------------------------------------
 -- Environment probe and status
 -- ---------------------------------------------------------------------------------------------
 
@@ -3722,6 +5310,7 @@ local function status()
 			progress_bar_open = B.progress_bar ~= nil and B.progress_bar.objective ~= nil,
 		},
 		units = #B.units,
+		timer = protected(timer_commands.timer_status),
 		knobs = { sleep = B.knob_sleep == true, visible = B.knob_visible == true },
 		settings_changed = (function()
 			local ids = {}
@@ -3764,9 +5353,9 @@ end
 -- frustum_engine_only_screen and frustum_engine_only_near); numbers = true hits the harness's own
 -- enemies so that each bar keeps about one damage number (numbers_tick; refused outside the
 -- Psykhanium as host, or without a live enemy the harness spawned); status = "free2", "free4",
--- "free6" or "dots" keeps that load of debuffs or DoTs on the harness's own enemies (status_tick;
--- refused likewise, and in a run that names two loads, or the dots load and a numbers condition,
--- whose hits the DoTs' damage would stop).
+-- "free6", "dots" or "dots7" keeps that load of debuffs or DoTs on the harness's own enemies
+-- (status_tick; refused likewise, and in a run that names two loads, or a dots load and a numbers
+-- condition, whose hits the DoTs' damage would stop).
 local function start(options)
 	if #B.swaps == 0 then
 		return { error = "install first" }
@@ -3827,7 +5416,8 @@ local function start(options)
 
 		if status_load ~= nil then
 			if not STATUS_LOADS[status_load] then
-				return { error = "condition " .. tostring(name) .. ": status must be \"free2\", \"free4\", \"free6\" or \"dots\"" }
+				return { error = "condition " .. tostring(name) .. ": status must be \"free2\", \"free4\", \"free6\", \"dots\" or " ..
+					"\"dots7\"" }
 			end
 
 			local refusal = status_refusal()
@@ -3845,8 +5435,8 @@ local function start(options)
 
 		numbers = numbers or condition.numbers == true
 
-		if load == "dots" and numbers then
-			return { error = "status: the dots load's damage would stop a numbers condition's hits: not in one run" }
+		if load and STATUS_LOADS[load].unkillable and numbers then
+			return { error = "status: the " .. load .. " load's damage would stop a numbers condition's hits: not in one run" }
 		end
 
 		if condition.renderer ~= nil and condition.renderer ~= "markers" and condition.renderer ~= "r" then
@@ -4053,6 +5643,28 @@ local handlers = {
 		collectgarbage("collect")
 
 		return { kb_before = before, kb_after = collectgarbage("count") }
+	end,
+	-- The timer session (increment 14; see its commands' section).
+	timer_rec = function()
+		return timer_commands.timer_rec(cmd)
+	end,
+	timer_dump = function()
+		return timer_commands.timer_dump(cmd)
+	end,
+	hold = function()
+		return timer_commands.hold(cmd)
+	end,
+	pause_kw = function()
+		return timer_commands.pause_kw(cmd)
+	end,
+	peer = function()
+		return timer_commands.peer(cmd)
+	end,
+	glyphs = function()
+		return timer_commands.glyphs(cmd)
+	end,
+	census = function()
+		return timer_commands.census(cmd)
 	end,
 }
 
