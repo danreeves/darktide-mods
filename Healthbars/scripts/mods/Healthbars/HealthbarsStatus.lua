@@ -35,7 +35,7 @@
 --   Status.set_peer(name)                 "host" or "client": Time (s) by that peer's rules; nil:
 --                                         by the buff extension's own (see the timer model)
 --   Status.set_join_anchor(t)             a client's hot-join mark: the gameplay time of its game
---                                         session's first bind (HealthbarsRuntime.lua), or false
+--                                         session's first HUD (HealthbarsRuntime.lua), or false
 --
 -- Polls never nest, and neither the providers nor the per-access fallbacks call back into the
 -- engine, so the module's scratch arrays are shared by every poll. A poll creates no table, string
@@ -462,8 +462,9 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 -- * Paused: unknown, on either peer.
 -- * After a hot join: a client that joins a mission in progress gets every minion buff again, each
 --   copy starting at its arrival (minion_buff_extension.lua:33-74; buff_extension_base.lua:
---   1481-1502), so a copy would count a full window from the join. Its game session's first bind of
---   the HUD (HealthbarsRuntime.lua) marks the gameplay time then (Status.set_join_anchor), and a copy
+--   1481-1502), so a copy would count a full window from the join. Its game session's first HUD
+--   (HealthbarsRuntime.lua: the player HUD, or the spectator HUD of a client that joins dead,
+--   hogtied or knocked down) marks the gameplay time then (Status.set_join_anchor), and a copy
 --   whose _start_time is at most JOIN_GRACE seconds after the mark is unknown, with a floor of 0,
 --   until a replicated stack add moves its start (buff.lua:680-700). Copies the client's own early
 --   hits made in those seconds share the mark until their next stack add.
@@ -521,7 +522,7 @@ do
 	-- "client"); Status.init keeps both. The hot-join mark: false, or the last gameplay time at which a
 	-- client's copy may still have come with a join (Status.set_join_anchor); Status.init keeps it too.
 	local CLOCK, PEER, JOIN_UNTIL = nil, nil, false
-	-- Seconds after a client's first bind in which a copy still counts as a hot join's.
+	-- Seconds after a client's mark in which a copy still counts as a hot join's.
 	local JOIN_GRACE = 2
 
 	local function report(message)
@@ -986,9 +987,10 @@ do
 		return true
 	end
 
-	-- A client's hot-join mark (see above): `t` the gameplay time of its game session's first bind,
+	-- A client's hot-join mark (see above): `t` the gameplay time of its game session's first HUD,
 	-- after which copies still count as a hot join's for JOIN_GRACE seconds, or false (a host, a new
-	-- session not yet marked). HealthbarsRuntime.lua sets it at every bind; nothing saves it.
+	-- session not yet marked). HealthbarsRuntime.lua sets it at every bind and at every HUD's
+	-- creation; nothing saves it.
 	function Status.set_join_anchor(t)
 		JOIN_UNTIL = type(t) == "number" and t + JOIN_GRACE or false
 	end

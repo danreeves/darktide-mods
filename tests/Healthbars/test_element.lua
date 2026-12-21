@@ -471,8 +471,8 @@ test("the hot-join mark: once per game session and kept for its later binds, tri
 	t.same(marks, { false, false, anchor }, "the second bind marks the session")
 	t.eq(reads, 1)
 
-	-- A HUD rebuild later in the session (a respawn, spectating): the session's mark again, not a new
-	-- reading.
+	-- A player HUD made again later in the session (after a respawn): the session's mark again, not a
+	-- new reading.
 	w:frames(30)
 	w:destroy_hud()
 	w:create_hud()
@@ -511,6 +511,98 @@ test("the hot-join mark: once per game session and kept for its later binds, tri
 	collectgarbage("collect")
 	collectgarbage("collect")
 	t.eq(probe[1], nil, "the ended session's manager collected")
+end)
+
+-- A client that joins dead, hogtied or knocked down spawns without a unit
+-- (player_unit_spawn_manager.lua:169-175; game_mode_coop_complete_objective.lua:524-538), so its
+-- first HUD is a spectator HUD (human_gameplay.lua:496-518): no element, so no bind, but the boss
+-- bars (hud_elements_spectator.lua:44-55). UIManager triggers the HUD-created event for both kinds
+-- (ui_manager.lua:464-494), and Healthbars.lua keeps the listener registered while the mod is on.
+test("a client that joins dead: its spectator HUD marks the game session, and the bind at its respawn keeps the mark", function(t)
+	local w = world(t, { is_server = false, buffs = true, buffs_on_gameplay_time = true,
+		settings = { skullcrusher = true, skullcrusher_display = "time" },
+		features = { show_dots = true, show_debuffs = true } })
+	local env, G = w.env, w.env.G
+	local marks = {}
+	local Status = spy_marks(w, marks)
+
+	local function marks_from(first)
+		local list = {}
+
+		for i = first, #marks do
+			list[#list + 1] = marks[i]
+		end
+
+		return list
+	end
+
+	local function new_session(is_server)
+		w.session_manager = {
+			game_session = function()
+				return "game_session"
+			end,
+			is_server = function()
+				return is_server
+			end,
+		}
+		G.Managers.state.game_session = w.session_manager
+	end
+
+	w.runtime.listen_hud(true)
+
+	-- An earlier session as a client, its gameplay clock far ahead: the bind marks it, the listener
+	-- again with the same mark.
+	env:set_gameplay_clock({ offset = 1500 })
+	w:create_hud()
+
+	local earlier = env:gameplay_time()
+
+	t.same(marks, { false, earlier, false, earlier }, "the bind's mark, then the listener's")
+	w:frames(3)
+	w:destroy_hud()
+
+	-- The next session: the join's buffs arrive before the HUD, then the spectator HUD.
+	new_session(false)
+	env:set_gameplay_clock({ offset = 600 - w.t })
+
+	local joined = w:spawn()
+
+	w:buff_ext(joined)._is_server = false
+	w:add_buff(joined, "increase_damage_received_while_staggered", 3)
+	w:frames(3)
+
+	local first = #marks + 1
+	local _, element = w:create_hud({ renderer_name = "spectator_hud_ui_renderer", peer_id = "me", local_player_id = 1 })
+	local mark = env:gameplay_time()
+
+	t.eq(element, nil, "the spectator HUD has no element")
+	t.ok(mark < earlier, "the new session's gameplay time " .. mark .. " is below the earlier mark " .. earlier)
+	t.same(marks_from(first), { false, mark }, "the spectator HUD: the earlier mark cleared, the new session's taken")
+
+	-- Past the mark's 2 s, still spectating: a new enemy's buff is a new copy.
+	w:run(2.2)
+
+	local later = w:spawn()
+
+	w:buff_ext(later)._is_server = false
+	w:add_buff(later, "increase_damage_received_while_staggered", 3)
+	w:run(0.5)
+
+	-- The respawn: the player HUD's bind and the listener keep the session's mark.
+	first = #marks + 1
+	w:destroy_hud()
+	w:create_hud()
+	t.same(marks_from(first), { false, mark, false, mark }, "the session's mark, no new reading")
+	w:frames(12)
+	t.eq(status_text(w, Status, joined, "skullcrusher"), "?", "Skullcrusher from the join")
+	t.eq(status_text(w, Status, later, "skullcrusher"), "5", "Skullcrusher applied while spectating, after the mark")
+
+	-- A host's spectator HUD clears the mark.
+	w:destroy_hud()
+	new_session(true)
+	first = #marks + 1
+	w:create_hud({ renderer_name = "spectator_hud_ui_renderer", peer_id = "me", local_player_id = 1 })
+	t.same(marks_from(first), { false }, "a host's spectator HUD")
 end)
 
 -- ---------------------------------------------------------------------------

@@ -5,8 +5,9 @@
 -- - the element's registration with DMF (`element_settings`), whose validation decides in which
 --   HUDs the element exists;
 -- - attach and detach, when a HUD creates or destroys the element: the managers of the game
---   session (and on a client the status engine's hot-join mark), a fresh line-of-sight context, and
---   a scan of the health system for the enemies that are already there;
+--   session (and on a client the status engine's hot-join mark, which every HUD's creation also
+--   sets, the spectator HUD's included), a fresh line-of-sight context, and a scan of the health
+--   system for the enemies that are already there;
 -- - intake: the health extension's init hook (Healthbars.lua), the resync's ensure and drop, and the
 --   unit_died event the element registers;
 -- - per frame: the attack report ring and the records in the element's update, the bars, the
@@ -48,8 +49,8 @@ local HUD_CREATED_EVENT = "event_player_hud_created"
 
 local EXCLUDED_GAME_MODES = Runtime.EXCLUDED_GAME_MODES
 
--- A client's hot-join mark per game session (bind, below): its session manager -> the gameplay time
--- of the session's first bind. Weak keys, so it keeps no ended session's manager alive.
+-- A client's hot-join mark per game session (mark_session, below): its session manager -> the
+-- gameplay time of the session's first HUD. Weak keys, so it keeps no ended session's manager alive.
 local ANCHORS = setmetatable({}, { __mode = "k" })
 
 -- deps:
@@ -246,26 +247,28 @@ function Runtime.new(deps)
 		R.drawing = drawing
 	end
 
-	-- The records start tracking with this game session's managers; a second bind drops what the
-	-- first tracked. Then the status engine's hot-join mark (HealthbarsStatus.lua, its timer model):
+	-- The status engine's hot-join mark (HealthbarsStatus.lua, its timer model) for this game session:
 	-- cleared first, so a host, or a session not yet marked, never keeps an earlier session's (a hub's
 	-- gameplay time can be far past a new mission's, gameplay_init_step_timer.lua:28-40); on a client,
-	-- the gameplay time of its session's first bind, read once and kept for the session's later binds
-	-- (a HUD rebuild after a respawn or while spectating reads no new time). The HUD binds after the
+	-- the gameplay time of its session's first HUD, read once and kept for the session's later HUDs
+	-- (a HUD made after a respawn or for spectating reads no new time). Marked at each bind and at each
+	-- HUD's creation (the HUD-created listener below): a client that joins dead, hogtied or knocked
+	-- down gets no unit [src player_unit_spawn_manager.lua:169-175;
+	-- game_mode_coop_complete_objective.lua:524-538], so a spectator HUD first [src
+	-- human_gameplay.lua:496-518], which has no element and so no bind, but has the boss bars [src
+	-- hud_elements_spectator.lua:44-55] whose Time (s) Healthbars.lua draws. A HUD is made after the
 	-- player's unit or spectator view exists, which follows the game-object sync that carries a hot
 	-- join's buffs [inferred]. Without the gameplay timer (a client registers it at its clock sync,
-	-- adaptive_clock_handler_client.lua:59-73) the session stays unmarked and the next bind tries
-	-- again.
-	local function bind()
+	-- adaptive_clock_handler_client.lua:59-73) the session stays unmarked and the next bind or HUD
+	-- tries again.
+	local function mark_session()
 		local state = Managers.state
 		local session_manager = state and state.game_session
-		local is_server = session_manager and session_manager:is_server() or false
 		local Status = deps.template.get_status()
 
-		Records.bind(records, is_server, session_manager, state and state.unit_spawner, state and state.attack_report)
 		Status.set_join_anchor(false)
 
-		if is_server or not session_manager then
+		if not session_manager or session_manager:is_server() then
 			return
 		end
 
@@ -283,6 +286,17 @@ function Runtime.new(deps)
 		end
 
 		Status.set_join_anchor(anchor)
+	end
+
+	-- The records start tracking with this game session's managers; a second bind drops what the
+	-- first tracked. Then the session's hot-join mark (mark_session).
+	local function bind()
+		local state = Managers.state
+		local session_manager = state and state.game_session
+		local is_server = session_manager and session_manager:is_server() or false
+
+		Records.bind(records, is_server, session_manager, state and state.unit_spawner, state and state.attack_report)
+		mark_session()
 	end
 
 	-- Tracks every unit the health system holds whose health is alive, as Healthbars.lua's resync
@@ -517,13 +531,16 @@ function Runtime.new(deps)
 
 	R.check_hud = check_hud
 
+	-- At every HUD's creation, the player's or the spectator's: the check, and the game session's
+	-- hot-join mark (mark_session), which a spectator HUD gets no bind for.
 	local listener = {
 		[HUD_CREATED_EVENT] = function()
 			check_hud()
+			mark_session()
 		end,
 	}
 
-	-- Registers or unregisters the HUD-created check (teardown unregisters it).
+	-- Registers or unregisters the HUD-created listener (teardown unregisters it).
 	function R.listen_hud(on)
 		local event_manager = Managers.event
 
