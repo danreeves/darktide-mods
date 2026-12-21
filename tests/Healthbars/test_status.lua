@@ -2309,8 +2309,65 @@ return {
 				t.eq(fake.calls["buff:duration_progress"], nil, "no progress outside Time (s)")
 				t.eq(st.time[engine.index.chordclaw_bleed], false)
 			else
-				t.eq(fake.calls["buff:duration"], 20, "duration() of the two timed sources in each poll")
+				-- Both timed sources are read in each poll, from their buffs' fields: bleed_long (an
+				-- interval buff) and increase_damage_received_while_staggered (a buff) have neither
+				-- duration_func nor duration_per_stack, so their progress and duration() are the fields'
+				-- (read_time). The methods are called only for a buff that lacks the fields (UT-11).
+				t.eq(fake.calls["buff:duration"], nil, "duration() from the fields")
+				t.eq(fake.calls["buff:duration_progress"], nil, "the progress from its field")
+				t.ok(type(st.time[engine.index.chordclaw_bleed]) == "number" and
+					type(st.time[engine.index.skullcrusher]) == "number", "both timed")
 			end
+		end
+	end },
+
+	{ "Time (s) reads duration() from a Buff's and an IntervalBuff's fields as the methods compute it, and calls the methods without the fields (UT-12)",
+		function(t)
+		local engine = new_engine(t, { settings = { sanctification_display = "time", brittleness_indicator_display = "time" } })
+		local fields, methods = engine:fake({ expire = false }), engine:fake({ variant = "methods_only", expire = false })
+		local st, methods_st = engine:state(), engine:state()
+		local sanctification, brittleness = engine.index.sanctification, engine.index.brittleness
+
+		-- A client's rules: Sanctification (holy, an interval buff with a 1 s window and 1 s ticks) is an
+		-- estimate, p x D + n x I, and Brittleness (rending_debuff, a buff below its cap) a window, p x D:
+		-- both from D, and neither needs the ticks' fields the buffs without fields lack.
+		engine.Status.set_peer("client")
+
+		for _, fake in ipairs({ fields, methods }) do
+			-- Sanctification of an owner whose burning_duration is 2.6, and 0.5 s of extra_duration on each.
+			fake:add("holy", 0, 3, 2.6)
+			fake:add("rending_debuff", 0, 2)
+			fake:add_duration("holy", 0.5)
+			fake:add_duration("rending_debuff", 0.5)
+		end
+
+		-- The methods' durations (buff.lua:579-596, interval_buff.lua:50-54): (1 + 0.5) x 2.6 and 5 + 0.5.
+		local holy_duration = fields:instance("holy"):duration()
+		local rending_duration = fields:instance("rending_debuff"):duration()
+
+		t.ok(math.abs(holy_duration - 3.9) < 1e-12 and rending_duration == 5.5, holy_duration .. " " .. rending_duration)
+
+		for k = 1, 5 do
+			local p = k / 6
+
+			for _, fake in ipairs({ fields, methods }) do
+				fake:set_progress("holy", p, 0)
+				fake:set_progress("rending_debuff", p, 0)
+				fake:reset_calls()
+			end
+
+			engine:poll(st, fields)
+			engine:poll(methods_st, methods)
+			-- The same operands in the same order as the methods: bit for bit.
+			t.eq(st.time[sanctification], -(p * holy_duration + 3 * 1), "the estimate, from the fields")
+			t.eq(st.time[brittleness], p * rending_duration, "the window, from the fields")
+			t.eq(fields.calls["buff:duration"], nil, "no duration() with the fields")
+			t.eq(fields.calls["buff:duration_progress"], nil, "no duration_progress() with the field")
+			-- Without the fields, the methods, for the two timed sources: the same times.
+			t.eq(methods_st.time[sanctification], st.time[sanctification], "the estimate, from the methods")
+			t.eq(methods_st.time[brittleness], st.time[brittleness], "the window, from the methods")
+			t.eq(methods.calls["buff:duration"], 2, "duration() without the fields")
+			t.eq(methods.calls["buff:duration_progress"], 2, "duration_progress() without the field")
 		end
 	end },
 
@@ -2781,44 +2838,70 @@ return {
 		t.ok(paused >= 18 and counted >= 20, "polls paused " .. paused .. ", counting " .. counted)
 	end },
 
-	{ "the timer's field check: without duration(), _next_interval_t or _is_server, a fallback and one log line each (UT-16)",
+	{ "the timer's field check: without duration() and its fields, _next_interval_t or _is_server, a fallback and one log line each (UT-16)",
 		function(t)
 		local settings = { chordclaw_bleed_display = "time", brittleness_indicator_display = "time", stagger = true }
 
-		-- No duration(): the template's duration, one line; the values are the reference engine's, as the
-		-- fixture's buffs have no extra_duration or multiplier.
-		local engine, reference = new_engine(t, { settings = settings }), new_engine(t, { settings = settings })
-		local raw, fake = engine:fake({ variant = "raw_only", expire = false }), reference:fake({ expire = false })
-		local st, reference_st = engine:state(), reference:state()
+		-- Buffs without methods (bleed_long an interval buff, rending_debuff a buff), polled beside the
+		-- reference engine's with methods; `strip` takes fields off the first. Returns the engine.
+		local function without_methods(strip)
+			local engine, reference = new_engine(t, { settings = settings }), new_engine(t, { settings = settings })
+			local raw, fake = engine:fake({ variant = "raw_only", expire = false }), reference:fake({ expire = false })
+			local st, reference_st = engine:state(), reference:state()
 
-		for _, f in ipairs({ raw, fake }) do
-			f:add("bleed_long", 0, 3)
-			f:add("rending_debuff", 0, 2)
+			for _, f in ipairs({ raw, fake }) do
+				f:add("bleed_long", 0, 3)
+				f:add("rending_debuff", 0, 2)
+			end
+
+			if strip then
+				strip(raw)
+			end
+
+			for k = 1, 20 do
+				engine:at(k / 10, raw)
+				reference:at(k / 10, fake)
+				engine:poll(st, raw)
+				reference:poll(reference_st, fake)
+				reference_st.version = st.version
+				t.eq(states_differ(st, reference_st), nil, "poll " .. k)
+			end
+
+			t.ok(st.time[engine.index.chordclaw_bleed] > 0 and st.time[engine.index.brittleness] > 0)
+			t.eq(engine.Status.counters.resolves, reference.Status.counters.resolves, "nothing resolved again")
+
+			return engine
 		end
 
-		for k = 1, 20 do
-			engine:at(k / 10, raw)
-			reference:at(k / 10, fake)
-			engine:poll(st, raw)
-			reference:poll(reference_st, fake)
-			reference_st.version = st.version
-			t.eq(states_differ(st, reference_st), nil, "poll " .. k)
-		end
+		-- No duration(), but the fields it is computed from: Time (s) reads those (read_time), as for a
+		-- buff with the method, so no fallback and no line for it.
+		local engine = without_methods()
 
-		t.ok(st.time[engine.index.chordclaw_bleed] > 0 and st.time[engine.index.brittleness] > 0)
+		t.same(engine.logs, {
+			"Healthbars: the buff has no duration_progress(); the status indicators read _duration_progress instead",
+		})
+		t.eq(engine.Status.field_check().duration_fallback, false)
+
+		-- No duration() and an interval buff's _duration_bonus_multiplier missing as well: bleed_long's
+		-- duration is its template's, one line; still the reference engine's values, as the fixture's
+		-- buffs have no extra_duration or multiplier.
+		engine = without_methods(function(raw)
+			raw:instance("bleed_long")._duration_bonus_multiplier = nil
+		end)
 		t.same(engine.logs, {
 			"Healthbars: the buff has no duration_progress(); the status indicators read _duration_progress instead",
 			"Healthbars: the buff has no duration(); Time (s) of the DoT and debuff indicators counts the templates' " ..
 				"durations",
 		})
 		t.eq(engine.Status.field_check().duration_fallback, true)
-		t.eq(engine.Status.counters.resolves, reference.Status.counters.resolves, "nothing resolved again")
 
 		-- No _next_interval_t: a host's drains are their estimates, one line; the windows and everything
 		-- else as before.
 		engine = new_engine(t, { settings = settings })
-		fake = engine:fake({ expire = false })
-		st = engine:state()
+
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+
 		fake:add("bleed_long", 0, 3)
 		fake:add("rending_debuff", 0, 2)
 		fake:update(0.5)
@@ -4474,15 +4557,20 @@ return {
 		t.same(engine:active(st), { "bleed", "sanctification", "brittleness", "damage_taken", "electrocuted",
 			"weapon_malfunction" })
 
-		-- Time (s): duration_progress is the method (a proc buff overrides it), and duration() (the
-		-- timer model's), for timed sources only: Brittleness's rending_debuff and Bleed's (increment 14
-		-- gave it Time (s)), not Increased damage taken's, which has none.
+		-- Time (s) reads the timed sources' progress and duration() (the timer model's): Brittleness's
+		-- rending_debuff and Bleed's (increment 14 gave it Time (s)), not Increased damage taken's, which
+		-- has none. Both are a Buff and an IntervalBuff without duration_func, inverse_duration_progress
+		-- or duration_per_stack, so the raw fields give what the game's methods would (read_time): still
+		-- no getter. A proc buff, whose class overrides duration_progress, is read through the method
+		-- (the timer's tests); so is a buff without the fields (below).
 		engine:set("brittleness_indicator_display", "time")
 		engine:set("bleed_display", "time")
 		engine:set("damage_taken_display", "time")
 		fake:reset_calls()
 		engine:poll(st, fake)
-		t.same(fake.calls, { ["buff:duration_progress"] = 2, ["buff:duration"] = 2 })
+		t.same(fake.calls, {}, "no getter in Time (s) either")
+		t.ok(type(st.time[engine.index.brittleness]) == "number" and type(st.time[engine.index.bleed]) == "number",
+			"both timed")
 
 		-- Without the raw buff fields, the getters.
 		local methods = engine:fake({ variant = "methods_only" })
@@ -4503,6 +4591,12 @@ return {
 		t.eq(methods.calls["buff:template_data"], 1, "the banner's switch")
 		t.eq(methods.calls["buff:template_context"], 1, "the banner's switch")
 		t.eq(methods_st.percent[engine.index.damage_taken], st.percent[engine.index.damage_taken])
+		-- Time (s) without the fields: the methods, for the two timed sources, and Brittleness's window
+		-- as from the fields. (Bleed's drain, without _start_time and _next_interval_t, is the estimate:
+		-- UT-16.)
+		t.eq(methods.calls["buff:duration_progress"], 2, "rending_debuff and bleed")
+		t.eq(methods.calls["buff:duration"], 2, "rending_debuff and bleed")
+		t.eq(methods_st.time[engine.index.brittleness], st.time[engine.index.brittleness])
 		-- Every getter read in place of a raw field is a fallback.
 		t.eq(counters.polls, 3)
 		t.eq(counters.buffs_scanned, 2 * #real + #methods._buffs)

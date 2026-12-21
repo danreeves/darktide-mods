@@ -359,6 +359,93 @@ return {
 		end
 	end },
 
+	-- Increment 14: what Time (s) reads in place of the game's buff methods (HealthbarsStatus.lua's
+	-- read_time), pinned as the game has them. A patch that changes one of them fails here: check what
+	-- read_time computes from the buff's fields against the new code, then pin it again.
+	{ "the game's Buff.duration, Buff.duration_progress and IntervalBuff.duration are the ones Time (s) computes from the fields (game source)",
+		function(t)
+		t.need_game_source()
+
+		-- A game file's text, without its byte order mark and with LF line ends.
+		local function game_text(path)
+			local file = assert(io.open(t.Env.game_source() .. path, "rb"))
+			local text = file:read("*a"):gsub("^\239\187\191", ""):gsub("\r\n", "\n")
+
+			file:close()
+
+			return text
+		end
+
+		-- A method's definition, from its first line to its `end` at column 0.
+		local function method(text, name)
+			local first = text:find("\n" .. name .. " = function (self)\n", 1, true)
+
+			t.ok(first, name .. " is defined")
+
+			local last = text:find("\nend\n", first + 1, true)
+
+			return text:sub(first + 1, last + 3)
+		end
+
+		local buff = game_text("scripts/extension_systems/buff/buffs/buff.lua")
+		local interval_buff = game_text("scripts/extension_systems/buff/buffs/interval_buff.lua")
+		local classes = game_text("scripts/settings/buff/buff_classes.lua")
+
+		-- buff.lua:579-596: the template's duration (times the stacks with duration_per_stack, which
+		-- read_time leaves to the method), plus _template_data.extra_duration.
+		t.eq(method(buff, "Buff.duration"), table.concat({
+			"Buff.duration = function (self)",
+			"\tlocal template = self._template",
+			"\tlocal duration = template.duration",
+			"",
+			"\tif duration and template.duration_per_stack then",
+			"\t\tlocal stack_count = self:stack_count()",
+			"",
+			"\t\tduration = duration * stack_count",
+			"\tend",
+			"",
+			"\tlocal extra_duration = self._template_data.extra_duration",
+			"",
+			"\tif extra_duration then",
+			"\t\tduration = (duration or 0) + extra_duration",
+			"\tend",
+			"",
+			"\treturn duration",
+			"end",
+		}, "\n"))
+		-- buff.lua:637-648: _duration_progress, unless the template has duration_func or
+		-- inverse_duration_progress (both left to the method).
+		t.eq(method(buff, "Buff.duration_progress"), table.concat({
+			"Buff.duration_progress = function (self)",
+			"\tlocal template = self._template",
+			"\tlocal inverse_duration_progress = template.inverse_duration_progress",
+			"\tlocal duration_progress = self._duration_progress",
+			"\tlocal custom_duration_func = template.duration_func",
+			"",
+			"\tif custom_duration_func then",
+			"\t\tduration_progress = custom_duration_func(self._template_data, self._template_context)",
+			"\tend",
+			"",
+			"\treturn inverse_duration_progress and 1 - duration_progress or duration_progress",
+			"end",
+		}, "\n"))
+		-- interval_buff.lua:50-54: Buff.duration times the burning-duration multiplier.
+		t.eq(method(interval_buff, "IntervalBuff.duration"), table.concat({
+			"IntervalBuff.duration = function (self)",
+			"\tlocal base_duration = IntervalBuff.super.duration(self)",
+			"",
+			"\treturn base_duration and base_duration * self._duration_bonus_multiplier or nil",
+			"end",
+		}, "\n"))
+		-- IntervalBuff inherits Buff's duration_progress, and the class names read_time keys on are
+		-- those classes (buff_extension_base.lua:520-521 takes the class by the template's class_name).
+		t.ok(interval_buff:find('\nlocal IntervalBuff = class("IntervalBuff", "Buff")\n', 1, true), "IntervalBuff is a Buff")
+		t.eq(interval_buff:find("IntervalBuff.duration_progress", 1, true), nil, "IntervalBuff's own duration_progress")
+		t.ok(classes:find('\n\tbuff = _require_buff_class("buff"),\n', 1, true), "class_name buff")
+		t.ok(classes:find('\n\tinterval_buff = _require_buff_class("interval_buff"),\n', 1, true),
+			"class_name interval_buff")
+	end },
+
 	{ "the renewal call sites' scan: refresh calls, procs' maxima, named templates, local and talent maxima", function(t)
 		local Sites = dofile(t.root .. "tests/Healthbars/tools/renewal_sites.lua")
 		local files = {

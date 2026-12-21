@@ -415,7 +415,7 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 -- (scripts/extension_systems/buff/buffs/buff.lua:29-62), and the HUD updates after the buffs in the
 -- same frame (scripts/game_states/state_game.lua:383, 426-431), so a poll reads every buff as this
 -- frame's update left it. Per source, with p its duration progress, D its duration() and n its
--- stacks:
+-- stacks (read_time reads p and D from the buff's fields where the game's methods return those):
 -- * A window (an effect that expires whole): p x D. duration() is the template's duration plus
 --   extra_duration (buff.lua:579-596), times an interval buff's burning-duration multiplier, fixed
 --   from its owner's stat when the buff was made (interval_buff.lua:17-28, 50-54, 66-118). A buff
@@ -478,10 +478,10 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 -- poll's first timed source and never kept: one game load can host the Psykhanium and then join a
 -- mission as a client.
 --
--- Fallbacks, each with one log line and nothing else turned off: without duration(), the template's
--- duration; without _start_time or _next_interval_t, a host's drain is the estimate p x D + n x I
--- (the window, then an interval per stack). A host's drain read without a clock (Status.set_clock,
--- Status.init's time) is that estimate too.
+-- Fallbacks, each with one log line and nothing else turned off: without duration() (and without
+-- the fields read in its place), the template's duration; without _start_time or _next_interval_t,
+-- a host's drain is the estimate p x D + n x I (the window, then an interval per stack). A host's
+-- drain read without a clock (Status.set_clock, Status.init's time) is that estimate too.
 --
 -- st.time[i] holds the time with its class, so commit copies it as any value: false no time, true
 -- unknown (text "?"), a positive number exact seconds, a negative number an estimate of -value
@@ -511,6 +511,11 @@ do
 	-- its interval (seconds, the mean of a {min, max} pair; false without one), whether a draining
 	-- template's window is short (2 s or less), whether it can pause, and its silent point K.
 	local S_KIND, S_DRAIN, S_INTERVAL, S_SHORT, S_PAUSE, S_SILENT = {}, {}, {}, {}, {}, {}
+	-- Per source, from its template (TIMER.source): how read_time reads its buff's progress and
+	-- duration (see read_time). S_RAWP: true when Buff.duration_progress returns _duration_progress
+	-- unchanged. S_INLINE: 1 (Buff) or 2 (IntervalBuff) when duration() is the template's duration
+	-- plus extra_duration (times the burning-duration multiplier, for 2), false to call the method.
+	local S_RAWP, S_INLINE = {}, {}
 	-- Per source, written by read_time in each poll that stamps it: its seconds, the least an unknown
 	-- window lasts (its floor), and their class (0 none, 1 exact, 2 estimate, 3 unknown, 4 a client's
 	-- estimate in its copy's tail, which the stall counter may call unknown). TIMER.size fills them, so
@@ -545,6 +550,15 @@ do
 	-- for state `st`. Writes S_Q[s] and S_LEFT[s] or S_FLOOR[s] (see above). Returns 1 when it read the
 	-- progress from the raw field for want of the method, which the poll counts as a fallback, as it
 	-- did before the model, else 0.
+	--
+	-- The progress and the duration come from the buff's fields as the game's methods compute them,
+	-- where they do for the template (TIMER.source; pinned by test_audit.lua): a Buff's or an
+	-- IntervalBuff's duration_progress() is _duration_progress unless the template has duration_func
+	-- or inverse_duration_progress (buff.lua:637-648); Buff.duration() is the template's duration plus
+	-- _template_data.extra_duration unless it has duration_per_stack (buff.lua:579-596), and
+	-- IntervalBuff.duration() that times _duration_bonus_multiplier (interval_buff.lua:50-54). The
+	-- template's duration is the one Status.init read. Any other class, and any field missing, takes
+	-- the method; without one, the fallbacks above.
 	function read_time(st, ext, buff, s, stacks, gen)
 		if T_GEN ~= gen then
 			T_GEN, T_NOW, T_ST = gen, nil, st
@@ -567,14 +581,21 @@ do
 		end
 
 		local fallbacks, progress = 0, nil
-		local method = buff.duration_progress
 
-		-- The method first, as proc buffs override it.
-		if method ~= nil then
-			progress = method(buff)
-		else
+		if S_RAWP[s] then
 			progress = buff._duration_progress
-			fallbacks = 1
+		end
+
+		if progress == nil then
+			local method = buff.duration_progress
+
+			-- The method first, as proc buffs override it.
+			if method ~= nil then
+				progress = method(buff)
+			else
+				progress = buff._duration_progress
+				fallbacks = 1
+			end
 		end
 
 		progress = progress or 0
@@ -585,17 +606,43 @@ do
 			return fallbacks
 		end
 
-		local duration = buff.duration
+		local duration = nil
+		local inline = S_INLINE[s]
 
-		if duration then
-			duration = duration(buff)
-		else
-			duration = S_DURATION[s]
+		if inline then
+			local data = buff._template_data
 
-			if not TIMER.duration_fallback then
-				TIMER.duration_fallback = true
-				report("Healthbars: the buff has no duration(); Time (s) of the DoT and debuff indicators counts the " ..
-					"templates' durations")
+			-- Buff.duration's sum, then IntervalBuff.duration's product, in their order.
+			if data then
+				duration = S_DURATION[s]
+
+				local extra = data.extra_duration
+
+				if extra then
+					duration = duration + extra
+				end
+
+				if inline == 2 then
+					local multiplier = buff._duration_bonus_multiplier
+
+					duration = multiplier and duration * multiplier or nil
+				end
+			end
+		end
+
+		if duration == nil then
+			local method = buff.duration
+
+			if method then
+				duration = method(buff)
+			else
+				duration = S_DURATION[s]
+
+				if not TIMER.duration_fallback then
+					TIMER.duration_fallback = true
+					report("Healthbars: the buff has no duration(); Time (s) of the DoT and debuff indicators counts the " ..
+						"templates' durations")
+				end
 			end
 		end
 
@@ -879,6 +926,16 @@ do
 		local silent_at = E_SILENT_AT[i]
 
 		S_KIND[s], S_DRAIN[s], S_INTERVAL[s] = kind, drain, interval
+		-- BuffClasses gives class_name "buff" the class Buff and "interval_buff" IntervalBuff
+		-- (buff_classes.lua; buff_extension_base.lua:520-521); IntervalBuff keeps Buff's
+		-- duration_progress, and only other classes (proc buffs, the veteran's stealth bonuses)
+		-- override it or duration().
+		local class_name = template and template.class_name
+		local own = class_name == "buff" or class_name == "interval_buff"
+
+		S_RAWP[s] = own and not template.duration_func and not template.inverse_duration_progress
+		S_INLINE[s] = own and duration and not template.duration_per_stack and (class_name == "buff" and 1 or 2) or
+			false
 		S_SHORT[s] = drain and duration <= 2
 		S_PAUSE[s] = template ~= nil and template.conditional_infinite_duration_func ~= nil
 		-- Its silent point K: the registry's, else the stack cap (an application at the cap renews the
