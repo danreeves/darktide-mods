@@ -4199,19 +4199,25 @@ return {
 
 		t.ok(probe, "a 200th local does not fit: " .. tostring(problem))
 
-		-- The main chunk's locals active between `before` and `after`: 200 less the probe locals (each
-		-- line starting with `indent`) that still compile there.
-		local function active_at(before, after, indent)
+		local LIMIT = "main function has more than 200 local variables"
+
+		-- The main chunk's locals active at its end: 200 less the probe locals that still compile there.
+		-- Any error but the limit's own fails the test, so a broken probe never reads as a full chunk.
+		local function active_at_end()
 			for n = 1, 250 do
-				local parts = { before }
+				local parts = { head }
 
 				for k = 1, n do
-					parts[#parts + 1] = indent .. "local __probe" .. k .. "\n"
+					parts[#parts + 1] = "local __probe" .. k .. "\n"
 				end
 
-				parts[#parts + 1] = after
+				parts[#parts + 1] = last
 
-				if not loadstring(table.concat(parts), "=probe") then
+				local ok, problem = loadstring(table.concat(parts), "=probe")
+
+				if not ok then
+					t.ok(problem:find(LIMIT, 1, true), "the probe fails only at the limit: " .. problem)
+
 					return 200 - (n - 1)
 				end
 			end
@@ -4219,34 +4225,55 @@ return {
 			return 0
 		end
 
-		local active = active_at(head, last, "")
+		local active = active_at_end()
 
 		t.ok(active > 0 and active <= 199, "main chunk locals: " .. active)
 
-		-- A top-level do block's locals count while it runs, so the chunk peaks inside one: probed before
-		-- each block's closing end (a "do" line and the next "end" line, both at column 0).
-		local blocks, from = 0, 1
+		-- Every point of the main chunk must fit one more local, not only its end: a top-level block's
+		-- (do, if, for, while) locals count while it runs, so the chunk peaks inside one. A scoped probe
+		-- local goes in front of each code line at column 0 and of each code line inside a top-level
+		-- block (one at a time, on the same line, so line numbers stay). A line where the probe is no
+		-- statement (inside an expression or a table) fails with another error and is skipped; one inside
+		-- a function measures that function's own locals. Only the main chunk's limit error counts.
+		local lines = {}
 
-		while true do
-			local open = text:find("\ndo\n", from, true)
-
-			if not open then
-				break
-			end
-
-			local close = text:find("\nend\n", open + 3, true)
-
-			t.ok(close, "the block from byte " .. open .. " has an end")
-
-			local inside = active_at(text:sub(1, close), text:sub(close + 1), "\t")
-			local _, line = text:sub(1, open):gsub("\n", "\n")
-
-			blocks = blocks + 1
-			t.ok(inside > 0 and inside <= 199, "main chunk locals in the block from line " .. line + 1 .. ": " .. inside)
-			from = close + 4
+		for line in text:gmatch("([^\n]*)\n") do
+			lines[#lines + 1] = line
 		end
 
-		t.ok(blocks >= 4, "top-level blocks probed: " .. blocks)
+		local probed, blocks, in_block, full = 0, 0, false, {}
+
+		for i = 1, #lines do
+			local line = lines[i]
+			local top = line:find("^[^%s%-]") ~= nil
+
+			if (top or in_block) and not line:find("^%s*$") and not line:find("^%s*%-%-") then
+				lines[i] = "do local __probe end " .. line
+
+				local ok, problem = loadstring(table.concat(lines, "\n") .. "\n", "=probe")
+
+				lines[i] = line
+
+				if ok then
+					probed = probed + 1
+				elseif problem:find(LIMIT, 1, true) then
+					full[#full + 1] = i
+				end
+			end
+
+			if top then
+				if line:find("^do%f[%W]") or line:find("^if%f[%W]") or line:find("^for%f[%W]")
+					or line:find("^while%f[%W]") then
+					in_block, blocks = true, blocks + 1
+				elseif line:find("^end%f[%W]") then
+					in_block = false
+				end
+			end
+		end
+
+		t.same(full, {}, "lines before which no main chunk local fits")
+		t.ok(blocks >= 4, "top-level blocks: " .. blocks)
+		t.ok(probed >= 500, "points probed: " .. probed)
 
 		local Status = new_engine(t).Status
 
