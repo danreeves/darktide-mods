@@ -2856,6 +2856,77 @@ function Status.mark_shown(st)
 	st.dirty = false
 end
 
+-- For a writer that rewrites only what changed (HealthbarsLayout.lua's Layout.write_overhead). When
+-- the active entries are the ones shown (the same number, each shown: shown_on holds shown_n
+-- entries, as only mark_shown and the three functions below set it), the shown baseline takes every
+-- active entry's text and colour now, dirty is cleared, and it returns true: what mark_shown leaves
+-- then. Otherwise false, and the caller writes everything and marks it as mark_shown does, which
+-- also overwrites any value taken here.
+function Status.remark_shown(st)
+	local n = st.n
+
+	if n ~= st.shown_n then
+		return false
+	end
+
+	local shown_on, shown_text, shown_color, list = st.shown_on, st.shown_text, st.shown_color, st.list
+
+	for k = 1, n do
+		local i = list[k]
+
+		if not shown_on[i] then
+			return false
+		end
+
+		shown_text[i] = text_of(st, i)
+		shown_color[i] = color_of(st, i)
+	end
+
+	st.dirty = false
+
+	return true
+end
+
+-- For a writer that presents each active entry it writes through present_marked, at most once
+-- each: unmark first, then present_marked per entry, then mark_unplaced, which marks the active
+-- entries it did not present (a ninth debuff without a slot). Together they leave the shown baseline
+-- as mark_shown does (Status.present's text and colour are text_of's and color_of's), without its
+-- second text_of and color_of per entry.
+function Status.unmark(st)
+	local shown_on = st.shown_on
+
+	for i = 1, COUNT do
+		shown_on[i] = false
+	end
+end
+
+function Status.present_marked(st, i)
+	local p = Status.present(st, i)
+
+	st.shown_on[i] = true
+	st.shown_text[i] = p.text
+	st.shown_color[i] = p.color
+
+	return p
+end
+
+function Status.mark_unplaced(st)
+	local shown_on, list, n = st.shown_on, st.list, st.n
+
+	for k = 1, n do
+		local i = list[k]
+
+		if not shown_on[i] then
+			shown_on[i] = true
+			st.shown_text[i] = text_of(st, i)
+			st.shown_color[i] = color_of(st, i)
+		end
+	end
+
+	st.shown_n = n
+	st.dirty = false
+end
+
 -- ---------------------------------------------------------------------------
 -- Poll schedule
 -- ---------------------------------------------------------------------------

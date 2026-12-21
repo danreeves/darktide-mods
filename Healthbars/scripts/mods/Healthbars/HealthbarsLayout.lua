@@ -69,7 +69,9 @@ local ROW_LIFT = "lift"
 Layout.ROW_LIFT = ROW_LIFT
 
 -- The status engine the writers present through (deps.status). Its IS_DOT, present and mark_shown
--- are read when a writer runs: Status.init, which builds IS_DOT, runs after Layout.init.
+-- (and write_overhead's remark_shown, unmark, present_marked and mark_unplaced, and COUNT when a
+-- slot cache is made) are read when a writer runs: Status.init, which builds IS_DOT, runs after
+-- Layout.init.
 local STATUS
 
 -- overhead_grid's results by bar width, then height.
@@ -444,9 +446,20 @@ end
 -- Layout.write_overhead fills: slots[1..n], the placed slots that draw something, in slot order;
 -- made, the slot records made so far, which it keeps (at most the 8 debuffs' slots and one per DoT
 -- kind, the slots that can draw); ni, nt and gl, the icons, the texts and the texts' characters among
--- the n.
+-- the n. For the texts-only rewrite, the key of its last full write: cn, the number of active
+-- entries it wrote (0: no valid key), list[1..cn], those entries in the state's order, rev, row and
+-- grid, its revision, label row and grid; and at[i], the slot record entry i got at a full write.
 function Layout.new_overhead_cache()
-	return { slots = {}, made = 0, n = 0, ni = 0, nt = 0, gl = 0 }
+	local list, at = {}, {}
+
+	-- Every entry of the engine (Status.COUNT): the most the list holds, and at's keys. Filled here,
+	-- so a write grows no table.
+	for i = 1, STATUS and STATUS.COUNT or SLOTS do
+		list[i], at[i] = 0, 0
+	end
+
+	return { slots = {}, made = 0, n = 0, ni = 0, nt = 0, gl = 0, cn = 0, list = list, at = at, rev = false, row = false,
+		grid = false }
 end
 
 -- The post-kill hide (with a state) and a release (without) for a slot cache, as clear_overhead is
@@ -463,6 +476,7 @@ function Layout.clear_overhead_cache(cache, state)
 		end
 
 		cache.n, cache.ni, cache.nt, cache.gl = 0, 0, 0, 0
+		cache.cn = 0
 	end
 
 	if state then
@@ -474,10 +488,11 @@ end
 -- grid.y_label), its icon (a material, false for none) and the icon's colour, its text (false for
 -- none), font size, alignment (cen: centred, else right and bottom) and colour, ARGB, copied as
 -- apply_overhead copies them into the styles; ty: the text colour is the status yellow
--- { 255, 255, 255, 0 }.
+-- { 255, 255, 255, 0 }. For the texts-only rewrite: e, the entry it holds, and col, the colour table
+-- (Status.present's color) it was written with. The renderer reads none of these two.
 local function new_slot()
 	return { slot = 0, x = 0, y = 0, mat = false, ia = 0, ir = 0, ig = 0, ib = 0, txt = false, fs = 0, cen = false,
-		ty = false, ta = 0, tr = 0, tg = 0, tb = 0 }
+		ty = false, ta = 0, tr = 0, tg = 0, tb = 0, e = 0, col = false }
 end
 
 -- Writes a marker's status state as Layout.apply_overhead writes it into a widget, for a renderer
@@ -485,19 +500,95 @@ end
 -- which needs state.n == 0 and state.shown_n == 0) the placed slots that draw something, in slot
 -- order, which is the order of the widget's passes, each copied from Status.present. A placed slot
 -- with no icon and an empty text is left out: its passes draw nothing. Call it under
--- apply_overhead's condition; it records the revision and the row, and Status.mark_shown what it
--- wrote, as apply_overhead does. Returns the number of slots in the cache. It allocates nothing once
--- the cache has made the slot records a write needs.
+-- apply_overhead's condition; it records the revision and the row, and leaves the shown baseline as
+-- Status.mark_shown does, as apply_overhead does. When only texts changed since the cache's last
+-- full write it rewrites only those (see below); the cache then holds what the full write would
+-- have written. Returns the number of slots in the cache. It allocates nothing once the cache has
+-- made the slot records a write needs.
 function Layout.write_overhead(cache, state, grid, label_row, revision)
-	state.applied_revision, state.applied_label_row = revision, label_row
-
 	local n = state.n
 	local status = STATUS
+
+	-- Texts only, the rewrite a countdown's whole seconds cause. Under the key of the cache's last full
+	-- write (its revision, label row and grid) and with the same active list, a full write would
+	-- place the same entries in the same slots with the same icons, places and styles: they follow
+	-- from the settings, the list and IS_DOT. Status.remark_shown gives the baseline every active
+	-- entry's text and colour now, what mark_shown leaves while the shown set is the active one. While
+	-- every drawn record's colour is the table it was written with (a mod colour replaced without a
+	-- revision is caught here) and every text that changed went from one non-empty text to another
+	-- (no record starts or stops drawing a text, no entry without a record gains one), only those
+	-- texts, a centred debuff's font size (with another length) and the characters' count change.
+	-- Any other case breaks to the full write below, which rewrites every record a break left
+	-- patched. The check is against the cache's own records, never the state's baseline alone,
+	-- which another writer (Layout.apply_overhead, a test) may also mark.
+	if n > 0 and cache and n == cache.cn and cache.rev == revision and cache.row == label_row and cache.grid == grid then
+		local list, c_list = state.list, cache.list
+		local k = 1
+
+		while k <= n and list[k] == c_list[k] do
+			k = k + 1
+		end
+
+		if k > n and status.remark_shown(state) then
+			local slots, at, shown_text, shown_color = cache.slots, cache.at, state.shown_text, state.shown_color
+			local m, gl = cache.n, cache.gl
+
+			for k2 = 1, n do
+				local i = list[k2]
+				local text, j = shown_text[i], at[i]
+				-- Entry i's record: at[i] is set by every full write that draws i and never emptied, so
+				-- it counts only while it is one of the last full write's records (j <= m) and still
+				-- holds i. 0 (or nil, for an entry the cache was not made for) finds no record.
+				local s = slots[j]
+
+				if s and j <= m and s.e == i then
+					local old = s.txt
+
+					if shown_color[i] ~= s.col then
+						break
+					elseif old then
+						if text ~= old then
+							if text == "" then
+								break
+							end
+
+							local length = #text
+
+							-- Only another length can change the font size (a centred debuff's).
+							if length ~= #old then
+								s.fs = status.present(state, i).font_size
+								gl = gl + length - #old
+							end
+
+							s.txt = text
+						end
+					elseif text ~= "" then
+						-- A record with an icon alone would draw a text.
+						break
+					end
+				elseif text ~= "" then
+					-- A placed slot that drew nothing would draw, or an entry without a slot has a text.
+					break
+				end
+
+				-- The last entry passed: the cache holds what a full write would write.
+				if k2 == n then
+					cache.gl = gl
+					state.applied_revision, state.applied_label_row = revision, label_row
+
+					return m
+				end
+			end
+		end
+	end
+
+	state.applied_revision, state.applied_label_row = revision, label_row
 
 	-- Nothing to place: no slot draws. With nothing shown either, apply_overhead writes nothing.
 	if n == 0 then
 		if cache then
 			cache.n, cache.ni, cache.nt, cache.gl = 0, 0, 0, 0
+			cache.cn = 0
 		end
 
 		if state.shown_n == 0 then
@@ -518,10 +609,14 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 		by[W_SLOT[k]] = W_ENTRY[k]
 	end
 
-	local present = status.present
+	-- Each placed entry is presented and marked shown in one call (Status.present_marked, after
+	-- Status.unmark); Status.mark_unplaced marks the others at the end.
+	local present_marked = status.present_marked
 	local xs, ys = grid.x, label_row and grid.y_label or grid.y
-	local slots, made = cache.slots, cache.made
+	local slots, made, at = cache.slots, cache.made, cache.at
 	local m, ni, nt, gl = 0, 0, 0, 0
+
+	status.unmark(state)
 
 	for slot = 1, SLOTS do
 		local i = by[slot]
@@ -530,7 +625,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 			by[slot] = 0
 
 			-- One shared record, valid until the next call: copied.
-			local p = present(state, i)
+			local p = present_marked(state, i)
 			local icon, text = p.icon, p.text
 
 			if icon or text ~= "" then
@@ -543,7 +638,8 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 
 				local s = slots[m]
 
-				s.slot, s.x, s.y = slot, xs[slot], ys[slot]
+				s.slot, s.x, s.y, s.e, s.col = slot, xs[slot], ys[slot], i, p.color
+				at[i] = m
 
 				if icon then
 					local color = p.color
@@ -572,8 +668,18 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 	end
 
 	cache.made, cache.n, cache.ni, cache.nt, cache.gl = made, m, ni, nt, gl
-	-- Every active entry was written, placed or not (a ninth debuff has no slot).
-	status.mark_shown(state)
+
+	-- This write's key and active list, for the texts-only path.
+	local list, c_list = state.list, cache.list
+
+	for k = 1, n do
+		c_list[k] = list[k]
+	end
+
+	cache.cn, cache.rev, cache.row, cache.grid = n, revision, label_row, grid
+	-- Every active entry was written, placed or not (a ninth debuff has no slot): the baseline is
+	-- what mark_shown leaves.
+	status.mark_unplaced(state)
 
 	return m
 end

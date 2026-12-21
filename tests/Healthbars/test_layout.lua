@@ -4,7 +4,9 @@
 -- in update_function, 2421-2450; the boss bar's in _pack_indicator_placements, 2067-2119). The
 -- writers run through the files that load the layout: the boss bars' through the mod's core
 -- (HealthbarsCore.lua), the marker's slots through 998ccc2's marker file, frozen
--- (fixtures/legacy/), the last with the world-marker template.
+-- (fixtures/legacy/), the last with the world-marker template. Path R's slot cache
+-- (Layout.write_overhead) is checked against the widget writer, and its texts-only rewrite against
+-- its own full write.
 
 local LAYOUT_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
 local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
@@ -748,6 +750,448 @@ local function same_definition(t, a, b, path)
 		t.ok(a[k] ~= nil, path .. "." .. tostring(k) .. " only in the current file")
 	end
 end
+
+-- Layout.write_overhead's texts-only rewrite against its full write. A status engine
+-- (support/status_engine.lua) with `settings`, and the layout over it, from `layout_text` when given
+-- (a planted defect).
+local function write_side(t, layout_text, settings)
+	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+	local engine = Engine.new(t, { settings = settings, sources = layout_text and { [LAYOUT_PATH] = layout_text } })
+	local Layout = engine.env:load(LAYOUT_PATH)
+
+	Layout.init({ status = engine.Status })
+
+	return engine, engine.Status, Layout
+end
+
+-- A slot record's fields the renderer reads (HealthbarsDraw.lua).
+local SLOT_FIELDS = { "slot", "x", "y", "mat", "ia", "ir", "ig", "ib", "txt", "fs", "cen", "ty", "ta", "tr", "tg", "tb" }
+
+-- Two slot caches' drawn contents, bit for bit: the counts and every drawn record's fields. nil when
+-- they are equal.
+local function slot_caches_differ(a, b)
+	local na, nb = a and a.n or 0, b and b.n or 0
+
+	if na ~= nb then
+		return "slots " .. na .. " vs " .. nb
+	end
+
+	for _, field in ipairs({ "ni", "nt", "gl" }) do
+		if na > 0 and a[field] ~= b[field] then
+			return field .. " " .. a[field] .. " vs " .. b[field]
+		end
+	end
+
+	for j = 1, na do
+		local x, y = a.slots[j], b.slots[j]
+
+		for _, field in ipairs(SLOT_FIELDS) do
+			local u, v = x[field], y[field]
+			local same = u == v
+
+			if type(u) == "number" and type(v) == "number" then
+				same = same_number(u, v)
+			end
+
+			if not same then
+				return string.format("record %d (slot %d) %s: %s vs %s", j, x.slot, field, tostring(u), tostring(v))
+			end
+		end
+	end
+
+	return nil
+end
+
+-- Two states' shown baselines and write keys. nil when they are equal.
+local function baselines_differ(a, b, count)
+	for _, field in ipairs({ "n", "dirty", "shown_n", "applied_revision", "applied_label_row" }) do
+		if a[field] ~= b[field] then
+			return string.format("state %s: %s vs %s", field, tostring(a[field]), tostring(b[field]))
+		end
+	end
+
+	for i = 1, count do
+		if a.shown_on[i] ~= b.shown_on[i] or a.shown_on[i] and (a.shown_text[i] ~= b.shown_text[i] or
+			a.shown_color[i] ~= b.shown_color[i]) then
+			return "the shown baseline of entry " .. i
+		end
+	end
+
+	return nil
+end
+
+-- Counts the full writes per state: Status.unmark is their first step, which the texts-only rewrite
+-- never takes. Returns the counts, by state.
+local function count_full_writes(Status)
+	local unmark, counts = Status.unmark, {}
+
+	Status.unmark = function(st)
+		counts[st] = (counts[st] or 0) + 1
+
+		return unmark(st)
+	end
+
+	return counts
+end
+
+-- One write of a tested cache and its twin under the writer's condition: the tested one as Path R
+-- writes it, the twin in full (its key emptied first, so the texts-only rewrite cannot run). Returns
+-- the tested cache's path ("texts", "full" or "none" for nothing active) and the first difference
+-- between the two caches or the two states (nil for none). The caller polled both states alike.
+local function write_twins(Layout, Status, w, rev)
+	local st, ref = w.st, w.ref
+
+	if not w.cache and st.n > 0 then
+		w.cache, w.ref_cache = Layout.new_overhead_cache(), Layout.new_overhead_cache()
+	end
+
+	local before = w.fulls[st] or 0
+	local n = st.n
+	local m = Layout.write_overhead(w.cache, st, w.grid, w.row, rev)
+
+	if w.ref_cache then
+		w.ref_cache.cn = 0
+	end
+
+	local m_ref = Layout.write_overhead(w.ref_cache, ref, w.grid, w.row, rev)
+	local path = n == 0 and "none" or (w.fulls[st] or 0) > before and "full" or "texts"
+
+	if m ~= m_ref then
+		return path, "returned " .. m .. " vs " .. m_ref
+	end
+
+	return path, slot_caches_differ(w.cache, w.ref_cache) or baselines_differ(st, ref, Status.COUNT)
+end
+
+-- Layout.write_overhead's paths, one change at a time on one enemy (twin states on the same buffs,
+-- written by write_twins): per case its name, the path it must take, the path it took, and the
+-- first difference from the full write (nil for none).
+local function write_cases(t, layout_text)
+	local engine, Status, Layout = write_side(t, layout_text, { phosphor_burn_display = "time", stagger = true })
+	local fake = engine:fake({ expire = false })
+	local grids = { Layout.overhead_grid(120, 6), Layout.overhead_grid(200, 10) }
+	local w = { st = engine:state(), ref = engine:state(), cache = false, ref_cache = false, grid = grids[1], row = false,
+		fulls = count_full_writes(Status) }
+	local results = {}
+	local now = 0
+
+	local function case(name, expected, change)
+		now = now + 0.05
+		engine.env.t = now
+
+		if change then
+			change()
+		end
+
+		engine:refresh()
+		fake:update(now)
+		Status.step(w.st, fake, "unit", 3)
+		Status.step(w.ref, fake, "unit", 3)
+
+		local rev = engine.revision
+		local st = w.st
+		local path, problem = "none", "nothing to write"
+
+		if st.dirty or st.applied_revision ~= rev or st.applied_label_row ~= w.row then
+			path, problem = write_twins(Layout, Status, w, rev)
+		end
+
+		-- What the tested cache's records draw: text and font size, in slot order.
+		local drawn = {}
+
+		for j = 1, w.cache and w.cache.n or 0 do
+			local s = w.cache.slots[j]
+
+			drawn[j] = tostring(s.txt) .. ":" .. s.fs
+		end
+
+		results[#results + 1] = { name = name, expected = expected, path = path, problem = problem,
+			drawn = table.concat(drawn, " ") }
+	end
+
+	local function stagger(left)
+		engine.stagger_active, engine.stagger_left = true, left
+	end
+
+	-- Bleed's stacks, Phosphor Burn's seconds, Stagger's seconds and Brittleness's percent (centred;
+	-- 78%, magenta from 60% on).
+	case("the first write", "full", function()
+		fake:add("bleed", now, 3)
+		fake:add("phosphor_burn", now, 1)
+
+		for _, name in ipairs({ "rending_debuff", "rending_debuff_medium", "saw_rending_debuff",
+			"shotgun_special_rending_debuff" }) do
+			fake:add(name, now, name == "rending_debuff" and 16 or 1)
+		end
+
+		stagger(2.3)
+	end)
+	case("a text", "texts", function()
+		fake:add("bleed", now, 1)
+	end)
+	case("texts of the same length", "texts", function()
+		fake:add("bleed", now, 1)
+		stagger(1.3)
+	end)
+	case("a text of another length", "texts", function()
+		fake:add("bleed", now, 6)
+	end)
+	case("a written state, unchanged", "texts", function()
+		w.st.dirty, w.ref.dirty = true, true
+	end)
+	-- 78% to 94%, then to 100%: magenta all along, so the centred text's font size follows its length
+	-- alone.
+	case("a centred text of the same colour", "texts", function()
+		fake:add("phosphor_rending_debuff", now, 1)
+		fake:add("rending_burn_debuff", now, 1)
+	end)
+	case("a centred text of another length, its font size", "texts", function()
+		fake:add("hordes_buff_grenade_explosion_applies_rending_debuff_effect", now, 1)
+	end)
+	case("a centred text of another length, back", "texts", function()
+		fake:remove("hordes_buff_grenade_explosion_applies_rending_debuff_effect")
+	end)
+	-- To 50%, red.
+	case("a colour on the ladder", "full", function()
+		for _, name in ipairs({ "saw_rending_debuff", "shotgun_special_rending_debuff", "phosphor_rending_debuff",
+			"rending_burn_debuff" }) do
+			fake:remove(name)
+		end
+	end)
+	case("a mod colour replaced without a revision", "full", function()
+		engine.mod.colors.bleed = { 255, 200, 10, 10 }
+	end)
+	case("a text emptied", "full", function()
+		stagger(nil)
+	end)
+	case("an empty text filled", "full", function()
+		stagger(0.4)
+	end)
+	case("an entry more", "full", function()
+		fake:add("flamer_assault", now, 2)
+	end)
+	case("an entry less", "full", function()
+		fake:remove("flamer_assault", 2)
+	end)
+	case("the font size setting", "full", function()
+		engine:set("debuff_text_font_size", 20)
+	end)
+	case("the label row", "full", function()
+		w.row = true
+	end)
+	case("a written state on another grid", "full", function()
+		w.grid = grids[2]
+		w.st.dirty, w.ref.dirty = true, true
+	end)
+	case("another writer marked the state, a text", "texts", function()
+		Status.mark_shown(w.st)
+		Status.mark_shown(w.ref)
+		fake:add("bleed", now, 1)
+	end)
+	case("the post-kill hide, then the same entries", "full", function()
+		Status.clear(w.st)
+		Layout.clear_overhead_cache(w.cache, w.st)
+		Status.clear(w.ref)
+		Layout.clear_overhead_cache(w.ref_cache, w.ref)
+	end)
+	case("a text after it", "texts", function()
+		fake:add("bleed", now, 1)
+	end)
+
+	return results
+end
+
+-- Random sequences on four enemies, each with twin states polled from the same buffs and written by
+-- write_twins whenever the writer's condition holds or after another writer marked both: buffs
+-- added (now and then many stacks, so centred percents reach four characters), removed and their
+-- progress set; the display, font, colour and numbers-only settings and Stagger; the peer; the label
+-- row, the grid and the categories shown; post-kill hides, releases and reuse; mod colours replaced
+-- without a revision. Returns the first difference (nil for none), then the counts of the tested
+-- caches' texts-only and full writes, and of their texts-only writes in which a text changed length.
+local function write_fuzz(t, layout_text, seed, steps)
+	local Settings = dofile(t.root .. "tests/Healthbars/support/settings.lua")
+	local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
+	local engine, Status, Layout = write_side(t, layout_text, { phosphor_burn_display = "time" })
+	local rnd = lcg(seed)
+	local names = engine.fixture.names
+	local fulls = count_full_writes(Status)
+	local grids = { Layout.overhead_grid(120, 6), Layout.overhead_grid(200, 10) }
+	local choices = { { "dot_numbers_only", { true, false } }, { "dot_text_font_size", { 10, 14, 24 } },
+		{ "debuff_text_font_size", { 10, 14, 24 } }, { "stagger", { true, false } } }
+
+	for _, d in ipairs(Settings.describe(Settings.load(t.Env))) do
+		if d.options and (d.id:find("_display$") or d.id:find("_color_option$")) then
+			choices[#choices + 1] = { d.id, d.options }
+		end
+	end
+
+	local breeds = { Parity.BREEDS.executor, Parity.BREEDS.gunner, Parity.BREEDS.poxwalker, Parity.BREEDS.crusher }
+	local peers = { false, "host", "client" }
+	local enemies = {}
+	local texts, full, lengths = 0, 0, 0
+	local now = 0
+
+	for k = 1, 4 do
+		local game = k % 2 == 0
+		-- Mostly its own few buffs, so that most changes are of stacks and seconds, not of entries.
+		local own = {}
+
+		for j = 1, 8 do
+			own[j] = names[1 + rnd(#names)]
+		end
+
+		enemies[k] = { fake = engine:fake({ timing = game and "game" or nil, expire = game or k == 1 }), game = game,
+			st = Status.new_state(breeds[k], 0), ref = Status.new_state(breeds[k], 0), cache = false, ref_cache = false,
+			grid = grids[1], row = false, combo = 3, fulls = fulls, own = own }
+	end
+
+	local function pick(w)
+		if rnd(10) == 0 then
+			return names[1 + rnd(#names)]
+		end
+
+		return w.own[1 + rnd(#w.own)]
+	end
+
+	for step = 1, steps do
+		now = now + (1 + rnd(12)) / 100
+
+		local roll = rnd(200)
+
+		if roll < 3 then
+			local choice = choices[1 + rnd(#choices)]
+
+			engine:set(choice[1], choice[2][1 + rnd(#choice[2])])
+		elseif roll < 4 then
+			Status.set_peer(peers[1 + rnd(#peers)] or nil)
+		elseif roll < 24 then
+			engine.stagger_active = rnd(3) == 0
+			engine.stagger_left = engine.stagger_active and rnd(3) > 0 and (rnd(30) + 1) / 10 or nil
+		end
+
+		engine.env.t = now
+		engine:refresh()
+
+		for k = 1, #enemies do
+			local w = enemies[k]
+			local r = rnd(100)
+
+			if r < 22 then
+				w.fake:add(pick(w), now, 1 + rnd(4))
+			elseif r < 25 then
+				w.fake:add(pick(w), now, 8 + rnd(16))
+			elseif r < 33 then
+				w.fake:remove(pick(w), 1 + rnd(3))
+			elseif r < 43 and not w.game then
+				local name = pick(w)
+
+				if w.fake:instance(name) then
+					w.fake:set_progress(name, rnd(101) / 100, now)
+				end
+			elseif r < 45 then
+				w.row = not w.row
+			elseif r < 46 then
+				w.grid = w.grid == grids[1] and grids[2] or grids[1]
+			elseif r < 48 then
+				w.combo = rnd(4)
+			elseif r < 49 then
+				Status.clear(w.st)
+				Layout.clear_overhead_cache(w.cache, w.st)
+				Status.clear(w.ref)
+				Layout.clear_overhead_cache(w.ref_cache, w.ref)
+			elseif r < 50 then
+				-- A release, and the state reused for another breed.
+				Layout.clear_overhead_cache(w.cache, nil)
+				Layout.clear_overhead_cache(w.ref_cache, nil)
+
+				local breed = breeds[1 + rnd(#breeds)]
+
+				Status.reset_state(w.st, breed, 0)
+				Status.reset_state(w.ref, breed, 0)
+			elseif r < 51 then
+				w.fake:clear()
+			elseif r < 53 then
+				-- Another writer marks the state (a widget writer sharing it, a test).
+				Status.mark_shown(w.st)
+				Status.mark_shown(w.ref)
+			elseif r < 54 then
+				-- A mod colour replaced without a settings revision.
+				local colors, keys = engine.mod.colors, {}
+
+				for key in pairs(colors) do
+					keys[#keys + 1] = key
+				end
+
+				table.sort(keys)
+				colors[keys[1 + rnd(#keys)]] = { 255, rnd(256), rnd(256), rnd(256) }
+			end
+
+			w.fake:update(now)
+
+			if rnd(10) < 8 and Status.step(w.st, w.fake, "unit", w.combo) ~= Status.step(w.ref, w.fake, "unit", w.combo) then
+				return string.format("seed %d step %d enemy %d: the polls' results", seed, step, k), texts, full, lengths
+			end
+
+			local rev, st = engine.revision, w.st
+			-- A widget writer sharing the state wrote it after the poll (parity.lua --grid's order): the
+			-- cache is written anyway.
+			local forced = rnd(100) < 4
+
+			if forced then
+				Status.mark_shown(st)
+				Status.mark_shown(w.ref)
+			end
+
+			local problem
+
+			if forced or st.dirty or st.applied_revision ~= rev or st.applied_label_row ~= w.row then
+				local gl = w.cache and w.cache.gl
+				local path
+
+				path, problem = write_twins(Layout, Status, w, rev)
+
+				if path == "texts" then
+					texts = texts + 1
+
+					if gl ~= w.cache.gl then
+						lengths = lengths + 1
+					end
+				elseif path == "full" then
+					full = full + 1
+				end
+			else
+				problem = baselines_differ(st, w.ref, Status.COUNT)
+			end
+
+			if problem then
+				return string.format("seed %d step %d enemy %d: %s", seed, step, k, problem), texts, full, lengths
+			end
+		end
+	end
+
+	return nil, texts, full, lengths
+end
+
+-- The texts-only rewrite with a planted defect: Layout.write_overhead's text with `find` (once in
+-- it) replaced.
+local function planted_layout(t, find, replace)
+	local file = assert(io.open(t.root .. LAYOUT_PATH, "rb"))
+	local text = file:read("*a"):gsub("\r\n", "\n")
+
+	file:close()
+
+	local first, last = text:find(find, 1, true)
+
+	t.ok(first and not text:find(find, last + 1, true), "the planted defect's text occurs once: " .. find)
+
+	return text:sub(1, first - 1) .. replace .. text:sub(last + 1)
+end
+
+-- The planted defects of the texts-only rewrite the write tests must catch.
+local WRITE_DEFECTS = {
+	{ "no colour check", "if shown_color[i] ~= s.col then\n\t\t\t\t\t\tbreak\n\t\t\t\t\telseif old then", "if old then" },
+	{ "no font size update", "s.fs = status.present(state, i).font_size\n", "" },
+}
 
 return {
 	{ "ids, sizes and layers", function(t)
@@ -1800,6 +2244,32 @@ return {
 		t.ok(first >= 9 and cache.made == first and cache.made <= 15, "slot records: " .. cache.made)
 		t.ok(cache.slots[first].slot > 8, "a DoT in the second row comes last")
 
+		-- Texts only, as a countdown's seconds change them: the same revision and row, Bleed's stacks set
+		-- in the state to 12 (another length), 3 and 4 (the same length), their texts made once before.
+		local bleed, fulls, unmark = nil, 0, Status.unmark
+
+		for i = 1, Status.COUNT do
+			if Status.IDS[i] == "bleed" then
+				bleed = i
+			end
+		end
+
+		Status.unmark = function(st)
+			fulls = fulls + 1
+
+			return unmark(st)
+		end
+
+		local function texts_only(count, label_row, revision)
+			for r = 1, count do
+				state.stacks[bleed] = r % 3 == 0 and 12 or r % 3 == 1 and 3 or 4
+				state.dirty = true
+				Layout.write_overhead(cache, state, grid, label_row, revision)
+			end
+		end
+
+		texts_only(3, false, 1)
+		t.eq(fulls, 0, "texts-only rewrites")
 		collectgarbage("stop")
 
 		local before = collectgarbage("count")
@@ -1808,6 +2278,11 @@ return {
 			Layout.write_overhead(cache, state, grid, i % 2 == 0, i)
 		end
 
+		texts_only(1000, true, 1000)
+
+		local full_writes = fulls
+
+		Status.unmark = unmark
 		Status.clear(state)
 		Layout.write_overhead(cache, state, grid, false, 0)
 		Layout.clear_overhead_cache(cache, state)
@@ -1816,6 +2291,8 @@ return {
 
 		collectgarbage("restart")
 		t.eq(after - before, 0, "KB allocated")
+		-- A full write per revision and row but the first, which has the earlier rewrites' (texts only).
+		t.eq(full_writes, 999, "full writes, then texts only")
 		t.eq(cache.n, 0)
 		t.eq(cache.made, first, "the slot records are kept")
 
@@ -1840,6 +2317,63 @@ return {
 			t.eq(s.txt, "2")
 			t.eq(s.ty, case[2], "yellow")
 			t.eq(s.cen, true, "centred")
+		end
+	end },
+
+	{ "Layout.write_overhead rewrites only the texts that changed while nothing else did, else writes in full",
+		function(t)
+		local results = write_cases(t)
+		local by_name = {}
+
+		t.eq(#results, 20, "cases")
+
+		for _, r in ipairs(results) do
+			by_name[r.name] = r
+			t.eq(r.problem, nil, r.name .. ": the cache and the state against a full write")
+			t.eq(r.path, r.expected, r.name .. ": the path")
+		end
+
+		-- Brittleness's centred percent, its font size from its length (11, 9 from four characters).
+		t.ok(by_name["a centred text of the same colour"].drawn:find("94%:11", 1, true),
+			by_name["a centred text of the same colour"].drawn)
+		t.ok(by_name["a centred text of another length, its font size"].drawn:find("100%:9", 1, true),
+			by_name["a centred text of another length, its font size"].drawn)
+		t.ok(by_name["a centred text of another length, back"].drawn:find("94%:11", 1, true),
+			by_name["a centred text of another length, back"].drawn)
+		-- Stagger's record (slot 1) keeps its icon without a text, then draws one again.
+		t.ok(by_name["a text emptied"].drawn:find("^false:"), by_name["a text emptied"].drawn)
+		t.ok(by_name["an empty text filled"].drawn:find("^1:"), by_name["an empty text filled"].drawn)
+	end },
+
+	{ "Layout.write_overhead's texts-only rewrites leave its cache and state as its full write does (random sequences)",
+		function(t)
+		local texts, full, lengths = 0, 0, 0
+
+		for seed = 1, 3 do
+			local problem, a, b, c = write_fuzz(t, nil, seed * 977, 2000)
+
+			t.eq(problem, nil, "seed " .. seed)
+			texts, full, lengths = texts + a, full + b, lengths + c
+		end
+
+		t.ok(texts > 1000 and full > 2000 and lengths > 100, string.format(
+			"texts-only writes %d (a text of another length in %d), full writes %d", texts, lengths, full))
+	end },
+
+	{ "the write tests catch a texts-only rewrite without its colour check or without its font size update",
+		function(t)
+		for _, defect in ipairs(WRITE_DEFECTS) do
+			local text = planted_layout(t, defect[2], defect[3])
+			local caught = false
+
+			for _, r in ipairs(write_cases(t, text)) do
+				if r.problem or r.path ~= r.expected then
+					caught = true
+				end
+			end
+
+			t.ok(caught, "the step-by-step cases catch " .. defect[1])
+			t.ok(write_fuzz(t, text, 977, 2000) ~= nil, "the random sequences catch " .. defect[1])
 		end
 	end },
 
