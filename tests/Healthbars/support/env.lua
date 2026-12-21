@@ -304,10 +304,19 @@ local function add_engine_globals(env, G)
 	-- (scripts/managers/ui/ui_font_manager.lua:73-95).
 	local font_data = {}
 
+	-- TimeManager (scripts/foundation/managers/time/time_manager.lua:40-42, 82-84): every timer reads
+	-- env.t, unless Env:set_gameplay_clock gave the gameplay timer a clock of its own.
 	G.Managers = {
 		time = {
 			time = function(_, timer_name)
+				if timer_name == "gameplay" and env.gameplay_clock ~= nil then
+					return env:gameplay_time()
+				end
+
 				return env.t
+			end,
+			has_timer = function(_, timer_name)
+				return timer_name ~= "gameplay" or env.gameplay_clock ~= false
 			end,
 		},
 		state = {},
@@ -598,6 +607,42 @@ function Env:load_game(path)
 	setfenv(chunk, self.G)
 
 	return chunk()
+end
+
+-- Gives the gameplay timer a clock apart from the main one, for the tests that must tell them apart
+-- (the game's buffs run on gameplay time and the HUD gets main time, state_game.lua:383, 426-431):
+-- clock = { offset = s, pause_from = t1, pause_to = t2 } makes gameplay time env.t + offset, held
+-- while env.t is in [pause_from, pause_to) and behind by that stretch after it (a game paused, as the
+-- gameplay timer can be while the main one runs). clock = false: there is no gameplay timer
+-- (has_timer("gameplay") is false and reading it errors, as on a client before rpc_sync_clock
+-- registers it, gameplay_init_step_timer.lua:28-40). nil: one clock again, env.t.
+function Env:set_gameplay_clock(clock)
+	if clock then
+		assert(type(clock.offset or 0) == "number", "set_gameplay_clock: offset")
+		assert((clock.pause_from == nil) == (clock.pause_to == nil), "set_gameplay_clock: pause_from with pause_to")
+	end
+
+	self.gameplay_clock = clock
+end
+
+-- The gameplay timer's time now (env.t without a clock of its own).
+function Env:gameplay_time()
+	local clock = self.gameplay_clock
+
+	if clock == false then
+		error("tests: no gameplay timer (Env:set_gameplay_clock(false))", 2)
+	elseif not clock then
+		return self.t
+	end
+
+	local t = self.t
+	local from, to = clock.pause_from, clock.pause_to
+
+	if from and t > from then
+		t = t - (math.min(t, to) - from)
+	end
+
+	return t + (clock.offset or 0)
 end
 
 -- Registers another mod (for example an optional dependency) and returns it.

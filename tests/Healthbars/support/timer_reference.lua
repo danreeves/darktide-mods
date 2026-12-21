@@ -1,0 +1,459 @@
+-- The timer model of increment 14 (#157, #159) as a reference for the tests: what Time (s) shows
+-- for a buff on a host and on a client, and how far the shown time may be from the moment the
+-- effect really goes. It is written from the game's code (game 1.14.3,
+-- scripts/extension_systems/buff/) and the increment's rules, not from HealthbarsStatus.lua, so the
+-- tests can hold the engine against it; test_status_parity.lua's conformance test holds its host
+-- values against the game's own buff.lua and interval_buff.lua.
+--
+-- The game's facts it rests on:
+-- * duration() (buff.lua:579-596, interval_buff.lua:50-54): the template's duration (times the stacks
+--   with duration_per_stack) plus _template_data.extra_duration, times the interval buff's
+--   _duration_bonus_multiplier, fixed at its creation from the owner's burning_duration stat
+--   (interval_buff.lua:66-118).
+-- * The window (buff.lua:29-62): progress p = clamp01((D - (t - S)) / D) at the buffs' update, which
+--   runs before the HUD's in the same frame (state_game.lua:383, 426-431); _finished once t > S + D.
+--   A template with conditional_infinite_duration_func moves S while it holds and sets
+--   _infinite_duration_enabled: the time is then unknown.
+-- * The drain (interval_buff.lua:30-48): a tick in the first frame with _next_interval_t (N) < t
+--   schedules the next at t + I, so each tick fires up to a frame late and the delays add up; a tick
+--   of a finished template with interval_stack_removal removes one stack in that frame
+--   (buff_extension_base.lua:221-234). Refreshes move S, never N.
+-- * Renewals a client does not hear of (buff_extension_base.lua:614-651; buff_utils.lua:37-86): at
+--   the stack cap, and when an applier at its own maximum calls refresh_duration_of_stacking_buff, the
+--   server moves its start and sends nothing. A client's copy starts when rpc_add_buff arrives, never
+--   removes a stack itself and keeps a finished copy until rpc_remove_buff (minion_buff_extension.lua:
+--   393-441; buff_extension_base.lua:1468-1515). After a hot join every copy starts at its arrival
+--   (minion_buff_extension.lua:33-74).
+--
+-- Values (seconds) and classes, per source (Ref.source) and per entry (Ref.combine):
+--   NONE      no time: no duration, a host window at progress 0 (only the frame with t = S + D)
+--   EXACT     a time the reader can know: a host's window p x D and drain (below); a client's window
+--             below its silent point K while p > 0
+--   ESTIMATE  a client's drain: p x D + n x I (the window plus one interval per stack); a host drain
+--             without the fields or the clock it needs
+--   TAIL      (source only) a client's long-window drain after its copy's window: an estimate while
+--             the entry's stacks keep changing (the stall counter, Ref.stall)
+--   UNKNOWN   paused; a client's window at or above K or after its copy ran out; a client's
+--             long-window drain at or above K during its window; a hot-join copy; a stalled tail
+-- The host drain: W = S + D; T1 = N if N >= W, else N + ceil((W - N) / I) x I (the first tick at or
+-- after W if none drifts); left = max(T1 - t, MIN_LEFT) + (n - 1) x I.
+--
+-- Encoding (Ref.encode, as HealthbarsStatus.lua's st.time will hold it): false no time, true unknown,
+-- a positive number exact seconds, a negative number an estimate of -value seconds. Text (Ref.text):
+-- "", "?", ceil(value), "~" .. ceil(-value).
+--
+-- Truth (Ref.log): the frames at which a server's copy loses its last stack of a template; the time
+-- left at a poll is that frame's time minus the poll's. Bounds (Ref.host_bounds): how far a shown
+-- time may be from that truth on a host, with f the longest frame between the poll and the removal.
+
+local Ref = {}
+
+-- The engine's poll interval (HealthbarsStatus.lua's POLL_INTERVAL).
+Ref.POLL = 0.1
+-- Every model time is at least this, so its text is never "0".
+Ref.MIN_LEFT = 0.001
+-- A drain whose template duration is at most this is short: a renewal the client does not hear of
+-- hides at most its window, so it always shows an estimate.
+Ref.SHORT_WINDOW = 2
+-- Latency jitter a client's tail allows for before its stall counter calls the time unknown.
+Ref.STALL_SLACK = 0.4
+-- How long after a client's first bind a copy's start still counts as a hot join's.
+Ref.JOIN_GRACE = 2
+-- The largest start offset an applier gives a template (seconds the server's copy starts after the
+-- application): flamers up to 0.3 s and burst flamers up to 0.5 s (action_shoot_flamer_gas.lua:398,
+-- action_shoot_flamer_gas_burst.lua:340), incendiary shells (shotgun_shotshell_templates.lua:137,
+-- 165) through flamer_assault, the warpfire flamers (flamer_gas_templates.lua:97, 112) through
+-- warp_fire, shotgun special shells up to 0.3 s (action_shoot_pellets.lua:766).
+Ref.START_OFFSET = { flamer_assault = 0.5, warp_fire = 0.5, shotgun_special_rending_debuff = 0.3 }
+-- The silent point K of a template whose appliers renew it below its cap: an applier at its own
+-- maximum calls refresh_duration_of_stacking_buff, which the server sends to no client
+-- (buff_extension_base.lua:646-651). flamer_assault: the flamers at 8-20 stacks
+-- (action_shoot_flamer_gas.lua:79-82, 381-415), Immortal Flame at 2 (dauntless_buff_templates.lua:
+-- 2577-2611), the leftover live event from 1 (live_event_leftover_buff_templates.lua:102, 146-156);
+-- warp_fire: Purgatus at 8-16 (weapon_burninating_templates.lua:37-47) and blessings from 3
+-- (burninating_trait_templates.lua); neurotoxin_interval_buff3: Hive Scum's toxin spread from 2
+-- (broker_buff_templates.lua:3026-3033, 3049-3072); rending_debuff_medium: the combat sword's
+-- special at 1 (weapon_buff_templates.lua:867-868). Burn and Warpfire take 1 also because a client's
+-- copy of another player's burn has no burning-duration multiplier (player_husk_buff_extension.lua:
+-- 88-90). Every other template's K is its cap.
+Ref.SILENT_AT = { flamer_assault = 1, warp_fire = 1, neurotoxin_interval_buff3 = 2, rending_debuff_medium = 1 }
+
+Ref.NONE, Ref.EXACT, Ref.ESTIMATE, Ref.TAIL, Ref.UNKNOWN = "none", "exact", "estimate", "tail", "unknown"
+
+local NONE, EXACT, ESTIMATE, TAIL, UNKNOWN = Ref.NONE, Ref.EXACT, Ref.ESTIMATE, Ref.TAIL, Ref.UNKNOWN
+
+-- What the model needs of a template (a BuffTemplates entry): whether it has a duration, its interval
+-- (the mean of a {min, max} pair), whether it drains, whether its window is short, its silent point
+-- K (`silent_at[name]`, else its cap: max_stacks_cap, or max_stacks as BuffTemplates gives it,
+-- buff_templates.lua:15-17), whether it can pause, and its appliers' start offset. `silent_at`
+-- defaults to Ref.SILENT_AT.
+function Ref.facts(template, silent_at)
+	local interval = template.interval
+
+	if type(interval) == "table" then
+		interval = (interval[1] + interval[2]) * 0.5
+	end
+
+	if type(interval) ~= "number" or interval <= 0 then
+		interval = false
+	end
+
+	local duration = template.duration
+	local timed = type(duration) == "number" and duration > 0
+	local drain = timed and interval ~= false and template.interval_stack_removal == true
+	local name = template.name
+
+	silent_at = silent_at or Ref.SILENT_AT
+
+	return {
+		name = name,
+		timed = timed,
+		interval = interval,
+		drain = drain,
+		short = drain and duration <= Ref.SHORT_WINDOW,
+		silent = silent_at[name] or template.max_stacks_cap or template.max_stacks or 1,
+		pause = template.conditional_infinite_duration_func ~= nil,
+		offset = Ref.START_OFFSET[name] or 0,
+	}
+end
+
+-- What a reader of `buff` has at a poll at gameplay time `now` (nil: no clock), from its raw fields
+-- only, so the fake's call counts stay the engine's: stacks, progress, duration (worked out as
+-- duration() does), start, N, and the pause flag. `out` is filled and returned.
+function Ref.read(buff, now, out)
+	out = out or {}
+
+	local template = buff._template
+	local context = buff._template_context
+	local data = buff._template_data
+	local duration = template.duration
+	local stacks = context and context.stack_count or 0
+
+	if duration and template.duration_per_stack then
+		duration = duration * stacks
+	end
+
+	local extra = data and data.extra_duration
+
+	if extra then
+		duration = (duration or 0) + extra
+	end
+
+	local multiplier = rawget(buff, "_duration_bonus_multiplier")
+
+	if duration and multiplier then
+		duration = duration * multiplier
+	end
+
+	out.stacks = stacks
+	out.progress = buff._duration_progress
+	out.duration = duration
+	out.start = rawget(buff, "_start_time")
+	out.next = rawget(buff, "_next_interval_t")
+	out.paused = rawget(buff, "_infinite_duration_enabled") == true
+	out.now = now
+
+	return out
+end
+
+-- The first tick that removes a stack if no tick drifts, and the ticks still to come before W.
+function Ref.first_removal(N, W, I)
+	if N >= W then
+		return N
+	end
+
+	return N + math.ceil((W - N) / I) * I
+end
+
+function Ref.ticks_before(N, W, I)
+	if N >= W then
+		return 0
+	end
+
+	return math.ceil((W - N) / I)
+end
+
+-- One source at one poll: facts `f` (Ref.facts), reading `r` (Ref.read) with stacks > 0, `peer`
+-- "host" or "client", `join_until` the hot-join mark (false or a time; client only). Returns class,
+-- seconds (EXACT, ESTIMATE, TAIL) and, for an UNKNOWN window, its floor: how long the source lasts at
+-- least, which a minimum's combine needs (a client's copy runs at most as long as the server's).
+function Ref.source(f, r, peer, join_until)
+	if not f.timed then
+		return NONE
+	end
+
+	if f.pause and r.paused then
+		return UNKNOWN, nil, 0
+	end
+
+	local p, D, n = r.progress, r.duration, r.stacks
+
+	if peer == "host" then
+		if not f.drain then
+			if p > 0 then
+				return EXACT, p * D
+			end
+
+			return NONE
+		end
+
+		local S, N, t = r.start, r.next, r.now
+
+		if type(S) ~= "number" or type(N) ~= "number" or type(t) ~= "number" then
+			return ESTIMATE, p * D + n * f.interval
+		end
+
+		local I = f.interval
+		local T1 = Ref.first_removal(N, S + D, I)
+
+		return EXACT, math.max(T1 - t, Ref.MIN_LEFT) + (n - 1) * I
+	end
+
+	if join_until and type(r.start) == "number" and r.start <= join_until then
+		return UNKNOWN, nil, 0
+	end
+
+	if not f.drain then
+		if n < f.silent and p > 0 then
+			return EXACT, p * D
+		end
+
+		return UNKNOWN, nil, p > 0 and p * D or 0
+	end
+
+	local estimate = p * D + n * f.interval
+
+	if f.short then
+		return ESTIMATE, estimate
+	elseif p > 0 then
+		if n < f.silent then
+			return ESTIMATE, estimate
+		end
+
+		return UNKNOWN, nil, 0
+	end
+
+	return TAIL, estimate
+end
+
+-- The stall counter's budget for an entry: the smallest whole number of polls covering the largest
+-- interval of its long-window drains (the longest a client waits for the next replicated removal),
+-- plus their largest start offset, plus STALL_SLACK; false without a long-window drain. `facts` is an
+-- array of Ref.facts. A sum a hair above a whole number of polls does not add one.
+function Ref.stall_budget(facts)
+	local interval, offset = false, 0
+
+	for i = 1, #facts do
+		local f = facts[i]
+
+		if f.drain and not f.short then
+			interval = math.max(interval or 0, f.interval)
+			offset = math.max(offset, f.offset)
+		end
+	end
+
+	if not interval then
+		return false
+	end
+
+	return math.ceil((interval + offset + Ref.STALL_SLACK) / Ref.POLL - 1e-9)
+end
+
+-- A new stall counter for one entry on one enemy.
+function Ref.new_stall()
+	return { counter = false, sum = 0, active = false }
+end
+
+-- One poll of an entry's stall counter, for a client: in a long-window drain's tail its copy's window
+-- is over and only replicated removals move it, so while they keep coming the estimate holds, and a
+-- stop longer than the budget means the server renewed it unseen. `tail`: every long-window drain of
+-- the entry with stacks is in its tail (and one has stacks); `sum`: the stacks of its long-window
+-- drains (a short drain's own removals would hide a long one's renewal);
+-- `budget`: Ref.stall_budget. The counter starts again at the budget when it was false, when the
+-- entry was not active at the last poll, or when the sum changed; otherwise it counts down to 0,
+-- where the time is unknown until the sum changes. Outside the tail it is false. Returns whether the
+-- time is unknown. Call Ref.stall_inactive for a poll where the entry is not active.
+function Ref.stall(state, tail, sum, budget)
+	local stalled = false
+
+	if tail then
+		if state.counter == false or not state.active or sum ~= state.sum then
+			state.counter = budget
+		elseif state.counter > 0 then
+			state.counter = state.counter - 1
+		end
+
+		stalled = state.counter == 0
+	else
+		state.counter = false
+	end
+
+	state.sum = sum
+	state.active = true
+
+	return stalled
+end
+
+function Ref.stall_inactive(state)
+	state.counter = false
+	state.active = false
+end
+
+-- An entry from its sources' results at one poll: `kind` "min" (windows: the soonest to end, as
+-- 26.10.24's Brittleness) or "max" (drains: until the last ends), `results` an array of
+-- { class, seconds, floor } for its sources with stacks, `stalled` from Ref.stall. Returns class and
+-- seconds.
+function Ref.combine(kind, results, stalled)
+	if kind == "max" then
+		local best, class, any = 0, EXACT, false
+
+		for i = 1, #results do
+			local r = results[i]
+			local c = r[1]
+
+			if c == UNKNOWN or (c == TAIL and stalled) then
+				return UNKNOWN
+			elseif c ~= NONE then
+				any = true
+
+				if r[2] > best then
+					best = r[2]
+				end
+
+				if c ~= EXACT then
+					class = ESTIMATE
+				end
+			end
+		end
+
+		if not any then
+			return NONE
+		end
+
+		return class, best
+	end
+
+	local best_exact, best_floor, unknown = math.huge, math.huge, false
+
+	for i = 1, #results do
+		local r = results[i]
+		local c = r[1]
+
+		if c == EXACT then
+			best_exact = math.min(best_exact, r[2])
+		elseif c == UNKNOWN then
+			unknown = true
+			best_floor = math.min(best_floor, r[3] or 0)
+		elseif c ~= NONE then
+			error("timer_reference: a " .. c .. " source in a minimum's entry")
+		end
+	end
+
+	if best_exact ~= math.huge and best_exact <= best_floor then
+		return EXACT, best_exact
+	elseif unknown then
+		return UNKNOWN
+	end
+
+	return NONE
+end
+
+-- The encoding of a class and its seconds, and its text.
+function Ref.encode(class, seconds)
+	if class == NONE then
+		return false
+	elseif class == UNKNOWN then
+		return true
+	elseif class == EXACT then
+		return seconds
+	end
+
+	return -seconds
+end
+
+function Ref.text(value)
+	if value == false then
+		return ""
+	elseif value == true then
+		return "?"
+	elseif value > 0 then
+		return tostring(math.ceil(value))
+	end
+
+	return "~" .. tostring(math.ceil(-value))
+end
+
+-- Host bounds of shown - true, shown the text's number at any frame until the next poll
+-- and true the time from that frame to the removal: a window (o the start offset) or a drain after
+-- its window (j = 0) or during it (j ticks still to come before W, Ref.ticks_before); n stacks, f the
+-- longest frame, I the interval. Each tick fires up to a frame late and schedules the next from that
+-- frame (interval_buff.lua:35-46), so the delays of the ticks still to come add up, and during the
+-- window the last of them can carry a tick past W, which then removes the stack up to an interval
+-- before T1. Returns the open interval (low, high).
+function Ref.host_bounds(kind, n, j, f, I, o)
+	if kind == "window" then
+		return -((o or 0) + f), 1 + Ref.POLL + f
+	elseif j == 0 then
+		return -(n + 1) * f, 1 + Ref.POLL + f
+	end
+
+	return -(j + n + 1) * f, 1 + Ref.POLL + f + I
+end
+
+-- The truth: when a server's copy loses its last stack of each template. log:frame(t, buffs) after
+-- the server's update of each frame (buffs: its _buffs); log:end_after(name, t) is the time of the
+-- first frame after t in which the template had no stack (nil while it still has some).
+local Log = {}
+
+Log.__index = Log
+
+function Ref.log()
+	return setmetatable({ ends = {}, present = {}, seen = {} }, Log)
+end
+
+function Log:frame(t, buffs)
+	local seen = self.seen
+
+	for k in pairs(seen) do
+		seen[k] = nil
+	end
+
+	for i = 1, #buffs do
+		local buff = buffs[i]
+		local name = buff._template_name or buff._template.name
+
+		seen[name] = true
+	end
+
+	for name in pairs(self.present) do
+		if not seen[name] then
+			local ends = self.ends[name]
+
+			if not ends then
+				ends = {}
+				self.ends[name] = ends
+			end
+
+			ends[#ends + 1] = t
+			self.present[name] = nil
+		end
+	end
+
+	for name in pairs(seen) do
+		self.present[name] = true
+	end
+end
+
+function Log:end_after(name, t)
+	local ends = self.ends[name]
+
+	for i = 1, ends and #ends or 0 do
+		if ends[i] > t then
+			return ends[i]
+		end
+	end
+
+	return nil
+end
+
+return Ref

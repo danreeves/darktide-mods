@@ -488,6 +488,32 @@ local function slot_changes(content, slots, icon_ids, text_ids, icons, texts)
 	return changes
 end
 
+-- tools/status_values.lua's result against the game's source (UT-30), run as a process of its own.
+local function status_values_of_game(t)
+	local function quote(text)
+		return '"' .. text:gsub('"', '\\"') .. '"'
+	end
+
+	local command = table.concat({ quote(t.interpreter), quote(t.root .. "tests/Healthbars/tools/status_values.lua"),
+		quote(t.Env.game_source()) }, " ") .. " 2>&1"
+
+	-- cmd.exe drops the outer quotes of a command line that starts with one.
+	if package.config:sub(1, 1) == "\\" then
+		command = '"' .. command .. '"'
+	end
+
+	local pipe = assert(io.popen(command, "r"))
+	local output = pipe:read("*a")
+
+	pipe:close()
+
+	local chunk = loadstring(output, "=status_values")
+
+	t.ok(chunk, output)
+
+	return chunk()
+end
+
 local function marker_frame(w)
 	local d = w.d
 	local f = w.frame + 1
@@ -830,33 +856,70 @@ return {
 	{ "values from BuffTemplates: the registry against the game's own templates (UT-30, game source)", function(t)
 		t.need_game_source()
 
-		local function quote(text)
-			return '"' .. text:gsub('"', '\\"') .. '"'
-		end
-
-		local command = table.concat({ quote(t.interpreter), quote(t.root .. "tests/Healthbars/tools/status_values.lua"),
-			quote(t.Env.game_source()) }, " ") .. " 2>&1"
-
-		-- cmd.exe drops the outer quotes of a command line that starts with one.
-		if package.config:sub(1, 1) == "\\" then
-			command = '"' .. command .. '"'
-		end
-
-		local pipe = assert(io.popen(command, "r"))
-		local output = pipe:read("*a")
-
-		pipe:close()
-
-		local chunk = loadstring(output, "=status_values")
-
-		t.ok(chunk, output)
-
-		local result = chunk()
+		local result = status_values_of_game(t)
 
 		t.ok(result.templates > 2000, "templates: " .. tostring(result.templates))
 		t.same(result.logs, {}, "no source of the registry is off")
 		t.same(result.failures, {}, "every game file loaded")
 		t.same(result.sources, dofile(t.root .. "tests/Healthbars/fixtures/status_values.lua"))
+	end },
+
+	{ "values from BuffTemplates: the fixture's timing fields are the game's templates' (UT-30, game source)",
+		function(t)
+		t.need_game_source()
+
+		local result = status_values_of_game(t)
+		local templates = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua").templates
+		-- Flags left out of a template are false to the game's code.
+		local FLAGS = { duration_per_stack = true, interval_stack_removal = true, refresh_duration_on_stack = true,
+			refresh_start_time_on_stack = true, refresh_duration_on_stacks_increased = true,
+			refresh_duration_on_remove_stack = true, start_interval_on_apply = true, start_with_frame_offset = true,
+			conditional_infinite_duration_func = true }
+		local FIELDS = { "class_name", "duration", "interval", "max_stacks", "max_stacks_cap" }
+		local count, drains = 0, 0
+
+		for name, template in pairs(templates) do
+			if not template.synthetic then
+				count = count + 1
+			end
+		end
+
+		t.eq(#result.timing, count, "every template of the fixture that is not synthetic")
+
+		for _, record in ipairs(result.timing) do
+			local name = record.name
+			local template = templates[name]
+
+			t.ok(not record.missing, name .. " is not in the game's BuffTemplates")
+
+			for field in pairs(FLAGS) do
+				local mine = template[field]
+
+				if field == "conditional_infinite_duration_func" then
+					mine = mine ~= nil
+				end
+
+				t.eq(mine == true, record[field] == true, name .. "." .. field)
+			end
+
+			for _, field in ipairs(FIELDS) do
+				local mine = template[field]
+
+				-- The fixture leaves the implicit cap out (its header); BuffTemplates sets it at load
+				-- (buff_templates.lua:15-17).
+				if field == "max_stacks_cap" and mine == nil then
+					mine = template.max_stacks
+				end
+
+				t.same(mine, record[field], name .. "." .. field)
+			end
+
+			if record.interval_stack_removal then
+				drains = drains + 1
+			end
+		end
+
+		t.eq(drains, 10, "the draining DoTs: Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Warpfire, Toxin's four, holy")
 	end },
 
 	{ "values from BuffTemplates: a source whose template or stat is missing is off alone, with one log line (UT-09)",

@@ -1,6 +1,8 @@
 -- The buff templates the status indicators read, with the fields that decide how a minion's buff
 -- extension holds them: class, stacking (max_stacks, max_stacks_cap), duration, interval, constant
--- and conditional keywords, and refresh_duration_on_stack; and the stat tables the status engine
+-- and conditional keywords, refresh_duration_on_stack, and the timing fields of buff.lua and
+-- interval_buff.lua (interval_stack_removal, start_interval_on_apply, start_with_frame_offset, and a
+-- stand-in for conditional_infinite_duration_func); and the stat tables the status engine
 -- reads its values from (stat_buffs, conditional_stat_buffs, conditional_switch_stat_buffs), with
 -- the stat names as keys, as BuffSettings.stat_buffs names them. Each entry names the game file and
 -- line it was copied from (game 1.14.1; these files are unchanged in 1.14.2). A value the game takes
@@ -23,39 +25,65 @@
 --
 -- support/fake_buff_extension.lua builds its buffs from these entries; each entry's `name` is the
 -- template name.
+--
+-- The timing fields are the game's for every template that is not `synthetic` (test_status.lua's
+-- UT-30 test compares them with the game's own templates, tools/status_values.lua): the refresh
+-- flags (refresh_duration_on_stack, refresh_start_time_on_stack,
+-- refresh_duration_on_stacks_increased, refresh_duration_on_remove_stack), duration_per_stack,
+-- interval, interval_stack_removal, start_interval_on_apply and start_with_frame_offset, as set or
+-- left out, and whether conditional_infinite_duration_func is there. INFINITE stands for the two
+-- functions: like the game's, it holds while the buff's extension has the keyword
+-- (weapon_buff_templates.lua:78-80, 3137-3139), which no game file grants at 1.14.3.
 
 local W = "scripts/settings/buff/weapon_buff_templates.lua"
 local ARCH = "scripts/settings/buff/archetype_buff_templates/"
 local HORDES = "scripts/settings/buff/hordes_buffs/hordes_legendary_buff_templates/"
 
+local function INFINITE(keyword)
+	return function(template, template_data, template_context, t, dt)
+		local buff_extension = template_context.buff_extension
+
+		return buff_extension and buff_extension:has_keyword(keyword) or false
+	end
+end
+
 local templates = {
 	-- DoTs ----------------------------------------------------------------------------------------
-	bleed = { class_name = "interval_buff", duration = 1.5, interval = 0.5, max_stacks = 16, max_stacks_cap = 16,
-		refresh_duration_on_stack = true, keywords = { "bleeding" }, source = W .. ":253" },
-	bleed_long = { class_name = "interval_buff", duration = 9.5, interval = 0.375, max_stacks = 18,
-		max_stacks_cap = 18, refresh_duration_on_stack = true, keywords = { "bleeding" }, source = W .. ":293" },
-	flamer_assault = { class_name = "interval_buff", duration = 4, interval = 0.5, max_stacks = 31,
-		max_stacks_cap = 31, refresh_duration_on_stack = true, keywords = { "burning" }, source = W .. ":65" },
-	phosphor_burn = { class_name = "interval_buff", duration = 20, interval = 0.55, max_stacks = 1, max_stacks_cap = 1,
-		refresh_duration_on_stack = true, keywords = { "burning" },
+	bleed = { class_name = "interval_buff", duration = 1.5, interval = 0.5, interval_stack_removal = true,
+		max_stacks = 16, max_stacks_cap = 16, refresh_duration_on_stack = true, keywords = { "bleeding" },
+		source = W .. ":253" },
+	bleed_long = { class_name = "interval_buff", duration = 9.5, interval = 0.375, interval_stack_removal = true,
+		max_stacks = 18, max_stacks_cap = 18, refresh_duration_on_stack = true, keywords = { "bleeding" },
+		source = W .. ":293" },
+	flamer_assault = { class_name = "interval_buff", duration = 4, interval = 0.5, interval_stack_removal = true,
+		max_stacks = 31, max_stacks_cap = 31, refresh_duration_on_stack = true, keywords = { "burning" },
+		conditional_infinite_duration_func = INFINITE("infinite_flamer_assault_debuff"), source = W .. ":65" },
+	phosphor_burn = { class_name = "interval_buff", duration = 20, interval = 0.55, interval_stack_removal = true,
+		max_stacks = 1, max_stacks_cap = 1, refresh_duration_on_stack = true, keywords = { "burning" },
 		stat_buffs = { hit_mass_multiplier_vs_melee = 0.55, hit_mass_multiplier_vs_ranged = 0.55 }, source = W .. ":2482",
 		decoy = "burning keyword: Phosphor Burn, never Burn" },
-	warp_fire = { class_name = "interval_buff", duration = 8, interval = 0.75, max_stacks = 31, max_stacks_cap = 31,
-		refresh_duration_on_stack = true, keywords = { "burning", "warpfire_burning" }, source = W .. ":119",
+	warp_fire = { class_name = "interval_buff", duration = 8, interval = 0.75, interval_stack_removal = true,
+		max_stacks = 31, max_stacks_cap = 31, refresh_duration_on_stack = true,
+		keywords = { "burning", "warpfire_burning" }, source = W .. ":119",
 		decoy = "burning keyword: Warpfire, never Burn" },
-	neurotoxin_interval_buff = { class_name = "interval_buff", duration = 4, interval = 0.5, max_stacks = 30,
-		max_stacks_cap = 30, refresh_duration_on_stack = true, keywords = { "toxin" }, source = W .. ":1467" },
-	neurotoxin_interval_buff2 = { class_name = "interval_buff", duration = 0.35, interval = 0.35, max_stacks = 30,
-		max_stacks_cap = 30, refresh_duration_on_stack = true, keywords = { "toxin" }, source = W .. ":1493" },
-	neurotoxin_interval_buff3 = { class_name = "interval_buff", duration = 2.6, interval = 0.35, max_stacks = 30,
-		max_stacks_cap = 30, refresh_duration_on_stack = true, keywords = { "toxin" }, source = W .. ":1524" },
+	neurotoxin_interval_buff = { class_name = "interval_buff", duration = 4, interval = 0.5,
+		interval_stack_removal = true, max_stacks = 30, max_stacks_cap = 30, refresh_duration_on_stack = true,
+		keywords = { "toxin" }, source = W .. ":1467" },
+	neurotoxin_interval_buff2 = { class_name = "interval_buff", duration = 0.35, interval = 0.35,
+		interval_stack_removal = true, max_stacks = 30, max_stacks_cap = 30, refresh_duration_on_stack = true,
+		keywords = { "toxin" }, source = W .. ":1493" },
+	neurotoxin_interval_buff3 = { class_name = "interval_buff", duration = 2.6, interval = 0.35,
+		interval_stack_removal = true, max_stacks = 30, max_stacks_cap = 30, refresh_duration_on_stack = true,
+		keywords = { "toxin" }, source = W .. ":1524" },
 	-- No keyword: only the template list finds it.
-	exploding_toxin_interval_buff = { class_name = "interval_buff", duration = 4, interval = 0.5, max_stacks = 31,
-		max_stacks_cap = 31, refresh_duration_on_stack = true, source = W .. ":1615" },
+	exploding_toxin_interval_buff = { class_name = "interval_buff", duration = 4, interval = 0.5,
+		interval_stack_removal = true, max_stacks = 31, max_stacks_cap = 31, refresh_duration_on_stack = true,
+		source = W .. ":1615" },
 	-- Sanctification (HOLY_MAX_DURATION / HOLY_MAX_STACKS = 20 / 20, lines 3120-3121). Its duration
 	-- turns infinite while the unit has the infinite_holy_debuff keyword (line 3137).
-	holy = { class_name = "interval_buff", duration = 1, interval = 1, max_stacks = 20, max_stacks_cap = 20,
-		refresh_duration_on_stack = true, keywords = { "burning" }, source = W .. ":3125",
+	holy = { class_name = "interval_buff", duration = 1, interval = 1, interval_stack_removal = true, max_stacks = 20,
+		max_stacks_cap = 20, refresh_duration_on_stack = true, keywords = { "burning" },
+		conditional_infinite_duration_func = INFINITE("infinite_holy_debuff"), source = W .. ":3125",
 		decoy = "burning keyword: Sanctification, never Burn" },
 
 	-- Brittleness (rending) -------------------------------------------------------------------------
@@ -137,18 +165,22 @@ local templates = {
 	-- Enfeeble: three clones of the chain lightning interval buff (lines 1117-1142) with a damage
 	-- taken multiplier (lines 1144-1146, 1151-1153); only the last has a duration (line 1157).
 	psyker_protectorate_spread_chain_lightning_interval_improved = { class_name = "interval_buff", max_stacks = 1,
-		max_stacks_cap = 1, interval = { 0.1, 0.3 }, keywords = { "electrocuted_chain_lightning" },
+		max_stacks_cap = 1, interval = { 0.1, 0.3 }, start_interval_on_apply = true,
+		start_with_frame_offset = true, keywords = { "electrocuted_chain_lightning" },
 		stat_buffs = { damage_taken_multiplier = 1.1 }, source = W .. ":1143" },
 	psyker_protectorate_spread_charged_chain_lightning_interval_improved = { class_name = "interval_buff",
-		max_stacks = 1, max_stacks_cap = 1, interval = { 0.1, 0.3 }, keywords = { "electrocuted_chain_lightning" },
+		max_stacks = 1, max_stacks_cap = 1, interval = { 0.1, 0.3 }, start_interval_on_apply = true,
+		start_with_frame_offset = true, keywords = { "electrocuted_chain_lightning" },
 		stat_buffs = { damage_taken_multiplier = 1.1 }, source = W .. ":1150" },
 	psyker_heavy_swings_shock_improved = { class_name = "interval_buff", duration = 2, max_stacks = 1,
-		max_stacks_cap = 1, interval = { 0.1, 0.3 }, keywords = { "electrocuted_chain_lightning" },
+		max_stacks_cap = 1, interval = { 0.1, 0.3 }, start_interval_on_apply = true,
+		start_with_frame_offset = true, keywords = { "electrocuted_chain_lightning" },
 		stat_buffs = { damage_taken_multiplier = 1.1 }, source = W .. ":1160" },
 	-- The Arbitrator's Remote Detonation: a clone of Enfeeble's temporary template (lines 1156-1157),
 	-- so duration 2 and no refresh on stack.
 	adamant_whistle_electrocution = { class_name = "interval_buff", duration = 2, max_stacks = 1, max_stacks_cap = 1,
-		interval = { 0.1, 0.3 }, keywords = { "electrocuted_chain_lightning" },
+		interval = { 0.1, 0.3 }, start_interval_on_apply = true,
+		start_with_frame_offset = true, keywords = { "electrocuted_chain_lightning" },
 		stat_buffs = { damage_taken_multiplier = 1.1 }, source = W .. ":1162" },
 	-- The Icon of Purity against monsters and captains with Fear The God-Emperor. The game's switch
 	-- function (lines 239-254) picks the second table while the banner (template_context.source_unit)
@@ -188,7 +220,8 @@ local templates = {
 	shock_effect = { class_name = "buff", duration = 2, max_stacks = 1, max_stacks_cap = 1,
 		refresh_duration_on_stack = true, keywords = { "electrocuted" }, source = W .. ":1201" },
 	psyker_protectorate_spread_chain_lightning_interval = { class_name = "interval_buff", max_stacks = 1,
-		max_stacks_cap = 1, interval = { 0.1, 0.3 }, keywords = { "electrocuted_chain_lightning" }, source = W .. ":1117",
+		max_stacks_cap = 1, interval = { 0.1, 0.3 }, start_interval_on_apply = true,
+		start_with_frame_offset = true, keywords = { "electrocuted_chain_lightning" }, source = W .. ":1117",
 		decoy = "electrocuted keyword without Enfeeble's damage taken (not the _improved clone)" },
 	-- Not stacking: every application is its own instance.
 	minion_weapon_malfunction = { class_name = "buff", keywords = { "weapon_malfunction" }, source = W .. ":2523" },

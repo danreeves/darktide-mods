@@ -350,11 +350,13 @@ HEALTH_ALIVE[player_unit] = true
 
 local HuskHealthExtension
 
--- Buffs: a minion's buff extension as a client has it (buff_extension_base.lua: _buffs, _stacking_buffs,
--- _keywords, _stat_buffs and their getters) and buff instances with the methods of buffs/buff.lua.
--- The templates carry the fields of the game's (settings/buff/weapon_buff_templates.lua). A buff has
--- the game's raw fields too, as code that reads them takes them (buff.lua:105-118): _template,
--- _template_name, and the stack count in _template_context.stack_count.
+-- Buffs: a minion's buff extension (buff_extension_base.lua: _buffs, _stacking_buffs, _keywords,
+-- _stat_buffs and their getters, and _is_server, :41-44: a host's, a client's with peer=client) and
+-- buff instances with the methods of buffs/buff.lua. The templates carry the fields of the game's
+-- (settings/buff/weapon_buff_templates.lua). A buff has the game's raw fields too, as code that reads
+-- them takes them (buff.lua:105-118): _template, _template_name, _start_time, and the stack count in
+-- _template_context.stack_count. Its duration() is the duration it was last added with, which its
+-- progress counts down; its _start mirrors _start_time.
 local BUFF_TEMPLATES = {
 	bleed = { max_stacks = 16, keywords = { "bleeding" } },
 	flamer_assault = { max_stacks = 31, keywords = { "burning" } },
@@ -383,7 +385,7 @@ function Buff.template(self) return self._template end
 function Buff.stack_count(self) return self._template_context.stack_count end
 function Buff.max_stacks(self) return self._template.max_stacks end
 function Buff.start_time(self) return self._start end
-function Buff.duration(self) return self._until - self._start end
+function Buff.duration(self) return self._duration end
 function Buff.duration_progress(self)
 	local span = self._until - self._start
 
@@ -479,6 +481,8 @@ function BuffExtension._add(self, name, stacks, duration)
 
 	context.stack_count = math.min(context.stack_count + stacks, template.max_stacks)
 	buff._start = now
+	buff._start_time = now
+	buff._duration = duration
 	buff._until = now + duration
 	self:_refresh()
 end
@@ -501,7 +505,8 @@ function BuffExtension._expire(self, now)
 end
 
 local function buff_extension()
-	return setmetatable({ _buffs = {}, _stacking_buffs = {}, _keywords = {}, _stat_buffs = {} }, BuffExtension)
+	return setmetatable({ _is_server = not CLIENT, _buffs = {}, _stacking_buffs = {}, _keywords = {},
+		_stat_buffs = {} }, BuffExtension)
 end
 
 -- What a hit leaves on an enemy, with its own generator so the fight is the same with or without it:
@@ -1511,7 +1516,8 @@ local function new_boss()
 		local template = GRUDGE_BUFF_TEMPLATES[i]
 
 		buffs[i] = setmetatable({ _template = template, _template_name = template.name,
-			_template_context = { stack_count = 1 }, _start = N.now or 0, _until = math.huge }, Buff)
+			_template_context = { stack_count = 1 }, _start = N.now or 0, _start_time = N.now or 0,
+			_until = math.huge }, Buff)
 	end
 
 	ALIVE[boss] = true

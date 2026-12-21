@@ -62,6 +62,643 @@ local function new_fake(t, options)
 	return support(t, "fake_buff_extension").new(options)
 end
 
+-- The game's own Buff and IntervalBuff classes (scripts/extension_systems/buff/buffs/buff.lua and
+-- interval_buff.lua), loaded in an environment of their own with stand-ins for what buff.lua requires
+-- (lines 3-8), and a minion's buff extension on a server around them, for the conformance test. The
+-- extension holds buffs as buff_extension_base.lua and minion_buff_extension.lua do: an application
+-- is _check_max_stacks_cap (:614-644) and _add_buff (:484-565); refresh and add_duration are
+-- refresh_duration_of_stacking_buff and add_duration_of_stacking_buff (:646-657); update is the
+-- minion's (minion_buff_extension.lua:100-105): every buff's update, then _remove_finished_buffs
+-- (:221-234) with _remove_buff (:689-752), one index per stack. The templates are the fixture's,
+-- each with the interval_func the game's interval buffs have (here doing nothing) and the stack cap
+-- BuffTemplates gives a template without one (buff_templates.lua:15-17). Owners for the burning
+-- multiplier are units with a buff extension whose stats hold burning_duration
+-- (interval_buff.lua:72-118); the minion is on the villains' side.
+local function game_buff_world(t)
+	t.need_game_source()
+
+	local MINION = { name = "minion" }
+	local env
+	local fixed = { t = 0 }
+
+	env = t.Env.new({
+		modules = {
+			-- buff_args.lua:66-87 for what the tests pass: each name and value into the context.
+			["scripts/extension_systems/buff/utility/buff_args"] = {
+				add_args_to_context = function(context, added, ...)
+					for i = 1, select("#", ...), 2 do
+						local name, value = select(i, ...)
+
+						context[name] = value
+						added[name] = value
+					end
+				end,
+			},
+			["scripts/settings/buff/buff_settings"] = { stat_buff_types = {}, stat_buff_base_values = {} },
+			["scripts/settings/buff/helper_functions/conditional_functions"] = {},
+			["scripts/backend/master_items"] = {},
+			["scripts/settings/equipment/weapon_traits/weapon_trait_templates"] = {},
+			["scripts/utilities/fixed_frame"] = {
+				get_latest_fixed_frame = function()
+					return 0
+				end,
+				get_latest_fixed_time = function()
+					return fixed.t
+				end,
+			},
+		},
+		game_modules = { "scripts/extension_systems/buff/buffs/buff",
+			"scripts/extension_systems/buff/buffs/interval_buff" },
+	})
+
+	local G = env.G
+
+	-- scripts/foundation/utilities/table.lua:468-474, 1073-1080.
+	G.table.find = function(list, element)
+		for key, value in pairs(list) do
+			if value == element then
+				return key
+			end
+		end
+	end
+	G.table.swap_delete = function(list, index)
+		local length = #list
+
+		list[index] = list[length]
+		list[length] = nil
+
+		return length
+	end
+
+	local side = {
+		name = function()
+			return "villains"
+		end,
+	}
+
+	G.Managers.state.extension = {
+		system = function(_, name)
+			assert(name == "side_system", name)
+
+			return { side_by_unit = { [MINION] = side } }
+		end,
+	}
+
+	local Buff = G.require("scripts/extension_systems/buff/buffs/buff")
+	local IntervalBuff = G.require("scripts/extension_systems/buff/buffs/interval_buff")
+	local templates = {}
+
+	for name, template in pairs(fixture(t, "buff_templates").templates) do
+		local copy = {}
+
+		for k, v in pairs(template) do
+			copy[k] = v
+		end
+
+		if copy.class_name == "interval_buff" then
+			copy.interval_func = function() end
+		end
+
+		if copy.max_stacks and not copy.max_stacks_cap then
+			copy.max_stacks_cap = copy.max_stacks
+		end
+
+		templates[name] = copy
+	end
+
+	local owners = {}
+
+	local function owner(stat)
+		if stat == nil then
+			return nil
+		end
+
+		local unit = owners[stat]
+
+		if not unit then
+			unit = { owner = stat }
+			owners[stat] = unit
+			env.units[unit] = {
+				buff_system = {
+					stat_buffs = function()
+						return { burning_duration = stat }
+					end,
+				},
+			}
+		end
+
+		return unit
+	end
+
+	local Ext = {}
+
+	Ext.__index = Ext
+
+	function Ext:has_keyword(keyword)
+		return self.keywords[keyword] ~= nil
+	end
+
+	function Ext:add(name, t_, count, stat)
+		local template = templates[name]
+
+		fixed.t = t_
+
+		for _ = 1, count or 1 do
+			local existing = template.max_stacks and self.stacking[name]
+
+			if existing and existing:stack_count() == existing:max_stacks_cap() then
+				if template.refresh_duration_on_stack or template.refresh_start_time_on_stack then
+					existing:set_start_time(t_)
+				end
+			elseif existing then
+				existing:add_stack()
+
+				if template.refresh_duration_on_stack or template.refresh_start_time_on_stack or
+					template.refresh_duration_on_stacks_increased then
+					existing:set_start_time(t_)
+				end
+			else
+				local class = template.class_name == "interval_buff" and IntervalBuff or Buff
+
+				self.ids = self.ids + 1
+
+				local buff = class:new(self.context, template, t_, self.ids, "owner_unit", owner(stat))
+
+				self.buffs[#self.buffs + 1] = buff
+
+				if template.max_stacks then
+					self.stacking[name] = buff
+				end
+			end
+		end
+	end
+
+	function Ext:refresh(name, t_)
+		self.stacking[name]:set_start_time(t_)
+	end
+
+	function Ext:add_duration(name, amount)
+		self.stacking[name]:add_duration(amount)
+	end
+
+	function Ext:set_keyword(keyword, on)
+		self.keywords[keyword] = on and true or nil
+	end
+
+	local function remove_stack(self, buff)
+		if buff:stack_count() > 1 then
+			buff:remove_stack()
+
+			return false
+		end
+
+		local buffs = self.buffs
+
+		for i = 1, #buffs do
+			if buffs[i] == buff then
+				table.remove(buffs, i)
+
+				break
+			end
+		end
+
+		local name = buff:template_name()
+
+		if self.stacking[name] == buff then
+			self.stacking[name] = nil
+		end
+
+		return true
+	end
+
+	function Ext:update(t_, dt)
+		local buffs = self.buffs
+
+		fixed.t = t_
+
+		for i = 1, #buffs do
+			buffs[i]:update(dt, t_)
+		end
+
+		local i = 1
+
+		while buffs[i] do
+			local buff = buffs[i]
+			local removed = false
+
+			if buff:finished() then
+				repeat
+					removed = remove_stack(self, buff)
+				until removed
+			else
+				local flagged, last = buff:should_remove_stack()
+
+				if flagged then
+					removed = remove_stack(self, buff)
+
+					if not last then
+						buff:removed_stack_by_request()
+					end
+				end
+			end
+
+			if not removed then
+				i = i + 1
+			end
+		end
+	end
+
+	local function new_ext()
+		local ext = setmetatable({ buffs = {}, stacking = {}, keywords = {}, ids = 0 }, Ext)
+
+		ext.context = { unit = MINION, buff_extension = ext, is_server = true, fixed_time_step = 1 / 52 }
+
+		return ext
+	end
+
+	return { env = env, Buff = Buff, IntervalBuff = IntervalBuff, templates = templates, new_ext = new_ext }
+end
+
+-- Park-Miller, as Scenarios.lcg: rnd(n) is in [0, n).
+local function lcg(seed)
+	local state = seed % 2147483646 + 1
+
+	return function(n)
+		state = state * 48271 % 2147483647
+
+		return state % n
+	end
+end
+
+-- The templates a conformance run applies: the fixture's that the game makes as a Buff or an
+-- IntervalBuff with a fixed interval (a {min, max} interval and a frame offset are drawn from
+-- math.random, which the two sides cannot share), synthetic ones aside; sorted.
+local function conformance_names(templates)
+	local names = {}
+
+	for name, template in pairs(templates) do
+		local class = template.class_name
+
+		local fixed = class == "buff" or class == "interval_buff" and type(template.interval) == "number"
+
+		if fixed and not template.synthetic then
+			names[#names + 1] = name
+		end
+	end
+
+	table.sort(names)
+
+	return names
+end
+
+local CONFORMANCE_FIELDS = { "_start_time", "_finished", "_duration_progress", "_infinite_duration_enabled",
+	"_next_interval_t", "_duration_bonus_multiplier" }
+
+-- The instances in `buffs` by template name, in order.
+local function instances_by_name(buffs)
+	local by_name = {}
+
+	for i = 1, #buffs do
+		local name = buffs[i]._template_name
+		local list = by_name[name]
+
+		if not list then
+			list = {}
+			by_name[name] = list
+		end
+
+		list[#list + 1] = buffs[i]
+	end
+
+	return by_name
+end
+
+-- Runs `count` frames of `script` on the game's buffs and on the game-timing fake from time t0:
+-- script(i, game) returns frame i's dt and its events ({ "add", name, count, stat } |
+-- { "refresh", name } | { "add_duration", name, amount } | { "keyword", keyword, on }), applied to
+-- both before their update at the frame's time. After every frame it compares every instance's
+-- stacks, fields and duration(), bit for bit. At every 0.1 s poll the reference's host time of every
+-- stacking timed template (Ref.read and Ref.source on the game's buff) is kept; when the template's
+-- last stack goes, each poll kept since its last change (an application, a refresh, add_duration, a
+-- keyword change for a template that pauses) is held to Ref.host_bounds at every frame it shows, f
+-- the longest frame from the poll to the removal. An add_duration in a drain's tail opens the window
+-- again but leaves _finished set, which only a new start clears (buff.lua:598-623, 680-700), so the
+-- drain goes on as if the window were over: no poll is kept until the next start. No game file calls
+-- add_duration_of_stacking_buff. Returns a problem or nil, and the run's numbers: checked (frames
+-- checked), windows, drains, phase (frames of drains during their window), old_fails (of those,
+-- frames below the bound without the window term, -(n + 1) f), polls and removals.
+local function conformance_run(t, world, script, count, t0)
+	local Ref = support(t, "timer_reference")
+	local fixture_templates = fixture(t, "buff_templates").templates
+	local game = world.new_ext()
+	local fake = support(t, "fake_buff_extension").new({ templates = fixture_templates, timing = "game" })
+	local facts = {}
+
+	for name, template in pairs(world.templates) do
+		facts[name] = Ref.facts(template)
+	end
+
+	local stats = { checked = 0, windows = 0, drains = 0, phase = 0, old_fails = 0, polls = 0, removals = 0 }
+	local times, dts = {}, {}
+	-- Per template the polls kept since its last change (false: none to check until the next one).
+	local polls, present = {}, {}
+	local next_poll = t0
+	local reading = {}
+	local now = t0
+
+	local function bump(name)
+		polls[name] = nil
+	end
+
+	local function check_removal(name, e)
+		local list = polls[name]
+
+		polls[name] = nil
+
+		if not list then
+			return nil
+		end
+
+		stats.removals = stats.removals + 1
+
+		local t_end = times[e]
+
+		for k = 1, #list do
+			local p = list[k]
+			local last = k < #list and list[k + 1].i - 1 or e - 1
+			local f = 0
+
+			for x = p.i + 1, e do
+				f = math.max(f, dts[x])
+			end
+
+			local low, high = Ref.host_bounds(p.kind, p.n, p.j, f, p.I, 0)
+			local shown = math.ceil(p.v)
+
+			for x = p.i, last do
+				local diff = shown - (t_end - times[x])
+
+				stats.checked = stats.checked + 1
+
+				if p.kind == "window" then
+					stats.windows = stats.windows + 1
+				else
+					stats.drains = stats.drains + 1
+
+					if p.j > 0 then
+						stats.phase = stats.phase + 1
+
+						if diff <= -(p.n + 1) * f then
+							stats.old_fails = stats.old_fails + 1
+						end
+					end
+				end
+
+				if not (diff > low - 1e-9 and diff < high + 1e-9) then
+					return string.format("%s: shown %d at %.4f, removed at %.4f: shown - true %.4f outside " ..
+						"(%.4f, %.4f) (polled at %.4f: %s, value %.4f, n %d, j %d, f %.4f)", name, shown, times[x],
+						t_end, diff, low, high, times[p.i], p.kind, p.v, p.n, p.j, f)
+				end
+			end
+		end
+
+		return nil
+	end
+
+	for i = 1, count do
+		local dt, events = script(i, game)
+
+		now = now + dt
+		times[i], dts[i] = now, dt
+
+		for _, event in ipairs(events or {}) do
+			local kind, name = event[1], event[2]
+
+			if kind == "add" then
+				game:add(name, now, event[3], event[4])
+				fake:add(name, now, event[3], event[4])
+				bump(name)
+			elseif kind == "refresh" then
+				game:refresh(name, now)
+				fake:refresh(name, now)
+				bump(name)
+			elseif kind == "add_duration" then
+				local finished = game.stacking[name]._finished
+
+				game:add_duration(name, event[3])
+				fake:add_duration(name, event[3])
+				bump(name)
+
+				if finished then
+					polls[name] = false
+				end
+			elseif kind == "keyword" then
+				game:set_keyword(name, event[3])
+				fake:set_keyword(name, event[3])
+
+				for template_name, f in pairs(facts) do
+					if f.pause then
+						bump(template_name)
+					end
+				end
+			else
+				error("unknown event " .. tostring(kind))
+			end
+		end
+
+		game:update(now, dt)
+		fake:update(now, dt)
+
+		-- Both sides alike, bit for bit.
+		local game_lists, fake_lists = instances_by_name(game.buffs), instances_by_name(fake._buffs)
+
+		for name in pairs(fake_lists) do
+			if not game_lists[name] then
+				return string.format("frame %d (t %.4f): %s only in the fake", i, now, name), stats
+			end
+		end
+
+		for name, a in pairs(game_lists) do
+			local b = fake_lists[name] or {}
+
+			if #a ~= #b then
+				return string.format("frame %d (t %.4f): %s has %d instances in the game, %d in the fake", i, now, name,
+					#a, #b), stats
+			end
+
+			for k = 1, #a do
+				local x, y = a[k], b[k]
+
+				if x:stack_count() ~= y:stack_count() then
+					return string.format("frame %d (t %.4f): %s stacks %d in the game, %d in the fake", i, now, name,
+						x:stack_count(), y:stack_count()), stats
+				end
+
+				if x:duration() ~= y:duration() then
+					return string.format("frame %d (t %.4f): %s duration() %s in the game, %s in the fake", i, now,
+						name, tostring(x:duration()), tostring(y:duration())), stats
+				end
+
+				if x:finished() ~= y:finished() then
+					return string.format("frame %d (t %.4f): %s finished() %s in the game, %s in the fake", i, now,
+						name, tostring(x:finished()), tostring(y:finished())), stats
+				end
+
+				for _, field in ipairs(CONFORMANCE_FIELDS) do
+					if rawget(x, field) ~= rawget(y, field) then
+						return string.format("frame %d (t %.4f): %s.%s %s in the game, %s in the fake", i, now, name,
+							field, tostring(rawget(x, field)), tostring(rawget(y, field))), stats
+					end
+				end
+			end
+		end
+
+		-- The truth: a stacking template whose instance went.
+		for name in pairs(present) do
+			if not game.stacking[name] then
+				present[name] = nil
+
+				local problem = check_removal(name, i)
+
+				if problem then
+					return problem, stats
+				end
+			end
+		end
+
+		for name in pairs(game.stacking) do
+			present[name] = true
+		end
+
+		-- A poll.
+		if now >= next_poll then
+			next_poll = now + Ref.POLL
+			stats.polls = stats.polls + 1
+
+			for name, buff in pairs(game.stacking) do
+				local f = facts[name]
+
+				if f.timed then
+					Ref.read(buff, now, reading)
+
+					local class, value = Ref.source(f, reading, "host")
+
+					if class == Ref.EXACT then
+						local kind, j = f.drain and "drain" or "window", 0
+
+						if f.drain then
+							j = Ref.ticks_before(reading.next, reading.start + reading.duration, f.interval)
+						end
+
+						local list = polls[name]
+
+						if list == nil then
+							list = {}
+							polls[name] = list
+						end
+
+						if list then
+							list[#list + 1] = { i = i, v = value, kind = kind, n = reading.stacks, j = j,
+								I = f.interval or 0 }
+						end
+					else
+						-- Paused (unknown) or at its last frame (none): the kept polls stop here.
+						polls[name] = false
+					end
+				end
+			end
+		end
+	end
+
+	return nil, stats
+end
+
+local INFINITE_KEYWORDS = { "infinite_flamer_assault_debuff", "infinite_holy_debuff" }
+
+-- A conformance run's random frames: frame times from 1/165 to 1/30 s, 1/30 s in about a fifth of
+-- them and a 0.25-0.35 s hitch in 3 in 100 (as the seeded fights'); applications, three in four of a
+-- timed stacking template, with a burning owner's stat for an interval buff with the burning keyword;
+-- refreshes and add_duration of a template the game has an instance of; the infinite keywords on and
+-- off.
+local function random_script(seed, names, templates)
+	local rnd = lcg(seed)
+	local timed, stacking, burning = {}, {}, {}
+
+	for _, name in ipairs(names) do
+		local template = templates[name]
+
+		if template.max_stacks then
+			stacking[#stacking + 1] = name
+
+			if template.duration then
+				timed[#timed + 1] = name
+			end
+		end
+
+		for _, keyword in ipairs(template.class_name == "interval_buff" and template.keywords or {}) do
+			burning[name] = burning[name] or keyword == "burning"
+		end
+	end
+
+	local on = {}
+
+	return function(_, game)
+		local events = {}
+
+		if rnd(5) == 0 then
+			local name = rnd(4) == 0 and names[1 + rnd(#names)] or timed[1 + rnd(#timed)]
+			local stat = burning[name] and ({ false, 1.4, 2.6 })[1 + rnd(3)] or nil
+
+			events[#events + 1] = { "add", name, 1 + rnd(3), stat or nil }
+		end
+
+		if rnd(30) == 0 then
+			local name = stacking[1 + rnd(#stacking)]
+
+			if game.stacking[name] then
+				events[#events + 1] = { "refresh", name }
+			end
+		end
+
+		if rnd(50) == 0 then
+			local name = stacking[1 + rnd(#stacking)]
+
+			if game.stacking[name] then
+				events[#events + 1] = { "add_duration", name, ({ 0.5, 1, 3 })[1 + rnd(3)] }
+			end
+		end
+
+		if rnd(150) == 0 then
+			local keyword = INFINITE_KEYWORDS[1 + rnd(2)]
+
+			on[keyword] = not on[keyword]
+			events[#events + 1] = { "keyword", keyword, on[keyword] }
+		end
+
+		local r = rnd(100)
+		local dt
+
+		if r < 3 then
+			dt = 0.25 + rnd(101) / 1000
+		elseif r < 25 then
+			dt = 1 / 30
+		else
+			dt = 1 / 165 + rnd(1000) / 1000 * (1 / 30 - 1 / 165)
+		end
+
+		return dt, events
+	end
+end
+
+-- Frames at a steady rate between `low` and `high` fps, with `events` (frame -> events) at the start.
+local function steady_script(seed, low, high, events)
+	local rnd = lcg(seed)
+
+	return function(i)
+		return 1 / (low + rnd(1001) / 1000 * (high - low)), events[i]
+	end
+end
+
 local function hash(text)
 	local h = bit.tobit(2166136261)
 
@@ -422,6 +1059,531 @@ return {
 		t.same(raw._buffs[1]._template_data, {})
 	end },
 
+	{ "the fake buff extension's default timing: _is_server, duration(), finished(), _next_interval_t not ticking",
+		function(t)
+		local fake = new_fake(t, { expire = false })
+
+		t.eq(fake._is_server, true, "a host by default")
+		t.eq(new_fake(t, { is_server = false })._is_server, false)
+
+		fake:add("bleed_long", 10, 6)
+
+		local bleed = fake:instance("bleed_long")
+
+		-- The template's duration, bit for bit; the first tick an interval after the start, kept with it.
+		t.eq(bleed:duration(), 9.5)
+		t.eq(fake.calls["buff:duration"], 1)
+		t.eq(bleed._duration_bonus_multiplier, 1)
+		t.eq(bleed._next_interval_t, 10 + 0.375)
+		fake:set_progress("bleed_long", 0.5, 20)
+		t.eq(bleed._start_time, 20 - 0.5 * 9.5)
+		t.eq(bleed._next_interval_t, 20 - 0.5 * 9.5 + 0.375)
+
+		for k = 1, 40 do
+			fake:update(20 + k * 0.1)
+		end
+
+		t.eq(bleed._next_interval_t, 20 - 0.5 * 9.5 + 0.375, "never ticks")
+		t.eq(bleed:stack_count(), 6, "never drains")
+		t.eq(bleed._finished, false)
+		fake:update(30)
+		t.eq(bleed._finished, true)
+		t.eq(bleed:finished(), false, "a draining template is never finished() (interval_buff.lua:56-64)")
+		t.eq(bleed:stack_count(), 6)
+
+		-- A plain buff: no interval fields; finished() is _finished.
+		fake:add("rending_debuff", 30, 2)
+
+		local rending = fake:instance("rending_debuff")
+
+		t.eq(rawget(rending, "_next_interval_t"), nil)
+		t.eq(rawget(rending, "_duration_bonus_multiplier"), nil)
+		fake:update(36)
+		t.eq(rending:finished(), true)
+		fake:add("rending_debuff", 37)
+		t.eq(rending._finished, false, "a refresh clears _finished (buff.lua:680-700)")
+
+		-- extra_duration and a burning owner's multiplier in duration() and the progress.
+		fake:add_duration("rending_debuff", 3)
+		t.eq(rending:duration(), 8)
+		t.eq(rending._template_data.extra_duration, 3)
+		fake:add_duration("rending_debuff", -3)
+		t.eq(rending._template_data.extra_duration, nil, "0 is nil again (buff.lua:598-605)")
+		fake:add("holy", 40, 1, 2.6)
+		t.eq(fake:instance("holy")._duration_bonus_multiplier, 1 + (2.6 - 1))
+		t.eq(fake:instance("holy"):duration(), 1 * (1 + (2.6 - 1)))
+		fake:add("bleed", 40, 1, 2.6)
+		t.eq(fake:instance("bleed")._duration_bonus_multiplier, 1, "bleed has no burning keyword")
+		fake:update(40.65)
+		t.near(fake:instance("holy")._duration_progress, 1 - 0.65 / 2.6, 1e-12)
+
+		-- The table interval's mean; 0 with start_interval_on_apply.
+		fake:add("psyker_heavy_swings_shock_improved", 41)
+		t.eq(fake:instance("psyker_heavy_swings_shock_improved")._next_interval_t, 41, "start_interval_on_apply")
+
+		-- refresh and add_duration need an instance, as the game's.
+		t.ok(not pcall(fake.refresh, fake, "warp_fire", 41))
+		t.ok(not pcall(fake.add_duration, fake, "warp_fire", 1))
+		fake:refresh("bleed_long", 42)
+		t.eq(bleed._start_time, 42)
+		t.eq(bleed._finished, false)
+		t.eq(bleed._next_interval_t, 42 + 0.375, "kept with the start in the default timing")
+	end },
+
+	{ "the fake buff extension's game timing: ticks with drift, the drain, the cap, the pause, a client's copy",
+		function(t)
+		local fake = new_fake(t, { timing = "game" })
+
+		-- Bleed (1.5 s, a tick each 0.5 s) at 3 stacks from t = 0, frames of 0.125 s: the first tick in
+		-- the first frame after 0.5, the next 0.5 after that frame; the window ends after 1.5, and from
+		-- then each tick takes a stack in its frame.
+		fake:add("bleed", 0, 3)
+
+		local bleed = fake:instance("bleed")
+
+		t.eq(bleed._next_interval_t, 0.5)
+
+		local stacks, ticks = {}, {}
+
+		for k = 1, 30 do
+			fake:update(k * 0.125, 0.125)
+			stacks[k] = fake:current_stacks("bleed")
+
+			if fake:instance("bleed") then
+				ticks[k] = bleed._next_interval_t
+			end
+		end
+
+		t.eq(ticks[4], 0.5, "0.5 < 0.5 is no tick")
+		t.eq(ticks[5], 0.625 + 0.5)
+		t.eq(ticks[10], 1.25 + 0.5)
+		t.eq(bleed._finished, true)
+		t.eq(stacks[14], 3, "finished at 1.625, the tick at 1.875")
+		t.eq(stacks[15], 2)
+		t.eq(stacks[19], 2)
+		t.eq(stacks[20], 1, "the next tick at 2.375 + 0.125")
+		t.eq(stacks[24], 1)
+		t.eq(stacks[25], 0, "the last stack at 3.125, its instance gone")
+		t.eq(fake._stacking_buffs.bleed, nil)
+
+		-- A refresh during the drain clears _finished: the drain waits for the new window.
+		fake:add("bleed_long", 10, 3)
+		fake:update(20, 10)
+		t.eq(fake:instance("bleed_long")._finished, true)
+		t.eq(fake:current_stacks("bleed_long"), 2, "the first tick after the window")
+		fake:update(20.4, 0.4)
+		t.eq(fake:current_stacks("bleed_long"), 1)
+		fake:refresh("bleed_long", 20.4)
+		t.eq(fake:instance("bleed_long")._finished, false)
+		fake:update(21, 0.6)
+		t.eq(fake:current_stacks("bleed_long"), 1, "no stack goes inside the new window")
+
+		-- At the cap an application renews the start and adds no stack; the implicit cap of a template
+		-- without max_stacks_cap (buff_templates.lua:15-17).
+		fake:add("rending_debuff", 30, 20)
+		t.eq(fake:current_stacks("rending_debuff"), 16)
+		fake:add("rending_debuff", 31)
+		t.eq(fake:instance("rending_debuff")._start_time, 31)
+		fake:add("rending_burn_debuff", 30, 25)
+		t.eq(fake:current_stacks("rending_burn_debuff"), 20)
+
+		-- A finished plain buff goes in the update that finishes it, every stack.
+		fake:update(36.01, 0.01)
+		t.eq(fake._stacking_buffs.rending_debuff, nil)
+
+		-- The pause: flamer_assault while its extension has infinite_flamer_assault_debuff. The first
+		-- frame steps the start back to 0.1 s before now, later frames move it by dt.
+		fake:add("flamer_assault", 40, 2)
+		fake:update(41, 1)
+		fake:reset_calls()
+		fake:set_keyword("infinite_flamer_assault_debuff", true)
+		fake:update(41.5, 0.5)
+
+		local burn = fake:instance("flamer_assault")
+
+		t.eq(burn._infinite_duration_enabled, true)
+		t.eq(burn._start_time, 41.5 - (1.5 - 0.1))
+		fake:update(41.75, 0.25)
+		t.eq(burn._start_time, 41.5 - (1.5 - 0.1) + 0.25)
+		t.eq(burn._duration_progress, (4 - (41.75 - burn._start_time)) / 4)
+		t.eq(fake.calls.has_keyword, nil, "the template's check is not a getter call the engine's counts see")
+		t.eq(fake:has_keyword("infinite_flamer_assault_debuff"), true, "held through the rebuilds")
+		t.eq(fake:has_keyword("burning"), true)
+		fake:set_keyword("infinite_flamer_assault_debuff", false)
+		fake:update(42, 0.25)
+		t.eq(burn._infinite_duration_enabled, false)
+
+		-- A client adds nothing itself, and never removes: its copy stays finished.
+		local client = new_fake(t, { timing = "game", is_server = false })
+
+		client:add("bleed", 0, 3)
+		t.eq(#client._buffs, 0)
+		client:rpc_add_buff("rending_debuff", 0)
+		client:rpc_add_buff("bleed", 0)
+		client:rpc_add_buff("bleed", 0.2)
+		t.eq(client:current_stacks("bleed"), 2)
+		t.eq(client:instance("bleed")._start_time, 0.2)
+
+		for k = 1, 80 do
+			client:update(k * 0.125, 0.125)
+		end
+
+		t.eq(client:current_stacks("bleed"), 2)
+		t.eq(client:instance("rending_debuff"):finished(), true)
+		client:rpc_remove_buff(client:instance("bleed"))
+		t.eq(client:current_stacks("bleed"), 1)
+		client:rpc_remove_buff(client:instance("rending_debuff"))
+		t.eq(client:instance("rending_debuff"), nil)
+	end },
+
+	{ "the fake pair: an RPC per stack added or removed, none for renewals, latency and jitter in order, a hot join",
+		function(t)
+		local Fake = support(t, "fake_buff_extension")
+		local templates = fixture(t, "buff_templates").templates
+		local pair = Fake.pair({ templates = templates, latency = 0.1 })
+
+		local function kinds(from)
+			local list = {}
+
+			for k = from or 1, #pair.sent do
+				list[#list + 1] = pair.sent[k].kind
+			end
+
+			return table.concat(list, " ")
+		end
+
+		pair:add("bleed", 1, 3)
+		t.eq(kinds(), "rpc_add_buff rpc_add_buff rpc_add_buff")
+		t.eq(pair.sent[1].due, 1 + 0.1)
+		pair:update(1, 0)
+		t.eq(#pair.client._buffs, 0, "not arrived")
+		pair:update(1.1, 0.1)
+		t.eq(pair.client:current_stacks("bleed"), 3)
+		t.eq(pair.client:instance("bleed")._start_time, 1.1, "the copy starts at the arrival")
+
+		-- To the cap: one message per stack added; the cap's renewals, refresh and add_duration none.
+		pair:add("bleed", 1.2, 20)
+		t.eq(#pair.sent, 16)
+		pair:refresh("bleed", 1.3)
+		pair:add_duration("bleed", 2, 1.3)
+		t.eq(#pair.sent, 16)
+		t.eq(pair.server:instance("bleed")._start_time, 1.3)
+
+		-- Removals: one message per stack; the client keeps its copy until they come.
+		local now, removed_at = 1.3, nil
+
+		while pair.server:instance("bleed") or pair:pending() > 0 do
+			now = now + 1 / 60
+			pair:update(now, 1 / 60)
+
+			if not removed_at and not pair.server:instance("bleed") then
+				removed_at = now
+				t.ok(pair.client:instance("bleed"), "the client's copy stays until its removal arrives")
+			end
+		end
+
+		t.eq(select(2, kinds(17):gsub("rpc_remove_buff", "")), 16)
+		t.eq(pair.client:instance("bleed"), nil)
+		t.ok(now < 20, "the drain's end")
+
+		-- The client's copy of another player's burn has no multiplier; of its own player's, the same.
+		pair:add("holy", 20, 1, 2.6)
+		pair:add("warp_fire", 20, 1, 1.4, true)
+		pair:update(20.1, 0.1)
+		t.eq(pair.server:instance("holy"):duration(), 1 + (2.6 - 1))
+		t.eq(pair.client:instance("holy"):duration(), 1)
+		t.eq(pair.client:instance("warp_fire"):duration(), 8 * (1 + (1.4 - 1)))
+
+		-- Renewed at the cap on the server alone, a plain buff's copy finishes and stays, finished, until
+		-- the server's removals arrive.
+		pair:add("rending_debuff", 21, 16)
+		pair:update(21.1, 0.1)
+
+		local copy, lingered = pair.client:instance("rending_debuff"), 0
+
+		for k = 1, 90 do
+			if k == 29 then
+				pair:add("rending_debuff", 21.1 + k * 0.1)
+				t.eq(pair:pending(), 0, "the cap's renewal sends nothing")
+			end
+
+			pair:update(21.1 + k * 0.1, 0.1)
+
+			if pair.server:instance("rending_debuff") and copy:finished() then
+				lingered = lingered + 1
+				t.eq(pair.client:instance("rending_debuff"), copy)
+				t.eq(copy:stack_count(), 16)
+			end
+		end
+
+		t.ok(lingered >= 25, "frames the copy lingered finished: " .. lingered)
+		t.eq(pair.client:instance("rending_debuff"), nil)
+
+		-- A hot join: a new client, each instance in one message, every copy starting at its arrival.
+		pair:add("bleed_long", 31, 5)
+		pair:add("shock_effect", 31)
+		pair:set_keyword("infinite_holy_debuff", true, 31)
+		pair:update(31.1, 0.1)
+
+		local old = pair.client
+		local sent = #pair.sent
+
+		t.eq(pair.server:instance("warp_fire"), pair.server._buffs[1], "Warpfire burns on (8 x 1.4 s)")
+		pair:add("bleed_long", 31.2)
+		pair:hot_join(31.2)
+		t.ok(pair.client ~= old)
+		t.eq(#pair.client._buffs, 0)
+		t.eq(kinds(sent + 2), "keyword rpc_add_buff rpc_add_buff_with_stacks rpc_add_buff")
+		pair:update(31.3, 0.1)
+		t.eq(pair.client:current_stacks("bleed_long"), 6, "the stack in flight is in the join's message")
+		t.eq(pair.client:instance("bleed_long")._start_time, 31.3)
+		t.eq(pair.client:instance("shock_effect")._start_time, 31.3)
+		t.eq(pair.client:has_keyword("infinite_holy_debuff"), true)
+
+		-- Jitter: each message due latency plus up to jitter after it is sent, never before an earlier one.
+		local jittered = Fake.pair({ templates = templates, latency = 0.05, jitter = 0.3, seed = 7 })
+		local spread, held = false, false
+
+		for k = 1, 200 do
+			jittered:add("minion_weapon_malfunction", k * 0.01)
+		end
+
+		t.eq(#jittered.sent, 200, "a template without stacks: a message per instance")
+
+		for k = 1, #jittered.sent do
+			local m = jittered.sent[k]
+			local earlier = k > 1 and jittered.sent[k - 1].due or -math.huge
+
+			t.ok(m.due >= m.sent + 0.05 and m.due >= earlier, "in order")
+			t.ok(m.due <= m.sent + 0.35 + 1e-12 or m.due == earlier, "latency plus its draw, or held behind")
+			spread = spread or m.due - m.sent > 0.2
+			held = held or m.due == earlier
+		end
+
+		t.ok(spread and held, "the jitter shows, and holds messages back")
+	end },
+
+	{ "the game-timing fake against the game's buff.lua and interval_buff.lua, and the host bounds pinned to them (game source)",
+		function(t)
+		local world = game_buff_world(t)
+		local names = conformance_names(world.templates)
+		local totals = { checked = 0, windows = 0, drains = 0, phase = 0, old_fails = 0, removals = 0 }
+
+		t.ok(#names >= 30, "templates: " .. #names)
+
+		-- Random fights: every frame equal, every kept poll within the bounds.
+		for seed = 1, 12 do
+			local problem, stats = conformance_run(t, world, random_script(seed, names, world.templates), 1500, 100)
+
+			if problem then
+				t.fail("seed " .. seed .. ": " .. problem)
+			end
+
+			for k in pairs(totals) do
+				totals[k] = totals[k] + stats[k]
+			end
+		end
+
+		t.ok(totals.windows > 1000 and totals.drains > 1000 and totals.removals > 100,
+			string.format("windows %d, drains %d, removals %d", totals.windows, totals.drains, totals.removals))
+
+		-- The window phase at a steady 28-32 fps: Phosphor Burn's 36 window ticks and Chordclaw Bleed's
+		-- 25 at 18 stacks drift a frame each. Their times hold the bounds with the window term, and
+		-- fall below -(n + 1) f, the bound without it.
+		for _, case in ipairs({ { "phosphor_burn", 1 }, { "bleed_long", 18 } }) do
+			local script = steady_script(3, 28, 32, { { { "add", case[1], case[2] } } })
+			local problem, stats = conformance_run(t, world, script, 720, 100)
+
+			if problem then
+				t.fail(case[1] .. ": " .. problem)
+			end
+
+			t.eq(stats.removals, 1, case[1] .. " ran out")
+			t.ok(stats.phase > 200, case[1] .. ": frames in the window phase " .. stats.phase)
+
+			if case[1] == "phosphor_burn" then
+				t.ok(stats.old_fails > 0, "the bound without the window term holds, so the run does not pin it")
+			end
+		end
+	end },
+
+	{ "the timer reference: the facts, classes per peer, the combines, the stall counter, the encoding and the bounds",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local templates = fixture(t, "buff_templates").templates
+		local facts = {}
+
+		for name, template in pairs(templates) do
+			facts[name] = Ref.facts(template)
+		end
+
+		-- Short windows (2 s or less) and the silent points.
+		t.eq(facts.bleed.short, true)
+		t.eq(facts.holy.short, true)
+		t.eq(facts.neurotoxin_interval_buff2.short, true)
+		t.eq(facts.bleed_long.short, false)
+		t.eq(facts.neurotoxin_interval_buff3.short, false)
+		t.eq(facts.rending_debuff.drain, false)
+		t.eq(facts.hordes_buff_grenade_explosion_applies_rending_debuff_effect.timed, false)
+		t.eq(facts.bleed_long.silent, 18)
+		t.eq(facts.flamer_assault.silent, 1)
+		t.eq(facts.warp_fire.silent, 1)
+		t.eq(facts.neurotoxin_interval_buff3.silent, 2)
+		t.eq(facts.rending_debuff_medium.silent, 1)
+		t.eq(facts.rending_burn_debuff.silent, 20, "the implicit cap")
+		t.eq(facts.increase_damage_received_while_staggered.silent, 8)
+		t.eq(facts.psyker_force_staff_quick_attack_debuff.silent, 5)
+		t.eq(facts.flamer_assault.pause and facts.holy.pause and not facts.bleed.pause, true)
+
+		-- Each silent point is at most its template's cap.
+		for name, k in pairs(Ref.SILENT_AT) do
+			local template = templates[name]
+
+			t.ok(k >= 1 and k <= (template.max_stacks_cap or template.max_stacks), name)
+		end
+
+		-- The stall budgets: the largest long-window interval, the start offset and 0.4 s, in polls.
+		local function budget(...)
+			local list = {}
+
+			for i, name in ipairs({ ... }) do
+				list[i] = facts[name]
+			end
+
+			return Ref.stall_budget(list)
+		end
+
+		t.eq(budget("bleed_long"), 8)
+		t.eq(budget("neurotoxin_interval_buff", "neurotoxin_interval_buff2", "neurotoxin_interval_buff3",
+			"exploding_toxin_interval_buff"), 9)
+		t.eq(budget("phosphor_burn"), 10)
+		t.eq(budget("flamer_assault"), 14)
+		t.eq(budget("warp_fire"), 17)
+		t.eq(budget("bleed"), false, "a short window has none")
+
+		-- With the default fake's N = S + I, T1 - W is 0.35 s for Phosphor Burn and 0.25 s for
+		-- Chordclaw Bleed: at progress 1 Phosphor Burn shows 21 (26.10.24 showed 20), at 0.5 11 (10),
+		-- and Chordclaw Bleed at 6 stacks and progress 0.5 shows 7 (5).
+		local fake = new_fake(t, { expire = false })
+		local reading = {}
+
+		local function host(name, now)
+			return Ref.text(Ref.encode(Ref.source(facts[name], Ref.read(fake:instance(name), now, reading), "host")))
+		end
+
+		fake:add("phosphor_burn", 10)
+		fake:set_progress("phosphor_burn", 1, 10)
+		t.eq(host("phosphor_burn", 10), "21")
+		fake:set_progress("phosphor_burn", 0.5, 30)
+		t.eq(host("phosphor_burn", 30), "11")
+		fake:add("bleed_long", 10, 6)
+		fake:set_progress("bleed_long", 0.5, 40)
+		t.eq(host("bleed_long", 40), "7", "4.75 + 0.25 + 5 x 0.375")
+		t.eq(fake.calls["buff:duration"], nil, "the reference reads the raw fields")
+
+		-- Host: a window's p x D, nothing at p = 0; a drain without a clock is an estimate; paused.
+		local r = { stacks = 3, progress = 0.5, duration = 5, start = 0, next = 0.5, now = 2.5, paused = false }
+
+		t.same({ Ref.source(facts.rending_debuff, r, "host") }, { Ref.EXACT, 2.5 })
+		r.progress = 0
+		t.same({ Ref.source(facts.rending_debuff, r, "host") }, { Ref.NONE })
+		r.progress, r.duration, r.next = 0.5, 4, 3.25
+		t.same({ Ref.source(facts.flamer_assault, r, "host") }, { Ref.EXACT, (4.25 - 2.5) + 2 * 0.5 },
+			"T1 = 3.25 + ceil(0.75 / 0.5) x 0.5 = 4.25")
+		r.next = 4.75
+		t.same({ Ref.source(facts.flamer_assault, r, "host") }, { Ref.EXACT, (4.75 - 2.5) + 2 * 0.5 }, "N after W")
+		r.now, r.next = 4.7499, 4.7499
+		t.same({ Ref.source(facts.flamer_assault, r, "host") }, { Ref.EXACT, Ref.MIN_LEFT + 2 * 0.5 }, "the minimum")
+		r.now = nil
+		t.same({ Ref.source(facts.flamer_assault, r, "host") }, { Ref.ESTIMATE, 0.5 * 4 + 3 * 0.5 }, "no clock")
+		r.paused = true
+		t.same({ Ref.source(facts.flamer_assault, r, "host") }, { Ref.UNKNOWN, nil, 0 })
+		t.same({ Ref.source(facts.hordes_buff_grenade_explosion_applies_rending_debuff_effect, r, "host") },
+			{ Ref.NONE }, "no duration")
+
+		-- Client: a window below K exact, at K or run out unknown with its floor; a hot-join copy.
+		r = { stacks = 7, progress = 0.5, duration = 5, start = 10, now = 12.5, paused = false }
+		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client") }, { Ref.EXACT, 2.5 })
+		r.stacks = 8
+		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client") }, { Ref.UNKNOWN, nil, 2.5 })
+		r.stacks, r.progress = 1, 0
+		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client") }, { Ref.UNKNOWN, nil, 0 })
+		r.progress = 0.5
+		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client", 10) }, { Ref.UNKNOWN, nil, 0 })
+		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client", 9.9) }, { Ref.EXACT, 2.5 })
+
+		-- Client drains: short always an estimate; long below K an estimate, at K unknown, in the tail.
+		r = { stacks = 16, progress = 0.5, duration = 1.5, start = 0, now = 1, paused = false }
+		t.same({ Ref.source(facts.bleed, r, "client") }, { Ref.ESTIMATE, 0.75 + 16 * 0.5 })
+		r.duration, r.stacks = 9.5, 17
+		t.same({ Ref.source(facts.bleed_long, r, "client") }, { Ref.ESTIMATE, 4.75 + 17 * 0.375 })
+		r.stacks = 18
+		t.same({ Ref.source(facts.bleed_long, r, "client") }, { Ref.UNKNOWN, nil, 0 })
+		r.progress = 0
+		t.same({ Ref.source(facts.bleed_long, r, "client") }, { Ref.TAIL, 18 * 0.375 })
+		r.duration, r.stacks, r.progress = 4, 1, 0.5
+		t.same({ Ref.source(facts.flamer_assault, r, "client") }, { Ref.UNKNOWN, nil, 0 }, "Burn's K is 1")
+
+		-- Combines: the minimum with floors, the maximum.
+		local E, U, N, X, T = Ref.EXACT, Ref.UNKNOWN, Ref.NONE, Ref.ESTIMATE, Ref.TAIL
+
+		t.same({ Ref.combine("min", { { E, 3 }, { U, nil, 4 } }) }, { E, 3 })
+		t.same({ Ref.combine("min", { { E, 5 }, { U, nil, 4 } }) }, { U })
+		t.same({ Ref.combine("min", { { N }, { E, 2 } }) }, { E, 2 })
+		t.same({ Ref.combine("min", { { N } }) }, { N })
+		t.same({ Ref.combine("max", { { E, 3 }, { E, 7 } }) }, { E, 7 })
+		t.same({ Ref.combine("max", { { X, 3 }, { E, 7 } }) }, { X, 7 })
+		t.same({ Ref.combine("max", { { T, 3 }, { E, 7 } }, false) }, { X, 7 })
+		t.same({ Ref.combine("max", { { T, 3 }, { E, 7 } }, true) }, { U })
+		t.same({ Ref.combine("max", { { U }, { E, 7 } }) }, { U })
+
+		-- The stall counter: set at the first tail poll, down to 0 (unknown), again on a change, false
+		-- outside the tail; an inactive entry starts it again.
+		local state, seen = Ref.new_stall(), {}
+
+		for k = 1, 10 do
+			seen[k] = Ref.stall(state, true, 5, 3)
+		end
+
+		t.same(seen, { false, false, false, true, true, true, true, true, true, true })
+		t.eq(Ref.stall(state, true, 4, 3), false, "the sum changed")
+		t.eq(state.counter, 3)
+		Ref.stall(state, false, 4, 3)
+		t.eq(state.counter, false)
+		Ref.stall(state, true, 4, 3)
+		Ref.stall(state, true, 4, 3)
+		Ref.stall_inactive(state)
+		t.eq(Ref.stall(state, true, 4, 3), false)
+		t.eq(state.counter, 3)
+
+		-- The encoding and its text: never "0".
+		t.eq(Ref.text(Ref.encode(N)), "")
+		t.eq(Ref.text(Ref.encode(U)), "?")
+		t.eq(Ref.text(Ref.encode(E, 0.0001)), "1")
+		t.eq(Ref.text(Ref.encode(E, 2)), "2")
+		t.eq(Ref.text(Ref.encode(X, 2.01)), "~3")
+		t.eq(Ref.text(Ref.encode(X, Ref.MIN_LEFT)), "~1")
+
+		-- The host bounds.
+		t.same({ Ref.host_bounds("window", 1, 0, 0.02, 0, 0.3) }, { -0.32, 1 + 0.1 + 0.02 })
+		t.same({ Ref.host_bounds("drain", 3, 0, 0.02, 0.5) }, { -4 * 0.02, 1 + 0.1 + 0.02 })
+		t.same({ Ref.host_bounds("drain", 3, 5, 0.02, 0.5) }, { -9 * 0.02, 1 + 0.1 + 0.02 + 0.5 })
+
+		-- The truth log: the frame a template's last stack went.
+		local log = Ref.log()
+		local server = new_fake(t, { timing = "game" })
+
+		server:add("bleed", 0, 2)
+
+		for k = 1, 40 do
+			server:update(k * 0.125, 0.125)
+			log:frame(k * 0.125, server._buffs)
+		end
+
+		t.eq(log:end_after("bleed", 0), 2.5, "1.875 and 2.5 at 0.125 s frames")
+		t.eq(log:end_after("bleed", 2.5), nil)
+	end },
+
 	{ "the pair's context event sets a key of a buff's template context", function(t)
 		local Parity = support(t, "status_parity")
 		local banner = "dauntless_ability_banner_vs_monsters_damage_taken_multiplier"
@@ -519,6 +1681,36 @@ return {
 		t.eq(env.G.ScriptUnit.has_extension("nobody", "buff_system"), nil)
 		t.eq(env:load("Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures.lua"), "replaced")
 		t.eq(env.mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures"), "replaced")
+	end },
+
+	{ "the test env's clocks: every timer, a gameplay clock of its own (an offset and a pause), none", function(t)
+		local env = t.Env.new()
+		local time = env.G.Managers.time
+
+		env.t = 5
+		t.eq(time:has_timer("gameplay"), true)
+		t.eq(time:has_timer("main"), true)
+		t.eq(time:time("gameplay"), 5)
+		t.eq(time:time("main"), 5)
+
+		env:set_gameplay_clock({ offset = 100, pause_from = 10, pause_to = 12 })
+		t.eq(time:time("gameplay"), 105)
+		t.eq(time:time("main"), 5)
+		t.eq(time:time("ui"), 5)
+		env.t = 11
+		t.eq(time:time("gameplay"), 110, "held in the pause")
+		env.t = 13
+		t.eq(time:time("gameplay"), 111, "behind by the pause after it")
+		t.eq(env:gameplay_time(), 111)
+
+		env:set_gameplay_clock(false)
+		t.eq(time:has_timer("gameplay"), false)
+		t.eq(time:has_timer("main"), true)
+		t.ok(not pcall(time.time, time, "gameplay"))
+		t.eq(time:time("main"), 13)
+
+		env:set_gameplay_clock(nil)
+		t.eq(time:time("gameplay"), 13)
 	end },
 
 	{ "the marker driver changes settings in Healthbars.lua's order", function(t)
