@@ -710,6 +710,49 @@ local function hash(text)
 	return bit.tohex(h)
 end
 
+-- A value written out the same in every process: tables with their keys sorted (numbers before
+-- strings), numbers with 17 digits, strings quoted. pairs() alone would not do: the order of string
+-- keys changes with each process's string hashes.
+local function key_less(a, b)
+	local ta, tb = type(a), type(b)
+
+	if ta ~= tb then
+		return ta < tb
+	end
+
+	return a < b
+end
+
+local function canonical(value, out)
+	local kind = type(value)
+
+	if kind == "number" then
+		out[#out + 1] = string.format("%.17g", value)
+	elseif kind == "string" then
+		out[#out + 1] = string.format("%q", value)
+	elseif kind == "table" then
+		local keys = {}
+
+		for k in pairs(value) do
+			keys[#keys + 1] = k
+		end
+
+		table.sort(keys, key_less)
+		out[#out + 1] = "{"
+
+		for i = 1, #keys do
+			canonical(keys[i], out)
+			out[#out + 1] = "="
+			canonical(value[keys[i]], out)
+			out[#out + 1] = ","
+		end
+
+		out[#out + 1] = "}"
+	else
+		out[#out + 1] = tostring(value)
+	end
+end
+
 -- Runs every scenario of a group; fails at the first difference. Returns the frames that showed
 -- an indicator, the frames in which a boss widget took the reduced check (the oracle left
 -- indicators out) and those of them in which the current boss widget held an indicator that draws
@@ -1899,6 +1942,63 @@ return {
 		-- at frame 81. They are not drains' tails, which now always count their stacks down on a host.
 		t.eq(overflow["R fuzz 176"], 331, "seed 176: frames beyond the oracle's slots")
 		t.eq(blank["R fuzz 176"], 7, "seed 176: frames of them with a numbers-only DoT that draws nothing")
+	end },
+
+	-- S10: increment 14's display values come from a third generator of their own, so every seeded
+	-- run keeps the draws of the first generator and of increment 13's second (Sanctification's). One
+	-- FNV-1a hash over every seeded run the tests make (group R's 40 seeds and seed 176, the forced
+	-- schedule's 12, the R3 twin's 40 host and 40 client runs): its options (the breed by name), its
+	-- frame times and its events, those of the third generator left out. db47550 and 34ab331 give the
+	-- same hash over all their events.
+	{ "the seeded runs keep their draws: options, frame times and the first two generators' events as db47550's (S10)",
+		function(t)
+		local Scenarios = scenarios_of(t)
+		local parts, runs, events, added = {}, 0, 0, 0
+
+		for _, spec in ipairs({ { 40, 600, 1 }, { 1, 600, 176 }, { 12, 300, 1001 }, { 40, 400, 4001 },
+			{ 40, 400, 5001 } }) do
+			for _, run in ipairs(Scenarios.fuzz(t, spec[1], spec[2], spec[3])) do
+				local options = {}
+
+				for k, v in pairs(run.options) do
+					options[k] = v
+				end
+
+				options.breed = run.options.breed.name
+				runs = runs + 1
+				parts[#parts + 1] = "R " .. run.seed .. " " .. run.frames .. " "
+				canonical(options, parts)
+				parts[#parts + 1] = "\n"
+
+				for f = 1, run.frames do
+					local list = run.events[f]
+
+					parts[#parts + 1] = string.format("%d %.17g", f, run.dt(f))
+
+					for i = 1, list and #list or 0 do
+						local event = list[i]
+
+						if run.added_events[event] then
+							-- The third generator draws after every other event of its frame.
+							t.eq(i, #list, "seed " .. run.seed .. ", frame " .. f .. ": the third generator's last")
+							t.ok(event[1] == "set" and event[2]:find("_display$"), "a display setting")
+							added = added + 1
+						else
+							parts[#parts + 1] = " "
+							canonical(event, parts)
+							events = events + 1
+						end
+					end
+
+					parts[#parts + 1] = "\n"
+				end
+			end
+		end
+
+		t.eq(runs, 133, "seeded runs")
+		t.eq(events, 29253, "events of the first two generators")
+		t.ok(added > 1000, "events of the third: " .. added)
+		t.eq(hash(table.concat(parts)), "f3ed9685", "FNV-1a hash")
 	end },
 
 	{ "the forced schedule makes the oracle poll in the frames the current side polled", function(t)

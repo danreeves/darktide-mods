@@ -1439,7 +1439,9 @@ end
 -- Group R: `count` seeded runs of `frames` frames each, from seed `first` (default 1). The settings
 -- of the indicators added after FUZZ_IDS (Sanctification's toggle, display and colour) change from a
 -- generator of their own, and the display values increment 14 added (ADDED_MODES) from a third, each
--- frame's after the others, so every seed's other events stay as they were.
+-- frame's after the others, so every seed's other events stay as they were. Each run also has
+-- added_events, the third generator's events as a set of their tables, which test_status_parity's
+-- S10 test leaves out of its hash.
 function Scenarios.fuzz(t, count, frames, first)
 	local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 	local names = fixture.names
@@ -1473,6 +1475,7 @@ function Scenarios.fuzz(t, count, frames, first)
 		local rnd_added = lcg(seed * 104729)
 		local rnd_time = lcg(seed * 1299709)
 		local events, at = new_events()
+		local added_events = {}
 		local dts = {}
 		local death = seed % 3 == 0 and math.floor(frames * (0.6 + rnd(30) / 100)) or nil
 
@@ -1568,8 +1571,10 @@ function Scenarios.fuzz(t, count, frames, first)
 
 			if rnd_time(50) == 0 then
 				local mode = added_modes[1 + rnd_time(#added_modes)]
+				local event = { "set", mode[1], mode[2][1 + rnd_time(#mode[2])] }
 
-				at(f, { "set", mode[1], mode[2][1 + rnd_time(#mode[2])] })
+				added_events[event] = true
+				at(f, event)
 			end
 
 			-- 1/165 to 1/30 s, with UIThrottle-like 1/30 steps and 0.25-0.35 s hitches.
@@ -1602,6 +1607,7 @@ function Scenarios.fuzz(t, count, frames, first)
 				return dts[f]
 			end,
 			events = events,
+			added_events = added_events,
 		}
 	end
 
