@@ -17,7 +17,9 @@
 -- runs those.
 -- Mutants.QUIET change the poll's short path for an enemy with nothing on it (D2); quiet_check
 -- catches them on the engine alone (test_status.lua), the twin those marked `twin` on both
--- renderers (test_r_parity.lua).
+-- renderers (test_r_parity.lua). Mutants.CLIENT change the timer model's client rules
+-- (increment 14), which the pair's host rules never run: client_check catches them on the engine
+-- alone (test_status.lua).
 
 local Mutants = {}
 
@@ -541,6 +543,233 @@ Mutants.ENGINE = {
 		scenarios = named("A timer no duration"),
 	},
 }
+
+-- A client's Time (s) on an engine loaded with `sources` (nil: the real one), with Bleed, Burn,
+-- Warpfire and Toxin timed (support/timed_registry.lua): windows below and at their silent points,
+-- a copy run out, silent_at, Brittleness's floors, short and long drains, Toxin's maximum, the stall
+-- counter (per state, set at the first tail poll, its budgets, the long windows' stacks), the texts,
+-- the peer read per poll. Values worked out by hand. Returns nil or the first problem; an error is a
+-- problem too.
+function Mutants.client_check(t, sources)
+	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+	local Timed = dofile(t.root .. "tests/Healthbars/support/timed_registry.lua")
+	local problem
+
+	local function run()
+		local default = Engine.new(t, { sources = sources }).Status.DEFAULT_REGISTRY
+		local engine = Engine.new(t, { sources = sources, registry = Timed.registry(default), settings = Timed.SETTINGS })
+		local fake = engine:fake({ expire = false, is_server = false })
+		local st = engine:state()
+
+		local function set(f, name, n, p)
+			local buff = f:instance(name)
+
+			if not buff then
+				f:add(name, 0)
+				buff = f:instance(name)
+			end
+
+			buff.__d.stacks, buff._template_context.stack_count = n, n
+			buff.__d.progress, buff._duration_progress = p, p
+		end
+
+		-- Polls `state` on `f` and checks entry `id`'s time (within 1e-9) and, if given, its text.
+		local function expect(state, f, id, value, text, label)
+			engine:poll(state, f)
+
+			local time = state.time[engine.index[id]]
+			local same = time == value or type(time) == "number" and type(value) == "number" and math.abs(time - value) < 1e-9
+
+			if not same then
+				problem = problem or string.format("%s: %s's time %s, expected %s", label, id, tostring(time), tostring(value))
+			elseif text and engine:present(state, id).text ~= text then
+				problem = problem or string.format("%s: %s's text %q, expected %q", label, id,
+					engine:present(state, id).text, text)
+			end
+		end
+
+		local budgets = engine.Status.stall_budgets()
+
+		for id, budget in pairs({ chordclaw_bleed = 8, toxin = 9, phosphor_burn = 10, burn = 14, warpfire = 17 }) do
+			if budgets[id] ~= budget then
+				problem = problem or string.format("%s's stall budget %s, expected %d", id, tostring(budgets[id]), budget)
+			end
+		end
+
+		-- Windows: Skullcrusher's silent point is its cap, 8; a copy at progress 0 has run out.
+		set(fake, "increase_damage_received_while_staggered", 7, 0.5)
+		expect(st, fake, "skullcrusher", 2.5, "3", "Skullcrusher at 7")
+		set(fake, "increase_damage_received_while_staggered", 8, 0.5)
+		expect(st, fake, "skullcrusher", true, "?", "Skullcrusher at 8")
+		set(fake, "increase_damage_received_while_staggered", 3, 0)
+		expect(st, fake, "skullcrusher", true, "?", "Skullcrusher run out")
+		fake:clear()
+
+		-- Brittleness: rending_debuff_medium silent from 1 (silent_at), its floor against rending_debuff.
+		set(fake, "rending_debuff_medium", 1, 0.5)
+		expect(st, fake, "brittleness", true, "?", "rending_debuff_medium at 1")
+		set(fake, "rending_debuff", 4, 0.6)
+		expect(st, fake, "brittleness", true, "?", "3 s after a floor of 2.5 s")
+		set(fake, "rending_debuff", 4, 0.4)
+		expect(st, fake, "brittleness", 2, "2", "2 s before a floor of 2.5 s")
+		fake:clear()
+
+		-- Drains: short windows estimated at their caps; Toxin the longest of its templates.
+		set(fake, "holy", 20, 0.5)
+		expect(st, fake, "sanctification", -20.5, "~21", "Sanctification at 20")
+		set(fake, "neurotoxin_interval_buff", 3, 0.5)
+		set(fake, "neurotoxin_interval_buff2", 5, 0.5)
+		expect(st, fake, "toxin", -3.5, "~4", "Toxin")
+		fake:clear()
+
+		-- The stall counter: Chordclaw Bleed's tail at 5 stacks after its window, on two enemies 3 polls
+		-- apart (each its own counter): ~2 for 8 polls, then ?.
+		local other, other_st = engine:fake({ expire = false, is_server = false }), engine:state()
+
+		set(fake, "bleed_long", 5, 0.2)
+		expect(st, fake, "chordclaw_bleed", -(1.9 + 1.875), "~4", "the window")
+		set(fake, "bleed_long", 5, 0)
+
+		for k = 1, 11 do
+			if k == 4 then
+				set(other, "bleed_long", 3, 0)
+			end
+
+			expect(st, fake, "chordclaw_bleed", k <= 8 and -1.875 or true, k <= 8 and "~2" or "?", "tail poll " .. k)
+
+			if k >= 4 then
+				expect(other_st, other, "chordclaw_bleed", k <= 11 and -1.125 or true, nil, "the other's tail poll " .. k - 3)
+			end
+		end
+
+		expect(other_st, other, "chordclaw_bleed", true, "?", "the other's tail poll 9")
+
+		-- Toxin: only the long windows' stacks count, while the short one's change every poll.
+		fake:clear()
+		engine:poll(st, fake)
+		set(fake, "neurotoxin_interval_buff3", 4, 0)
+
+		for k = 1, 10 do
+			set(fake, "neurotoxin_interval_buff2", 1 + k % 2, 0.5)
+			expect(st, fake, "toxin", k <= 9 and -1.4 or true, nil, "Toxin's tail poll " .. k)
+		end
+
+		-- The peer per poll: a host's extension first, then the client's again.
+		local host = engine:fake({ expire = false })
+
+		set(host, "increase_damage_received_while_staggered", 8, 0.5)
+		expect(engine:state(), host, "skullcrusher", 2.5, "3", "a host at 8")
+		set(fake, "increase_damage_received_while_staggered", 8, 0.5)
+		expect(st, fake, "skullcrusher", true, "?", "the client after a host")
+	end
+
+	local ok, err = pcall(run)
+
+	if not ok then
+		return "error: " .. tostring(err)
+	end
+
+	return problem
+end
+
+-- Mutants of the timer model on a client (increment 14): Mutants.client_check catches them, and
+-- test_status.lua's case and pair tests too.
+Mutants.CLIENT = {
+	{
+		name = "client: a window is exact at its silent point",
+		edits = { { "\t\t\t\tif progress > 0 and stacks < S_SILENT[s] then\n", "\t\t\t\tif progress > 0 then\n" } },
+	},
+	{
+		name = "client: a window is exact at its silent point (off by one)",
+		edits = { { "\t\t\t\tif progress > 0 and stacks < S_SILENT[s] then\n",
+			"\t\t\t\tif progress > 0 and stacks <= S_SILENT[s] then\n" } },
+	},
+	{
+		name = "client: silent_at is not read",
+		edits = { { "S_SILENT[s] = template ~= nil and (silent_at and silent_at[name] or template.max_stacks_cap or",
+			"S_SILENT[s] = template ~= nil and (template.max_stacks_cap or" } },
+	},
+	{
+		name = "client: a window run out shows its 0 s",
+		edits = { { "\t\t\t\tif progress > 0 and stacks < S_SILENT[s] then\n", "\t\t\t\tif stacks < S_SILENT[s] then\n" } },
+	},
+	{
+		name = "client: no stall counter",
+		edits = { { "\t\t\t\tif counter == 0 then\n\t\t\t\t\tunknown = true\n", "\t\t\t\tif false then\n\t\t\t\t\tunknown = true\n" } },
+	},
+	{
+		name = "client: the stall budget leaves out the interval",
+		edits = { { "math_ceil((interval + offset + STALL_SLACK) / POLL_INTERVAL - 1e-9)",
+			"math_ceil((offset + STALL_SLACK) / POLL_INTERVAL - 1e-9)" } },
+	},
+	{
+		name = "client: the stall budget leaves out the start offset",
+		edits = { { "math_ceil((interval + offset + STALL_SLACK) / POLL_INTERVAL - 1e-9)",
+			"math_ceil((interval + STALL_SLACK) / POLL_INTERVAL - 1e-9)" } },
+	},
+	{
+		name = "client: the stall budget takes the shortest interval",
+		edits = { { "if not interval or S_INTERVAL[s] > interval then", "if not interval or S_INTERVAL[s] < interval then" } },
+	},
+	{
+		name = "client: a short window is unknown at its silent point",
+		edits = { { "\t\t\tif S_SHORT[s] then\n\t\t\t\tS_Q[s], S_LEFT[s] = 2, estimate\n",
+			"\t\t\tif false then\n\t\t\t\tS_Q[s], S_LEFT[s] = 2, estimate\n" } },
+	},
+	{
+		name = "client: a drain entry takes its soonest source",
+		edits = { { "\t\t\t\t\t\t\tif left > best then\n\t\t\t\t\t\t\t\tbest = left\n\t\t\t\t\t\t\tend\n\t\t\t\t\t\tend\n" ..
+			"\t\t\t\t\tend\n\t\t\t\tend\n\t\t\tend\n\n\t\t\t-- The stall counter",
+			"\t\t\t\t\t\t\tif best == 0 or left < best then\n\t\t\t\t\t\t\t\tbest = left\n\t\t\t\t\t\t\tend\n\t\t\t\t\t\tend\n" ..
+			"\t\t\t\t\tend\n\t\t\t\tend\n\t\t\tend\n\n\t\t\t-- The stall counter" } },
+	},
+	{
+		name = "client: Brittleness's minimum leaves out the floors",
+		edits = { { "\t\tif best ~= math_huge and best <= floor then\n", "\t\tif best ~= math_huge then\n" } },
+	},
+	{
+		name = "client: the stall counter counts all of a drain's stacks",
+		edits = { { "\t\t\t\t\t\tif not S_SHORT[s] then\n\t\t\t\t\t\t\tlong, sum = true, sum + stacks\n",
+			"\t\t\t\t\t\tsum = sum + stacks\n\n\t\t\t\t\t\tif not S_SHORT[s] then\n\t\t\t\t\t\t\tlong = true\n" } },
+	},
+	{
+		name = "client: a stall counter of false counts down",
+		edits = { { "if counter == false or sum ~= st.tlong[i] or not st.on[i] or st.time[i] == false then",
+			"if counter ~= false and (sum ~= st.tlong[i] or not st.on[i] or st.time[i] == false) then" },
+			{ "\t\t\t\telseif counter > 0 then\n\t\t\t\t\tcounter = counter - 1\n",
+				"\t\t\t\telseif (counter or E_STALL[i]) > 0 then\n\t\t\t\t\tcounter = (counter or E_STALL[i]) - 1\n" } },
+	},
+	{
+		name = "client: one stall counter per entry for every state",
+		edits = { { "\t\t\tlocal st = T_ST\n\t\t\tlocal tstall = st.tstall\n",
+			"\t\t\tlocal st = T_ST\n\t\t\tlocal tstall = E_SILENT_AT\n" },
+			{ "\t\t\t\tif counter == false or sum ~= st.tlong[i] or not st.on[i] or st.time[i] == false then",
+				"\t\t\t\tif counter == false or sum ~= st.tlong[i] then" } },
+	},
+	{
+		name = "client: an estimate without its ~",
+		edits = { { "\t\t\ttext = \"~\" .. -key\n", "\t\t\ttext = tostring(-key)\n" } },
+	},
+	{
+		name = "client: an unknown time shows nothing",
+		edits = { { "\t\telseif time == true then\n\t\t\treturn \"?\"\n", "\t\telseif time == true then\n\t\t\treturn \"\"\n" } },
+	},
+	{
+		name = "client: the peer inverted",
+		edits = { { "\t\t\t\tT_SERVER = is_server == true\n", "\t\t\t\tT_SERVER = is_server ~= true\n" } },
+	},
+	{
+		name = "client: the peer kept from the load's first poll",
+		edits = { { "\t\t\t\tlocal is_server = ext._is_server\n",
+			"\t\t\t\tlocal is_server = TIMER.first_peer\n\n\t\t\t\tif is_server == nil then\n" ..
+				"\t\t\t\t\tis_server = ext._is_server\n\t\t\t\t\tTIMER.first_peer = is_server\n\t\t\t\tend\n" } },
+	},
+}
+
+for _, mutant in ipairs(Mutants.CLIENT) do
+	mutant.path = STATUS
+	mutant.check = Mutants.client_check
+end
 
 -- A poll's short path for an enemy with nothing on it (D2; HealthbarsStatus.lua's poll) on an engine
 -- loaded with `sources` (nil: the real one), through each of its guards: what the full path gives,

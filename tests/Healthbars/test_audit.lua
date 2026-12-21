@@ -3,6 +3,10 @@
 -- stat that the status engine does not track, each of which must be reviewed in
 -- fixtures/audit_review.lua. Its live mode (dt-cli, in the game) runs here only against stand-ins,
 -- for where it finds the status engine.
+--
+-- Increment 14: the renewal call sites of the timed templates (tools/renewal_sites.lua), the appliers
+-- whose maxima the registry's silent points stand for, pinned to the game's (fixtures/renewal_sites.lua),
+-- and the scan itself on texts of its own.
 
 local function audit(t)
 	return dofile(t.root .. "tests/Healthbars/tools/audit_buffs.lua")
@@ -294,5 +298,114 @@ return {
 
 		t.eq(count(review), 108)
 		t.same(classes, { [2] = 15, [3] = 1, [4] = 81, [5] = 11 })
+	end },
+
+	-- Increment 14: the appliers that renew a timed template without telling a client (UT-12).
+	{ "the game's renewal call sites of the timed templates are the pinned ones (game source)", function(t)
+		t.need_game_source()
+
+		local Sites = dofile(t.root .. "tests/Healthbars/tools/renewal_sites.lua")
+		local engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua").new(t)
+		local names = Sites.names(engine.Status.DEFAULT_REGISTRY)
+		local sites = Sites.scan(t.Env.game_source(), names)
+		local pinned = dofile(t.root .. "tests/Healthbars/fixtures/renewal_sites.lua")
+		local count_of = {}
+		local differences = {}
+
+		-- Every DoT's templates and every timed debuff's, Brittleness's nine among them.
+		t.eq(#names, 22)
+
+		for _, site in ipairs(sites) do
+			count_of[site] = (count_of[site] or 0) + 1
+		end
+
+		for _, site in ipairs(pinned) do
+			count_of[site] = (count_of[site] or 0) - 1
+		end
+
+		for site, n in pairs(count_of) do
+			if n ~= 0 then
+				differences[#differences + 1] = (n > 0 and "new: " or "gone: ") .. site
+			end
+		end
+
+		table.sort(differences)
+		t.eq(#differences, 0, "the game's renewal sites changed; check their maxima against silent_at and the " ..
+			"caps (HealthbarsStatus.lua), then write fixtures/renewal_sites.lua again:\n" .. table.concat(differences, "\n"))
+
+		-- The sites behind the registry's silent points and the stall counters' start offsets (increment
+		-- 14's design, 3.1): the combat sword p2's special at 1, the flamers' renewals and their burns'
+		-- start up to 0.3 s and 0.5 s ahead, the Hive Scum spread from 2.
+		for _, site in ipairs({
+			"scripts/settings/buff/weapon_buff_templates.lua max rending_debuff_medium 1",
+			"scripts/extension_systems/weapon/actions/action_shoot_flamer_gas.lua local local max_stacks = self._dot_max_stacks",
+			"scripts/extension_systems/weapon/actions/action_shoot_flamer_gas_burst.lua local local max_stacks = " ..
+				"self._dot_max_stacks",
+			"scripts/settings/buff/archetype_buff_templates/broker_buff_templates.lua refresh " ..
+				"templates.broker_passive_toxin_spread_on_kills.proc_func | elseif max_stacks_to_add <= current_stacks then",
+			"scripts/settings/buff/weapon_traits_buff_templates/base_weapon_trait_buff_templates.lua max warp_fire 6",
+		}) do
+			t.ok(count_of[site] ~= nil, "a pinned site: " .. site)
+		end
+
+		for _, game_file in ipairs({ "scripts/extension_systems/weapon/actions/action_shoot_flamer_gas.lua",
+			"scripts/extension_systems/weapon/actions/action_shoot_flamer_gas_burst.lua" }) do
+			local file = assert(io.open(t.Env.game_source() .. game_file, "rb"))
+			local text = file:read("*a")
+
+			file:close()
+			t.ok(text:find("local start_time_with_offset = t + math.random() * 0.", 1, true), game_file ..
+				": the burn's start offset")
+		end
+	end },
+
+	{ "the renewal call sites' scan: refresh calls, procs' maxima, named templates, local and talent maxima", function(t)
+		local Sites = dofile(t.root .. "tests/Healthbars/tools/renewal_sites.lua")
+		local files = {
+			{ "scripts/settings/buff/example_buff_templates.lua", table.concat({
+				"local talent_settings = TalentSettings.example",
+				"local local_max_stacks = 3",
+				"local templates = {}",
+				"templates.burner = {",
+				"\ttarget_buff_data = {",
+				"\t\tinternal_buff_name = \"flamer_assault\",",
+				"\t\tmax_stacks = 6,",
+				"\t},",
+				"\tproc_func = function (params, template_data, template_context, t)",
+				"\t\tlocal max_stacks = talent_settings.example_burn.max_stacks",
+				"\t\tif current_stacks < max_stacks then",
+				"\t\t\tbuff_extension:add_internally_controlled_buff(\"flamer_assault\", t)",
+				"\t\telseif current_stacks == max_stacks then",
+				"\t\t\tbuff_extension:refresh_duration_of_stacking_buff(\"flamer_assault\", t)",
+				"\t\tend",
+				"\tend,",
+				"}",
+				"templates.other = { max_stacks = 1 }",
+				"return templates",
+			}, "\n") },
+			{ "scripts/settings/talent/talent_settings_example.lua", table.concat({
+				"local talent_settings = {",
+				"\texample_burn = {",
+				"\t\tmax_stacks = 4,",
+				"\t},",
+				"}",
+				"return talent_settings",
+			}, "\n") },
+		}
+
+		local sites = Sites.scan_texts(files, { "flamer_assault" })
+
+		t.same(sites, {
+			"scripts/settings/buff/example_buff_templates.lua local local local_max_stacks = 3",
+			"scripts/settings/buff/example_buff_templates.lua local local max_stacks = talent_settings.example_burn.max_stacks",
+			"scripts/settings/buff/example_buff_templates.lua max flamer_assault 6",
+			"scripts/settings/buff/example_buff_templates.lua name flamer_assault x3",
+			"scripts/settings/buff/example_buff_templates.lua refresh templates.burner.proc_func | elseif current_stacks == " ..
+				"max_stacks then",
+			"scripts/settings/buff/example_buff_templates.lua talent example_burn.max_stacks = 4",
+		})
+		t.same(Sites.names({ { id = "a", category = "dot", sources = { { "b" }, { "a" } } },
+			{ id = "c", category = "debuff", sources = { { "c" } } }, { id = "d", category = "debuff", time = "window",
+			sources = { { "d" } } } }), { "a", "b", "d" })
 	end },
 }

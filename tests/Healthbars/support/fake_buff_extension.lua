@@ -1129,11 +1129,13 @@ function Pair:_send(kind, buff, stacks, burning_duration, keyword, on)
 end
 
 -- `count` applications on the server at t, as add_internally_controlled_buff; `own`: by the
--- client's own player.
-function Pair:add(name, t, count, burning_duration, own)
+-- client's own player; `offset`: seconds the server's buff starts after t, as a flamer or a shotgun
+-- shell starts it (action_shoot_flamer_gas.lua:398, action_shoot_flamer_gas_burst.lua:340,
+-- action_shoot_pellets.lua:766), while its messages leave at t.
+function Pair:add(name, t, count, burning_duration, own, offset)
 	self.now = t
 	self._own = own and true or false
-	self.server:add(name, t, count, burning_duration)
+	self.server:add(name, t + (offset or 0), count, burning_duration)
 	self._own = false
 end
 

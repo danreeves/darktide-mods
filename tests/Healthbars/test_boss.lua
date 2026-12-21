@@ -7210,4 +7210,60 @@ return {
 		t.ok(held >= 55, "frames with the gameplay clock held: " .. held)
 		t.eq(fake:instance("bleed_long"), nil, "Chordclaw Bleed drained")
 	end },
+
+	{ "Time (s) on a client's boss bar: ? at a silent point, a number below it, a drain's estimate and its stalled tail, a write per changed text, never 0",
+		function(t)
+		local world = world_of(t, { settings = { skullcrusher_display = "time", chordclaw_bleed_display = "time" } })
+		local _, Layout = world:status()
+		local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+		local seen, last, changes, writes = {}, nil, 0, 0
+
+		-- A client's copies: its rules (the extension's _is_server), and copies that stay when they run
+		-- out, until the server's removal arrives.
+		fake._is_server = false
+		fake:add("increase_damage_received_while_staggered", world.now, 7)
+		fake:add("bleed_long", world.now, 4)
+		world:start(unit)
+
+		for frame = 1, 60 * 5 do
+			-- Skullcrusher reaches its cap, 8, at 1.5 s, where a renewal is not sent: "?". Chordclaw
+			-- Bleed's copy ends its window at 2.5 s: its tail's estimate, 4 x 0.375 s, until its stall
+			-- counter, 8 polls without a removal, calls it unknown.
+			if frame == 90 then
+				fake:add("increase_damage_received_while_staggered", world.now)
+			elseif frame == 150 then
+				fake:set_progress("bleed_long", 0, world.now)
+			end
+
+			local before = Layout.counters.boss_writes
+
+			world:frame()
+
+			local bar = world:mapping()[1]
+			local widget = bar and world:indicator(bar.group)
+			local texts = {}
+
+			writes = writes + Layout.counters.boss_writes - before
+
+			for slot = 1, 16 do
+				local text = widget and widget.content["boss_status_stacks_" .. slot] or ""
+
+				t.ok(text == "" or text == "?" or text:match("^~?[1-9]%d*$"), "a slot's text: " .. text)
+				texts[slot] = text
+				seen[text] = (seen[text] or 0) + 1
+			end
+
+			local snapshot = table.concat(texts, "|")
+
+			if last ~= nil and snapshot ~= last then
+				changes = changes + 1
+			end
+
+			last = snapshot
+		end
+
+		t.eq(writes, changes + 1, "writes: one per changed text, after the first")
+		t.ok(seen["?"] and seen["~2"] and seen["~11"] and seen["5"], "the texts: a number, estimates and ?")
+		t.ok(seen["?"] > 200, "frames with ?: " .. tostring(seen["?"]))
+	end },
 }

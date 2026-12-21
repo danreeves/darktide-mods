@@ -25,7 +25,8 @@
 --   393-441; buff_extension_base.lua:1468-1515). After a hot join every copy starts at its arrival
 --   (minion_buff_extension.lua:33-74).
 --
--- Values (seconds) and classes, per source (Ref.source) and per entry (Ref.combine):
+-- Values (seconds) and classes, per source (Ref.source) and per entry (Ref.combine; Ref.entry runs
+-- both with a client's stall counter):
 --   NONE      no time: no duration, a host window at progress 0 (only the frame with t = S + D)
 --   EXACT     a time the reader can know: a host's window p x D and drain (below); a client's window
 --             below its silent point K while p > 0
@@ -43,8 +44,9 @@
 -- "", "?", ceil(value), "~" .. ceil(-value).
 --
 -- Truth (Ref.log): the frames at which a server's copy loses its last stack of a template; the time
--- left at a poll is that frame's time minus the poll's. Bounds (Ref.host_bounds): how far a shown
--- time may be from that truth on a host, with f the longest frame between the poll and the removal.
+-- left at a poll is that frame's time minus the poll's. Bounds (Ref.host_bounds, Ref.client_bounds):
+-- how far a shown time may be from that truth on a host, and on a client from its copy's removal,
+-- with f the longest frame between the poll and the removal.
 --
 -- Ref.oracle: the host model as the ddf28d8 oracle's intended corrections of increment 14 call it
 -- (support/oracle_corrections.lua), on a buff extension's instance of a template.
@@ -371,6 +373,38 @@ function Ref.combine(kind, results, stalled)
 	return NONE
 end
 
+-- An entry at one poll: `kind` "min" or "max", `sources` an array of { facts, reading } for its
+-- sources with stacks, `peer` and `join_until` as Ref.source; for a client's "max" entry `stall` its
+-- stall state (Ref.new_stall) and `budget` (Ref.stall_budget): the counter runs while every
+-- long-window drain with stacks is in its tail, over the sum of their stacks. Returns class and
+-- seconds, as Ref.combine.
+function Ref.entry(kind, sources, peer, join_until, stall, budget)
+	local results, long, tail, sum = {}, false, true, 0
+
+	for k = 1, #sources do
+		local f, r = sources[k][1], sources[k][2]
+		local class, seconds, floor = Ref.source(f, r, peer, join_until)
+
+		results[k] = { class, seconds, floor }
+
+		if f.drain and not f.short then
+			long, sum = true, sum + r.stacks
+
+			if class ~= TAIL then
+				tail = false
+			end
+		end
+	end
+
+	local stalled = false
+
+	if kind == "max" and peer == "client" and stall then
+		stalled = Ref.stall(stall, long and tail, sum, budget)
+	end
+
+	return Ref.combine(kind, results, stalled)
+end
+
 -- The encoding of a class and its seconds, and its text.
 function Ref.encode(class, seconds)
 	if class == NONE then
@@ -411,6 +445,26 @@ function Ref.host_bounds(kind, n, j, f, I, o)
 	end
 
 	return -(j + n + 1) * f, 1 + Ref.POLL + f + I
+end
+
+-- Client bounds of shown - true, shown the text's number at any frame until the next poll and true
+-- the time from that frame until the client's copy loses the shown window, or the entry's last
+-- stack (a drain): `kind` "window" (exact) or "drain" (an estimate), n the entry's stacks on the
+-- client, f the longest frame, I the longest interval of the entry's sources, o the largest start
+-- offset of their appliers, L the longest delay of a message, and `unseen` the longest server window
+-- of a short source the server renewed without a message (0: none). A copy starts when its message
+-- arrives, so it lags the server's buff by a message's delay, less a start offset; the estimate
+-- counts the first removal a full interval after the copy's window, and the server's first tick
+-- after its window comes within I + f, every later one within I + f of the one before
+-- (interval_buff.lua:30-48); removals arrive a delay after the server's. These hold while the copy is
+-- in step with the server's buff: a long window renewed without a message is the stall counter's
+-- (Ref.stall). Returns the open interval (low, high).
+function Ref.client_bounds(kind, n, f, I, o, L, unseen)
+	if kind == "window" then
+		return -((o or 0) + f + L), 1 + Ref.POLL + f + L
+	end
+
+	return -((o or 0) + n * f + L + (unseen or 0)), 1 + Ref.POLL + f + I + L
 end
 
 -- The truth: when a server's copy loses its last stack of each template. log:frame(t, buffs) after
