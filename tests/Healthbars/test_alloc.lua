@@ -257,8 +257,9 @@ local KILL = {}
 -- frames in every 600, so its record fades, shows again and goes back to the candidates between its
 -- hits, and a poll promotes it when they come back. The buff extension makes new buff instances then,
 -- as the game's does at an add; churn.buff_bytes counts their bytes.
-local STATUS_REFRESH = { "bleed", "increase_damage_received_while_staggered", "veteran_improved_tag_debuff", "holy" }
-local STATUS_STACKS = { 16, 2, 1, 5 }
+local STATUS_REFRESH = { "bleed", "increase_damage_received_while_staggered", "veteran_improved_tag_debuff", "holy",
+	"bleed_long" }
+local STATUS_STACKS = { 16, 2, 1, 5, 6 }
 
 local function new_churn(w, units, shielded, revive, look_away, status)
 	local churn = {
@@ -366,8 +367,8 @@ local function churn_frame(churn)
 			end
 		end
 
-		-- Bleed (1.5 s) and Sanctification (1 s) are refreshed before they run out, so no buff
-		-- instance is made in the frames.
+		-- Bleed (1.5 s, at its cap: a renewal), Sanctification (1 s) and Chordclaw Bleed (9.5 s) are
+		-- refreshed before they run out, so no buff instance is made in the frames.
 		if f % 15 == 0 then
 			local t = w.t
 
@@ -383,6 +384,7 @@ local function churn_frame(churn)
 
 					if f % 120 == 0 then
 						ext:set_progress(STATUS_REFRESH[2], 1, t)
+						ext:set_progress(STATUS_REFRESH[5], 1, t)
 					end
 				end
 			end
@@ -488,12 +490,13 @@ local function churn_world(t, is_server, element, numbers, status)
 	}
 
 	if status then
-		for _, kind in ipairs({ "bleed", "skullcrusher", "damage_taken", "stagger", "sanctification" }) do
+		for _, kind in ipairs({ "bleed", "skullcrusher", "damage_taken", "stagger", "sanctification", "chordclaw_bleed" }) do
 			options.settings[kind] = true
 		end
 
 		options.settings.skullcrusher_display = "time"
 		options.settings.sanctification_display = "time"
+		options.settings.chordclaw_bleed_display = "time"
 		options.features = { show_dots = true, show_debuffs = true }
 	end
 	local w
@@ -543,6 +546,7 @@ local function churn_world(t, is_server, element, numbers, status)
 			w:add_buff(units[i], "increase_damage_received_while_staggered", 2)
 			w:add_buff(units[i], "veteran_improved_tag_debuff", 1)
 			w:add_buff(units[i], "holy", 5)
+			w:add_buff(units[i], "bleed_long", 6)
 		end
 
 		-- A settings revision as Healthbars.lua's on_setting_changed makes it, one that changes no
@@ -721,9 +725,10 @@ local function measure_churn(t, is_server, element, numbers, status)
 			t.ok(churn.slots - slots >= FRAMES, where .. ": status slots drawn in the measured frames")
 		end
 
-		-- Skullcrusher counts down in Time (s) on the live enemies, and Sanctification shows its 5 stacks
-		-- x 1 s.
-		local counting, sanctified = 0, 0
+		-- Skullcrusher counts down in Time (s) on the live enemies, and the drains of Sanctification and
+		-- Chordclaw Bleed show their times (the timer model, host rules: the test's buff extensions say
+		-- they are a host's).
+		local counting, sanctified, bleeding = 0, 0, 0
 
 		for i = 1, #churn.units do
 			local e = st.by_unit[churn.units[i]]
@@ -732,17 +737,21 @@ local function measure_churn(t, is_server, element, numbers, status)
 			for k = 1, state and state.n or 0 do
 				local entry = state.list[k]
 				local id = st.Status.IDS[entry]
+				local time = state.time[entry]
 
-				if id == "skullcrusher" and state.time[entry] then
+				if id == "skullcrusher" and time then
 					counting = counting + 1
-				elseif id == "sanctification" and state.time[entry] == 5 then
+				elseif id == "sanctification" and type(time) == "number" and time > 0 then
 					sanctified = sanctified + 1
+				elseif id == "chordclaw_bleed" and type(time) == "number" and time > 0 then
+					bleeding = bleeding + 1
 				end
 			end
 		end
 
 		t.ok(counting >= 40, where .. ": Skullcrusher counting down on " .. counting .. " enemies")
 		t.ok(sanctified >= 40, where .. ": Sanctification in Time (s) on " .. sanctified .. " enemies")
+		t.ok(bleeding >= 40, where .. ": Chordclaw Bleed in Time (s) on " .. bleeding .. " enemies")
 	else
 		t.eq(st.n_states, 0, where .. ": no status state")
 	end

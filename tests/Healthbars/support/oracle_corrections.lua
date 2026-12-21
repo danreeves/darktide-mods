@@ -7,9 +7,18 @@
 -- shows each correction is needed (the scenarios fail without it).
 --
 -- A correction is { name, commit = the commit that makes the change, scenarios = the prefix of the
--- scenario names that show it, edits = { { find, replace }, ... } }. Each `find` is plain text (LF
--- line ends) that must occur exactly once in the oracle's text as the corrections before it left it,
--- so a correction whose anchor moved fails loudly.
+-- scenario names that show it, edits = { { find, replace }, ... }, requires = the name of an earlier
+-- correction whose text it edits (optional) }. Each `find` is plain text (LF line ends) that must
+-- occur exactly once in the oracle's text as the corrections before it left it, so a correction
+-- whose anchor moved fails loudly. A correction left out leaves out every correction that requires
+-- it, directly or not.
+--
+-- Increment 14's corrections (the timer model, #157) call the reference model
+-- (support/timer_reference.lua, Ref.oracle) on the same buffs, through the global hb_timer that
+-- support/status_parity.lua gives the oracle's environment, with its gameplay clock; the current
+-- side's engines read the same clock (Status.set_clock), so a host's drain is exact on both sides,
+-- and an estimate on both without the buff's ticks (the methods-only buffs). The pair runs the
+-- default buff extension, a host.
 
 local Corrections = {}
 
@@ -163,6 +172,100 @@ Corrections.LIST = {
 			},
 		},
 	},
+	-- Increment 14: a window's length is its buff's duration() (buff.lua:579-596): the template's
+	-- duration plus extra_duration, times an interval buff's burning-duration multiplier, where the
+	-- oracle took the template's duration.
+	{
+		name = "timer_window",
+		commit = "14-3a",
+		scenarios = "A timer window",
+		edits = { {
+			"\t\t\t\t\tlocal left = cfg.duration * progress\n",
+			"\t\t\t\t\tlocal left = progress * hb_timer.duration(buff_extension, cfg.name) -- increment 14\n",
+		} },
+	},
+	-- Increment 14: Chordclaw Bleed's and Phosphor Burn's Time (s) is the host's drain: from the
+	-- window's end to the first tick after it, then an interval per further stack, where the oracle
+	-- counted the window alone and showed nothing once it was over; an estimate ("~") without the
+	-- buff's ticks.
+	{
+		name = "timer_drain",
+		commit = "14-3a",
+		scenarios = "A chordclaw_bleed chordclaw_bleed_display=time",
+		edits = {
+			{
+				"_min_remaining_time_for_templates(buff_extension, CHORDCLAW_BLEED_BUFFS) or nil",
+				"hb_timer.drain(buff_extension, \"bleed_long\") or nil -- increment 14",
+			},
+			{
+				"_min_remaining_time_for_templates(buff_extension, PHOSPHOR_BURN_BUFFS) or nil",
+				"hb_timer.drain(buff_extension, \"phosphor_burn\") or nil -- increment 14",
+			},
+			{
+				"\t\t\tif (_setting(\"chordclaw_bleed_display\") or \"stacks\") == \"time\" then\n" ..
+					"\t\t\t\tif data.time_left == nil then\n" ..
+					"\t\t\t\t\treturn \"\"\n" ..
+					"\t\t\t\tend\n\n" ..
+					"\t\t\t\tlocal secs = math_ceil(data.time_left or 0)\n" ..
+					"\t\t\t\treturn secs > 0 and tostring(secs) or \"0\"\n",
+				"\t\t\tif (_setting(\"chordclaw_bleed_display\") or \"stacks\") == \"time\" then\n" ..
+					"\t\t\t\treturn hb_timer.text(data.time_left) -- increment 14\n",
+			},
+			{
+				"\t\t\tif (_setting(\"phosphor_burn_display\") or \"icon_only\") == \"time\" then\n" ..
+					"\t\t\t\tif data.time_left == nil then\n" ..
+					"\t\t\t\t\treturn \"\"\n" ..
+					"\t\t\t\tend\n\n" ..
+					"\t\t\t\tlocal secs = math_ceil(data.time_left or 0)\n" ..
+					"\t\t\t\treturn secs > 0 and tostring(secs) or \"0\"\n",
+				"\t\t\tif (_setting(\"phosphor_burn_display\") or \"icon_only\") == \"time\" then\n" ..
+					"\t\t\t\treturn hb_timer.text(data.time_left) -- increment 14\n",
+			},
+		},
+	},
+	-- Increment 14: Brittleness from sources without a duration alone (the Mortis grenade's, which lasts
+	-- until the enemy dies) shows no number, where the oracle showed "0".
+	{
+		name = "timer_no_duration",
+		commit = "14-3a",
+		scenarios = "A timer no duration",
+		edits = { {
+			"\n\treturn 0\nend\n\nlocal function _melee_damage_taken_color(sources)\n",
+			"\n\treturn nil -- increment 14: no duration, no time\nend\n\nlocal function _melee_damage_taken_color(sources)\n",
+		} },
+	},
+	-- Increment 14 (its decision D5): Sanctification's Time (s) is the host's drain, as every DoT's,
+	-- where increment 13 counted its stacks x 1 s.
+	{
+		name = "timer_sanctification",
+		commit = "14-3a",
+		requires = "sanctification",
+		scenarios = "A sanctification sanctification_display=time",
+		edits = {
+			{
+				"\t\t\tlocal time_left = mode == \"time\" and stacks * 1 or nil -- 1 s a stack\n",
+				"\t\t\tlocal time_left = mode == \"time\" and hb_timer.drain(buff_extension, \"holy\") or nil -- increment 14\n",
+			},
+			{
+				"\t\t\t\tlocal secs = math_ceil(data.time_left)\n" ..
+					"\t\t\t\treturn secs > 0 and tostring(secs) or \"0\"\n",
+				"\t\t\t\treturn hb_timer.text(data.time_left) -- increment 14\n",
+			},
+		},
+	},
+	-- Increment 14 (its decision D6): while holy's pause holds (its conditional_infinite_duration_func,
+	-- the buff's _infinite_duration_enabled, buff.lua:36-50), Sanctification's time is unknown: "?".
+	{
+		name = "timer_paused",
+		commit = "14-3a",
+		requires = "timer_sanctification",
+		scenarios = "B timer paused",
+		edits = { {
+			"and hb_timer.drain(buff_extension, \"holy\") or nil -- increment 14\n",
+			"and (hb_timer.paused(buff_extension, \"holy\") or hb_timer.drain(buff_extension, \"holy\")) or nil " ..
+				"-- increment 14\n",
+		} },
+	},
 }
 
 -- support/status_mutants.lua, loaded on first use: it loads this file in turn.
@@ -176,17 +279,19 @@ local function mutants(t)
 	return Mutants
 end
 
--- `text` with every correction of `list` applied in order but the one named `skip` (nil: none);
--- an unknown `skip` or an edit that does not apply exactly once is an error.
+-- `text` with every correction of `list` applied in order but the one named `skip` (nil: none) and
+-- those that require it; an unknown `skip` or an edit that does not apply exactly once is an error.
 function Corrections.apply(t, text, list, skip)
 	local apply = mutants(t).apply
 	local skipped = skip == nil
+	local left_out = {}
 
 	for i = 1, #list do
 		local correction = list[i]
 
-		if correction.name == skip then
-			skipped = true
+		if correction.name == skip or (correction.requires and left_out[correction.requires]) then
+			skipped = skipped or correction.name == skip
+			left_out[correction.name] = true
 		else
 			local ok, result = pcall(apply, text, correction.edits)
 

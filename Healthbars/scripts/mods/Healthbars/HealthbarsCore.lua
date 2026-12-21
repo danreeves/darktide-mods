@@ -472,20 +472,38 @@ local function _stagger_status(unit)
 	return _estimated_stagger_status(unit, t)
 end
 
+-- The gameplay time, which the game's buffs keep their time in (the HUD gets the main time,
+-- scripts/game_states/state_game.lua:383, 426-431), for the status engine's Time (s); nil without
+-- the gameplay timer, which a client registers only once the server's clock reaches it
+-- (scripts/game_states/game/gameplay_sub_states/gameplay_init_step_states/
+-- gameplay_init_step_timer.lua:28-40;
+-- scripts/managers/player/player_game_states/utilities/adaptive_clock_handler_client.lua:59-73).
+-- TimeManager.time has no guard (scripts/foundation/managers/time/time_manager.lua:40-42, 82-84).
+local function gameplay_time()
+	local time_manager = Managers.time
+
+	if time_manager and time_manager:has_timer("gameplay") then
+		return time_manager:time("gameplay")
+	end
+
+	return nil
+end
+
 -- ---------------------------------------------------------------------------
 -- Status engine
 -- ---------------------------------------------------------------------------
 
 -- The indicators read the settings through the cache above; Stagger is not a buff and comes from
 -- the source above; each source's value, stack cap and duration come from the game's buff
--- templates. A registry entry that fails validation is left out with one log line, and so is a
--- source whose buff template or stat the game no longer has.
+-- templates, and Time (s) reads the gameplay clock. A registry entry that fails validation is left
+-- out with one log line, and so is a source whose buff template or stat the game no longer has.
 Status.init({
 	setting = _setting,
 	mod = mod,
 	buff_settings = BuffSettings,
 	buff_templates = BuffTemplates,
 	providers = { stagger = _stagger_status },
+	time = gameplay_time,
 	log = function(message)
 		mod:warning("%s", message)
 	end,

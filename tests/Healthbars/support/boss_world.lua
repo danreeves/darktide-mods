@@ -75,6 +75,10 @@
 --   world:set_banner_visible(visible): the spectator HUD's visibility entry of the banner only.
 --   world:set_hud_scale(s): render_settings.scale = RESOLUTION_LOOKUP.scale * s (and inverse_scale),
 --     as UIHud applies the HUD scale (ui_hud.lua:317-324); world.hud_scale = s.
+--   option buffs_on_gameplay_time = true: a frame updates the buff extensions at the environment's
+--     gameplay time (Env:set_gameplay_clock), as the game's buffs keep time (state_game.lua:383,
+--     426-431), and not at the world's (main) time; add_boss's option timing = "game": the boss's
+--     buff extension keeps time as the game's (support/fake_buff_extension.lua).
 -- world.render_settings is one table made with the world, passed to every update and draw; pass it to
 -- direct handler calls too. world.ui_renderer likewise (its dt is the frame's).
 --
@@ -1402,7 +1406,8 @@ function BossWorld:add_boss(boss_breed, options)
 	local unit = options.name or ("boss_" .. index)
 	local max_health = options.max_health or 10000
 	local health = { fraction = options.health or 1 }
-	local fake = self.Fake.new({ templates = self.buff_templates, expire = options.expire, variant = options.variant })
+	local fake = self.Fake.new({ templates = self.buff_templates, expire = options.expire, variant = options.variant,
+		timing = options.timing })
 	local extensions = {
 		unit_data_system = {
 			breed = function()
@@ -1652,8 +1657,10 @@ function BossWorld:frame(dt, options)
 	self.env.t = self.now
 	self.frame_index = self.frame_index + 1
 
+	local buff_time = self.options.buffs_on_gameplay_time and self.env:gameplay_time() or self.now
+
 	for _, unit in ipairs(self.order) do
-		self.units[unit].fake:update(self.now)
+		self.units[unit].fake:update(buff_time)
 	end
 
 	local drawn = self.drawn

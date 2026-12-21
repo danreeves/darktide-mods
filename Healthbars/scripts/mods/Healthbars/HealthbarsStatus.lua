@@ -31,6 +31,9 @@
 --   Status.present(st, i)                 what entry i shows, in a shared scratch record
 --   Status.mark_shown(st)                 the writer has written every active entry
 --   Status.reset_state(st, breed, timer)  reuse a state for another target
+--   Status.set_clock(fn)                  the gameplay clock Time (s) reads (Status.init's time)
+--   Status.set_peer(name)                 "host" or "client": Time (s) by that peer's rules; nil:
+--                                         by the buff extension's own (see the timer model)
 --
 -- Polls never nest, and neither the providers nor the per-access fallbacks call back into the
 -- engine, so the module's scratch arrays are shared by every poll. A poll creates no table, string
@@ -142,7 +145,9 @@ Status.counters = counters
 --   always_icon a DoT that keeps its icon with DoT numbers only in every mode
 --   color       a mod.colors key, a constant colour, or a ladder { by = "stacks" | "percent",
 --               ge = { threshold, colour, ... } or le = { ... }, default =, bias = }
---   time = "per_stack", seconds_per_stack   Time (s) as stacks x seconds (Sanctification)
+--   time        what Time (s) counts down for a buff rule (see the timer model): "window", the
+--               soonest of its sources to expire, or "drain", until its last draining source has
+--               lost its last stack. A mode whose text is time needs it (or the provider rule).
 --   Rule parameters, display constants rather than template values: max_percent,
 --   percent_per_stack, max_stacks (rending: Brittleness's stacks are its percent in units of
 --   rending_debuff's 2.5 %); min_percent (product).
@@ -157,7 +162,7 @@ local REGISTRY = {
 	{ id = "chordclaw_bleed", category = "dot", toggle = "chordclaw_bleed", rule = "stacks",
 		sources = { { "bleed_long" } },
 		mode = { "chordclaw_bleed_display", "stacks" }, text = { stacks = "stacks", time = "time", _ = "stacks" },
-		color = "chordclaw_bleed" },
+		time = "drain", color = "chordclaw_bleed" },
 	-- Only flamer_assault: Sanctification (holy), Warpfire and Phosphor Burn share its burning
 	-- keyword but are never Burn.
 	{ id = "burn", category = "dot", toggle = "burn", rule = "stacks", sources = { { "flamer_assault" } },
@@ -166,15 +171,15 @@ local REGISTRY = {
 	{ id = "phosphor_burn", category = "dot", toggle = "phosphor_burn", rule = "active",
 		sources = { { "phosphor_burn" } },
 		mode = { "phosphor_burn_display", "icon_only" }, text = { icon_only = "none", time = "time", _ = "none" },
-		dot_display = { "phosphor_burn_display", "icon_only" }, always_icon = true, color = "phosphor_burn" },
-	-- Sanctification: holy alone, never Burn although it carries the burning keyword. One stack drains per 1 s
-	-- interval once its window ends (weapon_buff_templates.lua:3140-3141), so Time (s) is its stacks times that
-	-- interval, on host and client alike (the timer model's row); test_status ties the 1 to the template.
+		dot_display = { "phosphor_burn_display", "icon_only" }, always_icon = true, time = "drain",
+		color = "phosphor_burn" },
+	-- Sanctification: holy alone, never Burn although it carries the burning keyword. Its Time (s) is a
+	-- drain like every DoT's: its window (1 s, times the burning-duration multiplier of the Sister who
+	-- applied it), then one stack per 1 s interval (weapon_buff_templates.lua:3120-3144).
 	{ id = "sanctification", category = "dot", toggle = "sanctification", rule = "stacks", sources = { { "holy" } },
 		mode = { "sanctification_display", "stacks" },
 		text = { stacks = "stacks", time = "time", icon_only = "none", _ = "stacks" },
-		dot_display = { "sanctification_display", "stacks" }, time = "per_stack", seconds_per_stack = 1,
-		color = "sanctification" },
+		dot_display = { "sanctification_display", "stacks" }, time = "drain", color = "sanctification" },
 	{ id = "warpfire", category = "dot", toggle = "warpfire", rule = "stacks", sources = { { "warp_fire" } },
 		text = { _ = "stacks" }, color = "warpfire" },
 	-- exploding_toxin_interval_buff has no toxin keyword: only its name finds it.
@@ -192,14 +197,14 @@ local REGISTRY = {
 		sources = {
 			{ "rending_debuff" }, { "rending_debuff_medium" }, { "rending_burn_debuff" }, { "phosphor_rending_debuff" },
 			{ "shotgun_special_rending_debuff" }, { "saw_rending_debuff" },
-			-- No duration: with only this one, Time (s) shows "0", as in 26.10.24.
+			-- No duration (it lasts until the enemy dies): with only this one, Time (s) shows no number.
 			{ "hordes_buff_grenade_explosion_applies_rending_debuff_effect" },
 			-- Hive Scum's Crack Shot and Structural Damage; no talent tree of 1.14.2 places them.
 			{ "broker_passive_ranged_apply_brittleness_stack" }, { "broker_passive_melee_apply_brittleness_stack" },
 		},
 		mode = { "brittleness_indicator_display", "icon_text" },
 		text = { stacks = "decimal", icon_text = "percent", icon_only = "none", time = "time", _ = "none" },
-		layout = { "brittleness_indicator_display", "icon_text", center = "icon_text" },
+		time = "window", layout = { "brittleness_indicator_display", "icon_text", center = "icon_text" },
 		color = { by = "percent", ge = { 60, MAGENTA, 40, RED, 30, ORANGE, 20, YELLOW }, default = WHITE } },
 	{ id = "damage_taken", category = "debuff", toggle = "damage_taken", rule = "product",
 		stat = { "damage_taken_modifier", "damage_taken_multiplier" }, min_percent = 0.01,
@@ -240,17 +245,17 @@ local REGISTRY = {
 		stat = "damage_vs_staggered", sources = { { "increase_damage_received_while_staggered" } },
 		mode = { "skullcrusher_display", "stacks" },
 		text = { stacks = "stacks", percent = "percent", icon_only = "none", time = "time", _ = "stacks" },
-		layout = { "skullcrusher_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
+		time = "window", layout = { "skullcrusher_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
 	{ id = "thunderstrike", category = "debuff", toggle = "thunderstrike", rule = "strongest",
 		stat = "impact_modifier", sources = { { "increase_impact_received_while_staggered" } },
 		mode = { "thunderstrike_display", "stacks" },
 		text = { stacks = "stacks", percent = "percent", icon_only = "none", time = "time", _ = "stacks" },
-		layout = { "thunderstrike_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
+		time = "window", layout = { "thunderstrike_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
 	{ id = "empyric_shock", category = "debuff", toggle = "empyric_shock", rule = "compound",
 		stat = "warp_damage_taken_multiplier", sources = { { "psyker_force_staff_quick_attack_debuff" } },
 		mode = { "empyric_shock_display", "stacks" },
 		text = { stacks = "stacks", percent = "percent", time = "time", _ = "stacks" },
-		layout = { "empyric_shock_display", "stacks", center = "percent" },
+		time = "window", layout = { "empyric_shock_display", "stacks", center = "percent" },
 		color = { by = "stacks", le = { 2, WHITE, 3, YELLOW, 4, ORANGE }, default = RED } },
 	-- The keyword rules read the extension's active keywords (constant, conditional and proc ones);
 	-- the signature also names the first buff whose template has such a keyword.
@@ -313,7 +318,6 @@ local E_STATS, E_LIVE = {}, {}
 local E_MODE_SETTING, E_MODE_DEFAULT, E_TEXT = {}, {}, {}
 local E_LAYOUT_SETTING, E_LAYOUT_DEFAULT, E_LAYOUT_CENTER = {}, {}, {}
 local E_DOT_SETTING, E_DOT_DEFAULT, E_ALWAYS_ICON = {}, {}, {}
-local E_TIME_PER_STACK, E_SECONDS_PER_STACK = {}, {}
 local E_PROVIDER, KW_LIST, KW_N, KW_GROUP = {}, {}, {}, {}
 local C_KIND, C_KEY, C_BY_PERCENT, C_BIAS, C_GE, C_STEPS, C_N, C_DEFAULT = {}, {}, {}, {}, {}, {}, {}, {}
 
@@ -340,18 +344,19 @@ local KW_MASK = {}
 
 -- Poll scratch: a source or entry counts in a poll only when its stamp is that poll's generation,
 -- so nothing is cleared between polls. S_TIER_NOW: a switch source's value, picked by the scan of the
--- poll that stamped it, or its first value (refresh, and with the field check's SWITCH_OFF).
+-- poll that stamped it, or its first value (refresh, and with the field check's SWITCH_OFF). A timed
+-- source's time is the timer model's (read_time).
 local GEN = 0
-local S_GEN, S_STACKS, S_PROGRESS, S_TIER_NOW, E_HIT = {}, {}, {}, {}, {}
+local S_GEN, S_STACKS, S_TIER_NOW, E_HIT = {}, {}, {}, {}
 local G_NAME = {}
 local NEW_LIST, NEW_STACKS, NEW_PERCENT, NEW_TIME, NEW_NAME = {}, {}, {}, {}, {}
 
 -- Resolved per (revision, full_debug) by Status.refresh.
 local resolved_revision, resolved_full_debug
 local ENABLED, MODE, TEXT_KIND, WANT_TIME, LAYOUT_MODE, CENTER, DOT_MODE = {}, {}, {}, {}, {}, {}, {}
--- What the scan reads of a source's buff besides its stacks: false (nothing), 1 (its duration
--- progress, for Time (s)) or 2 (its switch's value). Literals, so the scan's test is one compare
--- with a constant.
+-- What the scan reads of a source's buff besides its stacks: false (nothing), 1 (its time, for
+-- Time (s): read_time) or 2 (its switch's value). Literals, so the scan's test is one compare with a
+-- constant.
 local S_WANT = {}
 -- Per combo 1 to 3: the enabled entries of its categories in registry order, the routes (template
 -- name -> its first source among them, then ROUTE_NEXT[source] -> the next source with the same
@@ -371,9 +376,397 @@ local DOT_FONT, DEBUFF_FONT, NUMBERS_ONLY = DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE
 local EXT_CHECKED, BUFF_CHECKED = false, false
 local BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF, SWITCH_OFF = false, false, false, false
 
--- String caches: each value's text is made once. Stacks reach about 124, seconds 20, percents
--- 8,452 and Brittleness's decimal stacks are multiples of 0.2 up to 40.
+-- String caches: each value's text is made once. Stacks reach about 124, seconds about 53 (a
+-- Phosphor Burn lengthened by Mortis boons), percents 8,452 and Brittleness's decimal stacks are
+-- multiples of 0.2 up to 40. INT_TEXT also holds an estimate's text ("~7") under its seconds as a
+-- negative key (-7).
 local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
+
+-- ---------------------------------------------------------------------------
+-- Timer model
+-- ---------------------------------------------------------------------------
+--
+-- What Time (s) counts down for a buff entry (the registry's `time`): whole seconds, rounded up,
+-- until the effect ends. The game keeps a buff's time in gameplay time
+-- (scripts/extension_systems/buff/buffs/buff.lua:29-62), and the HUD updates after the buffs in the
+-- same frame (scripts/game_states/state_game.lua:383, 426-431), so a poll reads every buff as this
+-- frame's update left it. Per source, with p its duration progress, D its duration() and n its
+-- stacks:
+-- * A window (an effect that expires whole): p x D. duration() is the template's duration plus
+--   extra_duration (buff.lua:579-596), times an interval buff's burning-duration multiplier, fixed
+--   from its owner's stat when the buff was made (interval_buff.lua:17-28, 50-54, 66-118). A buff
+--   that starts in the future keeps p at 1 until then (buff.lua:57): a shotgun's special shell
+--   starts its Brittleness up to 0.3 s late (action_shoot_pellets.lua:766), which reads that much
+--   low for a moment. p is 0 with stacks left only in the frame at the window's end, before the
+--   removal (buff.lua:57-61): no time then.
+-- * A drain (a DoT whose template has interval_stack_removal): its window W = S + D (S its
+--   _start_time) is followed by ticks, each in the first frame past _next_interval_t (N), which it
+--   moves an interval I past its own frame, so every tick drifts by up to a frame; a tick after W
+--   removes a stack in that frame (interval_buff.lua:30-48; buff_extension_base.lua:200-234). A
+--   refresh moves S, never N. So the first stack goes at the first tick at or after W, T1 = N once
+--   N >= W, else N + ceil((W - N) / I) x I, and every further stack an interval later: the time
+--   left is max(T1 - t, 0.001) + (n - 1) x I at gameplay time t. Once the window is over it is
+--   exact but for up to a frame per tick still to come; during the window the ticks still to come
+--   before W drift as well, so the last stack can go up to an interval sooner or a few frames later.
+-- * Paused: a template with conditional_infinite_duration_func moves its start while that holds and
+--   sets _infinite_duration_enabled (buff.lua:36-50): the time is unknown.
+-- * Without a duration (the Mortis grenade's Brittleness lasts until the enemy dies): no time.
+-- An entry's time is its soonest window's (Brittleness's sources, as 26.10.24's), or a drain's last
+-- source's: until its icon goes.
+--
+-- That is what the game that runs the mission knows (the Psykhanium, solo play). Another peer
+-- learns of a buff only through RPCs, which leave out a renewal at a stack cap
+-- (buff_extension_base.lua:614-651, 1468-1479): a client keeps 26.10.24's reading, the smallest
+-- positive p x the template's duration among the entry's sources, and for a drain whose window is
+-- 2 s or less (Sanctification) its stacks x its interval. Which rules: those Status.set_peer chose,
+-- else the buff extension's own _is_server (buff_extension_base.lua:41-44; not a boolean: the
+-- client's, with one log line), read at each poll's first timed source and never kept: one game
+-- load can host the Psykhanium and then join a mission as a client.
+--
+-- Fallbacks, each with one log line and nothing else turned off: without duration(), the template's
+-- duration; without _start_time or _next_interval_t, a host's drain is the estimate p x D + n x I
+-- (the window, then an interval per stack). A host's drain read without a clock (Status.set_clock,
+-- Status.init's time) is that estimate too.
+--
+-- st.time[i] holds the time with its class, so commit copies it as any value: false no time, true
+-- unknown (text "?"), a positive number exact seconds, a negative number an estimate of -value
+-- seconds (text "~7"). Every time the model gives is at least 0.001 s, so no text is "0".
+--
+-- The model sits in a block, as the main chunk is close to Lua's 200 locals. A block's locals count
+-- towards them while it runs, so it sits here, before most of the main chunk's are declared. Three
+-- of its locals are the main chunk's, for the rest of the file: read_time (the scan's read of a
+-- timed source), combine_time (an entry's time) and TIMER (the cold helpers: init, settings,
+-- tooling).
+
+local read_time, combine_time, TIMER
+
+do
+	-- Per entry, from the registry's `time` (TIMER.entry): 0 no time, 1 window, 2 drain.
+	local E_TIME_KIND = {}
+	-- Per source, from its template (TIMER.source): what its time is (0 none: no duration, or a
+	-- source of a drain entry that does not drain; 1 window; 2 drain), whether the template drains,
+	-- its interval (seconds, the mean of a {min, max} pair; false without one), whether a draining
+	-- template's window is short (2 s or less) and whether it can pause.
+	local S_KIND, S_DRAIN, S_INTERVAL, S_SHORT, S_PAUSE = {}, {}, {}, {}, {}
+	-- Per source, written by read_time in each poll that stamps it: its seconds and their class (0
+	-- none, 1 exact, 2 estimate, 3 unknown). TIMER.size fills them, so a poll grows no table.
+	local S_LEFT, S_Q = {}, {}
+	-- The generation of the last poll that read a timed source, whether it read by the host's rules,
+	-- and its gameplay time (nil: not read yet; false: no clock).
+	local T_GEN, T_SERVER, T_NOW = 0, false, nil
+	-- The gameplay clock (a function, or nil) and the peer Status.set_peer chose (nil, "host" or
+	-- "client"); Status.init keeps both.
+	local CLOCK, PEER = nil, nil
+
+	local function report(message)
+		if LOG then
+			LOG(message)
+		end
+	end
+
+	TIMER = {
+		-- What the timer's own field check found in this load, each reported once (Status.field_check):
+		-- a buff without duration(), a host's drain without _start_time or _next_interval_t, and a buff
+		-- extension whose _is_server is not a boolean.
+		duration_fallback = false,
+		ticks_off = false,
+		peer_unknown = false,
+	}
+
+	-- Source s of the scan of poll `gen`: its buff `buff` with `stacks` stacks, in extension `ext`,
+	-- for state `st`. Writes S_LEFT[s] and S_Q[s] (see above). Returns 1 when it read the progress from
+	-- the raw field for want of the method, which the poll counts as a fallback, as it did before the
+	-- model, else 0.
+	function read_time(st, ext, buff, s, stacks, gen)
+		if T_GEN ~= gen then
+			T_GEN, T_NOW = gen, nil
+
+			local peer = PEER
+
+			if peer then
+				T_SERVER = peer == "host"
+			else
+				local is_server = ext._is_server
+
+				T_SERVER = is_server == true
+
+				if is_server ~= true and is_server ~= false and not TIMER.peer_unknown then
+					TIMER.peer_unknown = true
+					report("Healthbars: the buff extension has no _is_server; Time (s) of the DoT and debuff indicators " ..
+						"follows a client's rules")
+				end
+			end
+		end
+
+		local fallbacks, progress = 0, nil
+		local method = buff.duration_progress
+
+		-- The method first, as proc buffs override it.
+		if method ~= nil then
+			progress = method(buff)
+		else
+			progress = buff._duration_progress
+			fallbacks = 1
+		end
+
+		progress = progress or 0
+
+		if not T_SERVER then
+			if S_SHORT[s] then
+				S_Q[s], S_LEFT[s] = 1, stacks * S_INTERVAL[s]
+			elseif progress > 0 then
+				S_Q[s], S_LEFT[s] = 1, S_DURATION[s] * progress
+			else
+				S_Q[s] = 0
+			end
+
+			return fallbacks
+		end
+
+		if S_PAUSE[s] and buff._infinite_duration_enabled == true then
+			S_Q[s] = 3
+
+			return fallbacks
+		end
+
+		local duration = buff.duration
+
+		if duration then
+			duration = duration(buff)
+		else
+			duration = S_DURATION[s]
+
+			if not TIMER.duration_fallback then
+				TIMER.duration_fallback = true
+				report("Healthbars: the buff has no duration(); Time (s) of the DoT and debuff indicators counts the " ..
+					"templates' durations")
+			end
+		end
+
+		if S_KIND[s] == 1 then
+			if progress > 0 then
+				S_Q[s], S_LEFT[s] = 1, progress * duration
+			else
+				S_Q[s] = 0
+			end
+
+			return fallbacks
+		end
+
+		local interval = S_INTERVAL[s]
+		local start, next_t = buff._start_time, buff._next_interval_t
+		local now = T_NOW
+
+		if now == nil then
+			local clock = CLOCK
+
+			now = clock and clock() or false
+			T_NOW = now
+		end
+
+		if now and start and next_t then
+			local window_end = start + duration
+			local first = next_t
+
+			if next_t < window_end then
+				first = next_t + math_ceil((window_end - next_t) / interval) * interval
+			end
+
+			local left = first - now
+
+			-- At least 0.001 s, as a stack is left.
+			if left < 0.001 then
+				left = 0.001
+			end
+
+			S_Q[s], S_LEFT[s] = 1, left + (stacks - 1) * interval
+		else
+			if not (start and next_t) and not TIMER.ticks_off then
+				TIMER.ticks_off = true
+				report("Healthbars: the buff has no _start_time or _next_interval_t; Time (s) of the DoT indicators " ..
+					"shows an estimate")
+			end
+
+			S_Q[s], S_LEFT[s] = 2, progress * duration + stacks * interval
+		end
+
+		return fallbacks
+	end
+
+	-- Entry i's time in poll `gen`, encoded for st.time, from the sources read_time read in it: a
+	-- drain entry's last on a host (unknown if a source is, an estimate if one is), else the soonest
+	-- exact one (unknown if a source is).
+	function combine_time(i, gen)
+		if T_GEN ~= gen then
+			-- No timed source was read in this poll.
+			return false
+		end
+
+		local s_kind, s_gen, s_stacks, s_q, s_left = S_KIND, S_GEN, S_STACKS, S_Q, S_LEFT
+
+		if T_SERVER and E_TIME_KIND[i] == 2 then
+			local best, estimate = 0, false
+
+			for s = E_FIRST[i], E_LAST[i] do
+				if s_kind[s] > 0 and s_gen[s] == gen and s_stacks[s] > 0 then
+					local q = s_q[s]
+
+					if q == 3 then
+						return true
+					elseif q > 0 then
+						local left = s_left[s]
+
+						if left > best then
+							best = left
+						end
+
+						if q == 2 then
+							estimate = true
+						end
+					end
+				end
+			end
+
+			if best == 0 then
+				return false
+			end
+
+			return estimate and -best or best
+		end
+
+		local best, unknown = math_huge, false
+
+		for s = E_FIRST[i], E_LAST[i] do
+			if s_kind[s] > 0 and s_gen[s] == gen and s_stacks[s] > 0 then
+				local q = s_q[s]
+
+				if q == 1 then
+					local left = s_left[s]
+
+					if left < best then
+						best = left
+					end
+				elseif q == 3 then
+					unknown = true
+				end
+			end
+		end
+
+		if unknown then
+			return true
+		elseif best ~= math_huge then
+			return best
+		end
+
+		return false
+	end
+
+	-- Entry i's kind of time (compile_entry).
+	function TIMER.entry(i, entry, valid)
+		local time = valid and entry.time
+
+		E_TIME_KIND[i] = time == "window" and 1 or time == "drain" and 2 or 0
+	end
+
+	-- Source s of entry i, its template `template` (nil for a source that does not count), after
+	-- its duration (compile_sources). A drain entry's source that does not drain gives no time, with
+	-- one log line.
+	function TIMER.source(s, i, name, template)
+		local interval = template and template.interval
+		local duration = template and S_DURATION[s]
+		local kind = duration and E_TIME_KIND[i] or 0
+
+		if type(interval) == "table" then
+			-- A {min, max} pair (interval_buff.lua:7-15), which no tracked drain has: its mean.
+			if kind == 2 then
+				report(string_format("Healthbars: %s's interval is a range; Time (s) of the status indicator %s counts " ..
+					"its mean", name, E_ID[i]))
+			end
+
+			interval = (interval[1] + interval[2]) * 0.5
+		end
+
+		if type(interval) ~= "number" or interval <= 0 then
+			interval = false
+		end
+
+		local drain = duration and interval ~= false and template.interval_stack_removal == true or false
+
+		if kind == 2 and not drain then
+			kind = 0
+			report(string_format("Healthbars: the status indicator %s shows no Time (s) for %s: it does not lose a " ..
+				"stack per interval", E_ID[i], name))
+		end
+
+		S_KIND[s], S_DRAIN[s], S_INTERVAL[s] = kind, drain, interval
+		S_SHORT[s] = drain and duration <= 2
+		S_PAUSE[s] = template ~= nil and template.conditional_infinite_duration_func ~= nil
+	end
+
+	-- Sizes the per-poll arrays for `sources` sources and resets the field check's flags (a new
+	-- compile, from Status.init).
+	function TIMER.size(sources)
+		local left, q = table_new(sources, 0), table_new(sources, 0)
+
+		for s = 1, sources do
+			left[s], q[s] = 0, 0
+		end
+
+		S_LEFT, S_Q = left, q
+		T_GEN, T_NOW = 0, nil
+		TIMER.duration_fallback, TIMER.ticks_off, TIMER.peer_unknown = false, false, false
+	end
+
+	-- What Time (s) reads per entry and source (Status.refresh): WANT_TIME[i] while entry i shows its
+	-- time (26.10.24 computed it only then; without duration progress, the field check, a buff entry's
+	-- time is unknown, so it shows none), and S_WANT, for every source: 2 for a switch (its value,
+	-- unless the field check found no template data or context; a switch starts at its first value,
+	-- what a client counts), 1 for a timed source of such an entry, else false. The product rule has
+	-- no Time (s) (check_entry), so a switch source never needs both.
+	function TIMER.resolve()
+		for i = 1, COUNT do
+			WANT_TIME[i] = TEXT_KIND[i] == K_TIME and not (PROGRESS_OFF and E_RULE[i] < R_KEYWORD)
+		end
+
+		for s = 1, NUM_SOURCES do
+			if S_OP[s] == OP_SWITCH then
+				S_WANT[s] = not SWITCH_OFF and 2 or false
+				S_TIER_NOW[s] = S_TIERS[s][1]
+			else
+				S_WANT[s] = WANT_TIME[S_ENTRY[s]] and S_KIND[s] > 0 and 1 or false
+			end
+		end
+	end
+
+	-- Source s's timing into `out` (Status.source_values): kind ("window", "drain" or false), the
+	-- interval, whether it drains, whether its window is short and whether it can pause.
+	function TIMER.values(s, out)
+		local kind = S_KIND[s]
+
+		out.kind = kind == 1 and "window" or kind == 2 and "drain" or false
+		out.interval, out.drain, out.short, out.pause = S_INTERVAL[s], S_DRAIN[s], S_SHORT[s], S_PAUSE[s]
+	end
+
+	-- The gameplay clock a host's drain reads (a function returning the gameplay time, or nil: an
+	-- estimate then). Status.init sets it from deps.time when that is given and keeps it otherwise,
+	-- so a caller without one (the tests' frozen marker files) can set it before or after its init.
+	function Status.set_clock(clock)
+		CLOCK = clock or nil
+	end
+
+	-- Whose rules Time (s) follows: "host" or "client", or nil for each buff extension's own
+	-- (_is_server). A switch for the tests and the in-game harness, like Status.set_schedule: never
+	-- saved, and a reload of the mod resets it. Returns false for any other name, which is ignored.
+	function Status.set_peer(name)
+		if name ~= nil and name ~= "host" and name ~= "client" then
+			return false
+		end
+
+		PEER = name
+
+		return true
+	end
+end
 
 -- ---------------------------------------------------------------------------
 -- Init and validation
@@ -480,9 +873,22 @@ local function check_entry(entry, ids, providers, buff_settings)
 		return "colour is not a mod.colors key, a colour or a ladder"
 	end
 
-	if entry.time ~= nil and (entry.time ~= "per_stack" or type(entry.seconds_per_stack) ~= "number" or
-		entry.seconds_per_stack <= 0) then
-		return "time must be \"per_stack\" with seconds_per_stack > 0"
+	local time = entry.time
+
+	if time ~= nil and time ~= "window" and time ~= "drain" then
+		return "time must be \"window\" or \"drain\""
+	elseif time ~= nil and rule >= R_KEYWORD then
+		return "only a buff rule has a time (the timer model's)"
+	end
+
+	-- The mode that shows Time (s), if any: a buff rule's needs a `time` (the timer model has no
+	-- other), a provider's comes from its provider, and the keyword rules have none.
+	local time_mode = nil
+
+	for mode, kind in pairs(text) do
+		if kind == "time" then
+			time_mode = mode
+		end
 	end
 
 	if rule == R_KEYWORD then
@@ -490,6 +896,8 @@ local function check_entry(entry, ids, providers, buff_settings)
 
 		if not lookup or next(lookup) == nil then
 			return "no keyword for " .. tostring(entry.keyword_group or entry.keyword)
+		elseif time_mode ~= nil then
+			return "a keyword rule has no Time (s), but mode " .. tostring(time_mode) .. " shows it"
 		end
 
 		return nil
@@ -562,6 +970,10 @@ local function check_entry(entry, ids, providers, buff_settings)
 		end
 	end
 
+	if time_mode ~= nil and time == nil then
+		return "mode " .. tostring(time_mode) .. " shows Time (s), which needs time = \"window\" or \"drain\""
+	end
+
 	return nil
 end
 
@@ -575,7 +987,6 @@ local function new_compiled_tables()
 	E_MODE_SETTING, E_MODE_DEFAULT, E_TEXT = {}, {}, {}
 	E_LAYOUT_SETTING, E_LAYOUT_DEFAULT, E_LAYOUT_CENTER = {}, {}, {}
 	E_DOT_SETTING, E_DOT_DEFAULT, E_ALWAYS_ICON = {}, {}, {}
-	E_TIME_PER_STACK, E_SECONDS_PER_STACK = {}, {}
 	E_PROVIDER, KW_LIST, KW_N, KW_GROUP = {}, {}, {}, {}
 	C_KIND, C_KEY, C_BY_PERCENT, C_BIAS, C_GE, C_STEPS, C_N, C_DEFAULT = {}, {}, {}, {}, {}, {}, {}, {}
 	S_ENTRY, S_NAME, S_OFF, S_OP, S_PER, S_BASE = {}, {}, {}, {}, {}, {}
@@ -605,9 +1016,8 @@ local function compile_entry(i, entry, valid, providers)
 	E_DOT_SETTING[i] = valid and entry.dot_display and entry.dot_display[1] or false
 	E_DOT_DEFAULT[i] = valid and entry.dot_display and entry.dot_display[2] or false
 	E_ALWAYS_ICON[i] = entry.always_icon == true
-	E_TIME_PER_STACK[i] = valid and entry.time == "per_stack"
-	E_SECONDS_PER_STACK[i] = entry.seconds_per_stack or 0
 	E_PROVIDER[i] = valid and entry.provider and providers[entry.provider] or false
+	TIMER.entry(i, entry, valid)
 
 	local text = {}
 
@@ -870,6 +1280,9 @@ do
 					problem = derive_source(s, i, name, templates, stat_types)
 				end
 
+				-- Its timing (the timer model), from the template of a source that counts.
+				TIMER.source(s, i, name, not problem and rawget(templates, name) or nil)
+
 				if problem then
 					S_OFF[s] = problem
 
@@ -892,8 +1305,9 @@ end
 local function new_scratch(count)
 	local sources = NUM_SOURCES
 
-	S_GEN, S_STACKS, S_PROGRESS = filled(sources, 0), filled(sources, 0), filled(sources, 0)
+	S_GEN, S_STACKS = filled(sources, 0), filled(sources, 0)
 	S_TIER_NOW, S_WANT = filled(sources, 1), filled(sources, false)
+	TIMER.size(sources)
 	E_HIT = filled(count, 0)
 	G_NAME = filled(NUM_GROUPS, false)
 	NEW_LIST, NEW_STACKS, NEW_PERCENT = filled(count, 0), filled(count, false), filled(count, false)
@@ -981,6 +1395,8 @@ end
 --                                 function, which the poll calls. Without it every buff source is
 --                                 off, with one log line
 --   providers = { stagger = fn }  fn(unit) -> active, seconds_left or nil (the provider rule)
+--   time() -> seconds or nil      the gameplay clock, which the game's buffs keep their time in
+--                                 (Status.set_clock; optional: without it a clock set earlier stays)
 --   log(message)                  where a disabled registry entry is reported (once per entry), a
 --                                 source that does not count (once per source), and what the field
 --                                 check finds (once per field)
@@ -999,6 +1415,11 @@ function Status.init(deps)
 	STRICT = deps.strict == true
 	EXT_CHECKED, BUFF_CHECKED = false, false
 	BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF, SWITCH_OFF = false, false, false, false
+
+	if deps.time ~= nil then
+		Status.set_clock(deps.time)
+	end
+
 	compile(deps.registry or REGISTRY, deps.providers or {}, deps.buff_settings, deps.buff_templates)
 
 	return Status
@@ -1051,9 +1472,6 @@ function Status.refresh(revision, full_debug)
 		local kind = mode and text[mode] or text._
 
 		TEXT_KIND[i] = kind
-		-- 26.10.24 computed the time left only while the mode was "time" at the poll. Without duration
-		-- progress (the field check) a buff entry's time is unknown, so its Time (s) shows nothing.
-		WANT_TIME[i] = kind == K_TIME and not (PROGRESS_OFF and rule < R_KEYWORD and not E_TIME_PER_STACK[i])
 
 		local layout_setting = E_LAYOUT_SETTING[i]
 		local layout_mode = false
@@ -1070,20 +1488,9 @@ function Status.refresh(revision, full_debug)
 		DOT_MODE[i] = dot_setting and (setting(dot_setting) or E_DOT_DEFAULT[i]) or false
 	end
 
-	-- What the scan reads per source: a switch's value (unless the field check found no template
-	-- data or context), or the duration progress for Time (s). The product rule has no Time (s)
-	-- (check_entry), so a switch source never needs both. A switch starts at its first value: what a
-	-- client counts, and what counts with SWITCH_OFF.
-	for s = 1, NUM_SOURCES do
-		if S_OP[s] == OP_SWITCH then
-			S_WANT[s] = not SWITCH_OFF and 2 or false
-			S_TIER_NOW[s] = S_TIERS[s][1]
-		else
-			local i = S_ENTRY[s]
-
-			S_WANT[s] = WANT_TIME[i] and S_DURATION[s] ~= false and not E_TIME_PER_STACK[i] and 1 or false
-		end
-	end
+	-- Which entries compute their time, and what the scan reads per source: a switch's value, or
+	-- the time (the timer model).
+	TIMER.resolve()
 
 	local tail = ROUTE_TAIL
 
@@ -1254,7 +1661,8 @@ local function int_text(value)
 end
 
 -- What entry i shows as text, from the state's last poll and the resolved mode. Cached strings,
--- equal to 26.10.24's tostring, "%d%%" of the rounded percent and "%g".
+-- equal to 26.10.24's tostring, "%d%%" of the rounded percent and "%g". A time (see the timer model)
+-- is "" (none), "?" (unknown), its seconds rounded up, or an estimate's with "~"; never "0".
 local function text_of(st, i)
 	local kind = TEXT_KIND[i]
 
@@ -1284,15 +1692,22 @@ local function text_of(st, i)
 
 		if time == false then
 			return ""
+		elseif time == true then
+			return "?"
+		elseif time > 0 then
+			return int_text(math_ceil(time))
 		end
 
-		local seconds = math_ceil(time)
+		-- An estimate: its text under its seconds as a negative key.
+		local key = -math_ceil(-time)
+		local text = INT_TEXT[key]
 
-		if seconds > 0 then
-			return int_text(seconds)
+		if text == nil then
+			text = "~" .. -key
+			INT_TEXT[key] = text
 		end
 
-		return "0"
+		return text
 	end
 
 	local value = st.stacks[i] or 0
@@ -1374,45 +1789,6 @@ local function learn_mask(buff, name)
 	KW_MASK[name] = mask
 
 	return mask
-end
-
--- Seconds left of entry i's sources, as 26.10.24's _min_remaining_time_for_templates: the smallest
--- positive (duration x progress) of its timed sources with stacks; false if one has stacks but no
--- progress left; 0 when none of them has stacks (Brittleness from the grenade alone shows "0").
-local function min_time(i, gen)
-	if E_TIME_PER_STACK[i] then
-		local stacks = NEW_STACKS[i]
-
-		return stacks and stacks * E_SECONDS_PER_STACK[i] or false
-	end
-
-	local best, saw = math_huge, false
-
-	for s = E_FIRST[i], E_LAST[i] do
-		local duration = S_DURATION[s]
-
-		if duration and S_GEN[s] == gen and S_STACKS[s] > 0 then
-			saw = true
-
-			local progress = S_PROGRESS[s]
-
-			if type(progress) == "number" and progress > 0 then
-				local left = duration * progress
-
-				if left > 0 and left < best then
-					best = left
-				end
-			end
-		end
-	end
-
-	if best ~= math_huge then
-		return best
-	elseif saw then
-		return false
-	end
-
-	return 0
 end
 
 -- Combines buff entry i's sources stamped in this poll into NEW_STACKS, NEW_PERCENT, NEW_TIME and
@@ -1593,7 +1969,7 @@ local function combine(i, gen)
 	end
 
 	NEW_NAME[i] = false
-	NEW_TIME[i] = WANT_TIME[i] and min_time(i, gen) or false
+	NEW_TIME[i] = WANT_TIME[i] and combine_time(i, gen) or false
 
 	return true
 end
@@ -1715,6 +2091,9 @@ end
 --   first value, the Icon of Purity x1.15, as a client does anyway. The settings are resolved again
 --   at once, and the poll goes on to its commit, so what the state shows stays right (Stagger, and
 --   whatever was not turned off). Nothing else is turned off.
+-- The timer model checks the fields only Time (s) reads (duration(), _start_time, _next_interval_t,
+-- _is_server) at their first read in Time (s), with its own fallbacks and log lines, and resolves
+-- nothing again (see there).
 
 local BUFFS_OFF_TEXT = "the DoT and debuff indicators that read buffs are off"
 local KEYWORDS_OFF_TEXT = "the keyword indicators (Electrocuted, Weapon Malfunction) are off"
@@ -1819,7 +2198,7 @@ local function check_buff(buff)
 end
 
 -- What the field check found, for the tests: whether it looked at an extension and at a buff, and
--- what it turned off. Allocates.
+-- what it turned off; and what the timer model's own check found (TIMER's flags). Allocates.
 function Status.field_check()
 	return {
 		extension = EXT_CHECKED,
@@ -1828,6 +2207,9 @@ function Status.field_check()
 		progress_off = PROGRESS_OFF,
 		keywords_off = KEYWORDS_OFF,
 		switch_off = SWITCH_OFF,
+		duration_fallback = TIMER.duration_fallback,
+		ticks_off = TIMER.ticks_off,
+		peer_unknown = TIMER.peer_unknown,
 	}
 end
 
@@ -1944,7 +2326,7 @@ local function poll(st, ext, unit, combo)
 
 		if buff ~= nil then
 			local route, route_next = ROUTE[combo], ROUTE_NEXT[combo]
-			local s_gen, s_stacks, s_progress, s_want, s_entry, e_hit = S_GEN, S_STACKS, S_PROGRESS, S_WANT,
+			local s_gen, s_stacks, s_read, s_want, s_entry, e_hit = S_GEN, S_STACKS, read_time, S_WANT,
 				S_ENTRY, E_HIT
 			local s_tier = S_TIER_NOW
 			local names_left = WANT_NAMES[combo] and NUM_GROUPS or 0
@@ -1989,14 +2371,8 @@ local function poll(st, ext, unit, combo)
 
 						if want then
 							if want == 1 then
-								local method = buff.duration_progress
-
-								if method ~= nil then
-									s_progress[s] = method(buff)
-								else
-									s_progress[s] = buff._duration_progress
-									fallbacks = fallbacks + 1
-								end
+								-- Its time (the timer model), only in Time (s).
+								fallbacks = fallbacks + s_read(st, ext, buff, s, stacks, gen)
 							else
 								-- The template's own switch with this buff's data and context, as
 								-- ConditionalSwitchStatBuff.update_stat_buffs calls it every frame. A
@@ -2333,10 +2709,11 @@ do
 
 	-- Fills out[1..n] with what each of the n compiled sources took from BuffTemplates, in registry
 	-- order, and returns out: { id, name, rule, off = false or why it does not count }, and for a
-	-- source that counts its cap and duration (seconds or false) and the fields its rule uses: per (a
-	-- percent per stack for rending, strongest and sources; the value per stack for product's add), op
-	-- (product), base (pow, compound), value (mul), tiers (switch: a copy of its values). Allocates;
-	-- for the tests, the values tool and an in-game check through dt-cli.
+	-- source that counts its cap and duration (seconds or false), its timing (the timer model's kind,
+	-- interval, drain, short and pause, TIMER.values) and the fields its rule uses: per (a percent per
+	-- stack for rending, strongest and sources; the value per stack for product's add), op (product),
+	-- base (pow, compound), value (mul), tiers (switch: a copy of its values). Allocates; for the
+	-- tests, the values tool and an in-game check through dt-cli.
 	function Status.source_values(out)
 		out = out or {}
 
@@ -2347,6 +2724,7 @@ do
 
 			if not S_OFF[s] then
 				record.cap, record.duration = S_CAP[s], S_DURATION[s]
+				TIMER.values(s, record)
 
 				if rule == R_RENDING or rule == R_STRONGEST or rule == R_SOURCES then
 					record.per = S_PER[s]

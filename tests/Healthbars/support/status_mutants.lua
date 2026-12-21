@@ -290,7 +290,9 @@ end
 -- damage taken's unset text, a clear that does not mark the slots, Time (s) computed in every
 -- mode), since the values come from BuffTemplates the ways of reading them wrong (a percent per
 -- stack without the x 100, only stat_buffs, no stack cap, a power's base as 1 + its multiplier),
--- and for each source increment 7 corrects or adds, the source not counted or counted wrong.
+-- and for each source increment 7 corrects or adds, the source not counted or counted wrong;
+-- increment 14's timer model on a host read wrong (a window's or a drain's arithmetic, the pause, a
+-- time without a duration).
 Mutants.ENGINE = {
 	{
 		name = "engine: Increased damage taken turns yellow at 16 % instead of 15 %",
@@ -450,7 +452,7 @@ Mutants.ENGINE = {
 		name = "engine: Time (s) is computed in every mode",
 		path = STATUS,
 		engine = true,
-		edits = { { "WANT_TIME[i] = kind == K_TIME", "WANT_TIME[i] = true" } },
+		edits = { { "WANT_TIME[i] = TEXT_KIND[i] == K_TIME", "WANT_TIME[i] = true" } },
 		scenarios = named("C mode switches between polls"),
 	},
 	-- Increment 13: Sanctification.
@@ -463,10 +465,12 @@ Mutants.ENGINE = {
 		scenarios = named("A burn burn_display=stacks"),
 	},
 	{
-		name = "engine: Sanctification's Time (s) is two seconds a stack",
+		name = "engine: Sanctification's Time (s) is its stacks x 1 s on a host",
 		path = STATUS,
 		engine = true,
-		edits = { { 'time = "per_stack", seconds_per_stack = 1,', 'time = "per_stack", seconds_per_stack = 2,' } },
+		edits = { { "\t\tif S_PAUSE[s] and buff._infinite_duration_enabled == true then\n",
+			"\t\tif S_SHORT[s] then\n\t\t\tS_Q[s], S_LEFT[s] = 1, stacks * S_INTERVAL[s]\n\n\t\t\treturn fallbacks\n" ..
+				"\t\tend\n\n\t\tif S_PAUSE[s] and buff._infinite_duration_enabled == true then\n" } },
 		scenarios = named("A sanctification sanctification_display=time"),
 	},
 	{
@@ -475,6 +479,66 @@ Mutants.ENGINE = {
 		engine = true,
 		edits = { { '{ id = "sanctification", category = "dot",', '{ id = "sanctification", category = "debuff",' } },
 		scenarios = named("B Sanctification"),
+	},
+	-- Increment 14: the timer model on a host.
+	{
+		name = "engine: a window counts its template's duration, not the buff's duration()",
+		path = STATUS,
+		engine = true,
+		edits = { { "\t\t\t\tS_Q[s], S_LEFT[s] = 1, progress * duration\n",
+			"\t\t\t\tS_Q[s], S_LEFT[s] = 1, progress * S_DURATION[s]\n" } },
+		scenarios = named("A timer window"),
+	},
+	{
+		name = "engine: a drain counts its window alone",
+		path = STATUS,
+		engine = true,
+		edits = { { "S_Q[s], S_LEFT[s] = 1, left + (stacks - 1) * interval", "S_Q[s], S_LEFT[s] = 1, progress * duration" } },
+		scenarios = named("A chordclaw_bleed chordclaw_bleed_display=time"),
+	},
+	{
+		name = "engine: a drain's tail counts an interval for every stack",
+		path = STATUS,
+		engine = true,
+		edits = { { "left + (stacks - 1) * interval", "left + stacks * interval" } },
+		scenarios = named("A chordclaw_bleed chordclaw_bleed_display=time"),
+	},
+	{
+		name = "engine: a drain's first removal is the last tick before the window's end",
+		path = STATUS,
+		engine = true,
+		edits = { { "math_ceil((window_end - next_t) / interval)", "math_floor((window_end - next_t) / interval)" } },
+		scenarios = named("A chordclaw_bleed chordclaw_bleed_display=time"),
+	},
+	{
+		name = "engine: a drain's first removal is its window's end, not its next tick",
+		path = STATUS,
+		engine = true,
+		edits = { { "\t\t\tlocal first = next_t\n\n\t\t\tif next_t < window_end then\n",
+			"\t\t\tlocal first = window_end\n\n\t\t\tif false then\n" } },
+		scenarios = named("A chordclaw_bleed chordclaw_bleed_display=time"),
+	},
+	{
+		name = "engine: a drain's time has no minimum",
+		path = STATUS,
+		engine = true,
+		edits = { { "\t\t\tif left < 0.001 then\n", "\t\t\tif false then\n" } },
+		scenarios = named("A chordclaw_bleed chordclaw_bleed_display=time"),
+	},
+	{
+		name = "engine: the pause is not read",
+		path = STATUS,
+		engine = true,
+		edits = { { "\t\tif S_PAUSE[s] and buff._infinite_duration_enabled == true then\n", "\t\tif false then\n" } },
+		scenarios = named("B timer paused"),
+	},
+	{
+		name = "engine: Brittleness from the grenade alone shows 0",
+		path = STATUS,
+		engine = true,
+		edits = { { "\t\t\t-- No timed source was read in this poll.\n\t\t\treturn false\n",
+			"\t\t\t-- No timed source was read in this poll.\n\t\t\treturn 0\n" } },
+		scenarios = named("A timer no duration"),
 	},
 }
 

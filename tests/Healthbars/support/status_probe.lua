@@ -11,8 +11,11 @@
 --     text box size and both offsets; and the other slots are empty.
 --
 -- The engine reads the settings through mod:get, the oracle's Stagger source through a function
--- the probe adds to the oracle's template (its text is patched in memory, not on disk), and the
--- Psykhanium's full-debug flag; the probe keeps its own settings revision, one per setting change.
+-- the probe adds to the oracle's template (its text is patched in memory, not on disk), the
+-- Psykhanium's full-debug flag, and the gameplay clock the oracle's corrections read
+-- (Status.set_clock); the probe keeps its own settings revision, one per setting change. A time is
+-- compared in the engine's encoding (true: unknown, a negative number: an estimate), which the
+-- oracle's corrections of increment 14 give too.
 -- The oracle's post-kill hide empties its list without a poll; the probe then clears the engine's
 -- state (Status.clear), as 998ccc2's marker file does.
 --
@@ -90,6 +93,11 @@ local function finite(value)
 		value ~= -math.huge
 end
 
+-- A time may also be true (unknown).
+local function finite_time(value)
+	return value == true or finite(value)
+end
+
 function Probe.new(t, options)
 	local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
 	local Mutants = dofile(t.root .. "tests/Healthbars/support/status_mutants.lua")
@@ -142,6 +150,9 @@ function Probe.new(t, options)
 		},
 		strict = true,
 	})
+	Status.set_clock(function()
+		return env.G.Managers.time:time("gameplay")
+	end)
 
 	probe.state = Status.new_state(driver.content.breed, 0)
 
@@ -179,7 +190,7 @@ function Probe:compare_entries()
 				return string.format("%s.%s: %s, the oracle has %s", id, field[1], describe(value), describe(d[field[2]]))
 			end
 
-			if not finite(value) then
+			if not (field[1] == "time" and finite_time or finite)(value) then
 				return string.format("%s.%s is not finite: %s", id, field[1], describe(value))
 			end
 		end

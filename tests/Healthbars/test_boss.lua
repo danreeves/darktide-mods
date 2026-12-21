@@ -7112,4 +7112,102 @@ return {
 		t.ok(not recordings[3]:find("boss_health_fill", 1, true), "a boss bar drawn with boss=0")
 		t.ok(with_bosses > without + 720, "the boss element's draws: " .. with_bosses .. " lines against " .. without)
 	end },
+	-- Increment 14: the timer model (#157) on a boss bar, through HealthbarsCore.lua's own clock.
+	{ "Time (s) of drains on a Plague Ogryn's bar: the gameplay clock's time (ahead, then paused), a write per changed text, never 0",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local world = world_of(t, { settings = { chordclaw_bleed_display = "time", phosphor_burn_display = "time",
+			sanctification_display = "time", skullcrusher_display = "time" }, buffs_on_gameplay_time = true })
+		local Status, Layout = world:status()
+		local env = world.env
+		local templates = world.buff_templates
+
+		-- The gameplay clock 100 s ahead of the main time the HUD gets, and held from main time 3 to 4
+		-- (state_game.lua:383, 426-431): the buffs and the engine's clock (HealthbarsCore.lua's
+		-- gameplay_time) on it, the main time elsewhere.
+		env:set_gameplay_clock({ offset = 100, pause_from = 3, pause_to = 4 })
+
+		local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { timing = "game" })
+		local now = env:gameplay_time()
+
+		fake:add("bleed_long", now, 4)
+		fake:add("holy", now, 3)
+		fake:add("phosphor_burn", now)
+		fake:add("increase_damage_received_while_staggered", now, 2)
+		world:start(unit)
+
+		local SOURCES = { chordclaw_bleed = "bleed_long", sanctification = "holy", phosphor_burn = "phosphor_burn",
+			skullcrusher = "increase_damage_received_while_staggered" }
+		local last, polls, checks, changes, writes, held = nil, nil, 0, 0, 0, 0
+
+		for _ = 1, 60 * 24 do
+			local before = Layout.counters.boss_writes
+			local paused_before = env:gameplay_time()
+
+			world:frame()
+
+			local bar = world:mapping()[1]
+			local widget = bar and world:indicator(bar.group)
+			local state = bar and bar.target.healthbars_vanilla_boss_indicator_state
+
+			writes = writes + Layout.counters.boss_writes - before
+
+			if env:gameplay_time() == paused_before then
+				held = held + 1
+			end
+
+			if state and state.polls ~= polls then
+				polls = state.polls
+
+				-- The engine's times are the reference model's at the gameplay clock.
+				for id, name in pairs(SOURCES) do
+					local index
+
+					for k = 1, Status.COUNT do
+						if Status.IDS[k] == id then
+							index = k
+						end
+					end
+
+					local buff = fake:instance(name)
+					local active = false
+
+					for k = 1, state.n do
+						active = active or state.list[k] == index
+					end
+
+					if buff and active then
+						t.eq(state.time[index], Ref.encode(Ref.source(Ref.facts(templates[name]),
+							Ref.read(buff, env:gameplay_time()), "host")), id .. " at " .. world.now)
+						checks = checks + 1
+					end
+				end
+			end
+
+			-- The slots' texts: never "0"; a write exactly when one changes.
+			local texts = {}
+
+			for slot = 1, 16 do
+				local text = widget and widget.content["boss_status_stacks_" .. slot] or ""
+
+				t.ok(text == "" or text:match("^[1-9]%d*$"), "a slot's text: " .. text)
+				texts[slot] = text
+			end
+
+			local snapshot = table.concat(texts, "|")
+
+			if last ~= nil and snapshot ~= last then
+				changes = changes + 1
+			end
+
+			last = snapshot
+		end
+
+		-- The first write showed them; every later one changed a text, and every change was written.
+		t.eq(writes, changes + 1, "writes: one per changed text, after the first")
+		t.ok(changes >= 20, "texts changed: " .. changes)
+		t.ok(checks >= 400, "times checked: " .. checks)
+		t.ok(held >= 55, "frames with the gameplay clock held: " .. held)
+		t.eq(fake:instance("bleed_long"), nil, "Chordclaw Bleed drained")
+	end },
 }

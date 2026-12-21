@@ -35,6 +35,13 @@
 -- other frames than the oracle would. A boss state polls in its first update on both sides, since
 -- the oracle's state does not exist before it.
 --
+-- Time (s) is read in gameplay time. The oracle's intended corrections of increment 14 call the
+-- reference model (support/timer_reference.lua) through the global hb_timer, which every side's
+-- environment gets with that environment's gameplay clock; the current side's marker, 998ccc2's
+-- frozen file, gives its engine no clock, so the pair sets it (Status.set_clock, again after a
+-- reload), and its boss bars' engine has HealthbarsCore.lua's. So a host's drain (the default buff
+-- extension is a host's) is exact on both sides.
+--
 -- The forcing cannot see a marker whose poll timer stops when it should run: the oracle is then
 -- not polled either. So in every frame in which the current marker's timer stood still (no state,
 -- or its timer and poll count unchanged), the oracle's poll is run dry (a function added to the
@@ -441,6 +448,25 @@ local Pair = {}
 
 Pair.__index = Pair
 
+-- A side's gameplay clock: for the reference model the oracle's corrections call (the global
+-- hb_timer), and for the status engine of its marker file, if it has one (template.get_status), which
+-- 998ccc2's frozen marker file runs without a clock.
+local function give_clock(side)
+	local env = side.env
+	local function clock()
+		return env.G.Managers.time:time("gameplay")
+	end
+
+	env.G.hb_timer = dofile(env.root .. "tests/Healthbars/support/timer_reference.lua").oracle(clock)
+
+	local get_status = rawget(side.module, "get_status")
+	local Status = type(get_status) == "function" and get_status() or nil
+
+	if Status and Status.set_clock then
+		Status.set_clock(clock)
+	end
+end
+
 local function merge(base, over)
 	local result = {}
 
@@ -507,6 +533,12 @@ function Parity.new(t, options)
 	local legacy = side(Parity.LEGACY_PATH, Parity.LEGACY_PATH, legacy_sources)
 	local new = not options.single and side(options.new_path or Parity.FROZEN_PATH,
 		options.new_path or Parity.LIVE_PATH, options.new_sources) or nil
+
+	give_clock(legacy)
+
+	if new then
+		give_clock(new)
+	end
 	local pair = setmetatable({
 		t = 0,
 		frame = 0,
@@ -617,7 +649,14 @@ function Pair:apply(event)
 	end
 
 	if kind == "add" then
-		fake:add(event[2], t, event[3])
+		-- { "add", template name, count, burning_duration }: the owner's stat for a new interval buff.
+		fake:add(event[2], t, event[3], event[4])
+	elseif kind == "add_duration" then
+		-- { "add_duration", template name, seconds }: the game's add_duration_of_stacking_buff.
+		fake:add_duration(event[2], event[3])
+	elseif kind == "keyword" then
+		-- { "keyword", keyword, on }: held in the extension's keywords (an infinite-duration keyword).
+		fake:set_keyword(event[2], event[3])
 	elseif kind == "remove" then
 		fake:remove(event[2], event[3])
 	elseif kind == "stacks" then
@@ -682,6 +721,7 @@ function Pair:apply(event)
 	elseif kind == "reload" then
 		for i = 1, #sides do
 			sides[i]:reload_module()
+			give_clock(sides[i])
 		end
 	elseif kind == "boss_offset" or kind == "boss_hide" or kind == "boss_target" then
 		-- A single side has no boss widgets.

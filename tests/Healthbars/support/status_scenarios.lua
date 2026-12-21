@@ -6,7 +6,9 @@
 --   A  every indicator in every display mode (each dropdown option, a value outside the dropdown and
 --      none), with DoT numbers only on and off, both font sizes at 10 and 24, the info label row and
 --      the five Warpfire tints; each run ramps its buffs past their caps, steps the progress from 1
---      to 0.5 to 0, and removes them stack by stack
+--      to 0.5 to 0, and removes them stack by stack; then Time (s) of the timer model (increment 14):
+--      windows lengthened by add_duration_of_stacking_buff, drains of a burning owner, and the Mortis
+--      grenade's Brittleness, without a duration, alone
 --   B  combinations: everything at once (a ninth debuff dropped), DoTs only, debuffs only and the
 --      row swap, Electrocuted from a constant keyword, a conditional one and a keyword one frame
 --      late, the keyword's buff changing (also while both categories are off), Sanctification with
@@ -14,7 +16,9 @@
 --      whose addition order shows, with each source increment 7 corrected or added, the Icon of
 --      Purity's two tiers through its template context, the Hive Scum passives' Brittleness, and a
 --      swap between two damage taken values that print the same, inside a categories off/on cycle
---      and before a death
+--      and before a death; with the game's buff timing (ticks that drift, stacks that drain),
+--      Sanctification paused by its infinite-duration keyword, and drains in Time (s) refreshed
+--      mid-drain at uneven frame times
 --   C  settings timing: a mode switch between polls, a toggle off mid-effect, per-enemy categories
 --      off and on with steady values, a full-debug flip without a settings revision, every toggle
 --      off and the categories on again with a stale signature, a settings reset (every setting back
@@ -469,6 +473,77 @@ function Scenarios.group_a(t)
 		end
 	end
 
+	-- Increment 14, the timer model: the times of windows and drains on a host.
+	do
+		-- A window's duration() with extra_duration (add_duration_of_stacking_buff): Brittleness's
+		-- sources, Skullcrusher, Thunderstrike and Empyric Shock, lengthened, stepped and shortened
+		-- again; the shotgun's special shell is the soonest for a while.
+		local events, at = new_events()
+
+		at(2, { "add", "rending_debuff", 4 })
+		at(2, { "add", "increase_damage_received_while_staggered", 3 })
+		at(2, { "add", "increase_impact_received_while_staggered", 2 })
+		at(2, { "add", "psyker_force_staff_quick_attack_debuff", 2 })
+		at(20, { "add_duration", "rending_debuff", 3 })
+		at(20, { "add_duration", "increase_damage_received_while_staggered", 2.5 })
+		at(30, { "add_duration", "psyker_force_staff_quick_attack_debuff", 4 })
+		at(40, { "add", "shotgun_special_rending_debuff" })
+		at(60, { "progress", "rending_debuff", 0.5 })
+		at(60, { "progress", "increase_impact_received_while_staggered", 0.5 })
+		at(75, { "remove", "shotgun_special_rending_debuff" })
+		at(90, { "add_duration", "rending_debuff", -3 })
+		at(110, { "progress", "increase_damage_received_while_staggered", 0.02 })
+		at(110, { "progress", "psyker_force_staff_quick_attack_debuff", 0.02 })
+		at(140, { "clear" })
+		list[#list + 1] = { name = "A timer window: extra_duration lengthens a window", group = "A",
+			options = { settings = { brittleness_indicator_display = "time", skullcrusher_display = "time",
+				thunderstrike_display = "time", empyric_shock_display = "time" }, fake = { expire = false },
+				bosses = { { 305, 0 } } },
+			frames = 160, events = events }
+	end
+
+	do
+		-- Drains whose window an owner's burning-duration stat lengthens (x2.6, Mortis' boons at their
+		-- most): Phosphor Burn and Sanctification; Chordclaw Bleed, without the burning keyword, keeps
+		-- its own. Stepped through the window, into the tail and out.
+		local events, at = new_events()
+
+		at(2, { "add", "phosphor_burn", 1, 2.6 })
+		at(2, { "add", "holy", 4, 2.6 })
+		at(2, { "add", "bleed_long", 3, 2.6 })
+		at(30, { "progress", "phosphor_burn", 0.5 })
+		at(30, { "progress", "holy", 0.5 })
+		at(30, { "progress", "bleed_long", 0.5 })
+		at(60, { "progress", "phosphor_burn", 0.02 })
+		at(60, { "progress", "holy", 0 })
+		at(60, { "progress", "bleed_long", 0.02 })
+		at(90, { "progress", "phosphor_burn", 0 })
+		at(90, { "progress", "bleed_long", 0 })
+		at(120, { "remove", "holy", 2 })
+		at(140, { "remove", "bleed_long", 3 })
+		at(160, { "clear" })
+		list[#list + 1] = { name = "A timer window: a burning owner's multiplier lengthens a drain's window",
+			group = "A", options = { settings = { phosphor_burn_display = "time", sanctification_display = "time",
+				chordclaw_bleed_display = "time" }, fake = { expire = false }, bosses = { { 305, 0 } } },
+			frames = 180, events = events }
+	end
+
+	do
+		-- The Mortis grenade's Brittleness has no duration: alone it shows no number in Time (s), and
+		-- with a timed source that source's time.
+		local events, at = new_events()
+
+		at(2, { "add", "hordes_buff_grenade_explosion_applies_rending_debuff_effect", 2 })
+		at(30, { "add", "rending_debuff", 2 })
+		at(50, { "progress", "rending_debuff", 0.5 })
+		at(70, { "remove", "rending_debuff", 2 })
+		at(100, { "clear" })
+		list[#list + 1] = { name = "A timer no duration: the Mortis grenade's Brittleness alone", group = "A",
+			options = { settings = { brittleness_indicator_display = "time" }, fake = { expire = false },
+				bosses = { { 305, 0 } } },
+			frames = 120, events = events }
+	end
+
 	return list
 end
 
@@ -777,6 +852,49 @@ function Scenarios.group_b(t)
 		list[#list + 1] = { name = "B equal-printing damage taken swap", group = "B",
 			options = { fake = { expire = false }, settings = { post_kill_display_duration = 2, electrocuted = false } },
 			frames = 560, events = events }
+	end
+
+	do
+		-- Increment 14: Sanctification paused by its infinite-duration keyword (holy's
+		-- conditional_infinite_duration_func, no game file grants it at 1.14.3), with the game's buff
+		-- timing: unknown while it holds, its drain before and after.
+		local events, at = new_events()
+
+		at(2, { "add", "holy", 5 })
+		at(20, { "keyword", "infinite_holy_debuff", true })
+		at(140, { "keyword", "infinite_holy_debuff", false })
+		at(200, { "add", "holy", 2 })
+		at(260, { "keyword", "infinite_holy_debuff", true })
+		at(300, { "keyword", "infinite_holy_debuff", false })
+		list[#list + 1] = { name = "B timer paused: Sanctification held by its infinite-duration keyword", group = "B",
+			options = { settings = { sanctification_display = "time" }, fake = { timing = "game" },
+				bosses = { { 305, 0 } } },
+			frames = 720, events = events }
+	end
+
+	do
+		-- Increment 14: drains with the game's buff timing, at uneven frame times (every tick drifts by
+		-- up to its frame): Chordclaw Bleed, Phosphor Burn moved to its window's end, Sanctification of
+		-- a burning owner, each renewed mid-drain; with a window debuff that expires whole.
+		local events, at = new_events()
+
+		at(2, { "add", "bleed_long", 6 })
+		at(2, { "add", "phosphor_burn", 1 })
+		at(2, { "add", "holy", 6, 1.6 })
+		at(2, { "add", "rending_debuff", 3 })
+		at(30, { "progress", "phosphor_burn", 0.05 })
+		at(200, { "add", "holy", 2 })
+		at(300, { "add", "phosphor_burn", 1 })
+		at(330, { "progress", "phosphor_burn", 0.02 })
+		at(420, { "add", "bleed_long", 1 })
+		list[#list + 1] = { name = "B timer drains with the game's ticks", group = "B",
+			options = { settings = { chordclaw_bleed_display = "time", phosphor_burn_display = "time",
+				sanctification_display = "time", brittleness_indicator_display = "time" }, fake = { timing = "game" },
+				bosses = { { 305, 0 } } },
+			dt = function(frame)
+				return frame % 5 == 0 and 1 / 30 or frame % 3 == 0 and 1 / 144 or 1 / 60
+			end,
+			frames = 1100, events = events }
 	end
 
 	return list

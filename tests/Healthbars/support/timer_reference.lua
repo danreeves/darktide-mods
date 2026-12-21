@@ -45,6 +45,9 @@
 -- Truth (Ref.log): the frames at which a server's copy loses its last stack of a template; the time
 -- left at a poll is that frame's time minus the poll's. Bounds (Ref.host_bounds): how far a shown
 -- time may be from that truth on a host, with f the longest frame between the poll and the removal.
+--
+-- Ref.oracle: the host model as the ddf28d8 oracle's intended corrections of increment 14 call it
+-- (support/oracle_corrections.lua), on a buff extension's instance of a template.
 
 local Ref = {}
 
@@ -119,34 +122,44 @@ end
 
 -- What a reader of `buff` has at a poll at gameplay time `now` (nil: no clock), from its raw fields
 -- only, so the fake's call counts stay the engine's: stacks, progress, duration (worked out as
--- duration() does), start, N, and the pause flag. `out` is filled and returned.
+-- duration() does), start, N, and the pause flag. A buff without the raw fields (the fake's
+-- methods_only variant) is read through its getters, duration() included, and has no start, N or
+-- pause flag, as the engine finds it. `out` is filled and returned.
 function Ref.read(buff, now, out)
 	out = out or {}
 
 	local template = buff._template
 	local context = buff._template_context
-	local data = buff._template_data
-	local duration = template.duration
-	local stacks = context and context.stack_count or 0
+	local stacks, progress, duration
 
-	if duration and template.duration_per_stack then
-		duration = duration * stacks
-	end
+	if template ~= nil then
+		local data = buff._template_data
 
-	local extra = data and data.extra_duration
+		stacks = context and context.stack_count or 0
+		progress = buff._duration_progress
+		duration = template.duration
 
-	if extra then
-		duration = (duration or 0) + extra
-	end
+		if duration and template.duration_per_stack then
+			duration = duration * stacks
+		end
 
-	local multiplier = rawget(buff, "_duration_bonus_multiplier")
+		local extra = data and data.extra_duration
 
-	if duration and multiplier then
-		duration = duration * multiplier
+		if extra then
+			duration = (duration or 0) + extra
+		end
+
+		local multiplier = rawget(buff, "_duration_bonus_multiplier")
+
+		if duration and multiplier then
+			duration = duration * multiplier
+		end
+	else
+		stacks, progress, duration = buff:stack_count() or 0, buff:duration_progress(), buff:duration()
 	end
 
 	out.stacks = stacks
-	out.progress = buff._duration_progress
+	out.progress = progress
 	out.duration = duration
 	out.start = rawget(buff, "_start_time")
 	out.next = rawget(buff, "_next_interval_t")
@@ -454,6 +467,85 @@ function Log:end_after(name, t)
 	end
 
 	return nil
+end
+
+-- What the ddf28d8 oracle's intended corrections of increment 14 call (support/oracle_corrections.lua,
+-- through the global hb_timer that support/status_parity.lua gives the oracle's environment): the
+-- model on a host, read from a buff extension's instance of a template at the gameplay time `time()`
+-- returns, so the oracle shows what the engine must:
+--   duration(buff_extension, name)  the instance's duration() (Ref.read), for a window
+--   drain(buff_extension, name)     the encoded host time of a draining instance (Ref.source): the
+--                                   drain, or its estimate without the fields; the pause left out,
+--                                   which is a rule of its own
+--   paused(buff_extension, name)    true while the instance's pause flag is set
+--   text(value)                     Ref.text, and "" for nil (the oracle's no time)
+-- Without an instance: nil.
+function Ref.oracle(time)
+	local helpers, reading, facts = {}, {}, {}
+
+	local function instance(buff_extension, name)
+		local buffs = buff_extension._buffs or buff_extension:buffs()
+
+		for i = 1, #buffs do
+			local buff = buffs[i]
+			local template = buff._template or buff:template()
+
+			if template.name == name then
+				return buff, template
+			end
+		end
+
+		return nil
+	end
+
+	function helpers.duration(buff_extension, name)
+		local buff = instance(buff_extension, name)
+
+		return buff and Ref.read(buff, nil, reading).duration
+	end
+
+	function helpers.drain(buff_extension, name)
+		local buff, template = instance(buff_extension, name)
+
+		if not buff then
+			return nil
+		end
+
+		local f = facts[name]
+
+		if not f then
+			f = Ref.facts(template)
+			facts[name] = f
+		end
+
+		local r = Ref.read(buff, time(), reading)
+
+		r.paused = false
+
+		local value = Ref.encode(Ref.source(f, r, "host"))
+
+		if value == false then
+			return nil
+		end
+
+		return value
+	end
+
+	function helpers.paused(buff_extension, name)
+		local buff = instance(buff_extension, name)
+
+		return buff ~= nil and rawget(buff, "_infinite_duration_enabled") == true
+	end
+
+	function helpers.text(value)
+		if value == nil then
+			return ""
+		end
+
+		return Ref.text(value)
+	end
+
+	return helpers
 end
 
 return Ref

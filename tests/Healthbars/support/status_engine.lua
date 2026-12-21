@@ -14,6 +14,10 @@
 --   strict     = false: a bad registry entry is logged (engine.logs) instead of raising
 --   providers  = Status.init's providers (default: Stagger from engine.stagger_active and
 --                engine.stagger_left)
+--   clock      = Status.init's time: the gameplay clock (default: the environment's, env.t unless
+--                Env:set_gameplay_clock gave it one, as HealthbarsCore.lua gives the mod's engine
+--                the game's); false: none (a host's drain is then an estimate). engine.env.t is the
+--                time a test's polls run at: set it with the buff extension's (Engine:at)
 
 local Engine = {}
 
@@ -76,6 +80,14 @@ function Engine.new(t, options)
 		buff_templates = nil
 	end
 
+	local clock = options.clock
+
+	if clock == nil then
+		clock = function()
+			return env:gameplay_time()
+		end
+	end
+
 	engine.Status = Status
 	Status.init({
 		setting = function(id)
@@ -96,6 +108,7 @@ function Engine.new(t, options)
 		end,
 		strict = options.strict ~= false,
 		registry = options.registry,
+		time = clock or nil,
 	})
 
 	-- Entry index by id.
@@ -119,6 +132,16 @@ end
 
 function Engine:refresh()
 	self.Status.refresh(self.revision, self.full_debug)
+end
+
+-- The time now: the environment's (the gameplay clock's) and the buff extensions' updates (each
+-- `fake` given), as a frame's buff update and HUD update share it.
+function Engine:at(t, ...)
+	self.env.t = t
+
+	for i = 1, select("#", ...) do
+		select(i, ...):update(t)
+	end
 end
 
 -- A buff extension (support/fake_buff_extension.lua) with `options` (variant, hide_fields, ...).

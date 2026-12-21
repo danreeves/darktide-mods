@@ -13,6 +13,15 @@
 -- engine polled in the oracle's poll frames over the parity scenarios
 -- (the oracle's entries, signature changes and slot contents), and planted defects in the engine
 -- (support/status_mutants.lua, Mutants.ENGINE) that this must catch.
+--
+-- Increment 14's timer model (#157), on a host: Time (s) case by case against the reference model
+-- (support/timer_reference.lua) and worked-out numbers (UT-12), with the game's buff timing (the
+-- fake's timing = "game": a Phosphor Burn's drifting ticks, random fights against the removals the
+-- game makes, within the host's bounds and never "0"), the gameplay clock read once per poll, the
+-- peer (the extension's _is_server, Status.set_peer), the pause, the timer's own field check, the
+-- off-costs-nothing twin against db47550's engine (fixtures/legacy/, pinned: the same bytecodes per
+-- poll, states, calls and counters, and no read of a field only the timer reads), and the main
+-- chunk's locals and Status.refresh's upvalues within LuaJIT's limits.
 
 local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
 
@@ -26,6 +35,71 @@ end
 
 local function scenarios_of(t)
 	return support(t, "status_scenarios").load(t)
+end
+
+-- db47550's HealthbarsStatus.lua (increment 13), frozen (byte for byte
+-- `git show db47550:Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua`): the engine before
+-- increment 14's timer model, which S2's twin runs beside this one. Length and FNV-1a hash of its
+-- text with LF line ends, pinned as test_status_parity.lua pins its oracles.
+local DB47550_PATH = "tests/Healthbars/fixtures/legacy/HealthbarsStatus_db47550.lua"
+local DB47550_LENGTH, DB47550_HASH = 84513, "8e0dc57a"
+
+-- A file's text with LF line ends.
+local function file_text(t, path)
+	return support(t, "status_mutants").text(t, path)
+end
+
+local function fnv1a(text)
+	local h = bit.tobit(2166136261)
+
+	for i = 1, #text do
+		h = bit.bxor(h, text:byte(i))
+		h = bit.tobit(bit.lshift(h, 24) + h * 403)
+	end
+
+	return bit.tohex(h)
+end
+
+-- The upvalue `name` of function `fn`, or nil.
+local function upvalue(fn, name)
+	for k = 1, debug.getinfo(fn, "u").nups do
+		local key, value = debug.getupvalue(fn, k)
+
+		if key == name then
+			return value
+		end
+	end
+
+	return nil
+end
+
+-- The fields only the timer model reads, of a buff extension and of a buff.
+local TIMER_FIELDS = { _is_server = true, _start_time = true, _next_interval_t = true, _infinite_duration_enabled = true }
+
+-- A proxy of buff extension `fake` whose buffs are proxies too, each counting in `reads` every read of
+-- a field only the timer model reads; every other read goes to the real one. Allocates.
+local function proxy_of(fake, reads)
+	local function proxy(real)
+		return setmetatable({}, { __index = function(_, key)
+			if TIMER_FIELDS[key] then
+				reads[key] = (reads[key] or 0) + 1
+			end
+
+			return real[key]
+		end })
+	end
+
+	local buffs = {}
+
+	for k = 1, #fake._buffs do
+		buffs[k] = proxy(fake._buffs[k])
+	end
+
+	local ext = proxy(fake)
+
+	rawset(ext, "_buffs", buffs)
+
+	return ext
 end
 
 -- The entries in placement order: 26.10.24's DOT_ORDER with Sanctification after Phosphor Burn
@@ -204,7 +278,7 @@ local function damage_taken_values()
 end
 
 -- Field by field, the arrays slot by slot (numbers bit for bit).
-local function states_differ(a, b)
+local function states_differ(a, b, skip_time)
 	for key, value in pairs(a) do
 		local other = b[key]
 
@@ -212,7 +286,9 @@ local function states_differ(a, b)
 			for i = 1, math.max(#value, #other) do
 				local x, y = value[i], other[i]
 
-				if x ~= y or (x == 0 and 1 / x ~= 1 / y) then
+				if key == "time" and skip_time and skip_time[i] then
+					-- Left to the caller.
+				elseif x ~= y or (x == 0 and 1 / x ~= 1 / y) then
 					return string.format("%s[%d]: %s vs %s", key, i, tostring(x), tostring(y))
 				end
 			end
@@ -350,8 +426,10 @@ local MARKER_DT_COUNT = 8
 local MARKER_CYCLE = 600
 
 -- 30 markers of one template through support/marker_driver.lua (998ccc2's marker file, frozen),
--- Flak gunners with the DoTs and debuffs shown, the default settings with Stagger on, Chordclaw's
--- bleed in Time (s) and the boss bar indicators on, and three boss bars (the mod's core file). A
+-- Flak gunners with the DoTs and debuffs shown, the default settings with Stagger on, every entry
+-- with Time (s) in it (the timer model; the markers' engine on the gameplay clock, which the frozen
+-- marker file does not give it) and the boss bar indicators on, and three boss bars (the mod's core
+-- file). A
 -- third of the markers carry the 12 buffs of the performance report's heaviest poll (7.11), a third
 -- two stacking buffs, a third none; every unit gets a Stagger, in Time (s), that comes and goes.
 -- The boss bars: one with the 12 buffs in two rows, one with the two stacking buffs in one row
@@ -387,13 +465,21 @@ local function marker_world(t)
 		settings[id] = value
 	end
 
-	settings.chordclaw_bleed_display = "time"
+	for _, id in ipairs({ "chordclaw_bleed_display", "phosphor_burn_display", "sanctification_display",
+		"brittleness_indicator_display", "skullcrusher_display", "thunderstrike_display", "empyric_shock_display" }) do
+		settings[id] = "time"
+	end
+
 	settings.stagger, settings.stagger_display = true, "time"
 	settings.show_vanilla_boss_bar_indicators = true
 
 	local d = Driver.new(t, { settings = settings, breed = Parity.BREEDS.gunner, buff_extension = heavy,
 		features = { show_dots = true, show_debuffs = true } })
 	local env, Status, Layout = d.env, d.module.get_status()
+
+	Status.set_clock(function()
+		return d.G.Managers.time:time("gameplay")
+	end)
 	local slots = Layout.SLOTS
 	local markers, contents, units = { d.marker }, { d.content }, { d.unit }
 
@@ -672,9 +758,14 @@ return {
 				t.ok(template.max_stacks, name .. ": every source stacks, so current_stacks reads it")
 				t.eq(values[s].cap, template.max_stacks, name .. "'s cap")
 
-				-- An indicator with Time (s) has each source's duration, none where it has none.
+				-- An indicator with Time (s) has each source's duration, none where it has none, and the
+				-- timer model's kind for each timed source: a drain's sources drain, a window's do not.
 				if entry.text.time == "time" then
 					t.eq(values[s].duration, template.duration or false, name .. "'s duration")
+					t.eq(values[s].kind, template.duration and entry.time or false, name .. "'s kind")
+					t.eq(values[s].drain, entry.time == "drain" and template.duration ~= nil, name .. " drains")
+				else
+					t.eq(values[s].kind, false, name .. ": no Time (s)")
 				end
 			end
 
@@ -758,7 +849,13 @@ return {
 			{ "a keyword", "weapon_malfunction", function(e) e.keyword = "jammed" end, "no keyword for jammed" },
 			{ "a provider", "stagger", function(e) e.provider = "sway" end, "no provider function sway" },
 			{ "a ladder", "brittleness", function(e) e.color.ge[2] = "red" end, "colour ladder step 1" },
-			{ "a time kind", "bleed", function(e) e.time = "per_stack" end, "time must be" },
+			{ "a time kind", "bleed", function(e) e.time = "per_stack" end, "time must be \"window\" or \"drain\"" },
+			{ "a time on a keyword rule", "electrocuted", function(e) e.time = "window" end,
+				"only a buff rule has a time" },
+			{ "a time text on a keyword rule", "weapon_malfunction", function(e) e.text.time = "time" end,
+				"a keyword rule has no Time (s), but mode time shows it" },
+			{ "a time text without a time", "chordclaw_bleed", function(e) e.time = nil end,
+				"mode time shows Time (s), which needs time = \"window\" or \"drain\"" },
 			{ "no sources", "burn", function(e) e.sources = {} end, "a buff rule without sources" },
 		}
 
@@ -1089,7 +1186,7 @@ return {
 		end
 
 		t.same(record, { id = "damage_taken", name = banner, rule = "product", op = "switch", tiers = { 1.15, 1.3 }, cap = 1,
-			duration = false, off = false })
+			duration = false, kind = false, interval = false, drain = false, short = false, pause = false, off = false })
 		fake:add(banner, 0)
 		fake:add("bleed", 0, 2)
 		engine:poll(st, fake)
@@ -1319,16 +1416,16 @@ return {
 		t.eq(engine:present(st, "toxin").text, "9")
 	end },
 
-	{ "the strongest rule: the first source wins a tie; a stack rule's time as stacks x seconds", function(t)
+	{ "the strongest rule: the first source wins a tie; a drain's time on another entry's settings", function(t)
 		local registry = {
 			{ id = "skullcrusher", category = "debuff", toggle = "skullcrusher", rule = "strongest",
 				stat = "damage_vs_staggered",
 				sources = { { "increase_damage_received_while_staggered" }, { "fixture_staggered_20" } },
 				text = { _ = "percent" }, color = { 255, 255, 255, 255 } },
-			-- Increment 13's Sanctification, on Bleed's settings.
+			-- Sanctification's holy, on Bleed's settings: a drain (the timer model).
 			{ id = "bleed", category = "dot", toggle = "bleed", rule = "stacks", sources = { { "holy" } },
 				mode = { "bleed_display", "stacks" }, text = { time = "time", icon_only = "none", _ = "stacks" },
-				time = "per_stack", seconds_per_stack = 1, color = "bleed" },
+				time = "drain", color = "bleed" },
 		}
 		local engine = new_engine(t, { registry = registry })
 		local fake = engine:fake({ expire = false })
@@ -1349,10 +1446,12 @@ return {
 		t.eq(engine:present(st, "bleed").text, "4")
 		engine:set("bleed_display", "time")
 		engine:poll(st, fake)
+		-- Polled at 0, its start: the window's 1 s ends with its first tick at 1 s, then 1 s a stack.
 		t.eq(st.time[2], 4)
 		t.eq(engine:present(st, "bleed").text, "4")
 		fake:add("holy", 0, 3)
 		engine:poll(st, fake)
+		t.eq(st.time[2], 7)
 		t.eq(engine:present(st, "bleed").text, "7")
 	end },
 
@@ -1663,7 +1762,7 @@ return {
 		end
 	end },
 
-	{ "Sanctification's display modes: Stacks, Time (s) as its stacks x 1 s, Icon only and DoT numbers only", function(t)
+	{ "Sanctification's display modes: Stacks, Time (s) as its drain, Icon only and DoT numbers only", function(t)
 		local engine = new_engine(t, { settings = { dot_text_font_size = 18 } })
 		local fake = engine:fake({ expire = false })
 		local st = engine:state()
@@ -1684,17 +1783,20 @@ return {
 				icon = textures.sanctification, font_size = 18, centered = false, text_color = YELLOW })
 		end
 
-		-- Time (s): the stacks times 1 s, whatever the buff's progress, which it never reads; never 0
-		-- while a stack is left.
+		-- Time (s): a drain, as every DoT's (the timer model), polled at gameplay time 1: the window's
+		-- end, which here is also its next tick (the fake keeps the tick an interval after the start),
+		-- then 1 s a stack; never 0 while a stack is left. Its window ends at 1 + progress.
 		engine:set("sanctification_display", "time")
+		engine.env.t = 1
 
 		for n = 20, 1, -1 do
 			fake:set_progress("holy", n % 3 == 0 and 0 or n / 20, 1)
-			fake:reset_calls()
 			engine:poll(st, fake)
-			t.eq(st.time[i], n, n .. " stacks")
+
+			local tick = fake:instance("holy")._next_interval_t
+
+			t.eq(st.time[i], math.max(tick - 1, 0.001) + (n - 1) * 1, n .. " stacks")
 			t.eq(engine:present(st, "sanctification").text, tostring(n))
-			t.eq(fake.calls["buff:duration_progress"], nil, "no duration progress read")
 			fake:remove("holy")
 		end
 
@@ -1736,8 +1838,8 @@ return {
 		t.same(engine:present(st, "sanctification").color, { 255, 232, 188, 109 })
 		t.ok(engine:present(st, "sanctification").color == engine.mod.colors.sanctification)
 
-		-- With the field check's duration progress off, Time (s) of a timed DoT shows nothing; Sanctification's
-		-- stays, as it reads no progress.
+		-- With the field check's duration progress off, Time (s) of every buff entry shows nothing,
+		-- Sanctification's as a timed DoT's (decision D5 of increment 14); the stacks stay.
 		engine = new_engine(t, { settings = { sanctification_display = "time", chordclaw_bleed_display = "time" } })
 		fake = engine:fake()
 		st = engine:state()
@@ -1748,51 +1850,73 @@ return {
 		engine:poll(st, fake)
 		t.eq(engine.Status.field_check().progress_off, true)
 		t.eq(engine:present(st, "chordclaw_bleed").text, "")
-		t.eq(engine:present(st, "sanctification").text, "3")
-		t.eq(st.time[engine.index.sanctification], 3)
+		t.eq(engine:present(st, "sanctification").text, "")
+		t.eq(st.time[engine.index.sanctification], false)
+		t.eq(st.stacks[engine.index.sanctification], 3)
 	end },
 
-	{ "Time (s) per stack: 2 and 0.5 seconds a stack multiply the stacks, unlike Stacks", function(t)
-		for _, seconds in ipairs({ 2, 0.5 }) do
-			local registry = {
-				{ id = "bleed", category = "dot", toggle = "bleed", rule = "stacks", sources = { { "holy" } },
-					mode = { "bleed_display", "stacks" }, text = { time = "time", icon_only = "none", _ = "stacks" },
-					time = "per_stack", seconds_per_stack = seconds, color = "bleed" },
-			}
-			local engine = new_engine(t, { registry = registry, settings = { bleed_display = "time" } })
-			local fake = engine:fake({ expire = false })
-			local st = engine:state()
+	{ "Sanctification's Time (s) on a host: the window with extra_duration and its owner's multiplier, then 1 s a stack (D5)",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local engine = new_engine(t, { settings = { sanctification_display = "time" } })
+		local facts = Ref.facts(engine.fixture.templates.holy)
+		local i = engine.index.sanctification
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
 
-			t.same(engine.logs, {})
+		-- A Sister whose burning_duration stat is 2.6 (Mortis' boons at their most): holy's 1 s window
+		-- lasts 2.6 s (interval_buff.lua:66-118), 3.9 s with 0.5 s of extra_duration (buff.lua:579-596).
+		-- At 0 the window ends at 3.9, the first tick after it at 4 (its ticks at 1, 2, 3, 4: the fake
+		-- keeps the first tick an interval after the start), then 1 s for each of the other 4 stacks.
+		-- The 26.10.24 rule of increment 13 showed its 5 stacks x 1 s.
+		fake:add("holy", 0, 5, 2.6)
+		fake:add_duration("holy", 0.5)
 
-			for n = 1, 20 do
-				fake:add("holy", 0)
-				fake:update(0.01)
-				engine:poll(st, fake)
-				t.eq(st.time[1], n * seconds, seconds .. " s, " .. n .. " stacks")
-				t.eq(engine:present(st, "bleed").text, tostring(math.ceil(n * seconds)),
-					seconds .. " s, " .. n .. " stacks")
-			end
-
-			engine:set("bleed_display", "stacks")
+		for _, case in ipairs({ { 0, 8, "8" }, { 0.5, 7.5, "8" }, { 2.2, 5.8, "6" }, { 3.95, 4.05, "5" },
+			{ 4.2, 4.001, "5" } }) do
+			engine:at(case[1], fake)
 			engine:poll(st, fake)
-			t.eq(st.time[1], false)
-			t.eq(engine:present(st, "bleed").text, "20")
+
+			local reading = Ref.read(fake:instance("holy"), case[1])
+
+			t.eq(st.time[i], Ref.encode(Ref.source(facts, reading, "host")), "the reference at " .. case[1])
+			t.ok(math.abs(st.time[i] - case[2]) < 1e-9, "at " .. case[1] .. ": " .. tostring(st.time[i]))
+			t.eq(engine:present(st, "sanctification").text, case[3], "at " .. case[1])
+			t.eq(reading.duration, (1 + 0.5) * 2.6)
 		end
+
+		-- Without its owner's stat, the 1.5 s window: the first tick at 2, then 4 more.
+		fake:clear()
+		fake:add("holy", 0, 5)
+		fake:add_duration("holy", 0.5)
+		engine:at(0, fake)
+		engine:poll(st, fake)
+		t.eq(st.time[i], 6)
 	end },
 
-	{ "Sanctification's 1 s a stack is the holy template's duration and interval, also the game's (UT-09)", function(t)
+	{ "Sanctification's Time (s) is a drain of holy's 1 s window and 1 s interval, also the game's (UT-09)", function(t)
 		local engine = new_engine(t)
 		local entry = engine.Status.REGISTRY[engine.index.sanctification]
 		local holy = engine.fixture.templates.holy
+		local record
 
-		t.eq(entry.time, "per_stack")
-		t.eq(entry.seconds_per_stack, holy.duration, "the fixture's duration")
-		t.eq(entry.seconds_per_stack, holy.interval, "the fixture's interval")
+		for _, value in ipairs(engine.Status.source_values()) do
+			if value.name == "holy" then
+				record = value
+			end
+		end
 
-		for _, record in ipairs(dofile(t.root .. "tests/Healthbars/fixtures/status_values.lua")) do
-			if record.name == "holy" then
-				t.eq(entry.seconds_per_stack, record.duration, "the pinned duration (UT-30 pins it to the game's)")
+		-- Decision D5 of increment 14: a drain, as every DoT's; increment 13 counted stacks x 1 s.
+		t.eq(entry.time, "drain")
+		t.eq(entry.seconds_per_stack, nil)
+		t.same({ record.kind, record.duration, record.interval, record.drain, record.short, record.pause },
+			{ "drain", holy.duration, holy.interval, true, true, true }, "the engine's reading of the fixture")
+		t.eq(holy.duration, 1)
+		t.eq(holy.interval, 1)
+
+		for _, pinned in ipairs(dofile(t.root .. "tests/Healthbars/fixtures/status_values.lua")) do
+			if pinned.name == "holy" then
+				t.same(pinned, record, "the pinned values (UT-30 pins them to the game's)")
 			end
 		end
 
@@ -1818,12 +1942,12 @@ return {
 				local value = tonumber(text:match("\nlocal " .. over .. " = ([%d%.]+)\n")) /
 					tonumber(text:match("\nlocal " .. under .. " = ([%d%.]+)\n"))
 
-				t.eq(entry.seconds_per_stack, value, "the game's " .. field)
+				t.eq(record[field], value, "the game's " .. field)
 			end
 		end
 	end },
 
-	{ "Time (s): the soonest timed source, empty without progress, 0 from untimed sources alone", function(t)
+	{ "Time (s): the soonest timed source, none at a window's end, none from untimed sources alone", function(t)
 		local engine = new_engine(t, { settings = { brittleness_indicator_display = "time", chordclaw_bleed_display = "time",
 			stagger = true } })
 		local fake = engine:fake({ expire = false })
@@ -1839,29 +1963,51 @@ return {
 		t.eq(engine:present(st, "brittleness").text, "2")
 		t.eq(engine:present(st, "brittleness").font_size, 14, "the debuff font in Time (s)")
 
+		-- Progress 0 with stacks left: on a host only in the frame at the window's end, before the
+		-- removal; no time then.
 		fake:set_progress("rending_debuff", 0, 0)
 		fake:set_progress("shotgun_special_rending_debuff", 0, 0)
 		engine:poll(st, fake)
 		t.eq(st.time[i], false)
 		t.eq(engine:present(st, "brittleness").text, "")
 
+		-- A client reads the same windows here (26.10.24's rule).
+		fake._is_server = false
+		fake:set_progress("rending_debuff", 0.5, 0)
+		fake:set_progress("shotgun_special_rending_debuff", 0.25, 0)
+		engine:poll(st, fake)
+		t.eq(st.time[i], 2, "a client's min(5 x 0.5, 8 x 0.25)")
+		fake:set_progress("rending_debuff", 0, 0)
+		fake:set_progress("shotgun_special_rending_debuff", 0, 0)
+		engine:poll(st, fake)
+		t.eq(st.time[i], false, "a client's windows at 0")
+		fake._is_server = true
+
+		-- The Mortis grenade's rending has no duration (it lasts until the enemy dies): alone it shows
+		-- no number, where 26.10.24 showed "0".
 		fake:clear()
 		fake:add("hordes_buff_grenade_explosion_applies_rending_debuff_effect", 0)
 		engine:poll(st, fake)
-		t.eq(st.time[i], 0)
-		t.eq(engine:present(st, "brittleness").text, "0", "the grenade's rending alone")
+		t.eq(st.time[i], false)
+		t.eq(engine:present(st, "brittleness").text, "", "the grenade's rending alone")
+		t.eq(engine:present(st, "brittleness").icon, engine.mod.textures.brittleness, "its icon stays")
 
+		-- Chordclaw Bleed is a drain: half its window gone at 0 (its start -4.75, its ticks every
+		-- 0.375 s from -4.375), the window ends at 4.75 and the first tick after it, at 5, takes the
+		-- stack: 5 s.
 		fake:add("bleed_long", 0)
 		fake:set_progress("bleed_long", 0.5, 0)
 		engine:poll(st, fake)
-		t.eq(engine:present(st, "chordclaw_bleed").text, "5", "ceil(9.5 x 0.5)")
+		t.eq(st.time[engine.index.chordclaw_bleed], 5)
+		t.eq(engine:present(st, "chordclaw_bleed").text, "5")
 
-		-- Not computed outside Time (s): no duration_progress call.
+		-- Not computed outside Time (s): no duration_progress or duration() call.
 		engine:set("chordclaw_bleed_display", "stacks")
 		engine:set("brittleness_indicator_display", "icon_text")
 		fake:reset_calls()
 		engine:poll(st, fake)
 		t.eq(fake.calls["buff:duration_progress"], nil)
+		t.eq(fake.calls["buff:duration"], nil)
 		t.eq(st.time[engine.index.chordclaw_bleed], false)
 
 		-- Stagger's seconds come from its source, shown in Time (s) only.
@@ -1872,6 +2018,953 @@ return {
 		engine:set("stagger_display", "icon_only")
 		t.eq(engine:present(st, "stagger").text, "")
 		t.eq(engine:present(st, "stagger").font_size, 14)
+	end },
+
+	-- Increment 14: the timer model on a host (#157) ----------------------------------------------
+
+	{ "Time (s) on a host, case by case: windows and their minimum, drains in every phase, the pause, no duration (UT-12)",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local engine = new_engine(t, { settings = { chordclaw_bleed_display = "time", phosphor_burn_display = "time",
+			sanctification_display = "time", brittleness_indicator_display = "time", skullcrusher_display = "time" } })
+		local Status, templates = engine.Status, engine.fixture.templates
+		local fake = engine:fake({ expire = false })
+		local st = engine:state(engine.BREEDS.executor)
+		local NOW = 100
+
+		-- A buff's fields as the game's update leaves them at gameplay time NOW (buff.lua:29-62,
+		-- interval_buff.lua:30-48): start S, next tick N, n stacks, extra_duration, the pause flag, and
+		-- its progress from S and its duration() (or p, for a start in the future: held at 1).
+		local function set(name, fields)
+			local buff = fake:instance(name)
+
+			if not buff then
+				fake:add(name, NOW, 1, fields.stat)
+				buff = fake:instance(name)
+			end
+
+			local d = buff.__d
+
+			d.stacks, buff._template_context.stack_count = fields.n or 1, fields.n or 1
+			d.start, buff._start_time = fields.S, fields.S
+			d.data.extra_duration = fields.extra
+
+			local D = Ref.read(buff, NOW).duration
+			local p = fields.p or D and (D - (NOW - fields.S)) / D or 1
+
+			p = p > 1 and 1 or p < 0 and 0 or p
+			d.progress, buff._duration_progress = p, p
+
+			if fields.N then
+				buff._next_interval_t = fields.N
+			end
+
+			d.infinite, buff._infinite_duration_enabled = fields.paused == true, fields.paused == true
+
+			return buff
+		end
+
+		-- The engine's time of entry `id` at NOW, which must be the reference model's for its sources
+		-- (the soonest, for a window), bit for bit, and `value` (within 1e-9) with `text`.
+		local function check(id, value, text, label)
+			engine.env.t = NOW
+			engine:poll(st, fake)
+
+			local i = engine.index[id]
+			local results = {}
+			local entry = Status.REGISTRY[i]
+
+			for _, source in ipairs(entry.sources) do
+				local buff = fake:instance(source[1])
+
+				if buff then
+					local class, seconds, floor = Ref.source(Ref.facts(templates[source[1]]), Ref.read(buff, NOW), "host")
+
+					results[#results + 1] = { class, seconds, floor }
+				end
+			end
+
+			local expected = Ref.encode(Ref.combine(entry.time == "drain" and "max" or "min", results, false))
+
+			t.eq(st.time[i], expected, label .. ": the reference model")
+
+			if type(value) == "number" then
+				t.ok(type(st.time[i]) == "number" and math.abs(st.time[i] - value) < 1e-9,
+					label .. ": " .. tostring(st.time[i]) .. ", worked out " .. value)
+			else
+				t.eq(st.time[i], value, label)
+			end
+
+			t.eq(engine:present(st, id).text, text, label .. ": the text")
+		end
+
+		-- Chordclaw Bleed (9.5 s window, a tick every 0.375 s, interval_buff.lua:30-48).
+		-- In the window: the first tick at or after the window's end (104.5) is 95.375 + 25 x 0.375 =
+		-- 104.75, then 2 more stacks: 4.75 + 0.75.
+		set("bleed_long", { S = 95, N = 95.375, n = 3 })
+		check("chordclaw_bleed", 5.5, "6", "the window, its next tick before its end")
+		-- After the window, before the next tick takes a stack: 100.25 - 100 + 2 x 0.375.
+		set("bleed_long", { S = 90, N = 100.25, n = 3 })
+		check("chordclaw_bleed", 1, "1", "after the window, the next tick ahead")
+		-- A tick exactly at the window's end takes the first stack.
+		set("bleed_long", { S = 90.75, N = 100.25, n = 2 })
+		check("chordclaw_bleed", 0.625, "1", "the next tick at the window's end")
+		-- A tick due before now but not yet run (it runs in the first frame past it): at least 0.001 s.
+		set("bleed_long", { S = 90, N = 99.8, n = 1 })
+		check("chordclaw_bleed", 0.001, "1", "the last stack's tick overdue: the minimum")
+		set("bleed_long", { S = 90, N = 99.8, n = 4 })
+		check("chordclaw_bleed", 0.001 + 3 * 0.375, "2", "the minimum, then 3 more ticks")
+		-- A refresh during the drain moves the window, never the ticks (buff.lua:680-700): the first tick
+		-- at or after 109.5 is 100.25 + 25 x 0.375 = 109.625.
+		set("bleed_long", { S = 100, N = 100.25, n = 4 })
+		check("chordclaw_bleed", 9.625 + 3 * 0.375, "11", "refreshed during the drain")
+		fake:remove("bleed_long", 4)
+
+		-- Phosphor Burn, new: 20 s window, a tick every 0.55 s from 100.55: the first at or after 120 is
+		-- 100.55 + 36 x 0.55 (the oracle showed "20" for its 20 s window, the stack lasts 20.35 s).
+		set("phosphor_burn", { S = 100, N = 100.55 })
+		check("phosphor_burn", 20.35, "21", "a fresh Phosphor Burn")
+		fake:remove("phosphor_burn")
+
+		-- Sanctification of an owner whose burning_duration is 2.6, with 0.5 s of extra_duration: a window
+		-- of (1 + 0.5) x 2.6 = 3.9 s (buff.lua:579-596, interval_buff.lua:50-54), ending at 103.9; the
+		-- first tick after it at 104, then 4 more stacks, 1 s each. Without the stat 1.5 s (6), without
+		-- the extra 2.6 s (7).
+		set("holy", { S = 100, N = 101, n = 5, extra = 0.5, stat = 2.6 })
+		check("sanctification", 8, "8", "the multiplier and extra_duration")
+		-- Paused (its conditional_infinite_duration_func holds, buff.lua:36-50): unknown, "?" with its icon.
+		set("holy", { S = 100, N = 101, n = 5, extra = 0.5, paused = true })
+		check("sanctification", true, "?", "paused")
+		t.eq(engine:present(st, "sanctification").icon, engine.mod.textures.sanctification, "the icon stays while paused")
+		set("holy", { S = 100, N = 101, n = 5, extra = 0.5 })
+		check("sanctification", 8, "8", "the pause over")
+		fake:remove("holy", 5)
+
+		-- Windows: progress x duration(), the soonest of Brittleness's sources.
+		set("rending_debuff", { S = 97.5, n = 4 })
+		check("brittleness", 2.5, "3", "a window half gone")
+		set("saw_rending_debuff", { S = 96, n = 2 })
+		check("brittleness", 1, "1", "the soonest of two")
+		fake:remove("saw_rending_debuff", 2)
+		set("rending_debuff", { S = 97.5, n = 4, extra = 3 })
+		check("brittleness", 5.5, "6", "extra_duration lengthens the window")
+		-- A shotgun special shell's start up to 0.3 s ahead (action_shoot_pellets.lua:766): its progress is
+		-- held at 1 (buff.lua:57), 8 s shown where 8.3 are left.
+		set("shotgun_special_rending_debuff", { S = 100.3, p = 1 })
+		check("brittleness", 5.5, "6", "a start ahead, not the soonest")
+		fake:remove("rending_debuff", 4)
+		check("brittleness", 8, "8", "a start ahead: its whole duration")
+		-- At the window's end, before the removal: no time from it; with nothing else timed, none.
+		set("shotgun_special_rending_debuff", { S = 92, p = 0 })
+		check("brittleness", false, "", "at the window's end")
+		fake:remove("shotgun_special_rending_debuff")
+		-- The Mortis grenade's has no duration: no time, the icon stays.
+		fake:add("hordes_buff_grenade_explosion_applies_rending_debuff_effect", NOW, 2)
+		check("brittleness", false, "", "without a duration")
+		t.eq(engine:present(st, "brittleness").icon, engine.mod.textures.brittleness)
+		set("rending_debuff", { S = 99, n = 1 })
+		check("brittleness", 4, "4", "a timed source with it")
+		fake:clear()
+
+		set("increase_damage_received_while_staggered", { S = 100, n = 3 })
+		check("skullcrusher", 5, "5", "Skullcrusher, new")
+
+		-- Outside Time (s) nothing is read for it, and the time is no part of the visibility signature: a
+		-- countdown changes the text, not the signature.
+		set("bleed_long", { S = 95, N = 95.375, n = 3 })
+		engine:poll(st, fake)
+
+		for _, mode in ipairs({ "stacks", "time" }) do
+			engine:set("chordclaw_bleed_display", mode)
+			engine:set("skullcrusher_display", mode == "time" and "time" or "percent")
+			engine:poll(st, fake)
+			fake:reset_calls()
+
+			for k = 1, 10 do
+				engine.env.t = NOW + k / 10
+				fake:update(NOW + k / 10)
+				t.eq(engine:poll(st, fake), false, mode .. ": no visibility change at " .. k)
+			end
+
+			if mode == "stacks" then
+				t.eq(fake.calls["buff:duration"], nil, "no duration() outside Time (s)")
+				t.eq(fake.calls["buff:duration_progress"], nil, "no progress outside Time (s)")
+				t.eq(st.time[engine.index.chordclaw_bleed], false)
+			else
+				t.eq(fake.calls["buff:duration"], 20, "duration() of the two timed sources in each poll")
+			end
+		end
+	end },
+
+	{ "Time (s) on a host with the game's timing: a Phosphor Burn's ticks at 30 fps need the bound's window term (UT-12, S4)",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local engine = new_engine(t, { settings = { phosphor_burn_display = "time" } })
+		local fake = engine:fake({ timing = "game" })
+		local st = engine:state()
+		local i = engine.index.phosphor_burn
+		local I, f = 0.55, 1 / 30
+		local polls, times, t_end = {}, {}, nil
+
+		-- Its 36 ticks before the window's end each run in the first frame past them and schedule the
+		-- next from there (interval_buff.lua:30-48): at 30 fps half a frame late each, 0.6 s in all.
+		engine:at(0, fake)
+		fake:add("phosphor_burn", 0)
+
+		for frame = 1, 30 * 25 do
+			local now = frame * f
+
+			engine:at(now, fake)
+			times[frame] = now
+
+			local buff = fake:instance("phosphor_burn")
+
+			if not buff then
+				t_end = now
+
+				break
+			end
+
+			if frame % 3 == 0 then
+				engine:poll(st, fake)
+
+				local W = buff._start_time + Ref.read(buff, now).duration
+
+				t.eq(st.time[i], Ref.encode(Ref.source(Ref.facts(engine.fixture.templates.phosphor_burn),
+					Ref.read(buff, now), "host")), "the reference at " .. now)
+				polls[#polls + 1] = { frame = frame, v = st.time[i], n = buff.__d.stacks,
+					j = Ref.ticks_before(buff._next_interval_t, W, I) }
+			end
+		end
+
+		t.ok(t_end and t_end > 20, "removed after its window: " .. tostring(t_end))
+
+		-- Shown (the text's number) - true (from that frame to the removal), from each poll to the next:
+		-- within the host's bound (Ref.host_bounds), and below the bound without the window's ticks
+		-- term, -(n + 1) f, in some frames of the window.
+		local checked, old_fails, window = 0, 0, 0
+
+		for k, p in ipairs(polls) do
+			local last = k < #polls and polls[k + 1].frame - 1 or #times - 1
+			local low, high = Ref.host_bounds("drain", p.n, p.j, f, I)
+			local shown = math.ceil(p.v)
+
+			for x = p.frame, last do
+				local diff = shown - (t_end - times[x])
+
+				checked = checked + 1
+				t.ok(diff > low - 1e-9 and diff < high + 1e-9, string.format("shown %d at %.4f, removed at %.4f: %.4f " ..
+					"outside (%.4f, %.4f), j %d", shown, times[x], t_end, diff, low, high, p.j))
+
+				if p.j > 0 then
+					window = window + 1
+
+					if diff <= -(p.n + 1) * f then
+						old_fails = old_fails + 1
+					end
+				end
+			end
+		end
+
+		t.ok(checked > 550 and window > 500, "frames checked: " .. checked .. ", in the window: " .. window)
+		t.ok(old_fails > 0, "frames below -(n + 1) f in the window: " .. old_fails)
+	end },
+
+	{ "Time (s) on a host against the game's timing: random fights, the reference model at every poll, every number within the bounds, never 0 (S4, S5)",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local Scenarios = scenarios_of(t)
+		local settings = { chordclaw_bleed_display = "time", phosphor_burn_display = "time",
+			sanctification_display = "time", brittleness_indicator_display = "time", skullcrusher_display = "time",
+			empyric_shock_display = "time" }
+		-- Per entry: its sources here, and how they combine.
+		local ENTRIES = {
+			chordclaw_bleed = { "bleed_long" },
+			phosphor_burn = { "phosphor_burn" },
+			sanctification = { "holy" },
+			brittleness = { "rending_debuff", "saw_rending_debuff", "shotgun_special_rending_debuff",
+				"hordes_buff_grenade_explosion_applies_rending_debuff_effect" },
+			skullcrusher = { "increase_damage_received_while_staggered" },
+			empyric_shock = { "psyker_force_staff_quick_attack_debuff" },
+		}
+		local WINDOWS = { "rending_debuff", "saw_rending_debuff", "shotgun_special_rending_debuff",
+			"increase_damage_received_while_staggered", "psyker_force_staff_quick_attack_debuff" }
+		local NAMES = { "bleed_long", "phosphor_burn", "holy", "rending_debuff", "saw_rending_debuff",
+			"shotgun_special_rending_debuff", "hordes_buff_grenade_explosion_applies_rending_debuff_effect",
+			"increase_damage_received_while_staggered", "psyker_force_staff_quick_attack_debuff" }
+		local totals = { polls = 0, checked = 0, numbers = 0, unknown = 0, none = 0, drains = 0, windows = 0 }
+
+		for seed = 1, 10 do
+			local engine = new_engine(t, { settings = settings })
+			local templates = engine.fixture.templates
+			local facts = {}
+
+			for name, template in pairs(templates) do
+				facts[name] = Ref.facts(template)
+			end
+
+			local fake = engine:fake({ timing = "game" })
+			local st = engine:state(engine.BREEDS.executor)
+			local rnd = Scenarios.lcg(7000 + seed)
+			-- Polls kept per template since its last change, the frame times, the removals.
+			local kept, times, dts, present = {}, {}, {}, {}
+			local now, next_poll, frame = 0, 0.1, 0
+
+			-- The polls kept for `name` (the entry's time came from it) checked against its removal at
+			-- frame e.
+			local function removed(name, e)
+				local list = kept[name]
+
+				kept[name] = nil
+
+				for k = 1, list and #list or 0 do
+					local p = list[k]
+					local last = k < #list and list[k + 1].frame - 1 or e - 1
+					local f = 0
+
+					for x = p.frame + 1, e do
+						f = math.max(f, dts[x])
+					end
+
+					local low, high = Ref.host_bounds(p.kind, p.n, p.j, f, p.I, p.o)
+					local shown = math.ceil(p.v)
+
+					for x = p.frame, last do
+						local diff = shown - (times[e] - times[x])
+
+						totals.checked = totals.checked + 1
+						t.ok(diff > low - 1e-9 and diff < high + 1e-9, string.format("seed %d: %s shown %d at %.4f, " ..
+							"removed at %.4f: %.4f outside (%.4f, %.4f), %s n %d j %d", seed, name, shown, times[x],
+							times[e], diff, low, high, p.kind, p.n, p.j))
+					end
+				end
+			end
+
+			local function changed(name)
+				kept[name] = nil
+			end
+
+			for _ = 1, 3000 do
+				local dt = rnd(40) == 0 and 0.2 or (1 / 165 + rnd(1000) / 1000 * (1 / 30 - 1 / 165))
+				local roll = rnd(100)
+				local name = NAMES[1 + rnd(#NAMES)]
+
+				now = now + dt
+				frame = frame + 1
+				times[frame], dts[frame] = now, dt
+
+				if roll < 6 then
+					fake:add(name, now, 1 + rnd(3))
+					changed(name)
+				elseif roll < 8 and fake:instance(name) and templates[name].max_stacks then
+					fake:refresh(name, now)
+					changed(name)
+				elseif roll < 9 then
+					local window = WINDOWS[1 + rnd(#WINDOWS)]
+
+					if fake:instance(window) then
+						fake:add_duration(window, rnd(2) == 0 and 1.5 or -0.5)
+						changed(window)
+					end
+				elseif roll < 10 then
+					fake:set_keyword("infinite_holy_debuff", rnd(2) == 0)
+					changed("holy")
+				end
+
+				engine:at(now, fake)
+
+				-- Removals of this frame.
+				for _, n in ipairs(NAMES) do
+					local here = fake:instance(n) ~= nil
+
+					if present[n] and not here then
+						removed(n, frame)
+					end
+
+					present[n] = here
+				end
+
+				if now >= next_poll then
+					next_poll = next_poll + 0.1
+					engine:poll(st, fake)
+					totals.polls = totals.polls + 1
+
+					for id, sources in pairs(ENTRIES) do
+						local i = engine.index[id]
+						local active = false
+
+						for k = 1, st.n do
+							active = active or st.list[k] == i
+						end
+
+						if active then
+							-- The model check: the reference's value, bit for bit.
+							local results, by = {}, {}
+							local drain = engine.Status.REGISTRY[i].time == "drain"
+
+							for _, n in ipairs(sources) do
+								local buff = fake:instance(n)
+
+								if buff then
+									local r = Ref.read(buff, now)
+									local class, seconds, floor = Ref.source(facts[n], r, "host")
+
+									results[#results + 1] = { class, seconds, floor }
+									by[n] = { class, seconds, r }
+								end
+							end
+
+							local value = st.time[i]
+							local text = engine:present(st, id).text
+
+							t.eq(value, Ref.encode(Ref.combine(drain and "max" or "min", results, false)),
+								"seed " .. seed .. ", " .. id .. " at " .. now)
+							-- Never 0: a number, "?" or nothing, and nothing only without a time to give.
+							t.ok(text == "" or text == "?" or text:match("^[1-9]%d*$"), id .. ": " .. text)
+
+							if value == false then
+								totals.none = totals.none + 1
+							elseif value == true then
+								totals.unknown = totals.unknown + 1
+							else
+								totals.numbers = totals.numbers + 1
+								t.ok(value > 0, id .. ": exact on a host")
+
+								-- Keep the poll for the truth: the source whose time it is.
+								for n, source in pairs(by) do
+									if source[1] == Ref.EXACT and source[2] == value then
+										local r = source[3]
+										local list = kept[n] or {}
+
+										kept[n] = list
+										list[#list + 1] = { frame = frame, v = value, n = r.stacks,
+											kind = drain and "drain" or "window", I = facts[n].interval or 0,
+											o = facts[n].offset,
+											j = drain and Ref.ticks_before(r.next, r.start + r.duration, facts[n].interval) or 0 }
+
+										if drain then
+											totals.drains = totals.drains + 1
+										else
+											totals.windows = totals.windows + 1
+										end
+
+										break
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		-- 7,189 polls, 18,554 frames checked against a removal; 16,767 drain and 19,632 window times kept,
+		-- 2,991 unknown (paused), 45 without a time.
+		t.ok(totals.polls > 6000 and totals.checked > 15000, string.format("polls %d, frames checked %d", totals.polls,
+			totals.checked))
+		t.ok(totals.drains > 10000 and totals.windows > 10000 and totals.unknown > 1000 and totals.none > 20,
+			string.format("drains %d, windows %d, unknown %d, none %d", totals.drains, totals.windows, totals.unknown,
+				totals.none))
+	end },
+
+	{ "Time (s) reads the gameplay clock once per poll, only for a host's drain, and Status.init keeps a clock set before it",
+		function(t)
+		local calls = 0
+		local engine
+
+		engine = new_engine(t, { settings = { chordclaw_bleed_display = "time", phosphor_burn_display = "time",
+			sanctification_display = "time", brittleness_indicator_display = "time" }, clock = function()
+			calls = calls + 1
+
+			return engine.env.t
+		end })
+
+		local fake = engine:fake({ expire = false })
+		local st = engine:state()
+
+		fake:add("rending_debuff", 0, 2)
+		engine:poll(st, fake)
+		t.eq(calls, 0, "a window reads no clock")
+
+		for _, name in ipairs({ "bleed_long", "phosphor_burn", "holy" }) do
+			fake:add(name, 0, 2)
+		end
+
+		for k = 1, 5 do
+			engine:at(k / 10, fake)
+			engine:poll(st, fake)
+			t.eq(calls, k, "one clock read for three drains, poll " .. k)
+		end
+
+		-- A client's rules read none, nor does any mode but Time (s).
+		fake._is_server = false
+		engine:poll(st, fake)
+		t.eq(calls, 5, "a client")
+		fake._is_server = true
+
+		for _, setting in ipairs({ "chordclaw_bleed_display", "phosphor_burn_display", "sanctification_display" }) do
+			engine:set(setting, "icon_only")
+		end
+
+		engine:poll(st, fake)
+		t.eq(calls, 5, "no drain in Time (s)")
+
+		-- Without a clock a host's drain is its estimate (Status.set_clock(nil)); a clock set before an
+		-- init without one stays (998ccc2's frozen marker file passes none).
+		engine:set("chordclaw_bleed_display", "time")
+		engine.Status.set_clock(nil)
+		engine:poll(st, fake)
+		t.ok(st.time[engine.index.chordclaw_bleed] < 0, "an estimate without a clock")
+
+		local kept = new_engine(t, { settings = { chordclaw_bleed_display = "time" }, clock = false })
+		local reads = 0
+
+		kept.Status.set_clock(function()
+			reads = reads + 1
+
+			return 0
+		end)
+		kept.Status.init({
+			setting = function(id)
+				return kept.mod:get(id)
+			end,
+			mod = kept.mod,
+			buff_settings = kept.env.G.require("scripts/settings/buff/buff_settings"),
+			buff_templates = kept.env.G.require("scripts/settings/buff/buff_templates"),
+		})
+
+		local kept_fake = kept:fake({ expire = false })
+
+		kept_fake:add("bleed_long", 0, 2)
+		kept:poll(kept:state(), kept_fake)
+		t.eq(reads, 1, "the clock set before an init without one")
+	end },
+
+	{ "Time (s) follows the host's or a client's rules: the buff extension's _is_server, Status.set_peer, one load for both",
+		function(t)
+		local engine = new_engine(t, { settings = { chordclaw_bleed_display = "time", sanctification_display = "time" } })
+		local Status = engine.Status
+		local chordclaw, holy = engine.index.chordclaw_bleed, engine.index.sanctification
+		local host, client = engine:fake({ expire = false }), engine:fake({ expire = false, is_server = false })
+		local st, client_st = engine:state(), engine:state()
+
+		for _, fake in ipairs({ host, client }) do
+			fake:add("bleed_long", 0, 3)
+			fake:set_progress("bleed_long", 0.5, 0)
+			fake:add("holy", 0, 4)
+		end
+
+		-- The host (Psykhanium, solo play): the drains, 5 + 2 x 0.375 for Chordclaw Bleed (its window ends
+		-- at 4.75, the tick after it at 5), 1 + 3 x 1 for Sanctification. A client (26.10.24's rule): the
+		-- window, 9.5 x 0.5, and Sanctification's 4 stacks x 1 s.
+		local HOST, CLIENT = { 5.75, 4 }, { 4.75, 4 }
+
+		local function check(state, fake, expected, label)
+			engine:poll(state, fake)
+			t.eq(state.time[chordclaw], expected[1], label .. ": Chordclaw Bleed")
+			t.eq(state.time[holy], expected[2], label .. ": Sanctification")
+		end
+
+		check(st, host, HOST, "_is_server true")
+		-- One load, a host's fight and a client's in turn: each poll reads its extension's.
+		check(client_st, client, CLIENT, "_is_server false")
+		check(st, host, HOST, "_is_server true again")
+
+		-- Status.set_peer overrides it, until it is given nil; another name is refused.
+		t.eq(Status.set_peer("client"), true)
+		check(st, host, CLIENT, "set_peer client on a host")
+		t.eq(Status.set_peer("host"), true)
+		check(client_st, client, HOST, "set_peer host on a client")
+		t.eq(Status.set_peer("server"), false)
+		check(client_st, client, HOST, "an unknown name is ignored")
+		t.eq(Status.set_peer(nil), true)
+		check(st, host, HOST, "set_peer nil: the host's own")
+		check(client_st, client, CLIENT, "set_peer nil: the client's own")
+		t.same(engine.logs, {})
+
+		-- Without _is_server: a client's rules, with one log line.
+		host._is_server = nil
+		check(st, host, CLIENT, "no _is_server")
+		check(st, host, CLIENT, "no _is_server, again")
+		t.same(engine.logs, { "Healthbars: the buff extension has no _is_server; Time (s) of the DoT and debuff " ..
+			"indicators follows a client's rules" })
+		t.eq(Status.field_check().peer_unknown, true)
+		t.eq(Status.counters.resolves, 1, "nothing resolved again")
+	end },
+
+	{ "Time (s) is unknown while the game's pause holds Sanctification, a number again after (D6)", function(t)
+		local Ref = support(t, "timer_reference")
+		local engine = new_engine(t, { settings = { sanctification_display = "time" } })
+		local fake = engine:fake({ timing = "game" })
+		local st = engine:state()
+		local i = engine.index.sanctification
+		local facts = Ref.facts(engine.fixture.templates.holy)
+		local paused, counted = 0, 0
+
+		engine:at(0, fake)
+		fake:add("holy", 0, 6)
+
+		for frame = 1, 360 do
+			local now = frame / 60
+
+			-- holy's conditional_infinite_duration_func holds while the extension has the keyword
+			-- infinite_holy_debuff (the fixture's stand-in, as weapon_buff_templates.lua:3138); no game file
+			-- grants it at 1.14.3.
+			if frame == 30 then
+				fake:set_keyword("infinite_holy_debuff", true)
+			elseif frame == 150 then
+				fake:set_keyword("infinite_holy_debuff", false)
+			end
+
+			engine:at(now, fake)
+
+			if frame % 6 == 0 then
+				engine:poll(st, fake)
+
+				local buff = fake:instance("holy")
+				local expected = buff and Ref.encode(Ref.source(facts, Ref.read(buff, now), "host"))
+
+				if buff then
+					t.eq(st.time[i], expected, "at " .. now)
+				end
+
+				if buff and buff._infinite_duration_enabled then
+					t.eq(engine:present(st, "sanctification").text, "?", "paused at " .. now)
+					paused = paused + 1
+				elseif buff then
+					t.ok(engine:present(st, "sanctification").text:match("^[1-9]%d*$"), "a number at " .. now)
+					counted = counted + 1
+				end
+			end
+		end
+
+		t.ok(paused >= 18 and counted >= 20, "polls paused " .. paused .. ", counting " .. counted)
+	end },
+
+	{ "the timer's field check: without duration(), _next_interval_t or _is_server, a fallback and one log line each (UT-16)",
+		function(t)
+		local settings = { chordclaw_bleed_display = "time", brittleness_indicator_display = "time", stagger = true }
+
+		-- No duration(): the template's duration, one line; the values are the reference engine's, as the
+		-- fixture's buffs have no extra_duration or multiplier.
+		local engine, reference = new_engine(t, { settings = settings }), new_engine(t, { settings = settings })
+		local raw, fake = engine:fake({ variant = "raw_only", expire = false }), reference:fake({ expire = false })
+		local st, reference_st = engine:state(), reference:state()
+
+		for _, f in ipairs({ raw, fake }) do
+			f:add("bleed_long", 0, 3)
+			f:add("rending_debuff", 0, 2)
+		end
+
+		for k = 1, 20 do
+			engine:at(k / 10, raw)
+			reference:at(k / 10, fake)
+			engine:poll(st, raw)
+			reference:poll(reference_st, fake)
+			reference_st.version = st.version
+			t.eq(states_differ(st, reference_st), nil, "poll " .. k)
+		end
+
+		t.ok(st.time[engine.index.chordclaw_bleed] > 0 and st.time[engine.index.brittleness] > 0)
+		t.same(engine.logs, {
+			"Healthbars: the buff has no duration_progress(); the status indicators read _duration_progress instead",
+			"Healthbars: the buff has no duration(); Time (s) of the DoT and debuff indicators counts the templates' " ..
+				"durations",
+		})
+		t.eq(engine.Status.field_check().duration_fallback, true)
+		t.eq(engine.Status.counters.resolves, reference.Status.counters.resolves, "nothing resolved again")
+
+		-- No _next_interval_t: a host's drains are their estimates, one line; the windows and everything
+		-- else as before.
+		engine = new_engine(t, { settings = settings })
+		fake = engine:fake({ expire = false })
+		st = engine:state()
+		fake:add("bleed_long", 0, 3)
+		fake:add("rending_debuff", 0, 2)
+		fake:update(0.5)
+		fake:instance("bleed_long")._next_interval_t = nil
+		engine.env.t = 0.5
+		engine.stagger_active, engine.stagger_left = true, 1.5
+		engine:poll(st, fake)
+
+		local long = fake:instance("bleed_long")
+
+		t.eq(st.time[engine.index.chordclaw_bleed], -(long._duration_progress * 9.5 + 3 * 0.375), "the estimate")
+		t.eq(engine:present(st, "chordclaw_bleed").text, "~" .. math.ceil(long._duration_progress * 9.5 + 3 * 0.375))
+		t.eq(st.time[engine.index.brittleness], fake:instance("rending_debuff")._duration_progress * 5, "a window")
+		t.eq(engine:present(st, "stagger").text, "2")
+		t.same(engine:active(st), { "chordclaw_bleed", "stagger", "brittleness" })
+		t.same(engine.logs, { "Healthbars: the buff has no _start_time or _next_interval_t; Time (s) of the DoT " ..
+			"indicators shows an estimate" })
+		t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = false,
+			keywords_off = false, switch_off = false, duration_fallback = false, ticks_off = true, peer_unknown = false })
+		t.eq(engine.Status.counters.resolves, 1, "nothing resolved again")
+		engine:poll(st, fake)
+		t.eq(#engine.logs, 1, "one line")
+
+		-- No _is_server: a client's rules (26.10.24's reading here, 9.5 x the progress), one line.
+		engine = new_engine(t, { settings = settings })
+		fake = engine:fake({ expire = false })
+		st = engine:state()
+		fake:add("bleed_long", 0, 3)
+		fake:set_progress("bleed_long", 0.5, 0)
+		fake._is_server = nil
+		engine:poll(st, fake)
+		engine:poll(st, fake)
+		t.eq(st.time[engine.index.chordclaw_bleed], 9.5 * 0.5)
+		t.same(engine.logs, { "Healthbars: the buff extension has no _is_server; Time (s) of the DoT and debuff " ..
+			"indicators follows a client's rules" })
+		t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = false,
+			keywords_off = false, switch_off = false, duration_fallback = false, ticks_off = false, peer_unknown = true })
+		t.eq(engine.Status.counters.resolves, 1, "nothing resolved again")
+	end },
+
+	{ "off costs nothing: outside Time (s) a poll runs db47550's engine's bytecodes and calls, and reads no timer field (S2)",
+		function(t)
+		local Scenarios = scenarios_of(t)
+		local legacy = { [support(t, "status_engine").STATUS_PATH] = file_text(t, DB47550_PATH) }
+		local names = new_engine(t).fixture.names
+		local breeds = { "gunner", "poxwalker" }
+		-- Every display mode but Time (s); the toggles, the categories and the buffs at random.
+		local modes = {}
+
+		for _, d in ipairs(support(t, "settings").describe(support(t, "settings").load(t.Env))) do
+			if d.type == "dropdown" and d.id:find("_display$") and d.id ~= "stagger_display" then
+				local options = {}
+
+				for _, value in ipairs(d.options) do
+					if value ~= "time" then
+						options[#options + 1] = value
+					end
+				end
+
+				modes[#modes + 1] = { id = d.id, options = options }
+			end
+		end
+
+		-- With Stagger off, then on in its default display (its time). There text_of runs its time branch
+		-- for each active Stagger with seconds left in a poll's shown baseline: one test more (for true,
+		-- the unknown time) and one MOV less (the rounded seconds go straight into int_text's call), so
+		-- the same number of bytecodes as db47550's (luajit -bl).
+		for _, stagger in ipairs({ false, true }) do
+			local clock_reads = 0
+			local settings = { stagger = stagger, stagger_display = "time" }
+
+			for _, d in ipairs(modes) do
+				settings[d.id] = d.options[1]
+			end
+
+			-- A: this engine; B: db47550's (fixtures/legacy/); C: this engine on a proxy of A's buffs.
+			local function clock()
+				clock_reads = clock_reads + 1
+
+				return 0
+			end
+
+			local a = new_engine(t, { settings = settings, clock = clock })
+			local b = new_engine(t, { settings = settings, sources = legacy })
+			local c = new_engine(t, { settings = settings, clock = clock })
+			local engines = { a, b, c }
+			local text_of = upvalue(a.Status.present, "text_of")
+			local stagger_i = a.index.stagger
+			local fakes, states, proxy_states = { {}, {} }, { {}, {} }, {}
+			local rnd = Scenarios.lcg(stagger and 2718 or 1414)
+			local combo, now, compared, timed_texts = 3, 0, 0, 0
+			local reads = {}
+
+			t.ok(text_of, "text_of")
+
+			for e = 1, 2 do
+				for v = 1, 2 do
+					fakes[e][v] = engines[e]:fake(v == 2 and { variant = "methods_only" } or nil)
+
+					for k = 1, #breeds do
+						states[e][k + (v - 1) * #breeds] = engines[e]:state(a.BREEDS[breeds[k]])
+					end
+				end
+			end
+
+			for k = 1, #breeds do
+				proxy_states[k] = c:state(a.BREEDS[breeds[k]])
+			end
+
+			-- One Status.step: its bytecodes (a count hook), and on A the calls of text_of for Stagger with
+			-- seconds left.
+			local function step(engine, st, fake)
+				local count, result = 0, nil
+
+				debug.sethook(function(event)
+					if event == "count" then
+						count = count + 1
+					elseif engine == a and debug.getinfo(2, "f").func == text_of then
+						local _, s = debug.getlocal(2, 1)
+						local _, i = debug.getlocal(2, 2)
+
+						if i == stagger_i and type(s.time[i]) == "number" then
+							timed_texts = timed_texts + 1
+						end
+					end
+				end, "c", 1)
+				result = engine.Status.step(st, fake, "unit", combo)
+				debug.sethook()
+
+				return result, count
+			end
+
+			for n = 1, 3000 do
+				local roll = rnd(20)
+
+				now = now + (1 + rnd(10)) / 100
+
+				if roll < 6 or roll < 8 or roll == 8 then
+					local name = names[1 + rnd(#names)]
+					local count, progress = 1 + rnd(3), rnd(101) / 100
+
+					for e = 1, 2 do
+						for v = 1, 2 do
+							if roll < 6 then
+								fakes[e][v]:add(name, now, count)
+							elseif roll < 8 then
+								fakes[e][v]:remove(name)
+							else
+								fakes[e][v]:set_progress(name, progress, now)
+							end
+						end
+					end
+				elseif roll == 9 then
+					local ids = toggles(a)
+					local id, value = ids[1 + rnd(#ids)], rnd(3) ~= 0
+
+					if id ~= "stagger" then
+						for e = 1, 3 do
+							engines[e]:set(id, value)
+						end
+					end
+				elseif roll == 10 then
+					local d = modes[1 + rnd(#modes)]
+					local value = d.options[1 + rnd(#d.options)]
+
+					for e = 1, 3 do
+						engines[e]:set(d.id, value)
+					end
+				elseif roll == 11 then
+					combo = rnd(4)
+				end
+
+				local active, left = stagger and rnd(3) ~= 0, rnd(30) / 10 + 0.1
+
+				for e = 1, 3 do
+					engines[e].stagger_active, engines[e].stagger_left = active, active and left or nil
+					engines[e].env.t = now
+				end
+
+				for e = 1, 2 do
+					for v = 1, 2 do
+						fakes[e][v]:update(now)
+					end
+				end
+
+				for e = 1, 3 do
+					engines[e]:refresh()
+				end
+
+				for v = 1, 2 do
+					for k = 1, #breeds do
+						local s = k + (v - 1) * #breeds
+						local where = string.format("Stagger %s, step %d, variant %d, %s, combo %d", tostring(stagger), n, v,
+							breeds[k], combo)
+						local before = timed_texts
+						local ra, ca = step(a, states[1][s], fakes[1][v])
+						local rb, cb = step(b, states[2][s], fakes[2][v])
+						local sa, sb = states[1][s], states[2][s]
+
+						t.eq(ra, rb, where .. ": the result")
+						t.eq(ca, cb, where .. ": bytecodes (" .. timed_texts - before .. " texts of a Stagger's seconds)")
+						t.eq(states_differ_by_id(a, sa, b, sb, a.BREEDS[breeds[k]]), nil, where .. ": the state")
+						compared = compared + 1
+
+						if rnd(2) == 0 then
+							a.Status.mark_shown(sa)
+							b.Status.mark_shown(sb)
+						end
+					end
+				end
+
+				t.eq(a.stagger_calls, b.stagger_calls, "step " .. n .. ": provider calls")
+				-- C, on a proxy of A's extension that counts every read of a field only the timer reads.
+				c.Status.step(proxy_states[1 + n % 2], proxy_of(fakes[1][1], reads), "unit", combo)
+			end
+
+			for _, key in ipairs({ "polls", "buffs_scanned", "fallbacks", "resolves", "percent_formats" }) do
+				t.eq(a.Status.counters[key], b.Status.counters[key], key)
+			end
+
+			t.same(a.logs, b.logs, "no new log line")
+			t.same(c.logs, {}, "no log line on the proxy")
+			t.eq(clock_reads, 0, "no clock read")
+			t.same(reads, {}, "no read of a field only the timer reads")
+
+			for e = 1, 2 do
+				for v = 1, 2 do
+					t.eq(fakes[e][v].calls["buff:duration"], nil, "no duration() call")
+					t.eq(fakes[e][v].calls["buff:start_time"], nil, "no start_time() call")
+				end
+			end
+
+			t.ok(compared >= 12000, "polls compared: " .. compared)
+
+			if stagger then
+				t.ok(timed_texts > 1000, "texts of a Stagger with seconds left in the polls: " .. timed_texts)
+			else
+				t.eq(timed_texts, 0, "no Stagger, no time")
+			end
+		end
+	end },
+
+	{ "the engine stays within LuaJIT's limits: at most 199 locals in its main chunk, 59 upvalues in Status.refresh (S11)",
+		function(t)
+		local text = file_text(t, "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua")
+		local head, last = text:match("^(.*\n)(return Status\n?)$")
+
+		t.ok(head, "the file ends with return Status")
+
+		-- One probe local more than the main chunk holds at its end must still compile.
+		local probe, problem = loadstring(head .. "local __probe\n" .. last, "=HealthbarsStatus.lua")
+
+		t.ok(probe, "a 200th local does not fit: " .. tostring(problem))
+
+		local active = 0
+
+		for n = 1, 250 do
+			local parts = { head }
+
+			for k = 1, n do
+				parts[#parts + 1] = "local __probe" .. k .. "\n"
+			end
+
+			parts[#parts + 1] = last
+
+			if not loadstring(table.concat(parts), "=probe") then
+				active = 200 - (n - 1)
+
+				break
+			end
+		end
+
+		t.ok(active > 0 and active <= 199, "main chunk locals: " .. active)
+
+		local Status = new_engine(t).Status
+
+		t.ok(debug.getinfo(Status.refresh, "u").nups <= 59, "Status.refresh's upvalues: " ..
+			debug.getinfo(Status.refresh, "u").nups)
+		t.ok(debug.getinfo(Status.poll, "u").nups <= 59, "Status.poll's upvalues: " .. debug.getinfo(Status.poll, "u").nups)
+	end },
+
+	{ "the off-cost twin's engine is db47550's HealthbarsStatus.lua", function(t)
+		local text = file_text(t, DB47550_PATH)
+
+		t.eq(#text, DB47550_LENGTH, "length")
+		t.eq(fnv1a(text), DB47550_HASH, "FNV-1a hash")
 	end },
 
 	{ "keywords: active from the extension's keywords, named after the first buff with such a keyword", function(t)
@@ -2059,12 +3152,13 @@ return {
 		t.same(engine:active(st), { "bleed", "sanctification", "brittleness", "damage_taken", "electrocuted",
 			"weapon_malfunction" })
 
-		-- Time (s): duration_progress is the method (a proc buff overrides it), for timed sources only.
+		-- Time (s): duration_progress is the method (a proc buff overrides it), and duration() (the
+		-- timer model's), for timed sources only: Brittleness's rending_debuff (Bleed has no Time (s)).
 		engine:set("brittleness_indicator_display", "time")
 		engine:set("bleed_display", "time")
 		fake:reset_calls()
 		engine:poll(st, fake)
-		t.same(fake.calls, { ["buff:duration_progress"] = 1 })
+		t.same(fake.calls, { ["buff:duration_progress"] = 1, ["buff:duration"] = 1 })
 
 		-- Without the raw buff fields, the getters.
 		local methods = engine:fake({ variant = "methods_only" })
@@ -2102,6 +3196,7 @@ return {
 
 	{ "raw fields only, getters only and hidden extension fields give the same states (UT-11)", function(t)
 		local engine = new_engine(t)
+		local Ref = support(t, "timer_reference")
 		local Scenarios = scenarios_of(t)
 		local names = engine.fixture.names
 		local variants = { {}, { variant = "raw_only" }, { variant = "methods_only" }, { hide_fields = true } }
@@ -2117,10 +3212,23 @@ return {
 
 		engine:set("stagger", true)
 
+		-- A host's drain in Time (s) reads _start_time and _next_interval_t, which have no getter: the
+		-- getters only buffs show its estimate (the timer model's fallback), p x D + n x I, marked "~",
+		-- which the reference model reads from the raw buffs' fields; every other value is the same.
+		local drains = {}
+
+		for _, id in ipairs({ "chordclaw_bleed", "phosphor_burn", "sanctification" }) do
+			drains[engine.index[id]] = engine.Status.REGISTRY[engine.index[id]].sources[1][1]
+		end
+
+		local estimates = 0
+
 		for step = 1, 1500 do
 			local now = step / 60
 			local name = names[1 + rnd(#names)]
 			local roll = rnd(10)
+
+			engine.env.t = now
 
 			for k = 1, #fakes do
 				local fake = fakes[k]
@@ -2151,21 +3259,47 @@ return {
 			end
 
 			for k = 2, #fakes do
-				local problem = states_differ(states[k], states[1])
+				local problem = states_differ(states[k], states[1], k == 3 and drains or nil)
 
 				if problem then
 					t.fail(string.format("step %d, variant %d: %s", step, k, problem))
 				end
 			end
+
+			for k = 1, states[1].n do
+				local i = states[1].list[k]
+				local name = drains[i]
+				local exact, estimate = states[1].time[i], states[3].time[i]
+
+				if not name then
+					-- Not a drain.
+				elseif exact then
+					local r = Ref.read(fakes[1]:instance(name), now)
+
+					r.start = nil
+					t.eq(estimate, Ref.encode(Ref.source(Ref.facts(engine.fixture.templates[name]), r, "host")),
+						"step " .. step .. ": " .. name .. "'s estimate")
+					t.ok(exact > 0 and estimate < 0, "step " .. step .. ": " .. name)
+					estimates = estimates + 1
+				else
+					t.eq(estimate, exact, "step " .. step .. ": " .. name)
+				end
+			end
 		end
 
 		t.ok(states[1].sig_n > 0)
+		t.ok(estimates > 100, "polls with a drain's estimate: " .. estimates)
 	end },
 
 	{ "a poll allocates nothing, and keeps no buff or extension (UT-11)", function(t)
-		-- Sanctification in Time (s): its stacks x 1 s, the only Time (s) worked out per stack.
-		local engine = new_engine(t, { settings = { chordclaw_bleed_display = "time", stagger = true,
-			sanctification_display = "time" } })
+		-- Every entry with Time (s) in it, on a host (the timer model): the drains read the gameplay
+		-- clock, which moves, Sanctification pauses now and then, the windows count down; then the
+		-- drains' estimates without a clock. The text caches are warmed over the seconds and estimates
+		-- a poll can show (1 to 60, ~1 to ~60) first: a text is made the first time its value shows.
+		local timed = { chordclaw_bleed_display = "time", phosphor_burn_display = "time", sanctification_display = "time",
+			brittleness_indicator_display = "time", skullcrusher_display = "time", thunderstrike_display = "time",
+			empyric_shock_display = "time", stagger = true }
+		local engine = new_engine(t, { settings = timed })
 		local Status, Layout = engine.Status, engine.env:load("Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua")
 		local fake = engine:fake({ expire = false })
 		local st = engine:state(engine.BREEDS.gunner)
@@ -2175,8 +3309,25 @@ return {
 			"adamant_drone_enemy_debuff", "psyker_heavy_swings_shock_improved",
 			"psyker_protectorate_spread_chain_lightning_interval_improved", "adamant_whistle_electrocution",
 			"dauntless_ability_banner_vs_monsters_damage_taken_multiplier", "increase_damage_received_while_staggered",
-			"shock_effect", "minion_weapon_malfunction", "taunted", "holy" }) do
+			"shock_effect", "minion_weapon_malfunction", "taunted", "holy", "phosphor_burn",
+			"increase_impact_received_while_staggered", "psyker_force_staff_quick_attack_debuff" }) do
 			fake:add(name, 0, 2)
+		end
+
+		local warm = engine:state(engine.BREEDS.gunner)
+
+		engine:refresh()
+
+		for _, id in ipairs({ "chordclaw_bleed", "phosphor_burn", "sanctification", "brittleness", "skullcrusher",
+			"thunderstrike", "empyric_shock", "stagger" }) do
+			local i = engine.index[id]
+
+			for v = 1, 60 do
+				for _, value in ipairs({ v, -v }) do
+					warm.time[i] = value
+					Status.present(warm, i)
+				end
+			end
 		end
 
 		-- The Icon of Purity near: each poll calls its switch.
@@ -2186,7 +3337,7 @@ return {
 
 		-- The buffs change through their fields, as the game writes them (the fake's helpers allocate).
 		local bleed, rending, long = fake:instance("bleed"), fake:instance("rending_debuff"), fake:instance("bleed_long")
-		local holy = fake:instance("holy")
+		local holy, skull = fake:instance("holy"), fake:instance("increase_damage_received_while_staggered")
 
 		local function set_stacks(buff, stacks)
 			buff.__d.stacks, buff._template_context.stack_count = stacks, stacks
@@ -2195,11 +3346,16 @@ return {
 		local function run(polls)
 			for k = 1, polls do
 				local progress = 1 - (k % 100) / 100
+				local paused = k % 50 < 10
 
 				set_stacks(bleed, 1 + k % 8)
 				set_stacks(rending, 1 + k % 5)
 				set_stacks(holy, 1 + k % 20)
 				long.__d.progress, long._duration_progress = progress, progress
+				skull.__d.progress, skull._duration_progress = progress, progress
+				holy.__d.infinite, holy._infinite_duration_enabled = paused, paused
+				-- The gameplay clock runs from the buffs' start at 0 past their windows' ends and back.
+				engine.env.t = k % 250 / 10
 				engine.stagger_left = 3 - (k % 30) / 10
 				engine:poll(st, fake)
 
@@ -2219,8 +3375,24 @@ return {
 		t.eq(allocated(function()
 			run(1000)
 		end), 0, "KB allocated by 1,000 polls")
-		-- The last poll's 1 + 1000 % 20 stacks.
-		t.eq(st.time[engine.index.sanctification], 1, "Sanctification's Time (s)")
+
+		-- The last poll: every timed entry with a time, exact on a host; Sanctification paused (? on
+		-- poll 1000 % 50 < 10).
+		for _, id in ipairs({ "chordclaw_bleed", "phosphor_burn", "brittleness", "skullcrusher", "thunderstrike",
+			"empyric_shock" }) do
+			t.ok(type(st.time[engine.index[id]]) == "number" and st.time[engine.index[id]] > 0, id .. "'s Time (s)")
+		end
+
+		t.eq(st.time[engine.index.sanctification], true, "Sanctification paused")
+
+		-- Without the clock, a host's drains are their estimates ("~").
+		Status.set_clock(nil)
+		run(100)
+		t.eq(allocated(function()
+			run(1000)
+		end), 0, "KB allocated by 1,000 polls of estimates")
+		t.ok(st.time[engine.index.chordclaw_bleed] < 0, "Chordclaw Bleed's estimate")
+		t.ok(st.time[engine.index.phosphor_burn] < 0, "Phosphor Burn's estimate")
 
 		local weak = setmetatable({}, { __mode = "k" })
 		local kept = engine:state(engine.BREEDS.gunner)
@@ -2252,6 +3424,8 @@ return {
 	{ "the field check: a raw field missing is read through its getter, with one log line per field (UT-16)", function(t)
 		local settings = { chordclaw_bleed_display = "time", stagger = true }
 		local engine, reference = new_engine(t, { settings = settings }), new_engine(t, { settings = settings })
+		local Ref = support(t, "timer_reference")
+		local chordclaw = engine.index.chordclaw_bleed
 		local hidden = engine:fake({ hide_fields = true, variant = "methods_only" })
 		local fake = reference:fake()
 		local st, reference_st = engine:state(engine.BREEDS.gunner), reference:state(engine.BREEDS.gunner)
@@ -2269,14 +3443,23 @@ return {
 		fake:set_context(banner, "source_unit", "banner_near")
 
 		for k = 1, 30 do
-			hidden:update(k / 10)
-			fake:update(k / 10)
+			engine:at(k / 10, hidden)
+			reference:at(k / 10, fake)
 			engine.stagger_active, reference.stagger_active = k % 3 == 0, k % 3 == 0
 			engine:poll(st, hidden)
 			reference:poll(reference_st, fake)
 			-- Each engine stamps its states with its own version.
 			reference_st.version = st.version
-			t.eq(states_differ(st, reference_st), nil, "poll " .. k)
+			t.eq(states_differ(st, reference_st, { [chordclaw] = true }), nil, "poll " .. k)
+
+			-- Chordclaw Bleed's drain without _start_time and _next_interval_t (no getter has them): the
+			-- estimate, which the reference model reads from the other buff.
+			local r = Ref.read(fake:instance("bleed_long"), k / 10)
+
+			r.start = nil
+			t.eq(st.time[chordclaw], Ref.encode(Ref.source(Ref.facts(engine.fixture.templates.bleed_long), r, "host")),
+				"poll " .. k .. ": the estimate")
+			t.ok(reference_st.time[chordclaw] > 0 and st.time[chordclaw] < 0, "poll " .. k)
 		end
 
 		t.ok(st.n >= 4, "indicators shown: " .. st.n)
@@ -2289,10 +3472,12 @@ return {
 				"instead",
 			"Healthbars: the buff has no _template_data field; the status indicators call template_data() instead",
 			"Healthbars: the buff has no _template_context field; the status indicators call template_context() instead",
+			"Healthbars: the buff has no _start_time or _next_interval_t; Time (s) of the DoT indicators shows an " ..
+				"estimate",
 		})
 		t.same(reference.logs, {})
 		t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = false,
-			keywords_off = false, switch_off = false })
+			keywords_off = false, switch_off = false, duration_fallback = false, ticks_off = true, peer_unknown = false })
 		t.eq(st.percent[engine.index.damage_taken], (1.30 - 1) * 100, "the switch's second value")
 
 		-- The counters, added once per poll: the getter reads are counted as fallbacks.
@@ -2388,7 +3573,8 @@ return {
 			engine:poll(st, fake)
 			t.same(engine.logs, case[3], case[1])
 			t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = false,
-				keywords_off = false, switch_off = true }, case[1])
+				keywords_off = false, switch_off = true, duration_fallback = false, ticks_off = false,
+				peer_unknown = false }, case[1])
 			t.same(engine:active(st), { "bleed", "damage_taken" }, case[1])
 			t.eq(string.format("%.17g", st.percent[engine.index.damage_taken]), "14.999999999999991", case[1])
 			t.eq(engine:present(st, "damage_taken").text, "15%", case[1])
@@ -2424,7 +3610,7 @@ return {
 		engine:poll(st, fake)
 		t.same(engine:active(st), { "bleed" })
 		t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = false,
-			keywords_off = true, switch_off = false })
+			keywords_off = true, switch_off = false, duration_fallback = false, ticks_off = false, peer_unknown = false })
 
 		-- Without the _keywords field only, at a first poll without buffs: the getter, nothing off.
 		engine, fake, st = setup()
@@ -2455,7 +3641,7 @@ return {
 		t.same(engine.logs, { "Healthbars: the buff has neither duration_progress() nor _duration_progress; Time (s) of " ..
 			"the DoT and debuff indicators that read buffs shows nothing" })
 		t.same(engine.Status.field_check(), { extension = true, buff = true, buffs_off = false, progress_off = true,
-			keywords_off = false, switch_off = false })
+			keywords_off = false, switch_off = false, duration_fallback = false, ticks_off = false, peer_unknown = false })
 
 		-- The check runs once per load: a later extension is not checked again.
 		local calls = engine.Status.counters.resolves
@@ -2482,20 +3668,23 @@ return {
 			t.eq(st.dirty, false)
 		end
 
-		-- Chordclaw Bleed's 9.5 s in Time (s), polled every 0.1 s: a new text about once a second.
-		local function writes(mode)
-			local counted = engine:fake()
+		-- Chordclaw Bleed's 9.5 s in Time (s), polled every 0.1 s: a new text about once a second. With
+		-- the game's timing (`game`) it drains: 18 stacks, a new text about once a second through its tail
+		-- too, the 17 more ticks of 0.375 s after its window (the timer model), where 26.10.24 showed none.
+		local function writes(mode, game, stacks, frames)
+			local counted = engine:fake({ timing = game and "game" or nil })
 			local state = engine:state()
-			local count = 0
+			local count, changed = 0, 0
 
 			engine:set("chordclaw_bleed_display", mode)
-			counted:add("bleed_long", 0, 2)
+			engine:at(0)
+			counted:add("bleed_long", 0, stacks)
 
-			for frame = 1, 660 do
-				counted:update(frame / 60)
+			for frame = 1, frames do
+				engine:at(frame / 60, counted)
 
 				if frame % 6 == 0 then
-					engine:poll(state, counted)
+					changed = changed + (engine:poll(state, counted) and 1 or 0)
 
 					if state.dirty then
 						count = count + 1
@@ -2504,13 +3693,22 @@ return {
 				end
 			end
 
-			return count
+			return count, changed
 		end
 
-		local countdown = writes("time")
+		local countdown, changed = writes("time", false, 2, 660)
 
 		t.ok(countdown >= 10 and countdown <= 12, "writes in Time (s): " .. countdown)
-		t.eq(writes("stacks"), 2, "writes with a steady stack count: it appears and goes")
+		t.eq(changed, 2, "a visibility change as it appears and goes, none while it counts down")
+		t.eq(writes("stacks", false, 2, 660), 2, "writes with a steady stack count: it appears and goes")
+
+		-- 9.5 + 0.25 (the first tick after the window) + 17 x 0.375 = 16.125 s: a write a second and the
+		-- one that removes it; in Stacks a write a stack, 18 and the removal.
+		local drained, drain_changes = writes("time", true, 18, 1080)
+
+		t.ok(drained >= 17 and drained <= 19, "writes in Time (s) through the drain: " .. drained)
+		t.eq(drain_changes, 19, "visibility changes: one a stack and the removal, none for the time alone")
+		t.eq(writes("stacks", true, 18, 1080), 19, "writes in Stacks: one a stack and the removal")
 	end },
 
 	{ "the signature: a clear keeps it, a stale one is reported gone, Status.step", function(t)
@@ -2708,13 +3906,19 @@ return {
 			t.eq(text("bleed", "stacks", v), tostring(v))
 		end
 
-		for k = 0, 2000 do
+		-- Times (the timer model's encoding): exact seconds, rounded up; estimates of -value seconds with
+		-- "~"; up to 60 s (a Phosphor Burn of Mortis' boons, about 53 s); never "0", as no time is.
+		for k = 1, 6000 do
 			local v = k / 100
 
-			t.eq(text("chordclaw_bleed", "time", v), math.ceil(v) > 0 and tostring(math.ceil(v)) or "0")
+			t.eq(text("chordclaw_bleed", "time", v), tostring(math.ceil(v)))
+			t.eq(text("chordclaw_bleed", "time", -v), "~" .. tostring(math.ceil(v)))
 		end
 
+		t.eq(text("chordclaw_bleed", "time", 0.001), "1")
+		t.eq(text("chordclaw_bleed", "time", -0.001), "~1")
 		t.eq(text("chordclaw_bleed", "time", false), "")
+		t.eq(text("chordclaw_bleed", "time", true), "?")
 
 		for k = 0, 8452 * 8 do
 			local v = k / 8

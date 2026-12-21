@@ -118,6 +118,13 @@ local function new_twin(t, options)
 	})
 	local env, G = d.env, d.G
 
+	-- 998ccc2's marker file gives its engine no clock; the mod's (HealthbarsCore.lua) gives the
+	-- gameplay clock, which a host's drain in Time (s) reads. The records run the same engine
+	-- (template.get_status), so both sides read it.
+	d.module.get_status().set_clock(function()
+		return G.Managers.time:time("gameplay")
+	end)
+
 	-- The damage numbers' named colours, as the game's Color has them.
 	env.colors.yellow = { 255, 255, 0 }
 	env.colors.orange = { 255, 165, 0 }
@@ -1994,7 +2001,11 @@ local function apply_status_event(twin, event, now)
 	if event.unit or kind == "boss_offset" or kind == "boss_hide" or kind == "boss_target" then
 		return true
 	elseif kind == "add" then
-		fake:add(event[2], now, event[3])
+		fake:add(event[2], now, event[3], event[4])
+	elseif kind == "add_duration" then
+		fake:add_duration(event[2], event[3])
+	elseif kind == "keyword" then
+		fake:set_keyword(event[2], event[3])
 	elseif kind == "remove" then
 		fake:remove(event[2], event[3])
 	elseif kind == "stacks" then

@@ -2329,10 +2329,16 @@ test("parity.lua --grid: the DoT and debuff slots are the world-marker element's
 	t.eq(count("frames"), 300, "every cell and the floor's frames")
 
 	-- The grid is the same every run, so its counts are pinned: they include Sanctification's slots,
-	-- from holy among its DoTs (without holy: 34451 icons, 30142 texts and 93401 calls).
+	-- from holy among its DoTs (without holy: 34451 icons, 30142 texts and 93401 calls). Increment 14
+	-- (the timer model): in the third settings group's Time (s), Chordclaw Bleed and Phosphor Burn at
+	-- progress 0 with stacks left count their drain where they showed nothing, 172 more texts and calls
+	-- (32225 and 97023 before): in the grid's schedule 258 such slots, 104 Chordclaw Bleed and 68
+	-- Phosphor Burn of them on a marker that draws. Every other change is a slot's number, not
+	-- whether it draws. parity.lua's engine (998ccc2's frozen marker file's) has no clock, so they
+	-- show the drain's estimate ("~6").
 	t.eq(count("icons"), 35990, "icons drawn: " .. line)
-	t.eq(count("texts"), 32225, "texts drawn: " .. line)
-	t.eq(count("calls"), 97023, "draw calls: " .. line)
+	t.eq(count("texts"), 32397, "texts drawn: " .. line)
+	t.eq(count("calls"), 97195, "draw calls: " .. line)
 
 	-- Every counted state was reached.
 	for _, name in ipairs({ "icons", "texts", "centred", "numbers_only", "label_row", "labels", "two_rows", "ninth",
