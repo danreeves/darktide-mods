@@ -4199,25 +4199,54 @@ return {
 
 		t.ok(probe, "a 200th local does not fit: " .. tostring(problem))
 
-		local active = 0
+		-- The main chunk's locals active between `before` and `after`: 200 less the probe locals (each
+		-- line starting with `indent`) that still compile there.
+		local function active_at(before, after, indent)
+			for n = 1, 250 do
+				local parts = { before }
 
-		for n = 1, 250 do
-			local parts = { head }
+				for k = 1, n do
+					parts[#parts + 1] = indent .. "local __probe" .. k .. "\n"
+				end
 
-			for k = 1, n do
-				parts[#parts + 1] = "local __probe" .. k .. "\n"
+				parts[#parts + 1] = after
+
+				if not loadstring(table.concat(parts), "=probe") then
+					return 200 - (n - 1)
+				end
 			end
 
-			parts[#parts + 1] = last
-
-			if not loadstring(table.concat(parts), "=probe") then
-				active = 200 - (n - 1)
-
-				break
-			end
+			return 0
 		end
 
+		local active = active_at(head, last, "")
+
 		t.ok(active > 0 and active <= 199, "main chunk locals: " .. active)
+
+		-- A top-level do block's locals count while it runs, so the chunk peaks inside one: probed before
+		-- each block's closing end (a "do" line and the next "end" line, both at column 0).
+		local blocks, from = 0, 1
+
+		while true do
+			local open = text:find("\ndo\n", from, true)
+
+			if not open then
+				break
+			end
+
+			local close = text:find("\nend\n", open + 3, true)
+
+			t.ok(close, "the block from byte " .. open .. " has an end")
+
+			local inside = active_at(text:sub(1, close), text:sub(close + 1), "\t")
+			local _, line = text:sub(1, open):gsub("\n", "\n")
+
+			blocks = blocks + 1
+			t.ok(inside > 0 and inside <= 199, "main chunk locals in the block from line " .. line + 1 .. ": " .. inside)
+			from = close + 4
+		end
+
+		t.ok(blocks >= 4, "top-level blocks probed: " .. blocks)
 
 		local Status = new_engine(t).Status
 

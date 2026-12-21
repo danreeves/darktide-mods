@@ -7211,6 +7211,85 @@ return {
 		t.eq(fake:instance("bleed_long"), nil, "Chordclaw Bleed drained")
 	end },
 
+	-- HealthbarsCore.lua's clock asks for the gameplay timer first: TimeManager.time indexes a missing
+	-- timer without a guard (time_manager.lua:82-84), a client registers it only at its clock sync
+	-- (adaptive_clock_handler_client.lua:59-73), and a mission's cleanup unregisters it
+	-- (mission_cleanup_utilities.lua:238-249, adaptive_clock_handler_client.lua:51-57).
+	{ "Time (s) of a drain on a host's boss bar without the gameplay timer: the estimate, no error, no log line; the exact time once the timer is back",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local world = world_of(t, { settings = { chordclaw_bleed_display = "time" } })
+		local Status = world:status()
+		local env = world.env
+		local facts = Ref.facts(world.buff_templates.bleed_long)
+		local index
+
+		for k = 1, Status.COUNT do
+			if Status.IDS[k] == "chordclaw_bleed" then
+				index = k
+			end
+		end
+
+		env:set_gameplay_clock(false)
+
+		local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { timing = "game" })
+
+		fake:add("bleed_long", world.now, 4)
+		world:start(unit)
+
+		local logs = logged(world)
+		local polls, estimates, exact, seen = nil, 0, 0, {}
+
+		for frame = 1, 60 * 4 do
+			-- The timer back after a second: the gameplay time is then the main time, which the buffs keep.
+			if frame == 61 then
+				env:set_gameplay_clock(nil)
+			end
+
+			world:frame()
+
+			local bar = world:mapping()[1]
+			local widget = bar and world:indicator(bar.group)
+			local state = bar and bar.target.healthbars_vanilla_boss_indicator_state
+			local buff = fake:instance("bleed_long")
+
+			if state and buff and state.polls ~= polls then
+				polls = state.polls
+
+				local now = frame > 60 and env:gameplay_time() or nil
+				local time = state.time[index]
+
+				-- Without a clock the reference's host drain is its estimate, p x D + n x I.
+				t.eq(time, Ref.encode(Ref.source(facts, Ref.read(buff, now), "host")), "frame " .. frame)
+
+				if now then
+					t.ok(time > 0, "exact at frame " .. frame .. ": " .. tostring(time))
+					exact = exact + 1
+				else
+					t.ok(time < 0, "an estimate at frame " .. frame .. ": " .. tostring(time))
+					estimates = estimates + 1
+				end
+			end
+
+			-- The slots' texts: estimates, then numbers from the first poll with the timer on.
+			for slot = 1, 16 do
+				local text = widget and widget.content["boss_status_stacks_" .. slot] or ""
+
+				if text ~= "" then
+					local kind = text:match("^~[1-9]%d*$") and "estimate" or text:match("^[1-9]%d*$") and "number" or text
+
+					t.ok(kind == "number" or kind == "estimate" and not seen.number, "frame " .. frame .. ": " .. text)
+					seen[kind] = true
+				end
+			end
+		end
+
+		t.eq(logged(world), logs, "no log line")
+		t.ok(estimates >= 5, "polls without the timer: " .. estimates)
+		t.ok(exact >= 5, "polls with it: " .. exact)
+		t.same(seen, { estimate = true, number = true }, "~N without the timer, then N")
+	end },
+
 	{ "Time (s) of Bleed, Burn, Warpfire and Toxin on a Plague Ogryn's bar: the host's drains, Toxin's last template, a write per changed text, never 0 (#159)",
 		function(t)
 		local Ref = support(t, "timer_reference")

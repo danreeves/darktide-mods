@@ -2874,8 +2874,8 @@ end
 --   switch for comparisons (Healthbars.lua's dev flag status_schedule, the offline bench's
 --   schedule=legacy).
 -- Boss states start at POLL_INTERVAL, so they poll in their first update with either schedule. The
--- schedule's state sits in a block, with its constants as literals: the main chunk is at Lua's
--- limit of 200 locals there.
+-- schedule's state sits in a block, with its constants as literals: the main chunk holds 199 locals
+-- there, one short of LuaJIT's limit of 200.
 do
 	local schedule = "staggered"
 	-- Phases handed out by next_phase in this load (the staggered schedule only).
