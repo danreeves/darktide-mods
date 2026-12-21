@@ -2715,6 +2715,133 @@ return {
 		t.eq(reads, 1, "the clock set before an init without one")
 	end },
 
+	{ "HealthbarsCore.lua's gameplay clock reads the gameplay timer's _t, what TimeManager.time gives, and the methods without the fields",
+		function(t)
+		local env = t.Env.new()
+
+		env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
+
+		local Status = env:load("Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua").get_status()
+		-- The clock the core gave the engine (Status.init's time), as Status.set_clock keeps it.
+		local clock
+
+		for k = 1, 255 do
+			local name, value = debug.getupvalue(Status.set_clock, k)
+
+			if name == "CLOCK" or name == nil then
+				clock = value
+
+				break
+			end
+		end
+
+		t.eq(type(clock), "function", "the core's clock")
+
+		-- A TimeManager and its Timers as the game's (scripts/foundation/managers/time/time_manager.lua,
+		-- timer.lua): the timers by name in _timers, each with its time in _t, the main one from the
+		-- start; register_timer, update, has_timer and time as there. The methods count their calls.
+		local calls = {}
+		local Timer = {}
+
+		Timer.__index = Timer
+
+		local function new_timer(name, parent, start_time, dt)
+			return setmetatable({ _t = start_time or 0, _dt = dt, _name = name, _active = true, _local_scale = 1,
+				_parent = parent, _children = {} }, Timer)
+		end
+
+		function Timer:update(dt)
+			local local_dt = dt * self._local_scale
+
+			for _, child in pairs(self._children) do
+				child:update(local_dt)
+			end
+
+			self._dt = local_dt
+			self._t = self._t + local_dt
+		end
+
+		function Timer:time()
+			calls.timer_time = (calls.timer_time or 0) + 1
+
+			return self._t
+		end
+
+		local TimeManager = {}
+
+		TimeManager.__index = TimeManager
+
+		function TimeManager:register_timer(name, parent_name, start_time)
+			local parent = self._timers[parent_name]
+			local timer = new_timer(name, parent, start_time, self._dt)
+
+			parent._children[name] = timer
+			self._timers[name] = timer
+		end
+
+		function TimeManager:update(dt)
+			self._dt = dt
+			self._timers.main:update(dt)
+		end
+
+		function TimeManager:has_timer(name)
+			calls.has_timer = (calls.has_timer or 0) + 1
+
+			return self._timers[name] and true or false
+		end
+
+		function TimeManager:time(name)
+			calls.time = (calls.time or 0) + 1
+
+			return self._timers[name]:time()
+		end
+
+		local time_manager = setmetatable({ _timers = { main = new_timer("main", nil, 0, 1 / 60) }, _dt = 1 / 60 },
+			TimeManager)
+
+		env.G.Managers.time = time_manager
+
+		-- Before the client's clock sync registers the gameplay timer: nil, through has_timer.
+		t.eq(clock(), nil, "no gameplay timer")
+		t.same(calls, { has_timer = 1 }, "the methods without the timer")
+
+		-- Registered at a server's time far from the main clock, then frames: the field, no call.
+		time_manager:register_timer("gameplay", "main", 1000.25)
+
+		for frame = 1, 30 do
+			time_manager:update(frame % 3 == 0 and 1 / 30 or 1 / 165)
+
+			for k in pairs(calls) do
+				calls[k] = nil
+			end
+
+			local now = clock()
+
+			t.same(calls, {}, "the field, no method, frame " .. frame)
+			t.eq(now, time_manager:time("gameplay"), "TimeManager.time's number, frame " .. frame)
+		end
+
+		t.ok(time_manager._timers.gameplay._t > 1000.25 and time_manager._timers.main._t < 1, "the two clocks")
+
+		-- A time manager without those fields (the tests' own stand-in, another implementation): the
+		-- methods, with their result.
+		env.G.Managers.time = {
+			has_timer = function(_, name)
+				return name == "gameplay"
+			end,
+			time = function(_, name)
+				return name == "gameplay" and 77.5 or 1
+			end,
+		}
+		t.eq(clock(), 77.5, "the methods without the fields")
+		env.G.Managers.time.has_timer = function()
+			return false
+		end
+		t.eq(clock(), nil, "the methods, no gameplay timer")
+		env.G.Managers.time = nil
+		t.eq(clock(), nil, "no time manager")
+	end },
+
 	{ "Time (s) follows the host's or a client's rules: the buff extension's _is_server, Status.set_peer, one load for both",
 		function(t)
 		local engine = new_engine(t, { settings = { chordclaw_bleed_display = "time", sanctification_display = "time" } })

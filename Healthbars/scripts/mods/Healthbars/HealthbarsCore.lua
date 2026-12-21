@@ -479,8 +479,19 @@ end
 -- gameplay_init_step_timer.lua:28-40;
 -- scripts/managers/player/player_game_states/utilities/adaptive_clock_handler_client.lua:59-73).
 -- TimeManager.time has no guard (scripts/foundation/managers/time/time_manager.lua:40-42, 82-84).
+-- Read once per poll with a host's drain in Time (s), so straight from the timer: the time manager
+-- keeps its timers by name in _timers, and Timer.time returns the timer's _t (time_manager.lua:40-42,
+-- 82-84; timer.lua:37-39), the number TimeManager.time("gameplay") gives. Without those fields
+-- (another time manager), the methods.
 local function gameplay_time()
 	local time_manager = Managers.time
+	local timers = time_manager and time_manager._timers
+	local timer = timers and timers.gameplay
+	local t = timer and timer._t
+
+	if t ~= nil then
+		return t
+	end
 
 	if time_manager and time_manager:has_timer("gameplay") then
 		return time_manager:time("gameplay")
