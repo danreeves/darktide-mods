@@ -32,8 +32,12 @@
 -- * The census's shadow: the reference client model on the stream of buff RPCs the host sent (a
 --   client's copy at no latency, starting when its message is sent) at every poll interval, against
 --   the server's removals in the same stream; numbers within Ref.client_bounds with the census's
---   longest frame. A miss after a renewal the stream does not show (at the stack cap, an applier's
---   refresh, add_duration) is listed apart: the stall counter's budget covers that, not the bounds.
+--   longest frame. As the truth check, a number is judged only while no add or renewal of the
+--   entry's sources comes before that removal: a later hit moves the end, which no client can know
+--   (the timer session's census: the tester's next hits renewed Empyric Shock up to 47 s past the
+--   first add's window). A miss after a renewal the stream does not show (at the stack cap, an
+--   applier's refresh, add_duration) is listed apart: the stall counter's budget covers that, not
+--   the bounds.
 --
 -- As a module (dofile): Check.load(chunks) -> recording, Check.run(recording, options) -> report,
 -- Check.lines(report, show) -> the printed lines. options: offsets, latency.
@@ -675,7 +679,7 @@ end
 function Check.shadow(census, options, fail)
 	local P, f, L = census.poll_interval or Ref.POLL, census.longest_dt or 0, options.latency or 0
 	local facts, templates = {}, {}
-	local shadow = { checked = 0, failed = 0, after_silent = 0, unknown = 0, entries = {} }
+	local shadow = { checked = 0, failed = 0, after_silent = 0, unknown = 0, later = 0, entries = {} }
 
 	for s, record in ipairs(census.sources) do
 		templates[s] = record
@@ -722,7 +726,7 @@ function Check.shadow(census, options, fail)
 			end
 
 			if #own > 0 then
-				local stats = { id = entry.id, unit = unit, checked = 0, failed = 0, after_silent = 0, unknown = 0 }
+				local stats = { id = entry.id, unit = unit, checked = 0, failed = 0, after_silent = 0, unknown = 0, later = 0 }
 				local budget_facts = {}
 
 				for k, s in ipairs(entry.sources) do
@@ -753,6 +757,18 @@ function Check.shadow(census, options, fail)
 					end
 
 					return nil
+				end
+
+				-- Whether an add or a renewal of the entry's sources (any event but a removal) comes after
+				-- time x and before the removal at y: it moves the end, so the number at x is not judged.
+				local function renewed_between(x, y)
+					for _, event in ipairs(own) do
+						if event.kind ~= 2 and event.t > x + 1e-9 and event.t < y - 1e-9 then
+							return true
+						end
+					end
+
+					return false
 				end
 
 				while tau <= last_end + 1e-9 do
@@ -828,6 +844,11 @@ function Check.shadow(census, options, fail)
 								removal = soonest_s and source_end(soonest_s, tau)
 							end
 
+							if removal and renewed_between(tau, removal) then
+								stats.later = stats.later + 1
+								removal = nil
+							end
+
 							if removal then
 								local total, longest, offset = 0, 0, 0
 
@@ -865,6 +886,7 @@ function Check.shadow(census, options, fail)
 				shadow.failed = shadow.failed + stats.failed
 				shadow.after_silent = shadow.after_silent + stats.after_silent
 				shadow.unknown = shadow.unknown + stats.unknown
+				shadow.later = shadow.later + stats.later
 				shadow.entries[#shadow.entries + 1] = stats
 			end
 		end
@@ -908,12 +930,12 @@ function Check.lines(report, show)
 	local shadow = report.shadow
 
 	if shadow then
-		add("shadow: %d checked, %d failed, %d after a renewal the stream does not show, %d unknown", shadow.checked,
-			shadow.failed, shadow.after_silent, shadow.unknown)
+		add("shadow: %d checked, %d failed, %d after a renewal the stream does not show, %d unknown, %d renewed later",
+			shadow.checked, shadow.failed, shadow.after_silent, shadow.unknown, shadow.later)
 
 		for _, s in ipairs(shadow.entries) do
-			add("  enemy %d %-20s checked %d, failed %d, after a silent renewal %d, unknown %d", s.unit, s.id, s.checked,
-				s.failed, s.after_silent, s.unknown)
+			add("  enemy %d %-20s checked %d, failed %d, after a silent renewal %d, unknown %d, renewed later %d", s.unit,
+				s.id, s.checked, s.failed, s.after_silent, s.unknown, s.later)
 		end
 	end
 

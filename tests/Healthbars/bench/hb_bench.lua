@@ -4858,14 +4858,17 @@ do
 	-- scripts/managers/ui/ui_font_settings.lua:193-205).
 	local GLYPH_TEXTS = { "8", "88", "~8", "~88", "?" }
 	local GLYPH_FONT = "proxima_nova_bold"
+	local GLYPH_LINE_BOX = 4096
 
 	-- glyphs: { from = 10, to = 24, texts = { ... } } measures each time text at each text size with
 	-- UIRenderer.text_size (scripts/managers/ui/ui_renderer.lua:1118-1150) as Path R draws a DoT's or
 	-- debuff's number: the font size times the HUD scale, in the slot's 25 x 25 box at the HUD scale,
 	-- with the status texts' options right and bottom (HealthbarsDraw.lua's grid_slots and
-	-- options_for): its width on one line without a box, its height there and in the box, whether
-	-- that width fits the box, and whether it wraps (taller in the box than on one line). Input for
-	-- #158 (increment 16); it changes nothing. Reads only.
+	-- options_for): its width on one line, its height there and in the box, whether that width fits
+	-- the box, and whether it wraps (taller in the box than on one line). The line is measured left
+	-- and top in a box far wider than any of the texts: right-aligned without a box, text_size's
+	-- extents have no width (the timer session's first run gave 0 for every text). Input for #158
+	-- (increment 16); it changes nothing. Reads only.
 	local function glyphs(cmd)
 		local ui_manager = Managers.ui
 		local hud = ui_manager and ui_manager:get_hud()
@@ -4879,13 +4882,18 @@ do
 		local text_style = require(DEFAULT_PASS_STYLES).text
 		local scale = require(HUD_UTILITY).hud_scale()
 		local box = 25 * scale
-		local options = require(UI_FONTS).get_font_options_by_style({
-			line_spacing = text_style.line_spacing,
-			character_spacing = text_style.character_spacing,
-			drop_shadow = text_style.drop_shadow,
-			text_horizontal_alignment = "right",
-			text_vertical_alignment = "bottom",
-		}, {})
+		local function options_for(horizontal, vertical)
+			return require(UI_FONTS).get_font_options_by_style({
+				line_spacing = text_style.line_spacing,
+				character_spacing = text_style.character_spacing,
+				drop_shadow = text_style.drop_shadow,
+				text_horizontal_alignment = horizontal,
+				text_vertical_alignment = vertical,
+			}, {})
+		end
+
+		local options, line_options = options_for("right", "bottom"), options_for("left", "top")
+		local line_box = { GLYPH_LINE_BOX, GLYPH_LINE_BOX }
 		local texts = cmd.texts or GLYPH_TEXTS
 		local rows = {}
 
@@ -4898,7 +4906,7 @@ do
 				local ok, boxed, height = pcall(UIRenderer.text_size, ui_renderer, text, GLYPH_FONT, font_size, { box, box },
 					options)
 				local line_ok, width, line_height = pcall(UIRenderer.text_size, ui_renderer, text, GLYPH_FONT, font_size,
-					nil, options)
+					line_box, line_options)
 
 				if ok and line_ok then
 					rows[#rows + 1] = { text = text, size = size, width = width, height = height, line_height = line_height,

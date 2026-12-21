@@ -5551,8 +5551,13 @@ return {
 				calls[#calls + 1] = { ui_renderer = ui_renderer, text = text, font_type = font_type, font_size = font_size,
 					box = box, options = options }
 
-				-- About half an em a glyph; wrapped to one glyph a line in a box narrower than the text.
+				-- About half an em a glyph; wrapped to one glyph a line in a box narrower than the text. As
+				-- the engine's extents, right-aligned without a box no width.
 				local width = #text * font_size * 0.55
+
+				if not box and options.horizontal_alignment == ALIGN.right then
+					return 0, font_size * 1.2, nil
+				end
 
 				if box and width > box[1] then
 					return box[1], font_size * 1.2 * #text, nil
@@ -5594,9 +5599,12 @@ return {
 		t.eq(calls[1].font_type, "proxima_nova_bold")
 		t.near(calls[1].font_size, 10 * HUD_SCALE, 1e-9)
 		t.same(calls[1].box, { 25 * HUD_SCALE, 25 * HUD_SCALE })
-		t.eq(calls[2].box, nil, "one line, without a box")
+		t.same(calls[2].box, { 4096, 4096 }, "one line, in a box far wider than the text")
 		t.eq(calls[1].options.horizontal_alignment, ALIGN.right)
 		t.eq(calls[1].options.vertical_alignment, ALIGN.bottom)
+		t.eq(calls[2].options.horizontal_alignment, ALIGN.left)
+		t.eq(calls[2].options.vertical_alignment, ALIGN.top)
+		t.near(first.width, 1 * 10 * HUD_SCALE * 0.55, 1e-9, "a width on one line")
 		t.eq(calls[1].ui_renderer, game.globals.Managers.ui.get_hud():ui_renderer())
 
 		-- "~88" at 24 is wider than the box: it does not fit, and wraps.
@@ -5829,5 +5837,80 @@ return {
 			return false
 		end
 		t.ok(game.exec({ op = "census", on = true }).error:find("only as host", 1, true))
+	end },
+
+	{ "census shadow: an add that comes later moves the end, so a number is judged only from the last add or renewal before the removal on", function(t)
+		local game = new_game(t, { path_r = true, no_switch = true })
+
+		add_timer_world(game, { census = true })
+		game.exec({ op = "install" })
+		game.exec({ op = "census", on = true })
+
+		-- Empyric Shock (a 10 s window, 5 at most) added below its cap at 0, 1 s and 8 s, as the timer
+		-- session's census saw a tester's hits do: each add is an RPC and moves the window's start
+		-- (refresh_duration_on_stack), so the debuff ends 10 s after the last. The first add's "10" is
+		-- right for what a client was told then; the removal 18 s later is not its error.
+		local name = "psyker_force_staff_quick_attack_debuff"
+
+		local function add()
+			local reply = game.exec({ op = "hold", unit = 1, name = name, add = 1 })
+
+			t.eq(reply.error, nil, "the add")
+		end
+
+		-- 60 and 415 frames of TIMER_DTS (about 0.017 s on average): about 1 s and 8 s; then past the end.
+		local first = game.gt
+
+		add()
+		game.timer_frames(60)
+		add()
+		game.timer_frames(415)
+
+		local last = game.gt
+
+		add()
+		game.timer_frames(720)
+
+		local answer = game.exec({ op = "census", on = false })
+
+		t.eq(answer.templates[name].rpc_adds, 3)
+		t.eq(answer.templates[name].rpc_removes, 3)
+
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+		local chunks, from = {}, 1
+
+		repeat
+			local dump = game.exec({ op = "timer_dump", part = "census", from = from })
+			local fn = assert(loadstring(dump.lua))
+
+			setfenv(fn, { math = math })
+			chunks[#chunks + 1] = fn()
+			from = dump.to + 1
+		until not dump.more
+
+		local report = Check.run(Check.load(chunks))
+		local shadow = report.shadow
+
+		t.eq(report.n_failures, 0, table.concat(Check.lines(report, 10), "\n"))
+		-- The intervals before the last add (every 0.1 s) are not judged; the 10 s window after it is.
+		local before = (last - first) / 0.1
+
+		t.ok(last - first > 7 and last - first < 9, "the last add " .. (last - first) .. " s after the first")
+		t.ok(math.abs(shadow.later - before) <= 2, "renewed later " .. shadow.later .. ", about " .. before)
+		t.ok(shadow.checked >= 95 and shadow.checked <= 102, "checked " .. shadow.checked)
+		t.eq(shadow.after_silent, 0)
+		t.ok(table.concat(Check.lines(report), "\n"):find("renewed later " .. shadow.entries[1].later, 1, true),
+			"the per-entry line")
+
+		-- Removals 0.5 s later than the stream says still fail it.
+		for _, chunk in ipairs(chunks) do
+			for _, event in ipairs(chunk.events) do
+				if event[5] == 2 then
+					event[1] = event[1] + 0.5
+				end
+			end
+		end
+
+		t.ok(Check.run(Check.load(chunks)).shadow.failed > 0, "late removals")
 	end },
 }
