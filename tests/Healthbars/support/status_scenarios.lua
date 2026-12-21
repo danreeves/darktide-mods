@@ -138,6 +138,40 @@ for i = 1, #FUZZ_IDS do
 	FUZZ_TOGGLES[i] = FUZZ_INDICATORS[i].toggle
 end
 
+-- The display values the seeded runs draw and group A walks, frozen at db47550's dropdowns: per
+-- indicator id, its display setting and that dropdown's values, then the value outside it (the
+-- indicator's `outside`, else "not_an_option"); frozen_values appends none (UNSET). A draw is an
+-- index into a list and group A's running index picks each run's settings combination, so the
+-- live dropdowns would change every seed's draws and every later run when an option is added, and
+-- an indicator's `mode` naming another setting (Warpfire's is its colour) would swap a whole list.
+-- These are read by id, never through `mode`. A value added to a dropdown since, or a display
+-- setting an indicator gained, gets group A runs appended after these (Scenarios.group_a), and its
+-- seeded draws need a generator of their own, apart from the Sanctification draws' (fuzz).
+local FROZEN_MODES = {
+	{ "stagger", "stagger_display", { "icon_only", "time", "not_an_option" } },
+	{ "bleed", "bleed_display", { "stacks", "icon_only", "not_an_option" } },
+	{ "chordclaw_bleed", "chordclaw_bleed_display", { "stacks", "time", "icon_only" } },
+	{ "burn", "burn_display", { "stacks", "icon_only", "not_an_option" } },
+	{ "phosphor_burn", "phosphor_burn_display", { "icon_only", "time", "not_an_option" } },
+	{ "warpfire", "warpfire_color_option", { "warpfire_color_option_one", "warpfire_color_option_two",
+		"warpfire_color_option_three", "warpfire_color_option_four", "warpfire_color_option_five", "not_an_option" } },
+	{ "toxin", "toxin_display", { "stacks", "icon_only", "not_an_option" } },
+	{ "brittleness", "brittleness_indicator_display", { "stacks", "icon_text", "icon_only", "time", "not_an_option" } },
+	{ "skullcrusher", "skullcrusher_display", { "stacks", "percent", "icon_only", "time", "not_an_option" } },
+	{ "thunderstrike", "thunderstrike_display", { "stacks", "percent", "icon_only", "time", "not_an_option" } },
+	{ "melee_damage_taken", "melee_damage_taken_display", { "icon_text", "icon_only", "not_an_option" } },
+	{ "damage_taken", "damage_taken_display", { "icon_text", "icon_only", "not_an_option" } },
+	{ "empyric_shock", "empyric_shock_display", { "stacks", "percent", "time", "not_an_option" } },
+	{ "sanctification", "sanctification_display", { "stacks", "time", "icon_only", "percent" } },
+}
+
+-- Indicator id -> its FROZEN_MODES entry.
+local FROZEN_BY_ID = {}
+
+for i = 1, #FROZEN_MODES do
+	FROZEN_BY_ID[FROZEN_MODES[i][1]] = FROZEN_MODES[i]
+end
+
 -- The settings a status scenario changes, in a fixed order (the reset walks them in it).
 local STATUS_SETTINGS = { "dot_numbers_only", "dot_text_font_size", "debuff_text_font_size",
 	"show_vanilla_boss_bar_indicators" }
@@ -152,6 +186,21 @@ end
 
 -- Sanctification's colour, which is not its mode (Warpfire's colour is Warpfire's).
 STATUS_SETTINGS[#STATUS_SETTINGS + 1] = "sanctification_color_option"
+
+-- And every frozen display setting no indicator's `mode` names any more (Warpfire's colour, should
+-- its `mode` become a display setting), so the reset keeps walking it.
+for i = 1, #FROZEN_MODES do
+	local setting = FROZEN_MODES[i][2]
+	local listed = false
+
+	for k = 1, #STATUS_SETTINGS do
+		listed = listed or STATUS_SETTINGS[k] == setting
+	end
+
+	if not listed then
+		STATUS_SETTINGS[#STATUS_SETTINGS + 1] = setting
+	end
+end
 
 table.sort(STATUS_SETTINGS)
 
@@ -196,6 +245,19 @@ local function mode_values(t, setting_id, outside)
 
 	assert(values, "no dropdown " .. setting_id)
 	values[#values + 1] = outside or "not_an_option"
+	values[#values + 1] = UNSET
+
+	return values
+end
+
+-- A FROZEN_MODES entry's values and none (UNSET), as mode_values gave them at db47550.
+local function frozen_values(entry)
+	local values = {}
+
+	for i = 1, #entry[3] do
+		values[i] = entry[3][i]
+	end
+
 	values[#values + 1] = UNSET
 
 	return values
@@ -250,8 +312,9 @@ local COMBOS = {
 	{ numbers_only = true, dot_font = 14, debuff_font = 24, info = false },
 }
 
--- Group A: one run of `indicator` in display mode `value` with the settings combination `combo`.
-local function indicator_run(fixture, indicator, value, combo, boss)
+-- Group A: one run of `indicator` with its display setting `setting` (nil for none) at `value`, in
+-- the settings combination `combo`.
+local function indicator_run(fixture, indicator, setting, value, combo, boss)
 	local events, at = new_events()
 	local settings = {
 		dot_numbers_only = combo.numbers_only,
@@ -260,8 +323,8 @@ local function indicator_run(fixture, indicator, value, combo, boss)
 		stagger = indicator.stagger or nil,
 	}
 
-	if indicator.mode then
-		settings[indicator.mode] = value
+	if setting then
+		settings[setting] = value
 	end
 
 	local frame, top = 2, 0
@@ -293,16 +356,16 @@ local function indicator_run(fixture, indicator, value, combo, boss)
 	at(frame, { "feature", "show_info_label", combo.info })
 	frame = frame + 10
 
-	if indicator.mode then
+	if setting then
 		-- Another mode between two polls and back.
 		local other = value == "stacks" and "time" or "stacks"
 
-		if indicator.id == "warpfire" then
+		if setting == "warpfire_color_option" then
 			other = value == "warpfire_color_option_one" and "warpfire_color_option_five" or "warpfire_color_option_one"
 		end
 
-		at(frame, { "set", indicator.mode, other })
-		at(frame + 3, { "set", indicator.mode, value })
+		at(frame, { "set", setting, other })
+		at(frame + 3, { "set", setting, value })
 		frame = frame + 20
 	end
 
@@ -324,7 +387,7 @@ local function indicator_run(fixture, indicator, value, combo, boss)
 	end
 
 	return {
-		name = string.format("A %s %s=%s numbers_only=%s fonts=%d/%d info=%s", indicator.id, indicator.mode or "-",
+		name = string.format("A %s %s=%s numbers_only=%s fonts=%d/%d info=%s", indicator.id, setting or "-",
 			tostring(value), tostring(combo.numbers_only), combo.dot_font, combo.debuff_font, tostring(combo.info)),
 		group = "A",
 		options = {
@@ -346,18 +409,63 @@ function Scenarios.load(t)
 	return Scenarios
 end
 
+-- Every indicator in its frozen display values (FROZEN_MODES; the live dropdown for an indicator
+-- appended to INDICATORS since, none without a display setting), then the values added since:
+-- each value of an indicator's `mode` that its frozen list lacks, every value of a `mode` that is
+-- not the frozen setting. The running index k goes on, so the earlier runs keep their settings
+-- combinations.
 function Scenarios.group_a(t)
 	local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 	local list = {}
 	local k = 0
 
+	local function run(indicator, setting, value)
+		k = k + 1
+		list[#list + 1] = indicator_run(fixture, indicator, setting, value, COMBOS[k % #COMBOS + 1], k % 2 == 0)
+	end
+
 	for i = 1, #INDICATORS do
 		local indicator = INDICATORS[i]
-		local values = indicator.mode and mode_values(t, indicator.mode, indicator.outside) or { false }
+		local frozen = FROZEN_BY_ID[indicator.id]
 
-		for j = 1, #values do
-			k = k + 1
-			list[#list + 1] = indicator_run(fixture, indicator, values[j], COMBOS[k % #COMBOS + 1], k % 2 == 0)
+		if frozen then
+			local values = frozen_values(frozen)
+
+			for j = 1, #values do
+				run(indicator, frozen[2], values[j])
+			end
+		elseif indicator.mode then
+			local values = mode_values(t, indicator.mode, indicator.outside)
+
+			for j = 1, #values do
+				run(indicator, indicator.mode, values[j])
+			end
+		else
+			run(indicator, nil, false)
+		end
+	end
+
+	for i = 1, #INDICATORS do
+		local indicator = INDICATORS[i]
+		local frozen = FROZEN_BY_ID[indicator.id]
+
+		if frozen and indicator.mode then
+			local values = mode_values(t, indicator.mode, indicator.outside)
+			local known = {}
+
+			if frozen[2] == indicator.mode then
+				for j = 1, #frozen[3] do
+					known[frozen[3][j]] = true
+				end
+
+				known[UNSET] = true
+			end
+
+			for j = 1, #values do
+				if not known[values[j]] then
+					run(indicator, indicator.mode, values[j])
+				end
+			end
 		end
 	end
 
@@ -1176,18 +1284,18 @@ function Scenarios.fuzz(t, count, frames, first)
 	local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 	local names = fixture.names
 	local breeds = { "executor", "gunner", "poxwalker", "crusher" }
-	-- The frozen indicators' display settings (FUZZ_IDS).
+	-- The frozen indicators' display settings (FUZZ_IDS) with their frozen values (FROZEN_MODES).
 	local modes = {}
 
-	for i = 1, #FUZZ_INDICATORS do
-		local indicator = FUZZ_INDICATORS[i]
+	for i = 1, #FUZZ_IDS do
+		local frozen = FROZEN_BY_ID[FUZZ_IDS[i]]
 
-		if indicator.mode then
-			modes[#modes + 1] = { indicator.mode, mode_values(t, indicator.mode, indicator.outside) }
+		if frozen then
+			modes[#modes + 1] = { frozen[2], frozen_values(frozen) }
 		end
 	end
 
-	local sanctification_modes = mode_values(t, "sanctification_display", "percent")
+	local sanctification_modes = frozen_values(FROZEN_BY_ID.sanctification)
 	local sanctification_colors = { "sanctification_color_option_one", "sanctification_color_option_two",
 		"sanctification_color_option_three" }
 	local list = {}
