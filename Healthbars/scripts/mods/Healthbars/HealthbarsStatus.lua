@@ -463,11 +463,12 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 -- * After a hot join: a client that joins a mission in progress gets every minion buff again, each
 --   copy starting at its arrival (minion_buff_extension.lua:33-74; buff_extension_base.lua:
 --   1481-1502), so a copy would count a full window from the join. Its game session's first HUD
---   (HealthbarsRuntime.lua: the player HUD, or the spectator HUD of a client that joins dead,
---   hogtied or knocked down) marks the gameplay time then (Status.set_join_anchor), and a copy
---   whose _start_time is at most JOIN_GRACE seconds after the mark is unknown, with a floor of 0,
---   until a replicated stack add moves its start (buff.lua:680-700). Copies the client's own early
---   hits made in those seconds share the mark until their next stack add.
+--   (HealthbarsRuntime.lua: the player HUD; after a join while dead, hogtied or knocked down, the
+--   spectator HUD of its own unit respawned hogtied; or the mod's enable, if later) marks the
+--   gameplay time then (Status.set_join_anchor), and a copy whose _start_time is at most JOIN_GRACE
+--   seconds after the mark is unknown, with a floor of 0, until a replicated stack add moves its
+--   start (buff.lua:680-700). Copies the client's own early hits made in those seconds share the
+--   mark until their next stack add.
 -- An entry's time is the soonest exact window when it ends no later than every unknown source's
 -- floor, else unknown if a source is; a drain entry's on a client: unknown if a source is, else the
 -- largest estimate.

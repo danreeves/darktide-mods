@@ -514,8 +514,10 @@ test("the hot-join mark: once per game session and kept for its later binds, tri
 end)
 
 -- A client that joins dead, hogtied or knocked down spawns without a unit
--- (player_unit_spawn_manager.lua:169-175; game_mode_coop_complete_objective.lua:524-538), so its
--- first HUD is a spectator HUD (human_gameplay.lua:496-518): no element, so no bind, but the boss
+-- (player_unit_spawn_manager.lua:169-175; game_mode_coop_complete_objective.lua:524-538) and gets no
+-- HUD until a respawn beacon spawns it hogtied (camera_handler.lua:443-460;
+-- respawn_beacon_extension.lua:120). Its first HUD is then the spectator HUD of its own hogtied unit
+-- (camera_handler.lua:108-113; human_gameplay.lua:451-518): no element, so no bind, but the boss
 -- bars (hud_elements_spectator.lua:44-55). UIManager triggers the HUD-created event for both kinds
 -- (ui_manager.lua:464-494), and Healthbars.lua keeps the listener registered while the mod is on.
 test("a client that joins dead: its spectator HUD marks the game session, and the bind at its respawn keeps the mark", function(t)
@@ -548,16 +550,16 @@ test("a client that joins dead: its spectator HUD marks the game session, and th
 		G.Managers.state.game_session = w.session_manager
 	end
 
-	w.runtime.listen_hud(true)
-
-	-- An earlier session as a client, its gameplay clock far ahead: the bind marks it, the listener
-	-- again with the same mark.
+	-- An earlier session as a client, its gameplay clock far ahead: the mod's enable marks it, then
+	-- the bind and the listener with the same mark.
 	env:set_gameplay_clock({ offset = 1500 })
-	w:create_hud()
+	w.runtime.listen_hud(true)
 
 	local earlier = env:gameplay_time()
 
-	t.same(marks, { false, earlier, false, earlier }, "the bind's mark, then the listener's")
+	w:create_hud()
+	t.same(marks, { false, earlier, false, earlier, false, earlier },
+		"the enable's mark, then the bind's and the listener's")
 	w:frames(3)
 	w:destroy_hud()
 
@@ -603,6 +605,89 @@ test("a client that joins dead: its spectator HUD marks the game session, and th
 	first = #marks + 1
 	w:create_hud({ renderer_name = "spectator_hud_ui_renderer", peer_id = "me", local_player_id = 1 })
 	t.same(marks_from(first), { false }, "a host's spectator HUD")
+end)
+
+-- Turned on while spectating, in a session whose HUDs all came while it was off, the mod gets neither
+-- a bind nor a HUD's creation, so its enable (R.listen_hud) marks the session; without that the
+-- earlier session's mark would stay until the next HUD.
+test("turned on while spectating: the enable marks the game session in place of an earlier session's mark", function(t)
+	local w = world(t, { is_server = false, buffs = true, buffs_on_gameplay_time = true,
+		settings = { skullcrusher = true, skullcrusher_display = "time" },
+		features = { show_dots = true, show_debuffs = true } })
+	local env, G = w.env, w.env.G
+	local marks = {}
+	local Status = spy_marks(w, marks)
+
+	local function marks_from(first)
+		local list = {}
+
+		for i = first, #marks do
+			list[#list + 1] = marks[i]
+		end
+
+		return list
+	end
+
+	-- An earlier session as a client, marked far ahead; then the mod is turned off.
+	env:set_gameplay_clock({ offset = 1500 })
+	w.runtime.listen_hud(true)
+
+	local earlier = env:gameplay_time()
+
+	w:create_hud()
+	t.eq(marks[#marks], earlier, "the earlier session's mark")
+	w:frames(3)
+	w:destroy_hud()
+	w.runtime.listen_hud(false)
+
+	-- The next session with the mod off: the join's buffs, then a spectator HUD, which nothing marks.
+	w.session_manager = {
+		game_session = function()
+			return "game_session"
+		end,
+		is_server = function()
+			return false
+		end,
+	}
+	G.Managers.state.game_session = w.session_manager
+	env:set_gameplay_clock({ offset = 600 - w.t })
+
+	local joined = w:spawn()
+
+	w:buff_ext(joined)._is_server = false
+	w:add_buff(joined, "increase_damage_received_while_staggered", 3)
+	w:frames(3)
+
+	local first = #marks + 1
+	local _, element = w:create_hud({ renderer_name = "spectator_hud_ui_renderer", peer_id = "me", local_player_id = 1 })
+
+	t.eq(element, nil, "the spectator HUD has no element")
+	t.same(marks_from(first), {}, "the mod off: no mark")
+
+	-- The mod turned on while spectating: the earlier mark cleared, this session's taken.
+	w:run(1)
+
+	local mark = env:gameplay_time()
+
+	t.ok(mark < earlier, "the new session's gameplay time " .. mark .. " is below the earlier mark " .. earlier)
+	w.runtime.listen_hud(true)
+	t.same(marks_from(first), { false, mark }, "the enable's mark")
+
+	-- Past the mark's 2 s, a new enemy's buff is a new copy. The respawn's player HUD keeps the mark.
+	w:run(2.2)
+
+	local later = w:spawn()
+
+	w:buff_ext(later)._is_server = false
+	w:add_buff(later, "increase_damage_received_while_staggered", 3)
+	w:run(0.5)
+	first = #marks + 1
+	w:destroy_hud()
+	w:create_hud()
+	t.same(marks_from(first), { false, mark, false, mark }, "the session's mark at the respawn, no new reading")
+	w:frames(12)
+	t.eq(status_text(w, Status, joined, "skullcrusher"), "?", "Skullcrusher from the join")
+	t.eq(status_text(w, Status, later, "skullcrusher"), "5", "Skullcrusher applied after the enable's mark")
 end)
 
 -- ---------------------------------------------------------------------------

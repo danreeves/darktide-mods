@@ -5,9 +5,9 @@
 -- - the element's registration with DMF (`element_settings`), whose validation decides in which
 --   HUDs the element exists;
 -- - attach and detach, when a HUD creates or destroys the element: the managers of the game
---   session (and on a client the status engine's hot-join mark, which every HUD's creation also
---   sets, the spectator HUD's included), a fresh line-of-sight context, and a scan of the health
---   system for the enemies that are already there;
+--   session (and on a client the status engine's hot-join mark, which every HUD's creation, the
+--   spectator HUD's included, and the mod's enable also set), a fresh line-of-sight context, and a
+--   scan of the health system for the enemies that are already there;
 -- - intake: the health extension's init hook (Healthbars.lua), the resync's ensure and drop, and the
 --   unit_died event the element registers;
 -- - per frame: the attack report ring and the records in the element's update, the bars, the
@@ -251,16 +251,21 @@ function Runtime.new(deps)
 	-- cleared first, so a host, or a session not yet marked, never keeps an earlier session's (a hub's
 	-- gameplay time can be far past a new mission's, gameplay_init_step_timer.lua:28-40); on a client,
 	-- the gameplay time of its session's first HUD, read once and kept for the session's later HUDs
-	-- (a HUD made after a respawn or for spectating reads no new time). Marked at each bind and at each
-	-- HUD's creation (the HUD-created listener below): a client that joins dead, hogtied or knocked
-	-- down gets no unit [src player_unit_spawn_manager.lua:169-175;
-	-- game_mode_coop_complete_objective.lua:524-538], so a spectator HUD first [src
-	-- human_gameplay.lua:496-518], which has no element and so no bind, but has the boss bars [src
-	-- hud_elements_spectator.lua:44-55] whose Time (s) Healthbars.lua draws. A HUD is made after the
-	-- player's unit or spectator view exists, which follows the game-object sync that carries a hot
-	-- join's buffs [inferred]. Without the gameplay timer (a client registers it at its clock sync,
-	-- adaptive_clock_handler_client.lua:59-73) the session stays unmarked and the next bind or HUD
-	-- tries again.
+	-- (a HUD made after a respawn or for spectating reads no new time). Marked at each bind, at each
+	-- HUD's creation (the HUD-created listener below) and when the mod is turned on (R.listen_hud). A
+	-- client that joins dead, hogtied or knocked down spawns without a unit [src
+	-- player_unit_spawn_manager.lua:169-175; game_mode_coop_complete_objective.lua:524-538], and
+	-- without a unit its camera has nothing to follow, so it gets no HUD [src camera_handler.lua:
+	-- 443-460; human_gameplay.lua:498-518] until a respawn beacon spawns it hogtied [src
+	-- respawn_beacon_extension.lua:120]; its first HUD is then the spectator HUD of its own
+	-- hogtied unit [src camera_handler.lua:108-113; human_gameplay.lua:451-518], which has no element
+	-- and so no bind, but has the boss bars [src hud_elements_spectator.lua:44-55] whose Time (s)
+	-- Healthbars.lua draws. A HUD is made after the player's unit exists, which follows the
+	-- game-object sync that carries a hot join's buffs [inferred]. Turned on during a session whose
+	-- HUDs all came while it was off, spectating, the mod gets neither a bind nor a HUD's creation,
+	-- so its enable marks the session. Without the gameplay timer (a client registers it at its clock
+	-- sync, adaptive_clock_handler_client.lua:59-73) the session stays unmarked and the next bind or
+	-- HUD tries again.
 	local function mark_session()
 		local state = Managers.state
 		local session_manager = state and state.game_session
@@ -540,7 +545,9 @@ function Runtime.new(deps)
 		end,
 	}
 
-	-- Registers or unregisters the HUD-created listener (teardown unregisters it).
+	-- Registers or unregisters the HUD-created listener (teardown unregisters it). Registering, at the
+	-- mod's enable, also marks the game session (mark_session): turned on while spectating, the mod
+	-- would otherwise keep an earlier session's mark until the next HUD.
 	function R.listen_hud(on)
 		local event_manager = Managers.event
 
@@ -551,6 +558,7 @@ function Runtime.new(deps)
 		if on and not R.listening then
 			event_manager:register(listener, HUD_CREATED_EVENT, HUD_CREATED_EVENT)
 			R.listening = true
+			mark_session()
 		elseif not on and R.listening then
 			event_manager:unregister(listener, HUD_CREATED_EVENT)
 			R.listening = false
