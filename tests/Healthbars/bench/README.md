@@ -676,7 +676,8 @@ step 7's census and shadow stand for them until then.
 
 Set-up:
 
-1. Increment 14's mod files and this harness, deployed with the maintainer's go-ahead (Vortex staging, LF endings).
+1. The build: increment 14's mod files installed in the game with the maintainer's go-ahead (LF line endings), and this
+   harness.
 2. A fresh game start, no reload; DMF, Healthbars, LuaExec and at most one unrelated mod; frame generation off and
    2560×1440 at HUD scale 100 % (see "Rules").
 3. Settings change only through `settings_apply` and go back with `settings_restore` before any game-state change; the
