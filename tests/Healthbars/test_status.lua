@@ -6231,6 +6231,89 @@ return {
 		t.ok(polls > seeds * 50, "polls: " .. polls)
 	end },
 
+	{ "a host's entry with one timed source gives what combine_time's loops give, for every class, time, floor, stack count and stamp",
+		function(t)
+		local settings = {}
+
+		for _, d in ipairs({ "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "sanctification", "warpfire", "toxin",
+			"skullcrusher", "thunderstrike", "empyric_shock" }) do
+			settings[d .. "_display"] = "time"
+		end
+
+		local engine = new_engine(t, { settings = settings })
+		local Status = engine.Status
+		local combine_time = upvalue(upvalue(Status.poll, "combine"), "combine_time")
+		local E_SOLO, E_TIME_KIND = upvalue(combine_time, "E_SOLO"), upvalue(combine_time, "E_TIME_KIND")
+		local S_GEN, S_STACKS = upvalue(combine_time, "S_GEN"), upvalue(combine_time, "S_STACKS")
+		local S_Q, S_LEFT, S_FLOOR = upvalue(combine_time, "S_Q"), upvalue(combine_time, "S_LEFT"),
+			upvalue(combine_time, "S_FLOOR")
+		local nan, huge = 0 / 0, math.huge
+
+		-- The poll's stamp and the host's rules, as read_time leaves them (T_GEN, T_SERVER).
+		local function set_upvalue(name, value)
+			for k = 1, debug.getinfo(combine_time, "u").nups do
+				if debug.getupvalue(combine_time, k) == name then
+					debug.setupvalue(combine_time, k, value)
+
+					return
+				end
+			end
+
+			error("combine_time reads no " .. name)
+		end
+
+		local gen = 7
+
+		set_upvalue("T_GEN", gen)
+		set_upvalue("T_SERVER", true)
+
+		-- Every combination of the source's stamp, stacks, class, seconds and floor, through the short
+		-- path and through the loops (E_SOLO false), which must agree; NaN equals NaN.
+		local kinds, compared = {}, 0
+
+		for i = 1, Status.COUNT do
+			local s = E_SOLO[i]
+
+			if s then
+				kinds[E_TIME_KIND[i]] = (kinds[E_TIME_KIND[i]] or 0) + 1
+
+				for _, stamp in ipairs({ gen, gen - 1 }) do
+					for _, stacks in ipairs({ 1, 3, 0, -1, nan }) do
+						for q = 0, 4 do
+							for _, left in ipairs({ 2.5, 0.001, 0, -1, huge, nan }) do
+								for _, floor in ipairs({ 0, 1, 3, huge }) do
+									S_GEN[s], S_STACKS[s], S_Q[s], S_LEFT[s], S_FLOOR[s] = stamp, stacks, q, left, floor
+
+									local short = combine_time(i, gen)
+
+									E_SOLO[i] = false
+
+									local loops = combine_time(i, gen)
+
+									E_SOLO[i] = s
+
+									if not (short == loops or short ~= short and loops ~= loops) then
+										t.fail(string.format("%s: stamp %d, stacks %s, class %d, seconds %s, floor %s: %s, the loops %s",
+											Status.IDS[i], stamp, tostring(stacks), q, tostring(left), tostring(floor), tostring(short),
+											tostring(loops)))
+									end
+
+									compared = compared + 1
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		-- Drains (Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Sanctification, Warpfire) and windows
+		-- (Skullcrusher, Thunderstrike, Empyric Shock); Toxin and Brittleness have more sources.
+		t.ok((kinds[2] or 0) >= 5 and (kinds[1] or 0) >= 3, "drains " .. tostring(kinds[2]) .. ", windows " ..
+			tostring(kinds[1]))
+		t.ok(compared > 10000, "compared: " .. compared)
+	end },
+
 	{ "every planted defect in the engine and the packing is caught", function(t)
 		local Probe = support(t, "status_probe")
 		local Mutants = support(t, "status_mutants")

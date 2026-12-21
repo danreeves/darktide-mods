@@ -506,6 +506,8 @@ do
 	-- silent_at map or false, and the polls its stall counter allows (TIMER.size; false without a
 	-- long-window drain among its sources).
 	local E_TIME_KIND, E_SILENT_AT, E_STALL = {}, {}, {}
+	-- Per entry (TIMER.size): its source when it is the entry's only one and gives a time, else false.
+	local E_SOLO = {}
 	-- Per source, from its template (TIMER.source): what its time is (0 none: no duration, or a
 	-- source of a drain entry that does not drain; 1 window; 2 drain), whether the template drains,
 	-- its interval (seconds, the mean of a {min, max} pair; false without one), whether a draining
@@ -747,6 +749,42 @@ do
 			return false
 		end
 
+		-- A host's entry with one timed source: the host's loops below, for that source alone, with
+		-- their tests as they are (NaN and infinity alike). A client's rules take the loops.
+		if T_SERVER then
+			local solo = E_SOLO[i]
+
+			if solo then
+				if S_GEN[solo] ~= gen or not (S_STACKS[solo] > 0) then
+					return false
+				end
+
+				local q = S_Q[solo]
+
+				if E_TIME_KIND[i] == 2 then
+					if q == 3 then
+						return true
+					elseif q > 0 then
+						local left = S_LEFT[solo]
+
+						if left > 0 then
+							return q == 2 and -left or left
+						end
+					end
+				elseif q == 1 then
+					local left = S_LEFT[solo]
+
+					if left < math_huge then
+						return left
+					end
+				elseif q == 3 then
+					return true
+				end
+
+				return false
+			end
+		end
+
 		local s_kind, s_gen, s_stacks, s_q, s_left = S_KIND, S_GEN, S_STACKS, S_Q, S_LEFT
 
 		if E_TIME_KIND[i] == 2 then
@@ -946,9 +984,10 @@ do
 	end
 
 	-- Sizes the per-poll arrays for `sources` sources, resets the field check's flags (a new
-	-- compile, from Status.init) and works out each entry's stall budget: the smallest whole number
-	-- of polls that covers the longest interval of its long-window drains, their appliers' largest
-	-- start offset and STALL_SLACK (a sum a hair above a whole number of polls adds none).
+	-- compile, from Status.init), finds each entry's only timed source (E_SOLO) and works out each
+	-- entry's stall budget: the smallest whole number of polls that covers the longest interval of
+	-- its long-window drains, their appliers' largest start offset and STALL_SLACK (a sum a hair above
+	-- a whole number of polls adds none).
 	function TIMER.size(sources)
 		local left, floor, q = table_new(sources, 0), table_new(sources, 0), table_new(sources, 0)
 
@@ -959,6 +998,12 @@ do
 		S_LEFT, S_FLOOR, S_Q = left, floor, q
 		T_GEN, T_NOW, T_ST = 0, nil, nil
 		TIMER.duration_fallback, TIMER.ticks_off, TIMER.peer_unknown = false, false, false
+
+		for i = 1, COUNT do
+			local first = E_FIRST[i]
+
+			E_SOLO[i] = first == E_LAST[i] and S_KIND[first] > 0 and first or false
+		end
 
 		for i = 1, COUNT do
 			local interval, offset = false, 0
