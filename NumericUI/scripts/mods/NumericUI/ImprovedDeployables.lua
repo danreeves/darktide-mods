@@ -1,6 +1,4 @@
--- Improved deployables
--- Description: Whether the Ammo Crates and Medical Crates the team carries would give their improved effect if placed
--- now, as with a Veteran's Field Improvisation, for the weapon HUD and the team panels to mark them.
+--- Decides whether the team's Ammo and Medical Crates would give their improved effect if placed now.
 local mod = get_mod("NumericUI")
 
 local BuffSettings = require("scripts/settings/buff/buff_settings")
@@ -9,22 +7,18 @@ local buff_keywords = BuffSettings.keywords
 local IMPROVED_AMMO_KEYWORD = buff_keywords.improved_ammo_pickups
 local IMPROVED_MEDICAL_KEYWORD = buff_keywords.improved_medical_crate
 
--- The keyword that improves each carried deployable, by weapon template. Both only ever go in this slot.
 local POCKETABLE_SLOT = "slot_pocketable"
 local IMPROVED_KEYWORD_BY_TEMPLATE = {
 	ammo_cache_pocketable = IMPROVED_AMMO_KEYWORD,
 	medical_crate_pocketable = IMPROVED_MEDICAL_KEYWORD,
 }
 
--- On a client, a teammate's buff extension only has the keywords the server syncs, which leave out the Medical Crate's.
--- Field Improvisation's passive grants both keywords, so a teammate with the synced Ammo Crate keyword and the talent's
--- passive improves Medical Crates as well. The Ammo Crate keyword alone can also come from an event buff, which leaves
--- Medical Crates as they are.
+--- Whether to infer the Medical Crate's keyword, which the server doesn't sync to clients.
+-- Field Improvisation grants both, so a teammate with its passive and the synced Ammo Crate keyword has it.
 local INFER_MEDICAL_KEYWORD = not BuffSettings.network_synced_keywords[IMPROVED_MEDICAL_KEYWORD]
 local HUSK_BUFF_EXTENSION = "PlayerHuskBuffExtension"
 local FIELD_IMPROVISATION_BUFF = "veteran_better_deployables"
 
--- Every HUD asking within this many seconds gets the same answer
 local REFRESH_INTERVAL = 0.25
 
 local TINT_SETTING_BY_KEYWORD = {
@@ -33,9 +27,7 @@ local TINT_SETTING_BY_KEYWORD = {
 }
 local TINT_COLOR_DEFAULT = { 255, 144, 238, 144 } -- ARGB, light_green
 
--- The crafting view's Consecrate icon, three upward chevrons. No HUD package has it and it has no package of its own.
--- Of the three crafting packages that list it, the modify view's is the smallest and part of the other two, so the HUD
--- loads that one, and only once it shows an improved crate.
+--- The crafting view's Consecrate icon, and the smallest package that has it.
 local UPGRADE_ICON = "content/ui/materials/icons/crafting/upgrade_item"
 local UPGRADE_ICON_PACKAGE = "packages/ui/views/crafting_mechanicus_modify_view/crafting_mechanicus_modify_view"
 local UPGRADE_ICON_PACKAGE_REFERENCE = "NumericUI_upgrade_icon"
@@ -46,8 +38,7 @@ local improved_by_keyword = {
 }
 local refreshed_t = nil
 
--- Checks the players' side the way the game does when a crate is used: every player unit on it, downed and hogtied ones
--- included, through its buff keywords
+--- Checks the buff keywords of every player on the team, the way the game does when a crate is used.
 local function _refresh_team()
 	local ammo, medical = false, false
 	local extension_manager = Managers.state.extension
@@ -96,15 +87,20 @@ local function _refresh_team()
 	improved_by_keyword[IMPROVED_MEDICAL_KEYWORD] = medical
 end
 
--- The keyword that improves the deployable a slot holds, or nil for any other slot or item
+--- Returns the keyword that improves the deployable a slot holds.
+-- string: slot_name inventory slot
+-- tab: weapon_template weapon template in the slot
+-- treturn: ?string nil for any other slot or item
 mod.improved_deployable_keyword = function(slot_name, weapon_template)
 	if slot_name == POCKETABLE_SLOT and weapon_template then
 		return IMPROVED_KEYWORD_BY_TEMPLATE[weapon_template.name]
 	end
 end
 
--- Whether a deployable this keyword improves would give its improved effect if placed now. t is the HUD's time, and a t
--- from before the last check comes from a new clock.
+--- Returns whether a deployable would give its improved effect if placed now.
+-- string: keyword keyword that improves it
+-- number: t HUD time
+-- treturn: bool
 mod.is_deployable_improved = function(keyword, t)
 	if not refreshed_t or t < refreshed_t or t - refreshed_t >= REFRESH_INTERVAL then
 		refreshed_t = t
@@ -115,17 +111,19 @@ mod.is_deployable_improved = function(keyword, t)
 	return improved_by_keyword[keyword]
 end
 
--- The team changes with every mission, so the next HUD to ask checks it again
+--- Forgets the team's check, as the team changes with every mission.
 mod.reset_improved_deployables = function()
 	refreshed_t = nil
 	improved_by_keyword[IMPROVED_AMMO_KEYWORD] = false
 	improved_by_keyword[IMPROVED_MEDICAL_KEYWORD] = false
 end
 
--- The colour settings last found to be ARGB tables. mod.setting keeps one copy of a setting until settings change, so
--- a setting is only checked again once its table changes.
 local valid_color_settings = {}
 
+--- Returns a colour setting, or the default for anything but an ARGB table.
+-- string: setting_id colour setting
+-- tab: default_color ARGB colour
+-- treturn: tab ARGB colour
 local function _setting_color(setting_id, default_color)
 	local color = mod.setting(setting_id)
 
@@ -149,20 +147,20 @@ local function _setting_color(setting_id, default_color)
 	return color
 end
 
--- The colour of an improved deployable's icon. The HUD only takes its RGB, as vanilla owns the icon's alpha.
+--- Returns the colour of an improved deployable's icon, of which the HUD only takes the RGB.
+-- string: keyword keyword that improves it
+-- treturn: tab ARGB colour
 mod.improved_deployable_tint = function(keyword)
 	return _setting_color(TINT_SETTING_BY_KEYWORD[keyword], TINT_COLOR_DEFAULT)
 end
 
--- Whether the icon's package exists, checked the first time a HUD asks for it
 local upgrade_icon_package_exists = nil
--- The package reference each HUD holds: hud -> load id
 local upgrade_icon_load_ids = {}
--- Whether the icon was there once the HUD's package had loaded: hud -> boolean
 local upgrade_icon_loaded = {}
 
--- The upgrade icon once it has loaded for this HUD, or nil until then, and for good if it can't load. The first call
--- loads it, and the HUD holds it until it has destroyed its renderer, so nothing it drew can outlive the icon.
+--- Returns the upgrade icon once it has loaded for this HUD, which holds it until its renderer is destroyed.
+-- ?tab: hud player HUD
+-- treturn: ?string nil until then, and for good if it can't load
 mod.upgrade_icon = function(hud)
 	if not hud then
 		return nil
@@ -200,7 +198,8 @@ mod.upgrade_icon = function(hud)
 	return loaded and UPGRADE_ICON or nil
 end
 
--- Called once the HUD has destroyed its elements and its renderer
+--- Releases a HUD's upgrade icon, once it has destroyed its elements and its renderer.
+-- tab: hud player HUD
 mod.release_upgrade_icon = function(hud)
 	local load_id = upgrade_icon_load_ids[hud]
 

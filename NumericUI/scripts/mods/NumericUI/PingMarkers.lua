@@ -2,7 +2,6 @@ local mod = get_mod("NumericUI")
 
 local ARBITES_COMPANION_TAG_TEMPLATE_NAME = "enemy_companion_target"
 local SKITARIUS_COMPANION_TAG_TEMPLATE_NAME = "servo_skull_enemy_companion_target"
--- the Sister Novitiate's double tag, which uses the Veteran's marker
 local DAUNTLESS_TAG_TEMPLATE_NAME = "dauntless_enemy_companion_target"
 
 mod:hook_require("scripts/ui/hud/elements/world_markers/templates/world_marker_template_unit_threat", function(instance)
@@ -22,8 +21,7 @@ mod:hook_require("scripts/ui/hud/elements/world_markers/templates/world_marker_t
 	end)
 end)
 
--- The Veteran's keystone tag and the Sister Novitiate's double tag share this marker, so the skull is decided per
--- marker once its tag is known
+--- Decides the skull per marker once its tag is known, as two classes' tags share this marker.
 mod:hook_require(
 	"scripts/ui/hud/elements/world_markers/templates/world_marker_template_unit_threat_veteran",
 	function(instance)
@@ -55,6 +53,7 @@ mod:hook_require(
 	end
 )
 
+--- As above: the Arbites' and the Skitarius' companion tags share this marker.
 mod:hook_require(
 	"scripts/ui/hud/elements/world_markers/templates/world_marker_template_unit_threat_companion",
 	function(instance)

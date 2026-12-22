@@ -1,5 +1,8 @@
 local InputUtils = require("scripts/managers/input/input_utils")
 
+--- Turns a name like "ui_hud_green" into "Ui Hud Green".
+-- string: text name with underscores
+-- treturn: string
 local function readable(text)
 	local readable_string = ""
 	local tokens = string.split(text, "_")
@@ -2323,6 +2326,34 @@ local loc = {
 		ru = "Цвет текста активного блица",
 		fr = "Couleur du texte du Blitz actif",
 	},
+	blitz_purgator_text_color = {
+		en = "Purgator Servo-Skull text colour",
+		de = "Textfarbe des Läuterer-Servoschädels",
+		it = "Colore del testo del Servoteschio puratore",
+		es = "Color del texto del Servocráneo purgador",
+		pl = "Kolor tekstu Oczyszczającej Serwoczaszki",
+		["pt-br"] = "Cor do texto do Servocrânio Purgador",
+		ja = "煉獄のサーボスカルのテキストの色",
+		ko = "연옥 서보 스컬 텍스트 색상",
+		["zh-cn"] = "洗罪者伺服头骨文本颜色",
+		["zh-tw"] = "滌罪伺服頭骨文字顏色",
+		ru = "Цвет текста сервочерепа-чистильщика",
+		fr = "Couleur du texte du Servocrâne purgateur",
+	},
+	blitz_medicae_text_color = {
+		en = "Medicae Servo-Skull text colour",
+		de = "Textfarbe des Medicae-Servoschädels",
+		it = "Colore del testo del Servoteschio medico",
+		es = "Color del texto del Servocráneo medicae",
+		pl = "Kolor tekstu Medycznej Serwoczaszki",
+		["pt-br"] = "Cor do texto do Servocrânio Medicinal",
+		ja = "メディケアのサーボスカルのテキストの色",
+		ko = "약 서보 스컬 텍스트 색상",
+		["zh-cn"] = "医疗伺服头骨文本颜色",
+		["zh-tw"] = "醫療伺服頭骨文字顏色",
+		ru = "Цвет текста сервочерепа-медика",
+		fr = "Couleur du texte du Servocrâne de soins",
+	},
 	blitz_cooldown_text_color = {
 		en = "Blitz cooldown text colour",
 		de = "Textfarbe der Blitz-Abklingzeit",
@@ -2712,13 +2743,15 @@ for _, color_name in ipairs(color_names) do
 	}
 end
 
--- The ammo pickup notifications colour the words in [brackets], which name the pickups, the ammo and the Blitzes, the
--- way the combat feed colours an elite or specialist enemy in a kill message
+--- Colour of the words in [brackets] in the ammo pickup notifications, as for elites in a kill message.
 local highlight_color =
 	require("scripts/ui/hud/elements/combat_feed/hud_element_combat_feed_settings").colors_by_enemy_type.elite
 local highlight_format =
 	string.format("{#color(%d,%d,%d)}%%s{#reset()}", highlight_color[2], highlight_color[3], highlight_color[4])
 
+--- Returns a text in the ammo pickup notifications' highlight colour.
+-- string: text text to colour
+-- treturn: string
 local function highlight(text)
 	return string.format(highlight_format, text)
 end
@@ -2731,11 +2764,13 @@ for key, texts in pairs(loc) do
 	end
 end
 
--- The Stimm ready notification colours the Cartel Special in [brackets] the way the notification feed colours what a
--- player found
+--- Colour of the Cartel Special in [brackets] in the Stimm ready notification, as for something a player found.
 local found_color = Color.terminal_corner_selected(255, true)
 local found_format = string.format("{#color(%d,%d,%d)}%%s{#reset()}", found_color[2], found_color[3], found_color[4])
 
+--- Returns a text in the Stimm ready notification's colour.
+-- string: text text to colour
+-- treturn: string
 local function highlight_found(text)
 	return string.format(found_format, text)
 end

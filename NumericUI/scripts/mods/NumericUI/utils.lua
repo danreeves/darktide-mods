@@ -5,8 +5,7 @@ local PlayerCharacterConstants = require("scripts/settings/player_character/play
 
 local table_clear = table.clear
 
--- The weapon slots, listed the way the vanilla team panel lists them. A teammate's visual loadout has no
--- slot_configuration_by_type, so the slots come from the constants for every player.
+--- Names of the weapon slots, from the constants, as a teammate's loadout doesn't list them by type.
 local weapon_slot_names = {}
 
 for slot_name in pairs(PlayerCharacterConstants.slot_configuration_by_type.weapon) do
@@ -15,6 +14,8 @@ end
 
 local num_weapon_slots = #weapon_slot_names
 
+--- Returns whether the player is in the Mourningstar.
+-- treturn: bool
 mod._is_in_hub = function()
 	local game_mode_name = Managers.state.game_mode:game_mode_name()
 	local is_in_hub = game_mode_name == "hub"
@@ -25,6 +26,9 @@ end
 local setting_values = {}
 local setting_cached = {}
 
+--- Returns a setting's value, read from DMF once until flush_settings.
+-- string: setting_id setting
+-- treturn: param setting value
 mod.setting = function(setting_id)
 	if not setting_cached[setting_id] then
 		setting_values[setting_id] = mod:get(setting_id)
@@ -34,16 +38,16 @@ mod.setting = function(setting_id)
 	return setting_values[setting_id]
 end
 
+--- Forgets the cached settings, so each is read again.
 mod.flush_settings = function()
 	table_clear(setting_values)
 	table_clear(setting_cached)
 end
 
--- Seconds until the Faith pool can pay for an Act of Faith, the Sister Novitiate's abilities since Darktide 1.14.0.
--- Acts have no charges: an Act in either slot spends from one shared pool, so this counts up to the Act's own cost,
--- the threshold vanilla's icon fills towards, not up to a full pool. Faith regenerates 1 per second at base, so the
--- countdown also reads as the Faith still missing. Nil when the pool can already pay, never can (a cost above the
--- pool's max), or isn't regenerating.
+--- Returns the seconds until the Faith pool can pay for an Act of Faith.
+-- tab: ability_extension local player's ability extension
+-- string: ability_type slot of the Act
+-- treturn: ?number nil when it already can, never can or isn't regenerating
 local function _act_of_faith_time_remaining(ability_extension, ability_type)
 	local resource_pool = ability_extension:get_target_ability_resource_pool(ability_type)
 	local cost = ability_extension:get_ability_resource_cost_per_use(ability_type)
@@ -71,14 +75,12 @@ local function _act_of_faith_time_remaining(ability_extension, ability_type)
 	return missing_resource / regen_per_second
 end
 
--- Seconds until the next charge of an ability at its base recharge speed, the way vanilla's
--- max_regen_time_for_ability_charge and the teammate panel time a charge. Recharge speed buffs, flat regen or regen
--- modifier, permanent or timed, are left out: the game still applies them to the live missing resource, so they make
--- the countdown run faster or slower than the clock instead of shortening it or making it jump when they end, and it
--- still reaches zero when the charge is ready. Returns nil when no charge is regenerating, regen is paused, the
--- active ability is draining its own resource, or regen is not progressing. buff_extension is no longer read; it
--- only keeps the callers' argument order. Only pass the local player's ability extension: husk extensions error on
--- get_ability_resource_cost_per_second.
+--- Returns the seconds until an ability's next charge at its base recharge speed.
+-- Only for the local player, as a teammate's extension errors on get_ability_resource_cost_per_second.
+-- tab: ability_extension local player's ability extension
+-- ?tab: buff_extension unused, keeps the callers' argument order
+-- string: ability_type ability slot
+-- treturn: ?number nil while no charge regenerates
 mod.ability_charge_time_remaining = function(ability_extension, buff_extension, ability_type)
 	local missing_resource_func = ability_extension.missing_ability_resource_until_next_charge
 
@@ -127,11 +129,12 @@ mod.ability_charge_time_remaining = function(ability_extension, buff_extension, 
 	return missing_resource / regen_per_second
 end
 
--- Seconds until the first of the player's smoke clouds fades, or nil with none. Every cloud keeps the time it fades,
--- which the server syncs to clients, so with two up the one thrown first fades first. unit_name keeps only one kind of
--- cloud: the Sister Novitiate's 2h maul special leaves a cloud of its own next to her Holy Grenade's. A cloud a Mortis
--- Trials boon keeps up for good is skipped: its remaining time is a constant (_is_infinite, a Darktide 1.14.1 internal
--- of both smoke fog extensions).
+--- Returns the seconds until the first of a player's smoke clouds fades.
+-- Clouds that a Mortis Trials boon keeps up for good are skipped.
+-- tab: player owner of the clouds
+-- number: t fixed time
+-- ?string: unit_name unit of the only kind of cloud to count
+-- treturn: ?number nil without one
 mod.smoke_fog_time_remaining = function(player, t, unit_name)
 	local extension_manager = Managers.state.extension
 	local smoke_fog_system = extension_manager and extension_manager:system("smoke_fog_system")
@@ -160,8 +163,8 @@ mod.smoke_fog_time_remaining = function(player, t, unit_name)
 	return remaining
 end
 
--- Havoc's ammo pickup modifier, read once per mission. The game hands it to the DifficultyManager on the server alone,
--- so clients read it from the Havoc game mode extension instead.
+--- Returns Havoc's ammo pickup modifier, read once per mission.
+-- treturn: number
 local function _havoc_ammo_modifier()
 	local cached = mod._havoc_ammo_modifier
 
@@ -183,9 +186,13 @@ local function _havoc_ammo_modifier()
 	return modifier
 end
 
--- The current and max reserve, then the current and max clip ammo, of the unit's first weapon that uses ammo, and that
--- weapon's slot. Nil without one, or before a teammate's ammo has been received. Works for teammates as well as the
--- local player.
+--- Returns the ammo of the first weapon a player or teammate has that uses ammo.
+-- param: unit player unit
+-- treturn: ?number reserve, nil without such a weapon or before its ammo has synced
+-- treturn: ?number maximum reserve
+-- treturn: ?number ammo in the clips
+-- treturn: ?number maximum in the clips
+-- treturn: ?string weapon slot
 mod.weapon_ammo_totals = function(unit)
 	local unit_data_extension = ScriptUnit.has_extension(unit, "unit_data_system")
 
@@ -208,8 +215,11 @@ mod.weapon_ammo_totals = function(unit)
 	end
 end
 
--- The rounds an ammo pickup offers a weapon with this capacity, with Havoc's modifier, the way AmmunitionInteraction
--- works it out. The game's pickup data keeps its own modifier.
+--- Returns the rounds an ammo pickup offers a weapon, with Havoc's modifier.
+-- tab: pickup_data pickup settings
+-- number: max_ammo_reserve weapon's maximum reserve
+-- number: max_ammo_clip weapon's maximum in the clips
+-- treturn: number
 mod.pickup_ammo_amount = function(pickup_data, max_ammo_reserve, max_ammo_clip)
 	local previous_modifier = pickup_data.modifier
 
@@ -222,8 +232,12 @@ mod.pickup_ammo_amount = function(pickup_data, max_ammo_reserve, max_ammo_clip)
 	return amount
 end
 
--- Splits the rounds a pickup offers into the rounds gained and the rounds left over. The game adds them to the reserve
--- up to the ammo missing from the reserve and the clips together, so a weapon with no ammo missing gains none.
+--- Splits the rounds a pickup offers into rounds gained and wasted.
+-- number: pickup_amount rounds offered
+-- number: current_ammo rounds in the reserve and the clips
+-- number: max_ammo maximum of both
+-- treturn: number rounds gained
+-- treturn: number rounds wasted
 mod.split_pickup_ammo = function(pickup_amount, current_ammo, max_ammo)
 	local missing_ammo = max_ammo - current_ammo
 
