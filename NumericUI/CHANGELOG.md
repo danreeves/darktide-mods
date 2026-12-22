@@ -1,5 +1,13 @@
 # NumericUI Changelog
 
+## 26.12.22
+
+Added a timer for the Skitarius' Medicae Servo-Skull to `Show Blitz duration while active`: counts down the seconds until the ally it is rescuing is back up.
+Added `Purgator Servo-Skull text colour` (orange by default) and `Medicae Servo-Skull text colour` (green by default) to the `Blitz Cooldown HUD`.
+Added translations of the two new settings for every language the game supports. They are partially AI-generated, because the game only has text for the Servo-Skulls' names.
+Changed `Show Blitz duration while active` to show the timers of all active Servo-Skulls next to each other: Noospheric Command, Medicae and Purgator.
+Fixed `Show Blitz duration while active` not showing Noospheric Command's timer with the Purgator or Medicae Servo-Skull equipped.
+
 ## 26.12.20
 
 Added `Show team's Whip Into Frenzy stacks` to the `Team HUD`, off by default: shows how many Whip Into Frenzy stacks each teammate has, next to the buff's icon, which runs down the time until the next stack drops. "~2" is an estimate, exact ("2") only when your own game hosts the mission, as with SoloPlay, and "?" means some whips may have been missed, for example after joining a mission in progress. Suggested by MaxxJubblies.
