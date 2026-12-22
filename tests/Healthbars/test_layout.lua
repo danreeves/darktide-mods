@@ -836,13 +836,35 @@ local function count_full_writes(Status)
 end
 
 -- Watches a full write's marking, by state: `presented`, the entries Status.present_marked presented
--- since the last Status.unmark, and `left`, the active entries Status.mark_unplaced found unmarked
--- (nil until it runs after that unmark). present_marked marks each entry it presents, so after a full
--- write `left` is the active entries it did not present (a ninth debuff), never more: mark_unplaced
--- would mark the others again, with a second text_of and color_of each.
+-- since the last Status.unmark; `left`, the active entries Status.mark_unplaced found unmarked; and
+-- `texts`, the texts mark_unplaced read for that state (text_of, the engine's local, which
+-- Status.mark_shown shares, counted while mark_unplaced runs). write_twins empties `left` and `texts`
+-- before each write. present_marked marks each entry it presents, so after a full write `left` is the
+-- active entries it did not present (a ninth debuff), never more, and mark_unplaced reads a text for
+-- each of them alone: one that marked the others again would read a second text and colour each.
 local function watch_marking(Status)
 	local unmark, present_marked, mark_unplaced = Status.unmark, Status.present_marked, Status.mark_unplaced
-	local marking = { presented = {}, left = {} }
+	local marking = { presented = {}, left = {}, texts = {} }
+	local inside = false
+	local mark_shown, slot = Status.mark_shown, false
+
+	for k = 1, debug.getinfo(mark_shown, "u").nups do
+		if debug.getupvalue(mark_shown, k) == "text_of" then
+			slot = k
+		end
+	end
+
+	assert(slot, "Status.mark_shown reads no text_of")
+
+	local _, text_of = debug.getupvalue(mark_shown, slot)
+
+	debug.setupvalue(mark_shown, slot, function(st, i)
+		if inside == st then
+			marking.texts[st] = marking.texts[st] + 1
+		end
+
+		return text_of(st, i)
+	end)
 
 	Status.unmark = function(st)
 		marking.presented[st], marking.left[st] = 0, nil
@@ -865,9 +887,10 @@ local function watch_marking(Status)
 			end
 		end
 
-		marking.left[st] = left
-
-		return mark_unplaced(st)
+		marking.left[st], marking.texts[st] = left, 0
+		inside = st
+		mark_unplaced(st)
+		inside = false
 	end
 
 	return marking
@@ -887,6 +910,10 @@ local function write_twins(Layout, Status, w, rev)
 
 	local before = w.fulls[st] or 0
 	local n = st.n
+	local marking = w.marking
+
+	marking.left[st], marking.texts[st] = nil, nil
+
 	local m = Layout.write_overhead(w.cache, st, w.grid, w.row, rev)
 
 	if w.ref_cache then
@@ -900,13 +927,21 @@ local function write_twins(Layout, Status, w, rev)
 		return path, "returned " .. m .. " vs " .. m_ref
 	end
 
-	if path == "full" then
-		local presented, left = w.marking.presented[st] or 0, w.marking.left[st]
+	local presented, left, texts = marking.presented[st] or 0, marking.left[st], marking.texts[st]
 
-		if left ~= n - presented then
+	if path == "full" then
+		-- Every drawn record was presented through present_marked (a placed entry without an icon or a
+		-- text draws none), and only the entries it did not present are left to mark_unplaced.
+		if presented < m or presented > n then
+			return path, string.format("%d entries presented and marked for %d records of %d active entries", presented, m, n)
+		elseif left ~= n - presented then
 			return path, string.format("mark_unplaced found %s of %d active entries unmarked, against %d not presented",
 				tostring(left), n, n - presented)
+		elseif texts ~= left then
+			return path, string.format("mark_unplaced read %s texts for %s unmarked entries", tostring(texts), tostring(left))
 		end
+	elseif left ~= nil then
+		return path, "mark_unplaced ran in a " .. path .. " write"
 	end
 
 	return path, slot_caches_differ(w.cache, w.ref_cache) or baselines_differ(st, ref, Status.COUNT)
@@ -926,6 +961,7 @@ local function write_cases(t, sources)
 	local results = {}
 
 	w.marking = watch_marking(Status)
+
 	local now = 0
 
 	-- A poll of both states.
@@ -1137,10 +1173,10 @@ end
 -- entry at once (the ninth debuff was never presented), 200 polls with nothing changed, Stagger off
 -- (the ninth debuff gets a slot) and back (its record goes to another entry), then Stagger's
 -- seconds (texts only, past the record the ninth debuff no longer holds). Returns { steps = { name,
--- expected, path, problem, left: a full write's active entries left to Status.mark_unplaced }, active, drawn: the first step's active entries and drawn slots,
--- writes, marks, quiet: the tested state's writes, the marked state's markings and the first
--- difference over the 200 polls, stale: whether the ninth debuff's last record holds another entry
--- before the last step }.
+-- expected, path, problem, left: the active entries the write left to Status.mark_unplaced, nil when
+-- it did not run }, active, drawn: the first step's active entries and drawn slots, writes, marks,
+-- quiet: the tested state's writes, the marked state's markings and the first difference over the
+-- 200 polls, stale: whether the ninth debuff's last record holds another entry before the last step }.
 local function ninth_debuff(t, sources)
 	local engine, Status, Layout = write_side(t, sources, { stagger = true })
 	local fake = engine:fake({ expire = false })
@@ -1150,6 +1186,7 @@ local function ninth_debuff(t, sources)
 	local marked = Status.new_state(gunner, 0)
 
 	w.marking = watch_marking(Status)
+
 	local result = { steps = {}, active = 0, drawn = 0, writes = 0, marks = 0, stale = false }
 	local writes, marks = 0, 0
 	local now = 0
@@ -1182,9 +1219,7 @@ local function ninth_debuff(t, sources)
 			problem = problem or twin_problem
 			writes = writes + 1
 
-			if path == "full" then
-				left = w.marking.left[w.st]
-			end
+			left = w.marking.left[w.st]
 		end
 
 		if marked.dirty or marked.applied_revision ~= rev or marked.applied_label_row ~= row then
