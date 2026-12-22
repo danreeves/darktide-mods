@@ -2298,10 +2298,24 @@ return {
 			engine:poll(st, fake)
 			fake:reset_calls()
 
+			local bleed_left, skullcrusher_left = math.huge, math.huge
+
 			for k = 1, 10 do
 				engine.env.t = NOW + k / 10
 				fake:update(NOW + k / 10)
 				t.eq(engine:poll(st, fake), false, mode .. ": no visibility change at " .. k)
+
+				-- In Time (s) both timed sources are read in each poll: each gives a time, less than the
+				-- last poll's.
+				if mode == "time" then
+					local bleed, skullcrusher = st.time[engine.index.chordclaw_bleed], st.time[engine.index.skullcrusher]
+
+					t.ok(type(bleed) == "number" and bleed < bleed_left, "Chordclaw Bleed's time at " .. k .. ": " ..
+						tostring(bleed))
+					t.ok(type(skullcrusher) == "number" and skullcrusher < skullcrusher_left, "Skullcrusher's time at " ..
+						k .. ": " .. tostring(skullcrusher))
+					bleed_left, skullcrusher_left = bleed, skullcrusher
+				end
 			end
 
 			if mode == "stacks" then
@@ -2309,14 +2323,13 @@ return {
 				t.eq(fake.calls["buff:duration_progress"], nil, "no progress outside Time (s)")
 				t.eq(st.time[engine.index.chordclaw_bleed], false)
 			else
-				-- Both timed sources are read in each poll, from their buffs' fields: bleed_long (an
-				-- interval buff) and increase_damage_received_while_staggered (a buff) have neither
-				-- duration_func nor duration_per_stack, so their progress and duration() are the fields'
-				-- (read_time). The methods are called only for a buff that lacks the fields (UT-11).
+				-- Both timed sources were read in each poll (above), from their buffs' fields: bleed_long
+				-- (an interval buff) and increase_damage_received_while_staggered (a buff) have neither
+				-- duration_func, inverse_duration_progress nor duration_per_stack, so their progress and
+				-- duration() are the fields' (read_time). The methods are called only for a buff that lacks
+				-- the fields (UT-11) or whose class or template the fields do not serve (UT-12, below).
 				t.eq(fake.calls["buff:duration"], nil, "duration() from the fields")
 				t.eq(fake.calls["buff:duration_progress"], nil, "the progress from its field")
-				t.ok(type(st.time[engine.index.chordclaw_bleed]) == "number" and
-					type(st.time[engine.index.skullcrusher]) == "number", "both timed")
 			end
 		end
 	end },
@@ -2368,6 +2381,134 @@ return {
 			t.eq(methods_st.time[brittleness], st.time[brittleness], "the window, from the methods")
 			t.eq(methods.calls["buff:duration"], 2, "duration() without the fields")
 			t.eq(methods.calls["buff:duration_progress"], 2, "duration_progress() without the field")
+		end
+	end },
+
+	{ "Time (s) calls the methods where the fields are not what they return: a proc buff, another class, duration_func, inverse_duration_progress, duration_per_stack (UT-12)",
+		function(t)
+		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+		local Fake = support(t, "fake_buff_extension")
+		local settings = { sanctification_display = "time", brittleness_indicator_display = "time" }
+
+		local function counted(buff, name)
+			local calls = buff.__d.calls
+
+			calls[name] = (calls[name] or 0) + 1
+		end
+
+		-- Another class, as a later game could make one from IntervalBuff (synthetic: no class of 1.14.3
+		-- is one): an interval buff's fields, the burning multiplier among them, but a duration_progress()
+		-- and duration() of its own, half the progress and 7.25 s, which those fields do not give.
+		local function another_class(buff)
+			local Class = setmetatable({}, { __index = getmetatable(buff) })
+
+			Class.__index = Class
+
+			function Class:duration_progress()
+				counted(self, "buff:duration_progress")
+
+				return self.__d.progress * 0.5
+			end
+
+			function Class:duration()
+				counted(self, "buff:duration")
+
+				return 7.25
+			end
+
+			setmetatable(buff, Class)
+			buff._duration_bonus_multiplier = 1.5
+		end
+
+		-- Each variant: its name, its change to a copy of the template, whether the progress and whether
+		-- duration() must come from the methods (TIMER.source leaves them to the methods), and a change
+		-- to the buff. Each makes those methods differ from what read_time computes from the buff's
+		-- fields: the fake's proc buff keeps its raw progress at 1, and its Buff follows duration_func,
+		-- inverse_duration_progress and duration_per_stack as buff.lua does.
+		local variants = {
+			{ "a proc buff", function(template)
+				template.class_name = "proc_buff"
+			end, true, true },
+			{ "another class", function(template)
+				template.class_name = "fixture_interval_subclass"
+			end, true, true, another_class },
+			{ "duration_func", function(template)
+				template.duration_func = function()
+					return 0.3
+				end
+			end, true, false },
+			{ "inverse_duration_progress", function(template)
+				template.inverse_duration_progress = true
+			end, true, false },
+			{ "duration_per_stack", function(template)
+				template.duration_per_stack = true
+			end, false, true },
+		}
+
+		-- Brittleness's rending_debuff, a Buff (a window: p x D), and Sanctification's holy, an
+		-- IntervalBuff (a drain, on a client the estimate p x D + n x I) with a 2.6 burning multiplier;
+		-- 0.5 s of extra_duration on each. A client's rules need no ticks' fields (as above).
+		local sources = { { "rending_debuff", "brittleness", 2 }, { "holy", "sanctification", 3, 2.6 } }
+
+		for _, source in ipairs(sources) do
+			local name, stacks = source[1], source[3]
+
+			for _, variant in ipairs(variants) do
+				local label = name .. ", " .. variant[1]
+				local templates = deep_copy(fixture.templates)
+
+				variant[2](templates[name])
+
+				local engine = new_engine(t, { settings = settings, buff_templates = templates })
+				local fake = Fake.new({ templates = templates, expire = false })
+				local st = engine:state()
+				local i = engine.index[source[2]]
+
+				engine.Status.set_peer("client")
+				fake:add(name, 0, stacks, source[4])
+				fake:add_duration(name, 0.5)
+
+				local buff = fake:instance(name)
+				local template = templates[name]
+
+				if variant[5] then
+					variant[5](buff)
+				end
+
+				local differ = 0
+
+				for k = 1, 5 do
+					fake:set_progress(name, k / 6, 0)
+
+					-- The methods' values; then their calls are forgotten.
+					local progress, duration = buff:duration_progress(), buff:duration()
+					-- What read_time computes from the fields for a Buff or an IntervalBuff.
+					local raw_duration = (template.duration + buff._template_data.extra_duration) *
+						(rawget(buff, "_duration_bonus_multiplier") or 1)
+
+					if variant[3] and rawget(buff, "_duration_progress") ~= progress or
+						variant[4] and raw_duration ~= duration then
+						differ = differ + 1
+					end
+
+					fake:reset_calls()
+					engine:poll(st, fake)
+
+					-- The same operands in the same order as read_time: bit for bit.
+					local expected = progress * duration
+
+					if i == engine.index.sanctification then
+						expected = -(expected + stacks * template.interval)
+					end
+
+					t.eq(st.time[i], expected, label .. ": the time from the methods, poll " .. k)
+					t.eq(fake.calls["buff:duration_progress"], variant[3] and 1 or nil, label ..
+						": duration_progress() calls, poll " .. k)
+					t.eq(fake.calls["buff:duration"], variant[4] and 1 or nil, label .. ": duration() calls, poll " .. k)
+				end
+
+				t.ok(differ >= 4, label .. ": polls whose fields are not what the methods give: " .. differ)
+			end
 		end
 	end },
 
@@ -4688,8 +4829,9 @@ return {
 		-- rending_debuff and Bleed's (increment 14 gave it Time (s)), not Increased damage taken's, which
 		-- has none. Both are a Buff and an IntervalBuff without duration_func, inverse_duration_progress
 		-- or duration_per_stack, so the raw fields give what the game's methods would (read_time): still
-		-- no getter. A proc buff, whose class overrides duration_progress, is read through the method
-		-- (the timer's tests); so is a buff without the fields (below).
+		-- no getter. A proc buff, whose class overrides duration_progress, another class and such a
+		-- template are read through the methods (UT-12's test of where the fields are not what the
+		-- methods return); so is a buff without the fields (below).
 		engine:set("brittleness_indicator_display", "time")
 		engine:set("bleed_display", "time")
 		engine:set("damage_taken_display", "time")

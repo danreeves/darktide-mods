@@ -19,9 +19,11 @@
 --   has_any_keyword, has_buff_using_buff_template (buff_extension_base.lua:659-675, 818-831,
 --   954-994) and the buff's template_name,
 --   template, stack_count, duration_progress, start_time, template_data, template_context
---   (buff.lua:448-453, 637-674, 915-921). A proc buff overrides duration_progress
---   (proc_buff.lua:107-118): its stand-in returns the real progress while its raw _duration_progress
---   stays 1.
+--   (buff.lua:448-453, 637-674, 915-921). duration_progress gives a template's duration_func
+--   instead of the progress, and with inverse_duration_progress 1 minus it (buff.lua:637-648), so
+--   for those templates it is not the raw _duration_progress. A proc buff overrides
+--   duration_progress (proc_buff.lua:107-118): a template's duration_func first, else its stand-in
+--   returns the real progress while its raw _duration_progress stays 1.
 -- * A buff's template data and context (buff.lua:82-118): one table each per instance, the raw
 --   _template_data and _template_context and what template_data() and template_context() return.
 --   The context holds the stack count (stack_count) and whatever the test sets with set_context,
@@ -167,12 +169,21 @@ function Buff:stack_count()
 	return d.stacks
 end
 
+-- buff.lua:637-648.
 function Buff:duration_progress()
 	local d = self.__d
 
 	count(d.calls, "buff:duration_progress")
 
-	return d.progress
+	local template = d.template
+	local progress = d.progress
+	local duration_func = template.duration_func
+
+	if duration_func then
+		progress = duration_func(d.data, d.context)
+	end
+
+	return template.inverse_duration_progress and 1 - progress or progress
 end
 
 function Buff:start_time()
@@ -340,6 +351,22 @@ local ProcBuff = setmetatable({}, { __index = Buff })
 
 ProcBuff.__index = ProcBuff
 CLASS_OF.proc_buff = ProcBuff
+
+-- proc_buff.lua:107-118, for a template with a duration: its duration_func, else the progress (which
+-- the stand-in does not keep in _duration_progress, see sync).
+function ProcBuff:duration_progress()
+	local d = self.__d
+
+	count(d.calls, "buff:duration_progress")
+
+	local duration_func = d.template.duration_func
+
+	if duration_func then
+		return duration_func(d.data, d.context)
+	end
+
+	return d.progress
+end
 
 local function sync(buff)
 	local d = buff.__d
