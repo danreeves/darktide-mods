@@ -6373,7 +6373,7 @@ return {
 		t.ok(polls > seeds * 50, "polls: " .. polls)
 	end },
 
-	{ "an entry with one timed source gives what combine_time's loops give, a drain on a host and a window on either peer, for every class, time, floor, stack count and stamp",
+	{ "an entry with one timed source takes the short path, a drain on a host and a window on either peer, and gives what combine_time's loops give for every class, time, floor, stack count and stamp",
 		function(t)
 		local settings = {}
 
@@ -6465,6 +6465,66 @@ return {
 			"a host's drains %s and windows %s, a client's windows %s", tostring(kinds.host[2]), tostring(kinds.host[1]),
 			tostring(kinds.client[1])))
 		t.ok(compared > 14000, "compared: " .. compared)
+
+		-- Which path runs, which the comparisons above cannot tell: E_SOLO[i] pointed at another entry's
+		-- source x, which the loops never read (they walk E_FIRST[i] to E_LAST[i]), with other seconds
+		-- than the entry's own source s. Through the short path the entry gives x's seconds, through the
+		-- loops s's. A drain takes the short path on a host only, a window on both peers.
+		local E_FIRST, E_LAST = upvalue(combine_time, "E_FIRST"), upvalue(combine_time, "E_LAST")
+		local solo_sources = {}
+
+		for i = 1, Status.COUNT do
+			if E_SOLO[i] then
+				solo_sources[#solo_sources + 1] = E_SOLO[i]
+			end
+		end
+
+		local taken = { host = { short = 0, loops = 0 }, client = { short = 0, loops = 0 } }
+
+		set_upvalue("T_ST", engine:state())
+
+		for _, peer in ipairs({ "host", "client" }) do
+			set_upvalue("T_SERVER", peer == "host")
+
+			for i = 1, Status.COUNT do
+				local s, kind = E_SOLO[i], E_TIME_KIND[i]
+
+				if s then
+					local x = false
+
+					for _, other in ipairs(solo_sources) do
+						if not x and (other < E_FIRST[i] or other > E_LAST[i]) then
+							x = other
+						end
+					end
+
+					S_GEN[s], S_STACKS[s], S_Q[s], S_LEFT[s], S_FLOOR[s] = gen, 1, 1, 2.5, huge
+					S_GEN[x], S_STACKS[x], S_Q[x], S_LEFT[x], S_FLOOR[x] = gen, 1, 1, 4.25, huge
+
+					E_SOLO[i] = false
+
+					local loops = combine_time(i, gen)
+
+					E_SOLO[i] = x
+
+					local through_x = combine_time(i, gen)
+
+					E_SOLO[i] = s
+
+					local short = kind == 1 or peer == "host"
+					local name = string.format("%s (%s) on a %s", Status.IDS[i], kind == 2 and "a drain" or "a window", peer)
+
+					t.ok(loops ~= 4.25 and loops ~= -4.25, name .. ": the loops read the entry's own source")
+					t.eq(through_x, short and 4.25 or loops, name .. (short and ": the short path" or ": the loops"))
+					taken[peer][short and "short" or "loops"] = taken[peer][short and "short" or "loops"] + 1
+				end
+			end
+		end
+
+		-- A host: 6 drains and 3 windows short; a client: 3 windows short, 6 drains through the loops.
+		t.ok(taken.host.short >= 8 and taken.host.loops == 0 and taken.client.short >= 3 and taken.client.loops >= 5,
+			string.format("short path on a host %d (loops %d), on a client %d (loops %d)", taken.host.short,
+			taken.host.loops, taken.client.short, taken.client.loops))
 	end },
 
 	{ "every planted defect in the engine and the packing is caught", function(t)
