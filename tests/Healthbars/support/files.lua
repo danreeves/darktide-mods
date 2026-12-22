@@ -10,6 +10,7 @@ return {
 		"Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua",
+		"Healthbars/scripts/mods/Healthbars/HealthbarsRenewals.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsNumbers.lua",
 		"Healthbars/scripts/mods/Healthbars/HealthbarsSight.lua",

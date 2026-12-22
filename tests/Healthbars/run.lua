@@ -33,6 +33,7 @@ local TEST_FILES = {
 	"test_boss",
 	"test_status",
 	"test_status_parity",
+	"test_renewals",
 	"test_audit",
 }
 

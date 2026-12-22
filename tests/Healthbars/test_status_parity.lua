@@ -1478,6 +1478,23 @@ return {
 		t.eq(facts.psyker_force_staff_quick_attack_debuff.silent, 5)
 		t.eq(facts.flamer_assault.pause and facts.holy.pause and not facts.bleed.pause, true)
 
+		-- The sources whose renewals are seen as hits, and which hits those are.
+		for name, f in pairs(facts) do
+			t.eq(f.hits, name == "phosphor_burn" or name == "phosphor_rending_debuff", name .. "'s hits")
+		end
+
+		t.eq(facts.phosphor_burn.single and facts.phosphor_rending_debuff.single and not facts.bleed_long.single, true)
+
+		local hits = {}
+
+		Ref.note(hits, { profile = "phosphor_pistol_m1_m1_dmg", damage = 0, result = "damaged" }, 1)
+		Ref.note(hits, { profile = "phosphor_pistol_m1_m1_dmg", damage = 90, result = "shield_absorbed" }, 2)
+		Ref.note(hits, { profile = "phosphor_burning", damage = 90, result = "damaged" }, 3)
+		t.same(hits, {}, "no damage, a shield, a burn's own tick")
+		Ref.note(hits, { profile = "phosphor_pistol_m1_m1_dmg", damage = 90, result = "damaged" }, 4)
+		Ref.note(hits, { profile = "phosphor_pistol_backblast_explosion", damage = 0, result = "shield_blocked" }, 5)
+		t.same(hits, { phosphor_burn = 5, phosphor_rending_debuff = 4 }, "a shot, then a backblast on a shield")
+
 		-- Each silent point is at most its template's cap.
 		for name, k in pairs(Ref.SILENT_AT) do
 			local template = templates[name]
@@ -1544,14 +1561,21 @@ return {
 		t.same({ Ref.source(facts.hordes_buff_grenade_explosion_applies_rending_debuff_effect, r, "host") },
 			{ Ref.NONE }, "no duration")
 
-		-- Client: a window below K exact, at K or run out unknown with its floor; a hot-join copy.
+		-- Client: a window below K exact, at K unknown with its floor; run out, the least estimate for
+		-- 0.6 s, then unknown; a hot-join copy.
 		r = { stacks = 7, progress = 0.5, duration = 5, start = 10, now = 12.5, paused = false }
 		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client") }, { Ref.EXACT, 2.5 })
 		r.stacks = 8
 		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client") }, { Ref.UNKNOWN, nil, 2.5 })
-		r.stacks, r.progress = 1, 0
+		r.stacks, r.progress, r.now = 1, 0, 15.5
+		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client") },
+			{ Ref.ESTIMATE, Ref.MIN_LEFT, 0 })
+		r.stacks = 8
+		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client") }, { Ref.UNKNOWN, nil, 0 },
+			"run out at K, without hits")
+		r.stacks, r.now = 1, 15.7
 		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client") }, { Ref.UNKNOWN, nil, 0 })
-		r.progress = 0.5
+		r.progress, r.now = 0.5, 12.5
 		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client", 10) }, { Ref.UNKNOWN, nil, 0 })
 		t.same({ Ref.source(facts.increase_damage_received_while_staggered, r, "client", 9.9) }, { Ref.EXACT, 2.5 })
 
@@ -1567,12 +1591,48 @@ return {
 		r.duration, r.stacks, r.progress = 4, 1, 0.5
 		t.same({ Ref.source(facts.flamer_assault, r, "client") }, { Ref.UNKNOWN, nil, 0 }, "Burn's K is 1")
 
+		-- Client, a source with hits, at K: from the later of the copy's start and the hit; after a hot join
+		-- from a hit alone; run out, the debuff as above, the burn of one stack in its tail, a drain with
+		-- room for more (Burn, had it hits) at what its stacks still need.
+		r = { stacks = 1, progress = 0.25, duration = 20, start = 0, now = 15, paused = false }
+		t.same({ Ref.source(facts.phosphor_burn, r, "client") }, { Ref.ESTIMATE, 5.55 }, "the copy's own start")
+		t.same({ Ref.source(facts.phosphor_rending_debuff, r, "client") }, { Ref.ESTIMATE, 5, 5 })
+		r.hit = 12
+		t.same({ Ref.source(facts.phosphor_burn, r, "client") }, { Ref.ESTIMATE, 17.55 }, "a hit at 12 s")
+		t.same({ Ref.source(facts.phosphor_rending_debuff, r, "client") }, { Ref.ESTIMATE, 17, 5 })
+		t.same({ Ref.source(facts.phosphor_rending_debuff, r, "client", 1) }, { Ref.ESTIMATE, 17, 0 }, "a join")
+		r.hit = nil
+		t.same({ Ref.source(facts.phosphor_burn, r, "client", 1) }, { Ref.UNKNOWN, nil, 0 }, "a join without a hit")
+		r.hit, r.start = 12, 13
+		r.progress = 0.9
+		t.same({ Ref.source(facts.phosphor_burn, r, "client") }, { Ref.ESTIMATE, 18.55 }, "a hit before the start")
+		r.hit, r.start, r.progress, r.now = 12, 0, 0, 32.5
+		t.same({ Ref.source(facts.phosphor_burn, r, "client") }, { Ref.TAIL, 0.55 })
+		t.same({ Ref.source(facts.phosphor_rending_debuff, r, "client") }, { Ref.ESTIMATE, Ref.MIN_LEFT, 0 })
+		r.now = 32.7
+		t.same({ Ref.source(facts.phosphor_rending_debuff, r, "client") }, { Ref.UNKNOWN, nil, 0 })
+
+		local burn_with_hits = {}
+
+		for k, v in pairs(facts.flamer_assault) do
+			burn_with_hits[k] = v
+		end
+
+		burn_with_hits.hits = true
+		r = { stacks = 12, progress = 0, duration = 4, start = 0, now = 9, hit = 2, paused = false }
+		t.same({ Ref.source(burn_with_hits, r, "client") }, { Ref.ESTIMATE, 6 }, "12 stacks still need 6 s")
+
 		-- Combines: the minimum with floors, the maximum.
 		local E, U, N, X, T = Ref.EXACT, Ref.UNKNOWN, Ref.NONE, Ref.ESTIMATE, Ref.TAIL
 
 		t.same({ Ref.combine("min", { { E, 3 }, { U, nil, 4 } }) }, { E, 3 })
 		t.same({ Ref.combine("min", { { E, 5 }, { U, nil, 4 } }) }, { U })
 		t.same({ Ref.combine("min", { { N }, { E, 2 } }) }, { E, 2 })
+		t.same({ Ref.combine("min", { { E, 3 }, { X, 9, 4 } }) }, { E, 3 }, "before the estimate's least")
+		t.same({ Ref.combine("min", { { E, 3 }, { X, 9, 2 } }) }, { X, 3 }, "perhaps after it")
+		t.same({ Ref.combine("min", { { E, 3 }, { X, 2, 1 } }) }, { X, 2 })
+		t.same({ Ref.combine("min", { { X, 2, 1 }, { U, nil, 2.5 } }) }, { X, 2 })
+		t.same({ Ref.combine("min", { { X, 3, 1 }, { U, nil, 2.5 } }) }, { U })
 		t.same({ Ref.combine("min", { { N } }) }, { N })
 		t.same({ Ref.combine("max", { { E, 3 }, { E, 7 } }) }, { E, 7 })
 		t.same({ Ref.combine("max", { { X, 3 }, { E, 7 } }) }, { X, 7 })

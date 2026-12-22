@@ -1458,9 +1458,9 @@ end
 --   draws_grid         true once the renderer draws the status grid (R3)
 --   next_phase         optional, function(): a new status state's poll timer; the status engine's
 --                      Status.next_phase by default (a test can give a counter of its own)
--- The status engine and the slot layout are the ones the template loaded (template.get_status), and
--- the template's own settings key check resolves the engine (template.refresh_boss_status), so
--- every caller of the engine passes one key.
+-- The status engine, the slot layout and the renewing hits are the ones the template loaded
+-- (template.get_status), and the template's own settings key check resolves the engine
+-- (template.refresh_boss_status), so every caller of the engine passes one key.
 function Records.new(deps)
 	local template = deps.template
 	local style = template.get_bar_style()
@@ -1469,7 +1469,7 @@ function Records.new(deps)
 	local new_map = deps.new_map
 	local Numbers = deps.Numbers
 	local W = style.width
-	local Status, Layout = template.get_status()
+	local Status, Layout, Renewals = template.get_status()
 
 	-- A literal operand in the status step's tick.
 	assert(Status.POLL_INTERVAL == 0.1, "Records.new: the status engine's poll interval is not 0.1 s")
@@ -1568,6 +1568,8 @@ function Records.new(deps)
 		-- (Layout.overhead_grid keeps one per bar size [src HM:370]).
 		Status = Status,
 		Layout = Layout,
+		-- The hits that restart a client's Time (s) (HealthbarsRenewals.lua).
+		Renewals = Renewals,
 		ANY = Status.ANY,
 		refresh_status = template.refresh_boss_status,
 		get_settings_revision = template.get_settings_revision,
@@ -1643,6 +1645,8 @@ function Records.bind(st, is_server, session_manager, unit_spawner, attack_repor
 	st.last_t = -1
 	st.sweep_acc = 0
 	st.boost_left = 0
+	-- Also after a spectator HUD, whose boss bars entered their states without a bind.
+	st.Renewals.reset()
 	bind_ring(st, attack_report)
 end
 
@@ -1696,6 +1700,7 @@ function Records.wipe(st)
 
 	-- Every entry gave its numbers back at its release.
 	st.Numbers.trim(st.num_pool)
+	st.Renewals.reset()
 
 	st.bound = false
 	st.session_manager = false
@@ -1836,6 +1841,11 @@ end
 -- [src attack_report_manager.lua:147-158]. A client's killing blow often names no unit
 -- [src attack_report_manager.lua:211-226]; unit_died and the sweep cover those. A new manager (a new
 -- game session under the same HUD) is read from its write index on.
+--
+-- On a client that shows a Time (s) counting from hits, each report also goes to the status states of
+-- its enemy, the entry's and a boss bar's (HealthbarsRenewals.lua). The reports of a frame are dated
+-- half-way between the last update and this one: they came some time since, so after a pause (a menu,
+-- the tactical overlay) the error is at most half of it, either way.
 function Records.poll_ring(st, manager, t, parent)
 	if not st.bound then
 		return
@@ -1871,6 +1881,19 @@ function Records.poll_ring(st, manager, t, parent)
 	local ring = st.ring_buffer
 	local by_unit = st.by_unit
 	local player_unit = parent and parent:player_unit()
+	-- Gameplay time, which the buffs keep theirs in; t is the main clock.
+	local hit_t = st.Status.report_time(st.is_server)
+	local note, boss_states = nil, nil
+
+	if hit_t then
+		local Renewals, last_t = st.Renewals, st.last_t
+
+		note, boss_states = Renewals.note, Renewals.BOSS_STATES
+
+		if last_t >= 0 then
+			hit_t = hit_t - (t - last_t) * 0.5
+		end
+	end
 
 	for _ = 1, count do
 		local entry = ring[idx]
@@ -1883,6 +1906,18 @@ function Records.poll_ring(st, manager, t, parent)
 
 			on_report(st, e, t, own_hit, entry.hit_weakspot == true, entry.is_critical_strike == true,
 				entry.damage or 0)
+		end
+
+		if note and unit then
+			local status, boss = e and e.status, boss_states[unit]
+
+			if status then
+				note(status, entry, hit_t)
+			end
+
+			if boss then
+				note(boss, entry, hit_t)
+			end
 		end
 
 		idx = idx % RING_SIZE + 1

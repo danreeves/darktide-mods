@@ -48,9 +48,11 @@ World.BREED = BREED
 --   draws_status = true: the indicators keep records visible (the runtime's draws_status)
 --   draws_grid = true: the records are wanted for their status slots (the runtime's draws_grid)
 --   next_phase = function(): the records' poll phases (Records.new's next_phase)
+--   sources    = Env.new's: text that runs instead of a mod file (mutants)
 --   buffs      = true: every spawned enemy gets a buff extension (support/fake_buff_extension.lua with
 --                the fixtures' templates), which World:frame updates before the records; a spawn with
---                no_buffs gets none
+--                no_buffs gets none, one with buff_options its extension with those options. The
+--                extensions run on the gameplay clock (Env:set_gameplay_clock)
 function World.new(t, options)
 	options = options or {}
 
@@ -61,7 +63,7 @@ function World.new(t, options)
 	end
 
 	local env = t.Env.new({ settings = options.settings or {}, game_modules = game_logic and { HEALTH_BAR_LOGIC } or nil,
-		localize = options.localize })
+		localize = options.localize, sources = options.sources })
 	local G = env.G
 
 	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
@@ -313,7 +315,13 @@ function World:spawn(options)
 	self.env.units[unit] = { unit_data_system = unit_data, health_system = extension }
 
 	if self.buffs and not options.no_buffs then
-		local buff_ext = self.Fake.new({ templates = self.buff_templates })
+		local buff_options = { templates = self.buff_templates }
+
+		for k, v in pairs(options.buff_options or {}) do
+			buff_options[k] = v
+		end
+
+		local buff_ext = self.Fake.new(buff_options)
 
 		self.env.units[unit].buff_system = buff_ext
 		self.buff_exts[unit] = buff_ext
@@ -360,6 +368,8 @@ function World:report(unit, options)
 	local index = manager._write_index
 	local entry = self.ring[index]
 
+	entry.damage_profile = options.profile and
+		self.G.require("scripts/settings/damage/damage_profile_templates")[options.profile]
 	entry.attacked_unit = unit
 	entry.attacking_unit = options.attacker or "teammate"
 	entry.attack_type = options.attack_type or "melee"
@@ -514,7 +524,7 @@ function World:frame(dt)
 
 	-- The buff extensions update in the game's update, before the HUD's.
 	for _, ext in pairs(self.buff_exts) do
-		ext:update(t)
+		ext:update(self.env:gameplay_time())
 	end
 
 	self.Records.poll_ring(self.st, self.attack_report, t, self.parent)

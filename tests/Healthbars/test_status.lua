@@ -321,6 +321,8 @@ end
 -- The fields of a state that hold one value per registry entry, and the one that holds entry indices.
 local BY_ENTRY = { "relevance", "on", "stacks", "name", "sig_percent", "percent", "time", "tstall", "tlong", "shown_on",
 	"shown_text", "shown_color" }
+-- Per slot of the renewing hits instead (db47550's engine had none).
+local BY_SLOT = "hits"
 
 local function value_differs(x, y)
 	if type(x) == "table" and type(y) == "table" then
@@ -340,7 +342,7 @@ end
 -- subset of ea's entries: each of b's entries against a's entry of the same id (colours by value), a's
 -- other entries as a new state of `breed` has them, the active list and the signature by id, the
 -- rest as it is. A per-entry field b's states lack (db47550's engine had no stall counter) is a's
--- as a new state has it. Nil when there is none.
+-- as a new state has it, as are its hits, which no poll writes. Nil when there is none.
 local function states_differ_by_id(ea, a, eb, b, breed)
 	local ids_a, ids_b, index_a = ea.Status.IDS, eb.Status.IDS, ea.index
 	local fresh = ea.Status.new_state(breed, 0)
@@ -375,8 +377,14 @@ local function states_differ_by_id(ea, a, eb, b, breed)
 		end
 	end
 
+	for _, state in ipairs({ a, b[BY_SLOT] and b or nil }) do
+		if value_differs(state[BY_SLOT], fresh[BY_SLOT]) then
+			return "a poll wrote " .. BY_SLOT
+		end
+	end
+
 	for key, value in pairs(a) do
-		if not by_entry[key] and key ~= "list" and key ~= "version" and value ~= b[key] then
+		if not by_entry[key] and key ~= "list" and key ~= "version" and key ~= BY_SLOT and value ~= b[key] then
 			return string.format("%s: %s vs %s", key, tostring(value), tostring(b[key]))
 		end
 	end
@@ -402,10 +410,11 @@ end
 
 -- The reference model (support/timer_reference.lua) of `engine`'s timed entries: model.poll(st, fake,
 -- peer, now, join_until), right after the engine polled `st` on `fake`, returns id -> the encoded time
--- the engine must give each active entry whose display is Time (s), at gameplay time `now` (a host's
--- drains), with a client's hot-join mark `join_until` (false or nil: none; Status.set_join_anchor's
+-- the engine must give each active entry whose display is Time (s), at gameplay time `now` (default:
+-- the engine's), with a client's hot-join mark `join_until` (false or nil: none; Status.set_join_anchor's
 -- time plus Ref.JOIN_GRACE). It runs a client's stall counters per state and entry, as the engine
 -- does: an entry not active or not in Time (s) at a poll starts its counter again at its next.
+-- model.note(st, report, t) gives the model an attack report on the enemy of `st` (Ref.note).
 local function timer_model(t, engine)
 	local Ref = support(t, "timer_reference")
 	local Status = engine.Status
@@ -417,10 +426,18 @@ local function timer_model(t, engine)
 	end
 
 	local model = { Ref = Ref, facts = facts, budgets = budgets }
+	local hits = setmetatable({}, { __mode = "k" })
+
+	function model.note(st, report, t_report)
+		hits[st] = hits[st] or {}
+		Ref.note(hits[st], report, t_report)
+	end
 
 	function model.poll(st, fake, peer, now, join_until)
 		local expected, active = {}, {}
-		local own = stalls[st]
+		local own, seen = stalls[st], hits[st] or {}
+
+		now = now or engine.env:gameplay_time()
 
 		if not own then
 			own = {}
@@ -449,6 +466,7 @@ local function timer_model(t, engine)
 						local reading = buff and Ref.read(buff, now)
 
 						if reading and reading.stacks > 0 then
+							reading.hit = seen[source[1]]
 							sources[#sources + 1] = { facts[source[1]], reading }
 						end
 					end
@@ -2783,7 +2801,7 @@ return {
 				totals.none))
 	end },
 
-	{ "Time (s) reads the gameplay clock once per poll, only for a host's drain, and Status.init keeps a clock set before it",
+	{ "Time (s) reads the gameplay clock once per poll, only for a host's drain or a client's hits and windows run out, and Status.init keeps a clock set before it",
 		function(t)
 		local calls = 0
 		local engine
@@ -2812,10 +2830,19 @@ return {
 			t.eq(calls, k, "one clock read for three drains, poll " .. k)
 		end
 
-		-- A client's rules read none, nor does any mode but Time (s).
+		-- A client's rules read none without a hit, one once a window has run out (the rending_debuff's
+		-- 5 s), one for the hits of every source; any mode but Time (s) reads none.
 		fake._is_server = false
+		fake:add("phosphor_rending_debuff", 0)
 		engine:poll(st, fake)
 		t.eq(calls, 5, "a client")
+		engine:at(5.3, fake)
+		engine:poll(st, fake)
+		t.eq(calls, 6, "a client's window run out")
+		engine:note(st, { profile = "phosphor_pistol_m1_m1_dmg", damage = 10 }, 5.3)
+		t.same(st.hits, { 5.3, 5.3 })
+		engine:poll(st, fake)
+		t.eq(calls, 7, "a client's window run out and two hits")
 		fake._is_server = true
 
 		for _, setting in ipairs({ "chordclaw_bleed_display", "phosphor_burn_display", "sanctification_display" }) do
@@ -2823,7 +2850,7 @@ return {
 		end
 
 		engine:poll(st, fake)
-		t.eq(calls, 5, "no drain in Time (s)")
+		t.eq(calls, 7, "no drain in Time (s)")
 
 		-- Without a clock a host's drain is its estimate (Status.set_clock(nil)); a clock set before an
 		-- init without one stays (998ccc2's frozen marker file passes none).
@@ -3314,7 +3341,8 @@ return {
 		local st = engine:state(engine.BREEDS.executor)
 		local textures = engine.mod.textures
 
-		-- A client's copy as its update leaves it: n stacks at progress p, the pause flag.
+		-- A client's copy as its update leaves it: n stacks at progress p, the pause flag; at 0 its window
+		-- ended a second ago.
 		local function set(name, n, p, paused)
 			local buff = fake:instance(name)
 
@@ -3324,9 +3352,11 @@ return {
 			end
 
 			local d = buff.__d
+			local start = -(1 - p) * (d.template.duration or 0) - (p == 0 and 1 or 0)
 
 			d.stacks, buff._template_context.stack_count = n, n
 			d.progress, buff._duration_progress = p, p
+			d.start, buff._start_time = start, start
 			d.infinite, buff._infinite_duration_enabled = paused == true, paused == true
 		end
 
@@ -3354,8 +3384,9 @@ return {
 		end
 
 		-- Windows: exact below the silent point (the stack cap here: 8 for Skullcrusher, 5 for Empyric
-		-- Shock), unknown at it, where the server renews without a message; a copy run out (progress 0)
-		-- is unknown, as the server may have renewed it unseen (its copy stays until the removal arrives).
+		-- Shock), unknown at it, where the server renews without a message; a copy run out for a second
+		-- (progress 0) is unknown, as the server renewed it unseen (its copy stays until the removal
+		-- arrives); up to 0.6 s after its end, when a removal is still on its way, it is about to end.
 		set("increase_damage_received_while_staggered", 7, 0.5)
 		check("skullcrusher", 2.5, "3", "Skullcrusher at 7")
 		set("increase_damage_received_while_staggered", 8, 0.5)
@@ -3363,7 +3394,17 @@ return {
 		t.eq(engine:present(st, "skullcrusher").icon, textures.skullcrusher, "the icon stays")
 		set("increase_damage_received_while_staggered", 3, 0)
 		check("skullcrusher", true, "?", "Skullcrusher's copy run out")
-		fake:remove("increase_damage_received_while_staggered", 3)
+
+		for _, case in ipairs({ { 0, 3, -0.001, "~1" }, { 0.59, 3, -0.001, "~1" }, { 0.61, 3, true, "?" },
+			{ 0.3, 8, true, "?" } }) do
+			local copy = fake:instance("increase_damage_received_while_staggered")
+
+			set("increase_damage_received_while_staggered", case[2], 0)
+			copy.__d.start, copy._start_time = -5 - case[1], -5 - case[1]
+			check("skullcrusher", case[3], case[4], string.format("Skullcrusher at %d, over for %.2f s", case[2], case[1]))
+		end
+
+		fake:remove("increase_damage_received_while_staggered", 8)
 		set("psyker_force_staff_quick_attack_debuff", 4, 0.3)
 		check("empyric_shock", 3, "3", "Empyric Shock at 4")
 		set("psyker_force_staff_quick_attack_debuff", 5, 0.3)
@@ -3398,9 +3439,10 @@ return {
 		check("chordclaw_bleed", true, "?", "Chordclaw Bleed at its cap, the window")
 		set("bleed_long", 18, 0)
 		check("chordclaw_bleed", -(18 * 0.375), "~7", "Chordclaw Bleed's tail")
-		-- Phosphor Burn's cap is 1: its 20 s window unknown, its tail one interval.
+		-- Phosphor Burn's cap is 1, but a client sees its renewals as hits (test_renewals.lua): its 20 s
+		-- window counts, its tail is one interval.
 		set("phosphor_burn", 1, 0.5)
-		check("phosphor_burn", true, "?", "Phosphor Burn's window")
+		check("phosphor_burn", -10.55, "~11", "Phosphor Burn's window")
 		set("phosphor_burn", 1, 0)
 		check("phosphor_burn", -0.55, "~1", "Phosphor Burn's tail")
 		-- Burn and Warpfire: silent from 1 stack (silent_at; another player's burn has no
@@ -3723,7 +3765,7 @@ return {
 		table.sort(NAMES)
 
 		local totals = { polls = 0, exact = 0, estimates = 0, checked = 0, unknown = 0, renewed_unseen = 0,
-			unseen_window = 0 }
+			unseen_window = 0, ending = 0 }
 
 		for seed = 1, 8 do
 			local rnd = Scenarios.lcg(9100 + seed)
@@ -3991,9 +4033,24 @@ return {
 								totals.estimates = totals.estimates + 1
 								totals.unseen_window = totals.unseen_window + (unseen > 0 and 1 or 0)
 							end
-						elseif active and type(value) == "number" then
-							t.ok(value > 0, "a client's window is exact")
+						elseif active and type(value) == "number" and value < 0 then
+							-- A window without hits is exact, or has just run out: about to end, and its removal comes.
+							t.eq(value, -Ref.MIN_LEFT, "a client's window is exact")
 
+							for _, name_ in ipairs(ENTRIES[id]) do
+								local copy = pair.client:instance(name_)
+
+								if copy and copy._duration_progress == 0 and copy.__d.stacks < facts[name_].silent and
+									not stale[name_] and now > (hold[name_] or 0) then
+									local list = kept[name_] or {}
+
+									kept[name_] = list
+									list[#list + 1] = { frame = frame, v = value, kind = "window", n = copy.__d.stacks, I = 0,
+										o = facts[name_].offset, unseen = 0 }
+									totals.ending = totals.ending + 1
+								end
+							end
+						elseif active and type(value) == "number" then
 							-- The source whose time it is: a copy in step (exact only below the silent point).
 							for _, name_ in ipairs(ENTRIES[id]) do
 								local copy = pair.client:instance(name_)
@@ -4025,11 +4082,13 @@ return {
 			end
 		end
 
-		-- 4,727 polls of each peer, 24,791 frames checked against the client's ends; 4,136 exact windows and
-		-- 8,322 estimates kept (690 with a short window renewed unseen), 21,830 unknown times, 645 polls of
-		-- long windows renewed unseen.
+		-- 4,727 polls of each peer, 24,821 frames checked against the client's ends; 4,136 exact windows, 12
+		-- about to end and 8,370 estimates kept (690 with a short window renewed unseen), 18,557 unknown
+		-- times, 3,849 polls of long windows renewed unseen (Phosphor Burn's among them, whose hits this
+		-- pair does not report).
 		t.ok(totals.polls > 4000 and totals.checked > 15000, string.format("polls %d, frames checked %d",
 			totals.polls, totals.checked))
+		t.ok(totals.ending > 5, "windows about to end: " .. totals.ending)
 		t.ok(totals.exact > 2000 and totals.estimates > 4000 and totals.unknown > 10000 and totals.renewed_unseen > 300 and
 			totals.unseen_window > 300, string.format("exact %d, estimates %d, unknown %d, renewed unseen %d, " ..
 			"with a short window renewed unseen %d", totals.exact, totals.estimates, totals.unknown, totals.renewed_unseen,
@@ -4114,6 +4173,141 @@ return {
 			"client unknown" }) do
 			t.ok((texts[key] or 0) > 200, key .. ": " .. tostring(texts[key]))
 		end
+	end },
+
+	{ "Time (s) on a client that sees the hits: the pair with a report stream of its own latency, jitter and losses, the reference at every poll, numbers within the server's truth",
+		function(t)
+		local Scenarios = scenarios_of(t)
+		local BURN, SHRED = "phosphor_burn", "phosphor_rending_debuff"
+		local SHOT, BLAST, TICK = "phosphor_pistol_m1_m1_dmg", "phosphor_pistol_backblast_explosion", "phosphor_burning"
+		local totals = { polls = 0, checked = 0, at_cap = 0, lost = 0, joins = 0 }
+
+		for seed = 1, 6 do
+			local rnd = Scenarios.lcg(9700 + seed)
+			local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t) })
+			local model = timer_model(t, engine)
+			local L, J = rnd(151) / 1000, rnd(101) / 1000
+			local RJ = rnd(301) / 1000
+			local pair = engine.Fake.pair({ templates = engine.fixture.templates, latency = L, jitter = J,
+				report_jitter = RJ, report_loss = seed % 2 == 0 and 0.1 or 0, seed = seed })
+			local st = engine:state()
+			local now, next_poll, join_until = 0, 0.1, false
+			-- Per source: whether the client knows the server's last renewal (its report arrived), and the
+			-- polls whose numbers wait for the end on the client.
+			local heard, kept = {}, { [BURN] = {}, [SHRED] = {} }
+			local renewed_at, last_hit = {}, 0
+
+			pair.on_report = function(report, t_)
+				engine:note(st, report, t_)
+				model.note(st, report, t_)
+
+				local damaging = report.damage > 0 and report.result == "damaged"
+
+				for _, name in ipairs({ BURN, SHRED }) do
+					local renews = report.profile == SHOT and damaging or report.profile == BLAST and name == BURN
+
+					if renews and report.sent == renewed_at[name] then
+						heard[name] = true
+					end
+				end
+			end
+
+			-- The server renews `name` with a hit: the numbers kept for its end no longer hold.
+			local function renew(name)
+				renewed_at[name], heard[name], kept[name] = now, false, {}
+				pair:add(name, now)
+			end
+
+			for _ = 1, 9000 do
+				local dt = 1 / 165 + rnd(1000) / 1000 * (1 / 30 - 1 / 165)
+				local roll = rnd(1000)
+
+				now = now + dt
+
+				-- Shots in fights with pauses long enough for the burn to end; ticks and another source's
+				-- Brittleness between them.
+				if roll < 12 and now % 75 < 42 and now - last_hit > 0.5 then
+					local shielded = rnd(4) == 0
+
+					last_hit = now
+					renew(BURN)
+
+					if not shielded then
+						renew(SHRED)
+						pair:report(SHOT, now, 80, "damaged")
+					else
+						pair:report(SHOT, now, 0, "shield_blocked")
+					end
+
+					pair:report(BLAST, now, 0, "damaged")
+				elseif roll < 30 then
+					pair:report(TICK, now, 40, "damaged")
+				elseif roll < 32 then
+					pair:add("rending_debuff", now, 1)
+				elseif roll < 33 and rnd(6) == 0 then
+					pair:hot_join(now)
+					st = engine:state()
+					join_until = now + 0.3 + model.Ref.JOIN_GRACE
+					engine.Status.set_join_anchor(now + 0.3)
+					heard, kept = {}, { [BURN] = {}, [SHRED] = {} }
+					totals.joins = totals.joins + 1
+				end
+
+				engine.env.t = now
+				pair:update(now, dt)
+
+				for name, list in pairs(kept) do
+					if #list > 0 and not pair.client:instance(name) then
+						local interval = name == BURN and model.facts[name].interval or 0
+
+						-- Dated at its arrival, a hit is up to RJ later than its buff message would be, and the
+						-- removal up to J later than that; the burn ends at a tick within its interval.
+						for k = 1, #list do
+							local diff = list[k][2] - (now - list[k][1])
+
+							t.ok(diff > -J - 0.07 and diff < interval + RJ + 0.07, string.format("seed %d: %s %.3f at %.3f, " ..
+								"gone at %.3f", seed, name, list[k][2], list[k][1], now))
+							totals.checked = totals.checked + 1
+						end
+
+						kept[name] = {}
+					end
+				end
+
+				if now >= next_poll then
+					next_poll = next_poll + 0.1
+					totals.polls = totals.polls + 1
+					engine:poll(st, pair.client)
+
+					for id, time in pairs(model.poll(st, pair.client, "client", now, join_until)) do
+						t.eq(st.time[engine.index[id]], time, string.format("seed %d, %s at %.4f: the reference model", seed,
+							id, now))
+					end
+
+					for _, case in ipairs({ { BURN, "phosphor_burn" }, { SHRED, "brittleness" } }) do
+						local name, value = case[1], st.time[engine.index[case[2]]]
+						local copy = pair.client:instance(name)
+						local other = name == SHRED and pair.client:instance("rending_debuff")
+
+						if copy and not other and heard[name] then
+							t.ok(value ~= false, name .. " has a time")
+
+							if type(value) == "number" and -value > 0.6 then
+								t.ok(value < 0, name .. "'s time is an estimate")
+								kept[name][#kept[name] + 1] = { now, -value }
+								totals.at_cap = totals.at_cap + 1
+							end
+						elseif copy and renewed_at[name] and now - renewed_at[name] > L + J + RJ then
+							totals.lost = totals.lost + 1
+						end
+					end
+				end
+			end
+		end
+
+		t.ok(totals.polls > 9000 and totals.at_cap > 5000 and totals.checked > 1500 and totals.lost > 100 and
+			totals.joins > 5, string.format("polls %d, numbers %d, checked %d, polls without the last hit's report %d, joins %d",
+			totals.polls, totals.at_cap, totals.checked, totals.lost, totals.joins))
 	end },
 
 	{ "Time (s) on a client after a hot join: copies that came with it are unknown until a stack add after the mark moves their start; a host keeps its numbers (UT-12, D8)",

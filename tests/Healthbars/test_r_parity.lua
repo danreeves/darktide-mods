@@ -153,12 +153,22 @@ local function new_twin(t, options)
 	local Records = env:load(MOD_DIR .. "HealthbarsRecords.lua")
 	local Numbers = env:load(MOD_DIR .. "HealthbarsNumbers.lua")
 	local cfg, dev = {}, {}
+	-- 998ccc2's marker file knows no renewing hits (HealthbarsRenewals.lua) and gives its engine none, so
+	-- the records' note none either; the core's get_status hands them out third.
+	local Renewals = env:load(MOD_DIR .. "HealthbarsRenewals.lua")
+	local template = setmetatable({
+		get_status = function()
+			local Status, Layout = d.template.get_status()
+
+			return Status, Layout, Renewals
+		end,
+	}, { __index = d.template })
 
 	Records.read_settings(cfg, env.mod)
 
 	local st = Records.new({
 		HudHealthBarLogic = G.require(HEALTH_BAR_LOGIC),
-		template = d.template,
+		template = template,
 		cfg = cfg,
 		dev = dev,
 		has_extension = G.ScriptUnit.has_extension,

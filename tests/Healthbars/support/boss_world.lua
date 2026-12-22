@@ -224,6 +224,7 @@
 --               then has (ui_renderer.lua:1152-1179 returns the width first); it may throw or return
 --               anything. Without it the module has no styled_text_size, so the top bars keep their
 --               two rows, as before Healthbars measured the names
+--   sources   = Env.new's: text that runs instead of a mod file (mutants)
 --
 -- world.created[name] counts the widgets every element made under that name; world.measures lists
 -- the mod's name measurements ({ text =, font_size =, renderer = }) in order. world.destroy_spectator()
@@ -1191,7 +1192,7 @@ function BossWorld.new(t, options)
 		Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua"),
 		buff_templates = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua").templates,
 	}, BossWorld)
-	local env = t.Env.new({ settings = settings, game_modules = BossWorld.GAME_MODULES })
+	local env = t.Env.new({ settings = settings, game_modules = BossWorld.GAME_MODULES, sources = options.sources })
 
 	-- Another mod's change function on the name pass (mark_mover = "foreign").
 	world.foreign_mover = function()

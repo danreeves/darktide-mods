@@ -18,12 +18,17 @@
 --                Env:set_gameplay_clock gave it one, as HealthbarsCore.lua gives the mod's engine
 --                the game's); false: none (a host's drain is then an estimate). engine.env.t is the
 --                time a test's polls run at: set it with the buff extension's (Engine:at)
+--   renewals   = other sources with hits for the engine, { SLOT = { [template] = slot }, SLOTS = n }
+--                (Status.init's renewals; default: HealthbarsRenewals.lua's)
+--   damage_profiles = another DamageProfileTemplates for the renewing hits (default: the game module
+--                stand-in's)
 
 local Engine = {}
 
 Engine.__index = Engine
 
 Engine.STATUS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
+Engine.RENEWALS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsRenewals.lua"
 
 local function merge(base, over)
 	local result = {}
@@ -72,6 +77,7 @@ function Engine.new(t, options)
 	env.mod.colors = colors.colors(settings.warpfire_color_option, settings.sanctification_color_option)
 
 	local Status = env:load(Engine.STATUS_PATH)
+	local Renewals = env:load(Engine.RENEWALS_PATH)
 	local buff_templates = options.buff_templates
 
 	if buff_templates == nil then
@@ -88,7 +94,17 @@ function Engine.new(t, options)
 		end
 	end
 
-	engine.Status = Status
+	engine.Status, engine.Renewals = Status, Renewals
+	engine.damage_profiles = options.damage_profiles or
+		env.G.require("scripts/settings/damage/damage_profile_templates")
+	Renewals.init({
+		damage_profiles = function()
+			return engine.damage_profiles
+		end,
+		log = function(message)
+			engine.logs[#engine.logs + 1] = message
+		end,
+	})
 	Status.init({
 		setting = function(id)
 			return env.mod:get(id)
@@ -109,6 +125,7 @@ function Engine.new(t, options)
 		strict = options.strict ~= false,
 		registry = options.registry,
 		time = clock or nil,
+		renewals = options.renewals or Renewals,
 	})
 
 	-- Entry index by id.
@@ -158,6 +175,13 @@ function Engine:poll(st, fake, combo)
 	self:refresh()
 
 	return self.Status.poll(st, fake, "unit", combo or 3)
+end
+
+-- One attack report on the enemy of state `st` at gameplay time `t` (default: now), as the ring poll
+-- notes it (HealthbarsRecords.lua): `report` = { profile = a damage profile's name, damage, result }.
+function Engine:note(st, report, t)
+	self.Renewals.note(st, { damage_profile = self.damage_profiles[report.profile], damage = report.damage,
+		attack_result = report.result or "damaged" }, t or self.env.t)
 end
 
 -- The ids of the active entries, in list order.

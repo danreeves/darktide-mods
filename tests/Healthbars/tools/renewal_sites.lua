@@ -306,8 +306,9 @@ function Sites.scan_texts(files, names)
 	return sites
 end
 
--- The sites below `source_root` (the folder that holds the game's `scripts`), as Sites.scan_texts.
-function Sites.scan(source_root, names)
+-- The game's Lua files below `source_root` (the folder that holds the game's `scripts`), in path order:
+-- a list of { path relative to it, text }.
+function Sites.files(source_root)
 	local root = source_root:gsub("[/\\]+$", "") .. "/"
 	local files = {}
 
@@ -315,7 +316,12 @@ function Sites.scan(source_root, names)
 		files[#files + 1] = { path:gsub("\\", "/"):match("(scripts/.*)$") or path, read(path) }
 	end
 
-	return Sites.scan_texts(files, names)
+	return files
+end
+
+-- The sites below `source_root`, as Sites.scan_texts.
+function Sites.scan(source_root, names)
+	return Sites.scan_texts(Sites.files(source_root), names)
 end
 
 -- The template names whose sites matter: every source of the registry's DoTs and timed entries.

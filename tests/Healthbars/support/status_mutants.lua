@@ -569,8 +569,11 @@ function Mutants.client_check(t, sources)
 				buff = f:instance(name)
 			end
 
+			local start = -(1 - p) * (buff.__d.template.duration or 0) - (p == 0 and 1 or 0)
+
 			buff.__d.stacks, buff._template_context.stack_count = n, n
 			buff.__d.progress, buff._duration_progress = p, p
+			buff.__d.start, buff._start_time = start, start
 		end
 
 		-- Polls `state` on `f` and checks entry `id`'s time (within 1e-9) and, if given, its text.
@@ -596,13 +599,19 @@ function Mutants.client_check(t, sources)
 			end
 		end
 
-		-- Windows: Skullcrusher's silent point is its cap, 8; a copy at progress 0 has run out.
+		-- Windows: Skullcrusher's silent point is its cap, 8; a copy at progress 0 has run out, a second ago
+		-- (unknown) or just now (about to end).
 		set(fake, "increase_damage_received_while_staggered", 7, 0.5)
 		expect(st, fake, "skullcrusher", 2.5, "3", "Skullcrusher at 7")
 		set(fake, "increase_damage_received_while_staggered", 8, 0.5)
 		expect(st, fake, "skullcrusher", true, "?", "Skullcrusher at 8")
 		set(fake, "increase_damage_received_while_staggered", 3, 0)
 		expect(st, fake, "skullcrusher", true, "?", "Skullcrusher run out")
+		fake:instance("increase_damage_received_while_staggered")._start_time = -5.5
+		expect(st, fake, "skullcrusher", -0.001, "~1", "Skullcrusher just run out")
+		set(fake, "increase_damage_received_while_staggered", 8, 0)
+		fake:instance("increase_damage_received_while_staggered")._start_time = -5.5
+		expect(st, fake, "skullcrusher", true, "?", "Skullcrusher just run out at 8")
 		fake:clear()
 
 		-- Brittleness: rending_debuff_medium silent from 1 (silent_at), its floor against rending_debuff.
@@ -694,21 +703,32 @@ end
 Mutants.CLIENT = {
 	{
 		name = "client: a window is exact at its silent point",
-		edits = { { "\t\t\t\tif progress > 0 and stacks < S_SILENT[s] then\n", "\t\t\t\tif progress > 0 then\n" } },
+		edits = { { "\t\t\t\t\tif not silent and not hit then\n", "\t\t\t\t\tif not hit then\n" } },
 	},
 	{
 		name = "client: a window is exact at its silent point (off by one)",
-		edits = { { "\t\t\t\tif progress > 0 and stacks < S_SILENT[s] then\n",
-			"\t\t\t\tif progress > 0 and stacks <= S_SILENT[s] then\n" } },
+		edits = { { "local slot, silent, join = S_SLOT[s], stacks >= S_SILENT[s], JOIN_UNTIL",
+			"local slot, silent, join = S_SLOT[s], stacks > S_SILENT[s], JOIN_UNTIL" } },
 	},
 	{
 		name = "client: silent_at is not read",
-		edits = { { "S_SILENT[s] = template ~= nil and (silent_at and silent_at[name] or template.max_stacks_cap or",
-			"S_SILENT[s] = template ~= nil and (template.max_stacks_cap or" } },
+		edits = { { "S_SILENT[s] = template ~= nil and silent_at and silent_at[name] or cap", "S_SILENT[s] = cap" } },
 	},
 	{
 		name = "client: a window run out shows its 0 s",
-		edits = { { "\t\t\t\tif progress > 0 and stacks < S_SILENT[s] then\n", "\t\t\t\tif stacks < S_SILENT[s] then\n" } },
+		edits = { { "\t\t\t\tif window > 0 then\n\t\t\t\t\tif not silent", "\t\t\t\tif true then\n\t\t\t\t\tif not silent" } },
+	},
+	{
+		name = "client: a window run out stays about to end",
+		edits = { { "\t\t\t\tif ago <= RUN_OUT then\n", "\t\t\t\tif ago < math_huge then\n" } },
+	},
+	{
+		name = "client: a window run out is unknown at once",
+		edits = { { "\t\t\t\tif ago <= RUN_OUT then\n", "\t\t\t\tif false then\n" } },
+	},
+	{
+		name = "client: a window run out at its silent point is about to end",
+		edits = { { "\t\t\t\telseif start and (slot or not silent) then\n", "\t\t\t\telseif start then\n" } },
 	},
 	{
 		name = "client: no stall counter",
@@ -742,7 +762,8 @@ Mutants.CLIENT = {
 	},
 	{
 		name = "client: Brittleness's minimum leaves out the floors",
-		edits = { { "\t\tif best ~= math_huge and best <= floor then\n", "\t\tif best ~= math_huge then\n" } },
+		edits = { { "\t\tif best ~= math_huge and best <= floor and best <= least then\n",
+			"\t\tif best ~= math_huge and best <= least then\n" } },
 	},
 	{
 		name = "client: the stall counter counts all of a drain's stacks",
@@ -773,7 +794,7 @@ Mutants.CLIENT = {
 	},
 	{
 		name = "client: a copy from a hot join counts",
-		edits = { { "\t\t\t\tif start and start <= join then\n", "\t\t\t\tif false then\n" } },
+		edits = { { "local joined, hit = join and start and start <= join, false", "local joined, hit = false, false" } },
 	},
 	{
 		name = "client: the peer inverted",

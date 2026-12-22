@@ -40,6 +40,20 @@ return {
 		return dofile(env.root .. "tests/Healthbars/fixtures/buff_templates.lua").templates
 	end,
 
+	-- DamageProfileTemplates: the Phosphor Blast Pistol's two profiles, its burn's tick and a melee one,
+	-- each with its name (damage_profile_templates.lua:85-87); test_audit.lua holds the first two
+	-- against the game's.
+	["scripts/settings/damage/damage_profile_templates"] = function()
+		local templates = { phosphor_pistol_m1_m1_dmg = {}, phosphor_pistol_backblast_explosion = {},
+			phosphor_burning = {}, light_combatsword = {} }
+
+		for name, template in pairs(templates) do
+			template.name = name
+		end
+
+		return templates
+	end,
+
 	["scripts/extension_systems/health/health_extension_base"] = function()
 		return true
 	end,

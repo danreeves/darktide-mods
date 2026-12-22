@@ -25,17 +25,26 @@
 --   393-441; buff_extension_base.lua:1468-1515). After a hot join every copy starts at its arrival
 --   (minion_buff_extension.lua:33-74).
 --
+-- * Hits (attack.lua:391-396; attack_report_manager.lua:147-158, 211-242): the server reports every
+--   attack on a living enemy to every client, so a renewal by a hit is seen there as a report
+--   (Ref.RENEWS: which one; Ref.note). The reports are an input of the model, r.hit: the time of the
+--   last that renewed the source.
+--
 -- Values (seconds) and classes, per source (Ref.source) and per entry (Ref.combine; Ref.entry runs
 -- both with a client's stall counter):
 --   NONE      no time: no duration, a host window at progress 0 (only the frame with t = S + D)
 --   EXACT     a time the reader can know: a host's window p x D and drain (below); a client's window
 --             below its silent point K while p > 0
---   ESTIMATE  a client's drain: p x D + n x I (the window plus one interval per stack); a host drain
---             without the fields or the clock it needs
---   TAIL      (source only) a client's long-window drain after its copy's window: an estimate while
---             the entry's stacks keep changing (the stall counter, Ref.stall)
---   UNKNOWN   paused; a client's window at or above K or after its copy ran out; a client's
---             long-window drain at or above K during its window; a hot-join copy; a stalled tail
+--   ESTIMATE  a client's drain: the window plus one interval per stack; a client's window at or above K
+--             of a source with hits (Ref.RENEWS), counted from the later of its copy's start and its
+--             last hit, and one that ran out at most RUN_OUT ago; a host drain without the fields or the
+--             clock it needs
+--   TAIL      (source only) a client's long-window drain after its window: an estimate while the
+--             entry's stacks keep changing (the stall counter, Ref.stall). Not with hits and room for
+--             several stacks: they still need their intervals, so that one holds
+--   UNKNOWN   paused; a client's window, or its long-window drain during its window, at or above K
+--             without hits; a client's window that ran out longer ago; a hot-join copy without a hit; a
+--             stalled tail
 -- The host drain: W = S + D; T1 = N if N >= W, else N + ceil((W - N) / I) x I (the first tick at or
 -- after W if none drifts); left = max(T1 - t, MIN_LEFT) + (n - 1) x I.
 --
@@ -64,6 +73,15 @@ Ref.SHORT_WINDOW = 2
 Ref.STALL_SLACK = 0.4
 -- How long after a client's first bind a copy's start still counts as a hot join's.
 Ref.JOIN_GRACE = 2
+-- How long a client's window that has run out still counts as about to end.
+Ref.RUN_OUT = 0.6
+-- The hits that renew a source, by its template: damage profile -> "any" hit, or one that "damaged"
+-- (weapon_buff_templates.lua:2440-2471; phosphor_pistol_explosion_templates.lua:12-22;
+-- weapon_system.lua:335-339; check_proc_functions.lua:469-471).
+Ref.RENEWS = {
+	phosphor_burn = { phosphor_pistol_m1_m1_dmg = "damaged", phosphor_pistol_backblast_explosion = "any" },
+	phosphor_rending_debuff = { phosphor_pistol_m1_m1_dmg = "damaged" },
+}
 -- The largest start offset an applier gives a template (seconds the server's copy starts after the
 -- application): flamers up to 0.3 s and burst flamers up to 0.5 s (action_shoot_flamer_gas.lua:398,
 -- action_shoot_flamer_gas_burst.lua:340), incendiary shells (shotgun_shotshell_templates.lua:137,
@@ -90,8 +108,8 @@ local NONE, EXACT, ESTIMATE, TAIL, UNKNOWN = Ref.NONE, Ref.EXACT, Ref.ESTIMATE, 
 -- What the model needs of a template (a BuffTemplates entry): whether it has a duration, its interval
 -- (the mean of a {min, max} pair), whether it drains, whether its window is short, its silent point
 -- K (`silent_at[name]`, else its cap: max_stacks_cap, or max_stacks as BuffTemplates gives it,
--- buff_templates.lua:15-17), whether it can pause, and its appliers' start offset. `silent_at`
--- defaults to Ref.SILENT_AT.
+-- buff_templates.lua:15-17), whether it can pause, its appliers' start offset, whether it has hits
+-- (Ref.RENEWS) and whether it holds one stack at most. `silent_at` defaults to Ref.SILENT_AT.
 function Ref.facts(template, silent_at)
 	local interval = template.interval
 
@@ -119,7 +137,21 @@ function Ref.facts(template, silent_at)
 		silent = silent_at[name] or template.max_stacks_cap or template.max_stacks or 1,
 		pause = template.conditional_infinite_duration_func ~= nil,
 		offset = Ref.START_OFFSET[name] or 0,
+		hits = Ref.RENEWS[name] ~= nil,
+		single = (template.max_stacks_cap or template.max_stacks or 1) == 1,
 	}
+end
+
+-- One attack report on an enemy, { profile = its damage profile's name, damage, result }, that a client
+-- read at `t`: into `hits` (template -> the time of its last renewing hit).
+function Ref.note(hits, report, t)
+	for name, profiles in pairs(Ref.RENEWS) do
+		local when = profiles[report.profile]
+
+		if when == "any" or when == "damaged" and report.damage > 0 and report.result == "damaged" then
+			hits[name] = t
+		end
+	end
 end
 
 -- What a reader of `buff` has at a poll at gameplay time `now` (nil: no clock), from its raw fields
@@ -189,9 +221,10 @@ function Ref.ticks_before(N, W, I)
 end
 
 -- One source at one poll: facts `f` (Ref.facts), reading `r` (Ref.read) with stacks > 0, `peer`
--- "host" or "client", `join_until` the hot-join mark (false or a time; client only). Returns class,
--- seconds (EXACT, ESTIMATE, TAIL) and, for an UNKNOWN window, its floor: how long the source lasts at
--- least, which a minimum's combine needs (a client's copy runs at most as long as the server's).
+-- "host" or "client", `join_until` the hot-join mark (false or a time; client only), r.hit the last
+-- renewing hit a client saw (nil: none). Returns class, seconds (EXACT, ESTIMATE, TAIL) and, for a
+-- client's UNKNOWN or ESTIMATE window, its floor: how long the source lasts at least, which a minimum's
+-- combine needs (a client's copy runs at most as long as the server's).
 function Ref.source(f, r, peer, join_until)
 	if not f.timed then
 		return NONE
@@ -224,28 +257,53 @@ function Ref.source(f, r, peer, join_until)
 		return EXACT, math.max(T1 - t, Ref.MIN_LEFT) + (n - 1) * I
 	end
 
-	if join_until and type(r.start) == "number" and r.start <= join_until then
+	-- What the copy alone tells: its window's end, nothing after a hot join.
+	local t = r.now
+	local joined = join_until and type(r.start) == "number" and r.start <= join_until
+	local copy_left = not joined and p * D or 0
+	-- What a hit adds: below K a renewal is a stack gained, which moves the copy's own start. Without a
+	-- start nobody knows whether the hit is this copy's.
+	local hit = f.hits and (n >= f.silent or joined) and t and r.hit or nil
+
+	if hit and not joined and not (r.start and hit > r.start) then
+		hit = nil
+	end
+
+	if joined and not hit then
 		return UNKNOWN, nil, 0
 	end
+
+	local left = hit and math.max(hit + D - t, 0) or copy_left
+	local known = f.hits or n < f.silent
 
 	if not f.drain then
-		if n < f.silent and p > 0 then
-			return EXACT, p * D
+		if left > 0 then
+			if not known then
+				return UNKNOWN, nil, left
+			elseif n < f.silent and not hit then
+				return EXACT, left
+			end
+
+			return ESTIMATE, left, copy_left
 		end
 
-		return UNKNOWN, nil, p > 0 and p * D or 0
-	end
+		local ended = hit and hit + D or r.start and r.start + D
 
-	local estimate = p * D + n * f.interval
-
-	if f.short then
-		return ESTIMATE, estimate
-	elseif p > 0 then
-		if n < f.silent then
-			return ESTIMATE, estimate
+		if known and ended and t and t - ended <= Ref.RUN_OUT then
+			return ESTIMATE, Ref.MIN_LEFT, 0
 		end
 
 		return UNKNOWN, nil, 0
+	end
+
+	local estimate = left + n * f.interval
+
+	if f.short or left > 0 and known then
+		return ESTIMATE, estimate
+	elseif left > 0 then
+		return UNKNOWN, nil, 0
+	elseif f.hits and not f.single then
+		return ESTIMATE, estimate
 	end
 
 	return TAIL, estimate
@@ -348,24 +406,31 @@ function Ref.combine(kind, results, stalled)
 		return class, best
 	end
 
-	local best_exact, best_floor, unknown = math.huge, math.huge, false
+	-- The soonest number, exact or not; the least an unknown source lasts, and the least an estimated one.
+	local best_exact, best = math.huge, math.huge
+	local unknown_floor, estimate_floor, unknown = math.huge, math.huge, false
 
 	for i = 1, #results do
 		local r = results[i]
 		local c = r[1]
 
 		if c == EXACT then
-			best_exact = math.min(best_exact, r[2])
+			best_exact, best = math.min(best_exact, r[2]), math.min(best, r[2])
+		elseif c == ESTIMATE then
+			best = math.min(best, r[2])
+			estimate_floor = math.min(estimate_floor, r[3] or 0)
 		elseif c == UNKNOWN then
 			unknown = true
-			best_floor = math.min(best_floor, r[3] or 0)
+			unknown_floor = math.min(unknown_floor, r[3] or 0)
 		elseif c ~= NONE then
 			error("timer_reference: a " .. c .. " source in a minimum's entry")
 		end
 	end
 
-	if best_exact ~= math.huge and best_exact <= best_floor then
+	if best_exact ~= math.huge and best_exact <= math.min(unknown_floor, estimate_floor) then
 		return EXACT, best_exact
+	elseif best ~= math.huge and best <= unknown_floor then
+		return ESTIMATE, best
 	elseif unknown then
 		return UNKNOWN
 	end

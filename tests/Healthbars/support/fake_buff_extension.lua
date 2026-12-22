@@ -1077,9 +1077,18 @@ end
 -- the client's own player (`own`); another player's husk has no stats
 -- (player_husk_buff_extension.lua:88-90).
 --
--- Options: templates (required), latency (0), jitter (0), seed (1: the jitter's generator, and each
--- extension's own for its draws), and any Fake.new option for both extensions (variant, ...).
--- pair.sent lists every message: { kind, name, sent, due, stacks }.
+-- report(profile, t, damage, result): the server reports a hit on the minion, which every client gets
+-- (attack.lua:391-396; attack_report_manager.lua:69-99, 211-242). The reports are a stream of their
+-- own, in order among themselves: they wait while a player's connection is congested and the buff
+-- messages do not, so either may arrive first. Each is due `latency` plus its own draw in [0,
+-- report_jitter] seconds after it is sent, and one in `report_loss` (a share) never arrives, a stand-in
+-- for one the mod skips. update hands each to pair.on_report(report, t), report = { profile, damage,
+-- result, sent }, after the frame's buff messages; a hot join loses those in flight.
+--
+-- Options: templates (required), latency (0), jitter (0), report_jitter (jitter's), report_loss (0),
+-- seed (1: the jitter's generator, and each extension's own for its draws), and any Fake.new option
+-- for both extensions (variant, ...). pair.sent lists every buff message: { kind, name, sent, due,
+-- stacks }.
 
 local Pair = {}
 
@@ -1107,7 +1116,14 @@ function Fake.pair(options)
 		options = options,
 		latency = options.latency or 0,
 		jitter = options.jitter or 0,
+		report_jitter = options.report_jitter or options.jitter or 0,
+		report_loss = options.report_loss or 0,
+		on_report = false,
+		reports = {},
+		last_report_due = -math.huge,
 		_random = new_random(seed * 7 + 3),
+		-- The reports' own, so that they change no buff message's delay.
+		_report_random = new_random(seed * 19 + 11),
 		_seed = seed,
 		_joins = 0,
 		queue = {},
@@ -1181,6 +1197,18 @@ function Pair:remove(name, count, t)
 	self.server:remove(name, count)
 end
 
+-- A hit's report (see above). `lost`: this one never arrives.
+function Pair:report(profile, t, damage, result, lost)
+	local due = math.max(t + self.latency + self._report_random() * self.report_jitter, self.last_report_due)
+	local dropped = self._report_random() < self.report_loss
+
+	self.last_report_due = due
+
+	if not dropped and not lost then
+		self.reports[#self.reports + 1] = { profile = profile, damage = damage, result = result, sent = t, due = due }
+	end
+end
+
 function Pair:set_keyword(keyword, on, t)
 	self.now = t or self.now
 	self.server:set_keyword(keyword, on)
@@ -1225,13 +1253,19 @@ function Pair:update(t, dt)
 	self.server:update(t, dt)
 	self:_deliver(t)
 	self.client:update(t, dt)
+
+	local reports = self.reports
+
+	while reports[1] and reports[1].due <= t do
+		self.on_report(table.remove(reports, 1), t)
+	end
 end
 
 -- A client joins at t: a new pair.client, which gets every server instance, its stacks at once.
 function Pair:hot_join(t)
 	self.now = t
 	self._joins = self._joins + 1
-	self.queue = {}
+	self.queue, self.reports = {}, {}
 	self._copy_of = {}
 	self.client = Fake.new(copy_options(self.options, false, self._seed * 17 + self._joins))
 

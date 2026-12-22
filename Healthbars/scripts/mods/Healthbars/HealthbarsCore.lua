@@ -14,6 +14,9 @@ local BuffTemplates = require("scripts/settings/buff/buff_templates")
 -- instances from template.get_status.
 local Status = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsStatus")
 local Layout = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsLayout")
+-- The hits that renew an effect, which a client's Time (s) counts from: the engine takes the sources,
+-- Path R notes the hits.
+local Renewals = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsRenewals")
 
 local table_clear = table.clear
 local rawget = rawget
@@ -33,6 +36,8 @@ local STATUS_POLL_INTERVAL = Status.POLL_INTERVAL
 local STATUS_VERSION = Status.VERSION
 -- The engine's counters; the boss bars' settings key is its resolution count (resolves).
 local STATUS_COUNTERS = Status.counters
+-- The boss bars' states by unit, for the hits on them; emptied in place (Renewals.reset).
+local BOSS_STATES = Renewals.BOSS_STATES
 
 local template = {}
 
@@ -75,11 +80,12 @@ end
 -- engine passes this same key, so it resolves once per change.
 local status_revision, status_debug = -1, nil
 
--- The status engine and the slot layout this file loaded, and the settings revision, for Path R
--- and Healthbars.lua. Handed out by functions, as get_bar_style is (see there): table.clone, which
--- the world-marker element used on the template, copies a function by reference, not the engine.
+-- The status engine, the slot layout and the renewing hits this file loaded, and the settings
+-- revision, for Path R and Healthbars.lua. Handed out by functions, as get_bar_style is (see
+-- there): table.clone, which the world-marker element used on the template, copies a function by
+-- reference, not the engine.
 template.get_status = function()
-	return Status, Layout
+	return Status, Layout, Renewals
 end
 
 template.get_settings_revision = function()
@@ -479,10 +485,11 @@ end
 -- gameplay_init_step_timer.lua:28-40;
 -- scripts/managers/player/player_game_states/utilities/adaptive_clock_handler_client.lua:59-73).
 -- TimeManager.time has no guard (scripts/foundation/managers/time/time_manager.lua:40-42, 82-84).
--- Read once per poll with a host's drain in Time (s), so straight from the timer: the time manager
--- keeps its timers by name in _timers, and Timer.time returns the timer's _t (time_manager.lua:40-42,
--- 82-84; timer.lua:37-39), the number TimeManager.time("gameplay") gives. Without those fields
--- (another time manager), the methods.
+-- Read at most once per poll with a Time (s) that needs it, and once per frame with new attack
+-- reports while a client counts from hits (Status.report_time), so straight from the timer: the time
+-- manager keeps its timers by name in _timers, and Timer.time returns the timer's _t
+-- (time_manager.lua:40-42, 82-84; timer.lua:37-39), the number TimeManager.time("gameplay") gives.
+-- Without those fields (another time manager), the methods.
 local function gameplay_time()
 	local time_manager = Managers.time
 	local timers = time_manager and time_manager._timers
@@ -504,6 +511,18 @@ end
 -- Status engine
 -- ---------------------------------------------------------------------------
 
+local function log_warning(message)
+	mod:warning("%s", message)
+end
+
+Renewals.init({
+	-- Loaded with BuffTemplates (buff_utils.lua:5), so nothing new loads.
+	damage_profiles = function()
+		return require("scripts/settings/damage/damage_profile_templates")
+	end,
+	log = log_warning,
+})
+
 -- The indicators read the settings through the cache above; Stagger is not a buff and comes from
 -- the source above; each source's value, stack cap and duration come from the game's buff
 -- templates, and Time (s) reads the gameplay clock. A registry entry that fails validation is left
@@ -515,9 +534,8 @@ Status.init({
 	buff_templates = BuffTemplates,
 	providers = { stagger = _stagger_status },
 	time = gameplay_time,
-	log = function(message)
-		mod:warning("%s", message)
-	end,
+	renewals = Renewals,
+	log = log_warning,
 })
 
 -- ---------------------------------------------------------------------------
@@ -732,6 +750,8 @@ template.update_vanilla_boss_indicator = function(widget, target, dt, ui_rendere
 		-- here. With every indicator off, a state that still shows some is polled once more to
 		-- clear them.
 		if STATUS_ANY[3] or state.n > 0 then
+			-- At every poll, so a bar that outlives a reset of the records takes its hits again.
+			BOSS_STATES[unit] = state
 			Status_poll(state, buff_extension, unit, 3)
 		end
 	end

@@ -36,6 +36,8 @@
 --                                         by the buff extension's own (see the timer model)
 --   Status.set_join_anchor(t)             a client's hot-join mark: the gameplay time of its game
 --                                         session's first HUD (HealthbarsRuntime.lua), or false
+--   Status.report_time(is_server)         the gameplay time for this frame's attack reports, or nil
+--                                         while no timer needs them (HealthbarsRenewals.lua)
 --
 -- Polls never nest, and neither the providers nor the per-access fallbacks call back into the
 -- engine, so the module's scratch arrays are shared by every poll. A poll creates no table, string
@@ -447,18 +449,29 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 -- the server's removal arrives (minion_buff_extension.lua:393-441). So a copy only ever runs
 -- shorter than the server's buff, and its source's silent point K is the registry's silent_at, else
 -- the template's stack cap (max_stacks_cap, or max_stacks):
--- * A window: p x D while its stacks are below K and p > 0, exact; else unknown, lasting at least
---   p x D (its floor).
--- * A drain: an estimate, p x D + n x I. Always, for a window of 2 s or less (Bleed,
---   Sanctification, the short toxin): an unseen renewal hides at most that window. A longer window:
---   below K while p > 0, unknown at K; once the copy's window is over (p = 0), while replicated
---   removals keep coming. A stall counter per state and entry (st.tstall, with st.tlong, the stacks
---   of the entry's long-window sources at the last poll) turns the time unknown after E_STALL polls
---   without a change of those stacks, until they change: the longest of their intervals, plus the
---   largest start offset of their appliers (a flamer starts its burn up to 0.5 s ahead,
---   action_shoot_flamer_gas.lua:398, action_shoot_flamer_gas_burst.lua:340), plus 0.4 s of latency
---   jitter, so a drain that goes on never shows "?" between its removals. A short window's own
---   removals do not count: Toxin's 0.35 s template would hide a renewal of its 2.6 s one.
+-- * A hit: every attack is reported to every client, so a source with a slot in the states' hits
+--   (HealthbarsRenewals.lua) is known at K too. Its window w counts from the later of the copy's start
+--   and the last hit seen to renew it: max(p x D, hit + D - t). Below K the hits are not read, as every
+--   renewal there is a stack gained, with its message. A renewal the client did not see makes w too
+--   short, a hit wrongly taken for one too long. Not seen: a report lost or skipped, and every hit
+--   before the state took them (Time (s) turned on or the mod enabled during a fight, a HUD built
+--   anew, a boss bar that comes back); the next hit puts that right.
+-- * A window: p x D below K, exact. At K with a slot w, an estimate, lasting at least p x D; without a
+--   slot unknown, lasting at least p x D (its floor). Once it has run out: the smallest estimate for
+--   RUN_OUT seconds, in which the server's removal arrives after a normal end, then unknown, as a
+--   renewal went unseen; at K without a slot unknown at once.
+-- * A drain: an estimate, w + n x I. Always, for a window of 2 s or less (Bleed, Sanctification, the
+--   short toxin): an unseen renewal hides at most that window. A longer window with a slot too: once w
+--   is over, n x I is what its stacks still need at least, so it holds there until the next removal.
+--   But one stack alone needs nothing for certain, so a source capped at 1 follows the rule for one
+--   without a slot: below K while p > 0, unknown at K; once the window is over, while replicated
+--   removals keep coming. A stall counter per state and entry (st.tstall, with st.tlong, the stacks of
+--   the entry's long-window sources at the last poll) turns the time unknown after E_STALL polls
+--   without a change of those stacks, until they change or a hit renews the window: the longest of
+--   their intervals, plus the largest start offset of their appliers (a flamer starts its burn up to
+--   0.5 s ahead, action_shoot_flamer_gas.lua:398, action_shoot_flamer_gas_burst.lua:340), plus 0.4 s
+--   of latency jitter, so a drain that goes on never shows "?" between its removals. A short window's
+--   own removals do not count: Toxin's 0.35 s template would hide a renewal of its 2.6 s one.
 -- * Paused: unknown, on either peer.
 -- * After a hot join: a client that joins a mission in progress gets every minion buff again, each
 --   copy starting at its arrival (minion_buff_extension.lua:33-74; buff_extension_base.lua:
@@ -467,11 +480,12 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 --   spectator HUD of its own unit respawned hogtied; or the mod's enable, if later) marks the
 --   gameplay time then (Status.set_join_anchor), and a copy whose _start_time is at most JOIN_GRACE
 --   seconds after the mark is unknown, with a floor of 0, until a replicated stack add moves its
---   start (buff.lua:680-700). Copies the client's own early hits made in those seconds share the
---   mark until their next stack add.
--- An entry's time is the soonest exact window when it ends no later than every unknown source's
--- floor, else unknown if a source is; a drain entry's on a client: unknown if a source is, else the
--- largest estimate.
+--   start (buff.lua:680-700) or a hit renews it: its window then counts from that hit. Copies the
+--   client's own early hits made in those seconds share the mark until then.
+-- An entry's time is the soonest exact window when it ends no later than the least every other source
+-- lasts (an unknown one's floor, an estimated one's p x D); else the soonest of all, as an estimate,
+-- when it ends no later than every unknown source's floor; else unknown. A drain entry's on a client:
+-- unknown if a source is, else the largest estimate.
 --
 -- Which rules: those Status.set_peer chose, else the buff extension's own _is_server
 -- (buff_extension_base.lua:41-44; not a boolean: the client's, with one log line), read at each
@@ -481,7 +495,9 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 -- Fallbacks, each with one log line and nothing else turned off: without duration() (and without
 -- the fields read in its place), the template's duration; without _start_time or _next_interval_t,
 -- a host's drain is the estimate p x D + n x I (the window, then an interval per stack). A host's
--- drain read without a clock (Status.set_clock, Status.init's time) is that estimate too.
+-- drain read without a clock (Status.set_clock, Status.init's time) is that estimate too. A client's
+-- copy without _start_time or a clock counts no hit: w is p x D, and once that is over the time is
+-- unknown.
 --
 -- st.time[i] holds the time with its class, so commit copies it as any value: false no time, true
 -- unknown (text "?"), a positive number exact seconds, a negative number an estimate of -value
@@ -513,15 +529,18 @@ do
 	-- its interval (seconds, the mean of a {min, max} pair; false without one), whether a draining
 	-- template's window is short (2 s or less), whether it can pause, and its silent point K.
 	local S_KIND, S_DRAIN, S_INTERVAL, S_SHORT, S_PAUSE, S_SILENT = {}, {}, {}, {}, {}, {}
+	-- Per source (TIMER.source): its slot in the states' hits (HealthbarsRenewals.lua), or false, and
+	-- whether the stall counter ends its drain's tail (see above).
+	local S_SLOT, S_STALLS = {}, {}
 	-- Per source, from its template (TIMER.source): how read_time reads its buff's progress and
 	-- duration (see read_time). S_RAWP: true when Buff.duration_progress returns _duration_progress
 	-- unchanged. S_INLINE: 1 (Buff) or 2 (IntervalBuff) when duration() is the template's duration
 	-- plus extra_duration (times the burning-duration multiplier, for 2), false to call the method.
 	local S_RAWP, S_INLINE = {}, {}
 	-- Per source, written by read_time in each poll that stamps it: its seconds, the least an unknown
-	-- window lasts (its floor), and their class (0 none, 1 exact, 2 estimate, 3 unknown, 4 a client's
-	-- estimate in its copy's tail, which the stall counter may call unknown). TIMER.size fills them, so
-	-- a poll grows no table.
+	-- or an estimated window lasts (its floor), and their class (0 none, 1 exact, 2 estimate, 3 unknown,
+	-- 4 a client's estimate in its copy's tail, which the stall counter may call unknown). TIMER.size
+	-- fills them, so a poll grows no table.
 	local S_LEFT, S_FLOOR, S_Q = {}, {}, {}
 	-- The generation of the last poll that read a timed source, whether it read by the host's rules,
 	-- its gameplay time (nil: not read yet; false: no clock), and its state (for the stall counter).
@@ -532,6 +551,11 @@ do
 	local CLOCK, PEER, JOIN_UNTIL = nil, nil, false
 	-- Seconds after a client's mark in which a copy still counts as a hot join's.
 	local JOIN_GRACE = 2
+	-- Seconds a client's window that has run out is still about to end (see above): the jitter between
+	-- the buff messages, and an applier's start up to 0.3 s ahead (action_shoot_pellets.lua:766).
+	local RUN_OUT = 0.6
+	-- Whether a timer shown now counts from hits (TIMER.resolve).
+	local HITS_WANTED = false
 
 	local function report(message)
 		if LOG then
@@ -546,7 +570,24 @@ do
 		duration_fallback = false,
 		ticks_off = false,
 		peer_unknown = false,
+		-- The sources with hits: their slots by template and their number (Status.init's deps.renewals).
+		slot_of = {},
+		slots = 0,
 	}
+
+	-- The gameplay time of this poll, read once: false without a clock.
+	local function poll_time()
+		local now = T_NOW
+
+		if now == nil then
+			local clock = CLOCK
+
+			now = clock and clock() or false
+			T_NOW = now
+		end
+
+		return now
+	end
 
 	-- Source s of the scan of poll `gen`: its buff `buff` with `stacks` stacks, in extension `ext`,
 	-- for state `st`. Writes S_Q[s] and S_LEFT[s] or S_FLOOR[s] (see above). Returns 1 when it read the
@@ -649,38 +690,84 @@ do
 		end
 
 		if not T_SERVER then
-			-- A client's copy (see above). One that came with a hot join is unknown.
-			local join = JOIN_UNTIL
+			-- A client's copy (see above): its window, and the least the source lasts.
+			local window = progress * duration
+			local least = window
+			local slot, silent, join = S_SLOT[s], stacks >= S_SILENT[s], JOIN_UNTIL
+			local start = buff._start_time
+			-- Whether it came with a hot join, and the hit its window counts from (or false).
+			local joined, hit = join and start and start <= join, false
 
-			if join then
-				local start = buff._start_time
+			if slot and (silent or joined) then
+				hit = st.hits[slot]
 
-				if start and start <= join then
+				if hit then
+					local now = poll_time()
+
+					if now and (joined or start and hit > start) then
+						window = hit + duration - now
+					else
+						hit = false
+					end
+				end
+			end
+
+			if joined then
+				if not hit then
 					S_Q[s], S_FLOOR[s] = 3, 0
 
 					return fallbacks
 				end
+
+				least = 0
 			end
 
 			if S_KIND[s] == 1 then
-				local floor = progress * duration
+				if window > 0 then
+					if not silent and not hit then
+						S_Q[s], S_LEFT[s] = 1, window
+					elseif slot then
+						S_Q[s], S_LEFT[s], S_FLOOR[s] = 2, window, least
+					else
+						S_Q[s], S_FLOOR[s] = 3, window
+					end
 
-				if progress > 0 and stacks < S_SILENT[s] then
-					S_Q[s], S_LEFT[s] = 1, floor
+					return fallbacks
+				end
+
+				-- Run out: how long ago, where a normal end is possible.
+				local ago = math_huge
+
+				if hit then
+					ago = -window
+				elseif start and (slot or not silent) then
+					local now = poll_time()
+
+					if now then
+						ago = now - (start + duration)
+					end
+				end
+
+				if ago <= RUN_OUT then
+					S_Q[s], S_LEFT[s], S_FLOOR[s] = 2, 0.001, 0
 				else
-					S_Q[s], S_FLOOR[s] = 3, floor
+					S_Q[s], S_FLOOR[s] = 3, 0
 				end
 
 				return fallbacks
 			end
 
-			local estimate = progress * duration + stacks * S_INTERVAL[s]
+			if window < 0 then
+				window = 0
+			end
+
+			local estimate = window + stacks * S_INTERVAL[s]
 
 			if S_SHORT[s] then
 				S_Q[s], S_LEFT[s] = 2, estimate
-			elseif progress <= 0 then
-				S_Q[s], S_LEFT[s] = 4, estimate
-			elseif stacks >= S_SILENT[s] then
+			elseif window <= 0 then
+				S_Q[s], S_LEFT[s] = S_STALLS[s] and 4 or 2, estimate
+			elseif silent and not slot then
 				S_Q[s], S_FLOOR[s] = 3, 0
 			else
 				S_Q[s], S_LEFT[s] = 2, estimate
@@ -701,14 +788,7 @@ do
 
 		local interval = S_INTERVAL[s]
 		local start, next_t = buff._start_time, buff._next_interval_t
-		local now = T_NOW
-
-		if now == nil then
-			local clock = CLOCK
-
-			now = clock and clock() or false
-			T_NOW = now
-		end
+		local now = poll_time()
 
 		if now and start and next_t then
 			local window_end = start + duration
@@ -741,8 +821,8 @@ do
 
 	-- Entry i's time in poll `gen`, encoded for st.time, from the sources read_time read in it: a
 	-- drain entry's last (unknown if a source is; on a host an estimate if one is, on a client always
-	-- one, through the stall counter), else the soonest exact window that ends no later than every
-	-- unknown one's floor (else unknown if a source is).
+	-- one, through the stall counter), else the soonest window (see above: exact, an estimate, or
+	-- unknown when an unknown source may end first).
 	function combine_time(i, gen)
 		if T_GEN ~= gen then
 			-- No timed source was read in this poll.
@@ -878,8 +958,8 @@ do
 
 		-- A window entry with one timed source (E_SOLO), on either peer: the loop below for that source
 		-- alone, with its tests as they are (NaN and infinity alike). The loop has the same rules on
-		-- both peers (a client's silent points and floors are read_time's), and a single source is
-		-- exact or unknown, never both, so no floor needs comparing.
+		-- both peers (a client's silent points and floors are read_time's), and a single source has one
+		-- class, so no floor needs comparing.
 		local solo = E_SOLO[i]
 
 		if solo then
@@ -889,11 +969,11 @@ do
 
 			local q = s_q[solo]
 
-			if q == 1 then
+			if q == 1 or q == 2 then
 				local left = s_left[solo]
 
 				if left < math_huge then
-					return left
+					return q == 2 and -left or left
 				end
 			elseif q == 3 then
 				return true
@@ -902,7 +982,10 @@ do
 			return false
 		end
 
-		local best, floor, unknown = math_huge, math_huge, false
+		-- The soonest exact window and the soonest estimate, and the least the unknown and the estimated
+		-- sources last.
+		local best, soonest = math_huge, math_huge
+		local floor, least, unknown = math_huge, math_huge, false
 		local s_floor = S_FLOOR
 
 		for s = E_FIRST[i], E_LAST[i] do
@@ -916,21 +999,40 @@ do
 						best = left
 					end
 				elseif q == 3 then
-					local least = s_floor[s]
+					local own = s_floor[s]
 
 					unknown = true
 
-					if least < floor then
-						floor = least
+					if own < floor then
+						floor = own
+					end
+				elseif q == 2 then
+					local left, own = s_left[s], s_floor[s]
+
+					if left < soonest then
+						soonest = left
+					end
+
+					if own < least then
+						least = own
 					end
 				end
 			end
 		end
 
-		-- An unknown window lasts at least its floor (a copy runs shorter than the server's buff), so
-		-- the soonest exact one is the entry's when it ends first.
-		if best ~= math_huge and best <= floor then
+		-- A copy runs shorter than the server's buff, so an unknown or an estimated window lasts at least
+		-- its floor: the soonest exact one is the entry's when it ends first. An estimate ends no sooner
+		-- than its own floor, so an exact one that ends before all of them passes that test.
+		if best ~= math_huge and best <= floor and best <= least then
 			return best
+		end
+
+		if best < soonest then
+			soonest = best
+		end
+
+		if soonest ~= math_huge and soonest <= floor then
+			return -soonest
 		elseif unknown then
 			return true
 		end
@@ -994,8 +1096,11 @@ do
 		-- Its silent point K: the registry's, else the stack cap (an application at the cap renews the
 		-- buff without a message; BuffTemplates gives every template with max_stacks a max_stacks_cap,
 		-- buff_templates.lua:15-17).
-		S_SILENT[s] = template ~= nil and (silent_at and silent_at[name] or template.max_stacks_cap or
-			template.max_stacks) or false
+		local cap = template ~= nil and (template.max_stacks_cap or template.max_stacks) or false
+
+		S_SILENT[s] = template ~= nil and silent_at and silent_at[name] or cap
+		S_SLOT[s] = kind > 0 and TIMER.slot_of[name] or false
+		S_STALLS[s] = not S_SLOT[s] or cap == 1
 	end
 
 	-- Sizes the per-poll arrays for `sources` sources, resets the field check's flags (a new
@@ -1046,8 +1151,11 @@ do
 	-- time is unknown, so it shows none), and S_WANT, for every source: 2 for a switch (its value,
 	-- unless the field check found no template data or context; a switch starts at its first value,
 	-- what a client counts), 1 for a timed source of such an entry, else false. The product rule has
-	-- no Time (s) (check_entry), so a switch source never needs both.
+	-- no Time (s) (check_entry), so a switch source never needs both. And whether an enabled one of the
+	-- timed sources counts from hits (Status.report_time).
 	function TIMER.resolve()
+		HITS_WANTED = false
+
 		for i = 1, COUNT do
 			WANT_TIME[i] = TEXT_KIND[i] == K_TIME and not (PROGRESS_OFF and E_RULE[i] < R_KEYWORD)
 		end
@@ -1057,7 +1165,14 @@ do
 				S_WANT[s] = not SWITCH_OFF and 2 or false
 				S_TIER_NOW[s] = S_TIERS[s][1]
 			else
-				S_WANT[s] = WANT_TIME[S_ENTRY[s]] and S_KIND[s] > 0 and 1 or false
+				local i = S_ENTRY[s]
+				local want = WANT_TIME[i] and S_KIND[s] > 0 and 1 or false
+
+				S_WANT[s] = want
+
+				if want and S_SLOT[s] and ENABLED[i] then
+					HITS_WANTED = true
+				end
 			end
 		end
 	end
@@ -1085,9 +1200,11 @@ do
 		return out
 	end
 
-	-- The gameplay clock a host's drain reads (a function returning the gameplay time, or nil: an
-	-- estimate then). Status.init sets it from deps.time when that is given and keeps it otherwise,
-	-- so a caller without one (the tests' frozen marker files) can set it before or after its init.
+	-- The gameplay clock (a function returning the gameplay time, or nil), read by a host's drain (an
+	-- estimate without it), by a client's copy with a hit or with its window over, and by
+	-- Status.report_time (no hit counts without it). Status.init sets it from deps.time when that is
+	-- given and keeps it otherwise, so a caller without one (the tests' frozen marker files) can set it
+	-- before or after its init.
 	function Status.set_clock(clock)
 		CLOCK = clock or nil
 	end
@@ -1103,6 +1220,18 @@ do
 		PEER = name
 
 		return true
+	end
+
+	-- For the reader of the game's attack reports (HealthbarsRecords.lua's ring poll), once per frame
+	-- with new reports: the gameplay time now while a timer counts from hits (HealthbarsRenewals.lua's
+	-- note takes them), else nil. A host needs none: its buffs hold every start. `is_server`: whether
+	-- this peer is the host, unless Status.set_peer chose.
+	function Status.report_time(is_server)
+		if HITS_WANTED and (PEER or is_server and "host" or "client") == "client" and CLOCK then
+			return CLOCK()
+		end
+
+		return nil
 	end
 
 	-- A client's hot-join mark (see above): `t` the gameplay time of its game session's first HUD,
@@ -1760,6 +1889,9 @@ end
 --   providers = { stagger = fn }  fn(unit) -> active, seconds_left or nil (the provider rule)
 --   time() -> seconds or nil      the gameplay clock, which the game's buffs keep their time in
 --                                 (Status.set_clock; optional: without it a clock set earlier stays)
+--   renewals                      HealthbarsRenewals.lua: the sources whose renewals a client sees as
+--                                 hits, and their slots (its SLOT and SLOTS); optional: without it
+--                                 no source has any
 --   log(message)                  where a disabled registry entry is reported (once per entry), a
 --                                 source that does not count (once per source), and what the field
 --                                 check finds (once per field)
@@ -1783,6 +1915,9 @@ function Status.init(deps)
 		Status.set_clock(deps.time)
 	end
 
+	local renewals = deps.renewals
+
+	TIMER.slot_of, TIMER.slots = renewals and renewals.SLOT or {}, renewals and renewals.SLOTS or 0
 	compile(deps.registry or REGISTRY, deps.providers or {}, deps.buff_settings, deps.buff_templates)
 
 	return Status
@@ -1954,6 +2089,9 @@ end
 --                           true (unknown), seconds, or an estimate's seconds negated
 --   tstall, tlong           a client's stall counter per drain entry (polls left, or false) and the
 --                           stacks of its long-window sources at the last poll (the timer model)
+--   hits                    per slot of HealthbarsRenewals.lua: the gameplay time of the last hit that
+--                           renewed that source on this enemy, or false; never cleared while the enemy
+--                           lives, as one older than the copy's start counts for nothing
 --   dirty, shown_n, shown_on, shown_text, shown_color
 --                           the shown baseline: what the writer last wrote, and whether a poll or
 --                           a clear changed what it would write
@@ -1980,6 +2118,7 @@ function Status.new_state(breed, timer)
 		time = new_array(),
 		tstall = new_array(),
 		tlong = new_array(),
+		hits = filled(TIMER.slots, false),
 		dirty = false,
 		shown_n = 0,
 		shown_on = new_array(),
@@ -2004,6 +2143,12 @@ function Status.reset_state(st, breed, timer)
 		list[i], on[i], stacks[i], name[i], sig_percent[i] = false, false, false, false, false
 		percent[i], time[i], shown_on[i], shown_text[i], shown_color[i] = false, false, false, false, false
 		tstall[i], tlong[i] = false, false
+	end
+
+	local hits = st.hits
+
+	for slot = 1, TIMER.slots do
+		hits[slot] = false
 	end
 
 	st.version, st.timer, st.polls = VERSION, timer, 0

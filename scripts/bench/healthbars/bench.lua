@@ -376,6 +376,18 @@ end
 -- DoTs' stack caps. The sources the fight never applies are off, which changes no drawing.
 package.preload["scripts/settings/buff/buff_templates"] = function() return BUFF_TEMPLATES end
 
+-- The game's DamageProfileTemplates, for the reports of the fight's hits and what a client's Time (s)
+-- looks up of them (HealthbarsRenewals.lua): the fight's shot, a rifle's, which renews nothing, and
+-- the profiles of the mod's rules that no hit here has.
+local DAMAGE_PROFILES = { default_lasgun_killshot = {}, phosphor_pistol_m1_m1_dmg = {},
+	phosphor_pistol_backblast_explosion = {} }
+
+for name, profile in pairs(DAMAGE_PROFILES) do
+	profile.name = name
+end
+
+package.preload["scripts/settings/damage/damage_profile_templates"] = function() return DAMAGE_PROFILES end
+
 local Buff = {}
 
 Buff.__index = Buff
@@ -748,11 +760,12 @@ attack_report_manager._ring_buffer = ring_buffer
 attack_report_manager._write_index = 1
 Managers.state.attack_report = attack_report_manager
 
-local function write_attack_report(attacked_unit, attacking_unit, hit_weakspot, damage, attack_result, attack_type,
-	damage_efficiency, is_critical_strike)
+local function write_attack_report(damage_profile, attacked_unit, attacking_unit, hit_weakspot, damage, attack_result,
+	attack_type, damage_efficiency, is_critical_strike)
 	local index = attack_report_manager._write_index
 	local entry = ring_buffer[index]
 
+	entry.damage_profile = damage_profile
 	entry.attacked_unit = attacked_unit
 	entry.attacking_unit = attacking_unit
 	entry.hit_weakspot = hit_weakspot
@@ -1345,8 +1358,11 @@ local function hit(u)
 		report_weakspot, report_critical = hit_zone == "head", critical
 	end
 
-	write_attack_report(report_unit, player_unit, report_weakspot, damage, result, "ranged", "full", report_critical)
-	attack_report_manager:add_attack_result(nil, report_unit, player_unit, N.vec(0, 1, 0), N.vec(u.x, u.y, 1),
+	local profile = DAMAGE_PROFILES.default_lasgun_killshot
+
+	write_attack_report(profile, report_unit, player_unit, report_weakspot, damage, result, "ranged", "full",
+		report_critical)
+	attack_report_manager:add_attack_result(profile, report_unit, player_unit, N.vec(0, 1, 0), N.vec(u.x, u.y, 1),
 		report_weakspot, damage, result, "ranged", "full", report_critical)
 
 	if result == "died" then

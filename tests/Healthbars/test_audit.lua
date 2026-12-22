@@ -6,7 +6,8 @@
 --
 -- Increment 14: the renewal call sites of the timed templates (tools/renewal_sites.lua), the appliers
 -- whose maxima the registry's silent points stand for, pinned to the game's (fixtures/renewal_sites.lua),
--- and the scan itself on texts of its own.
+-- and the scan itself on texts of its own; and the hits that restart a client's Time (s) (tools/hit_sites.lua):
+-- the uses of their damage profiles and their appliers' code (fixtures/hit_sites.lua).
 
 local function audit(t)
 	return dofile(t.root .. "tests/Healthbars/tools/audit_buffs.lua")
@@ -352,6 +353,53 @@ return {
 
 		t.eq(count(review), 108)
 		t.same(classes, { [2] = 15, [3] = 1, [4] = 81, [5] = 11 })
+	end },
+
+	{ "the damage profiles whose hits renew a source, and the code that makes them, are the pinned ones (game source)",
+		function(t)
+		t.need_game_source()
+
+		local Sites = dofile(t.root .. "tests/Healthbars/tools/hit_sites.lua")
+		local files = dofile(t.root .. "tests/Healthbars/tools/renewal_sites.lua").files(t.Env.game_source())
+		local engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua").new(t)
+		local profiles = Sites.profiles(engine.Renewals)
+		local pinned = dofile(t.root .. "tests/Healthbars/fixtures/hit_sites.lua")
+
+		t.same(profiles, { "phosphor_pistol_backblast_explosion", "phosphor_pistol_m1_m1_dmg" })
+		t.eq(table.concat(Sites.scan_texts(files, profiles), "\n"), table.concat(pinned, "\n"),
+			"the game's appliers changed; check the rules of HealthbarsRenewals.lua, then write " ..
+			"fixtures/hit_sites.lua again")
+
+		-- Each source is a template that something in the game applies, and every profile has a definition.
+		for _, source in ipairs(engine.Renewals.SOURCES) do
+			t.ok(engine.fixture.templates[source[1]], source[1])
+		end
+
+		local text = table.concat(pinned, "\n")
+
+		for _, profile in ipairs(profiles) do
+			t.ok(text:find("damage_profile_templates.lua profile " .. profile .. " x1", 1, true), profile)
+		end
+
+		t.ok(not text:find("not found", 1, true), "an applier is gone")
+		t.eq(#engine.logs, 0)
+	end },
+
+	{ "the scan of the hits' appliers on texts of its own", function(t)
+		local Sites = dofile(t.root .. "tests/Healthbars/tools/hit_sites.lua")
+		local files = {
+			{ "a.lua", "templates.one = {\n\tmax_stacks = 2,\n\tsfx = nil,\n\tproc = {\n\t\tmax_stacks = 2,\n\t},\n}\n" ..
+				"templates.two = {\n\tmax_stacks = 9,\n}\n" },
+			{ "b.lua", "x.damage_profile = P.shot_dmg\ny = P.shot_dmg_2\nz = \"shot_dmg\"\n" },
+		}
+
+		t.same(Sites.scan_texts(files, { "shot_dmg" }, { { "a.lua", "templates.one = {" }, { "a.lua", "templates.three = {" } }), {
+			"a.lua code templates.one | max_stacks = 2,",
+			"a.lua code templates.one | max_stacks = 2,",
+			"a.lua code templates.one | proc = {",
+			"a.lua code templates.three | not found",
+			"b.lua profile shot_dmg x2",
+		})
 	end },
 
 	-- Increment 14: the appliers that renew a timed template without telling a client (UT-12).
