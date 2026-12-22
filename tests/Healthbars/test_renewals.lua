@@ -32,6 +32,11 @@ return {
 		t.eq(support(t, "renewal_checks").rules(t), nil)
 	end },
 
+	{ "a Veteran's shot or swing counts on the first enemy it hits, if the one before had the same first: by the reports' order and times alone",
+		function(t)
+		t.eq(support(t, "renewal_checks").order(t), nil)
+	end },
+
 	{ "a blessing's weapon is read once and only for a hit that fits, by the slot in hand, its maximum by tier, a missing part applies nothing",
 		function(t)
 		t.eq(support(t, "renewal_checks").blessings(t), nil)
@@ -166,20 +171,30 @@ return {
 		note(st, { damage = 10, attack_result = "damaged" }, 2)
 
 		-- Hits whose attacker is asked for a talent, charges and a shell, at 12 stacks of Burn; then a special
-		-- rule, an elite and the weapon in hand: with two matching blessings, with one, with none.
+		-- rule, an elite and the weapon in hand: with two matching blessings, with one, with none, with one whose
+		-- sources are a list; then the talents at a swing, a shot, a push and an electrocution, and at 16 stacks of
+		-- Burn the Ogryn's stance. Each at a time of its own, as a source renewed at that time asks no more.
 		local SLOT = engine.Renewals.SLOT
 		local BURN, SPECIAL = SLOT.flamer_assault, SLOT.shotgun_special_rending_debuff
 		local two, one = Engine.wielding(Engine.item("skull", "rend", "other")), Engine.wielding(Engine.item("warp_sword"))
-		local none, elite = Engine.wielding(Engine.item("listed")), { enemy = true, elite = true }
+		local none, elite = Engine.wielding(Engine.item("unrelated")), { enemy = true, elite = true }
+		local listed, talents = Engine.wielding(Engine.item("rend_listed")), Engine.wielding(Engine.item("unrelated"))
 
 		two.rules = { cryptic_arc_grenade_gives_brittleness = true, dauntless_buff_drone_brittleness = true }
+		listed.buffs = { melee_power_bonus_on_bless = 1 }
+		talents.talents = { veteran_consecutive_hits_apply_rending = 1, ogryn_pushing_applies_brittleness = 1,
+			cryptic_electrocution_applies_brittleness = 1 }
+		talents.rules, talents.buffs = { ogryn_ranged_stance_fire_shots = true }, { ogryn_ranged_stance_fire_shots = 1 }
 
 		local ASKED = { { "light_combatsword", "melee" }, { "maul_2h_light_tank", "melee" }, { "shotgun_p4_m2", "ranged" },
 			{ "frag_grenade", "explosion" }, { "force_staff_ball", "ranged" }, { "default_flamer_assault", "ranged" },
 			{ "default_companion_servo_skull_lasgun_killshot", "ranged" }, { "light_combatsword", "melee", two },
 			{ "light_combatsword", "melee", one }, { "light_combatsword", "melee", none }, { "bleeding", "buff", two },
 			{ "bleeding", "buff", none }, { "arc_grenade_chain_jump_damage", "explosion", two },
-			{ "dauntless_buff_drone", "buff", two } }
+			{ "dauntless_buff_drone", "buff", two }, { "light_combatsword", "melee", listed },
+			{ "light_combatsword", "melee", talents }, { "default_lasgun_killshot", "ranged", talents },
+			{ "default_meltagun_secondary", "ranged", talents }, { "ogryn_push", "push", talents }, { "arc_rifle_arc_chain_lightning_link_damage", "arc", talents },
+			{ "powermaul_p3_heavy_tank", "melee", talents }, { "ogryn_thumper_p1_m2_default", "explosion", talents } }
 		local attacker = { talents = { dauntless_passive_burn_on_melee_hit = 1, ogryn_explosions_burn = 1,
 			psyker_force_staff_quick_attack_bonus = 1 }, components = { slot_primary = { num_special_charges = 40 },
 			weapon_action = { special_active_at_start = true } },
@@ -191,31 +206,43 @@ return {
 
 		for i, hit in ipairs(ASKED) do
 			entries[4 + i] = { damage_profile = engine.damage_profiles[hit[1]], damage = 10, attack_result = "damaged",
-				attack_type = hit[2], attacking_unit = hit[3] or attacker, attacked_unit = elite, is_critical_strike = true }
-			note(st, entries[4 + i], 1)
+				attack_type = hit[2], attacking_unit = hit[3] or attacker, attacked_unit = elite, is_critical_strike = true,
+				hit_weakspot = true }
+			note(st, entries[4 + i], 1 + i)
 		end
 
 		for slot = 1, engine.Renewals.SLOTS do
-			t.eq(st.hits[slot], (slot <= 2 or slot == BURN or slot == SPECIAL or
+			t.eq(st.hits[slot] ~= false, slot <= 2 or slot == BURN or slot == SPECIAL or
 				slot == SLOT.psyker_force_staff_quick_attack_debuff or slot == SLOT.warp_fire or slot == SLOT.rending_debuff or
-				slot == SLOT.increase_damage_received_while_staggered) and 1 or false, "slot " .. slot)
+				slot == SLOT.increase_damage_received_while_staggered, "slot " .. slot)
 		end
 
+		local function reports(from, to)
+			for i = from, to do
+				st.seen_n[BURN] = i % 200 < 100 and 12 or 16
+				engine.Status.report_time(false)
+				note(st, entries[i % #entries + 1], i)
+				-- An enemy without a state.
+				note(false, entries[i % #entries + 1], i)
+			end
+		end
+
+		-- Every item and extension once.
+		reports(100, 299)
 		collectgarbage("collect")
 		collectgarbage("stop")
 		grow_stack(200)
 
 		local before = collectgarbage("count")
 
-		for i = 1, 1000 do
-			engine.Status.report_time(false)
-			note(st, entries[i % #entries + 1], 2)
-		end
+		reports(300, 2299)
 
 		local after = collectgarbage("count")
 
 		collectgarbage("restart")
-		t.eq(after - before, 0, "KB allocated by 1,000 reports")
+		t.eq(after - before, 0, "KB allocated by 2,000 reports")
+		t.eq(st.hits[SLOT.rending_debuff] > 2200 and st.hits[BURN] > 2200, true, "renewed to the end")
+		t.eq(#engine.logs, 0, "no error of an attacker's")
 
 		-- Without the backblast's profile, any with the staffs' flag, one of the weapons' own hits and one that
 		-- is none of theirs: the shot still counts, one line for each names what is off.

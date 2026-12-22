@@ -6,14 +6,14 @@
 --   luajit tests/Healthbars/tools/blessings.lua <game source folder> > tests/Healthbars/fixtures/blessings.lua
 --
 -- One string per line of the list:
---   <source> <buff template> at <n>/<n>/<n>/<n>   the stacks at which the game renews the source, by tier
---   <source> <buff template> in a list            a blessing that names several sources: the mod does not read
---                                                 it, so it has no rule
+--   <source> <buff template> at <n>/<n>/<n>/<n>   the stacks at which the game renews the source, by tier (a
+--                                                 line per source for the blessing that names several by a list)
 --   <buff template> <hit> at <n>: game <yes/no>, mod <yes/no>    a hit on which they differ
 --   <weapon> has two blessings of <source>        of which the mod keeps one
 --   not loaded: <file>                            a game file these need that failed offline
 -- A hit's enemy is staggered and burning and a shot is a charged one, which the mod does not ask. A weapon with a
--- blessing that applies a DoT has that one too, and its hits are also the DoT's ticks.
+-- blessing that applies a DoT has that one too, and its hits are also the DoT's ticks. The attacker is the own
+-- player, with and without the buff that a blessing asks for (required_buff), which a client does not know of others.
 --
 -- It puts stand-ins into this process's globals (tools/game_loader.lua), so it runs as a process of its own.
 
@@ -119,7 +119,18 @@ components = {
 	slot_primary = {},
 	weapon_action = {},
 }
+-- The buff that the blessing asks of the attacker, or nil.
+local held
+
 attacker = {
+	buff_system = {
+		has_buff_using_buff_template = function(_, name)
+			return name == held
+		end,
+		current_stacks = function(_, name)
+			return name == held and 1 or 0
+		end,
+	},
 	unit_data_system = { read_component = function(_, name)
 		return components[name]
 	end },
@@ -128,33 +139,38 @@ attacker = {
 	end },
 }
 
--- An enemy with `stacks` of a source, whose buffs note a renewal: of its time alone, or a stack added at the
--- cap (buff_extension_base.lua:614-651).
-local enemy = { stacks = 0, cap = 0, renewed = false }
+-- An enemy with `stacks` of `source`, whose buffs note its renewal: of its time alone, or a stack added at the
+-- cap (buff_extension_base.lua:614-651). `others`: the stacks of what the game's hit has added beside it.
+local enemy = { source = "", stacks = 0, cap = 0, renewed = false, others = {} }
 
 enemy.buff_system = {
-	current_stacks = function()
-		return enemy.stacks
+	current_stacks = function(_, name)
+		return name == enemy.source and enemy.stacks or enemy.others[name] or 0
 	end,
-	refresh_duration_of_stacking_buff = function()
-		enemy.renewed = true
+	refresh_duration_of_stacking_buff = function(_, name)
+		enemy.renewed = enemy.renewed or name == enemy.source
 	end,
-	add_internally_controlled_buff_with_stacks = function(_, _, stacks)
-		enemy.renewed = enemy.renewed or stacks > 0 and enemy.stacks == enemy.cap
+	add_internally_controlled_buff_with_stacks = function(_, name, stacks)
+		enemy.renewed = enemy.renewed or name == enemy.source and stacks > 0 and enemy.stacks == enemy.cap
+
+		if name ~= enemy.source then
+			enemy.others[name] = stacks
+		end
 	end,
 }
 rawset(_G, "HEALTH_ALIVE", { [enemy] = true })
 
--- Whether the game's buff `template` renews its source at `n` stacks, at most `cap`, with the hit.
-local function game_takes(template, override, n, cap, hit)
+-- Whether the game's buff `template` renews `source` at `n` stacks, at most `cap`, with the hit.
+local function game_takes(template, override, source, n, cap, hit)
 	local events = template.proc_events
 	local flamer = events[proc_events.on_direct_flamer_hit] and (hit.damage_profile.name:find("^default_flamer") or
 		hit.damage_profile.name:find("^default_warpfire")) ~= nil
 	local context = { unit = attacker, item = item, item_slot_name = "slot_primary", template = template,
-		template_override_data = override }
+		template_override_data = override, buff_extension = attacker.buff_system }
 	local data = { inventory_component = components.inventory }
 
-	enemy.stacks, enemy.cap, enemy.renewed = n, cap, false
+	enemy.source, enemy.stacks, enemy.cap, enemy.renewed = source, n, cap, false
+	table.clear(enemy.others)
 	template.start_func(data, context)
 
 	if (events[proc_events.on_hit] or flamer) and
@@ -168,7 +184,7 @@ end
 
 local state = { hits = {}, seen_n = {} }
 
--- Whether the mod renews `slot` at `n` stacks with the hit.
+-- Whether the mod renews `slot` at `n` stacks with the hit, which the game has made before (game_takes).
 local function mod_takes(slot, n, hit)
 	for k = 1, Renewals.SLOTS do
 		state.hits[k], state.seen_n[k] = false, 0
@@ -221,72 +237,76 @@ end
 
 local lines, families = {}, {}
 
-for trait_name, trait in pairs(TraitTemplates) do
-	for buff_name, tiers in pairs(type(trait) == "table" and not is_proxy(trait) and trait.buffs or {}) do
-		local template = BuffTemplates[buff_name]
-		local target = template and template.target_buff_data
-		local source = target and target.internal_buff_name
-		local slot = type(source) == "string" and Renewals.SLOT[source]
+-- One blessing, the buff `buff_name` of the trait `trait_name` with `tiers`, as an applier of `source`.
+local function compare_blessing(trait_name, tiers, buff_name, source)
+	local template, slot = BuffTemplates[buff_name], Renewals.SLOT[source]
+	local required = template.target_buff_data.required_buff
+	local cap = BuffTemplates[source].max_stacks_cap or BuffTemplates[source].max_stacks
+	local family = family_of(trait_name)
+	local maxima, differences = {}, {}
 
-		for _, name in ipairs(type(source) == "table" and source or {}) do
-			if Renewals.SLOT[name] then
-				lines[#lines + 1] = name .. " " .. buff_name .. " in a list"
+	if families[family .. source] then
+		lines[#lines + 1] = family .. " has two blessings of " .. source
+	end
+
+	families[family .. source] = true
+	definitions[ITEM].trait = trait_name
+
+	for tier = 1, 4 do
+		local override = tiers[tier] or {}
+
+		local function compare(hit, kind, flags)
+			for n = 1, cap do
+				local game, mod = game_takes(template, override, source, n, cap, hit), mod_takes(slot, n, hit)
+
+				if game then
+					maxima[tier] = maxima[tier] and maxima[tier] ~= n and "several" or n
+				end
+
+				if game ~= mod then
+					local key = kind .. (required and not held and " without its buff" or "") .. " at " .. n .. ": game " ..
+						(game and "yes" or "no") .. ", mod " .. (mod and "yes" or "no")
+
+					differences[key] = differences[key] or (flags == "" and " plain" or flags)
+				end
 			end
 		end
 
-		if slot then
-			local family = family_of(trait_name)
-			local maxima, differences = {}, {}
+		for with_buff = required and 0 or 1, 1 do
+			held = with_buff == 1 and required or nil
+			item = { name = trait_name, traits = { { id = ITEM, rarity = tier } } }
+			each_hit(trait_name, nil, compare)
 
-			if families[family .. source] then
-				lines[#lines + 1] = family .. " has two blessings of " .. source
-			end
+			for dot in pairs(TICKS) do
+				definitions[DOT].trait = dot_traits[family .. " " .. dot]
 
-			families[family .. source] = true
-			definitions[ITEM].trait = trait_name
-
-			for tier = 1, 4 do
-				local override = tiers[tier] or {}
-				local cap = BuffTemplates[source].max_stacks_cap or BuffTemplates[source].max_stacks
-
-				local function compare(hit, kind, flags)
-					for n = 1, cap do
-						local game, mod = game_takes(template, override, n, cap, hit), mod_takes(slot, n, hit)
-
-						if game then
-							maxima[tier] = maxima[tier] and maxima[tier] ~= n and "several" or n
-						end
-
-						if game ~= mod then
-							local key = kind .. " at " .. n .. ": game " .. (game and "yes" or "no") .. ", mod " ..
-								(mod and "yes" or "no")
-
-							differences[key] = differences[key] or (flags == "" and " plain" or flags)
-						end
-					end
-				end
-
-				item = { name = trait_name, traits = { { id = ITEM, rarity = tier } } }
-				each_hit(trait_name, nil, compare)
-
-				for dot in pairs(TICKS) do
-					definitions[DOT].trait = dot_traits[family .. " " .. dot]
-
-					if definitions[DOT].trait then
-						item = { name = trait_name, traits = { { id = ITEM, rarity = tier }, { id = DOT, rarity = tier } } }
-						each_hit(trait_name, dot, compare)
-					end
+				if definitions[DOT].trait then
+					item = { name = trait_name, traits = { { id = ITEM, rarity = tier }, { id = DOT, rarity = tier } } }
+					each_hit(trait_name, dot, compare)
 				end
 			end
+		end
+	end
 
-			for tier = 1, 4 do
-				maxima[tier] = tostring(maxima[tier] or "never")
-			end
+	for tier = 1, 4 do
+		maxima[tier] = tostring(maxima[tier] or "never")
+	end
 
-			lines[#lines + 1] = source .. " " .. buff_name .. " at " .. table.concat(maxima, "/")
+	lines[#lines + 1] = source .. " " .. buff_name .. " at " .. table.concat(maxima, "/")
 
-			for difference, flags in pairs(differences) do
-				lines[#lines + 1] = buff_name .. " " .. difference .. " (first:" .. flags .. ")"
+	for difference, flags in pairs(differences) do
+		lines[#lines + 1] = buff_name .. " " .. difference .. " (first:" .. flags .. ")"
+	end
+end
+
+for trait_name, trait in pairs(TraitTemplates) do
+	for buff_name, tiers in pairs(type(trait) == "table" and not is_proxy(trait) and trait.buffs or {}) do
+		local target = (BuffTemplates[buff_name] or {}).target_buff_data
+		local sources = target and target.internal_buff_name
+
+		for _, source in ipairs(type(sources) == "table" and not is_proxy(sources) and sources or { sources }) do
+			if type(source) == "string" and Renewals.SLOT[source] then
+				compare_blessing(trait_name, tiers, buff_name, source)
 			end
 		end
 	end

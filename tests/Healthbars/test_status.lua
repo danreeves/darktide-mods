@@ -417,7 +417,7 @@ end
 -- the engine must give each active entry whose display is Time (s), at gameplay time `now` (default:
 -- the engine's), with a client's hot-join mark `join_until` (false or nil: none; Status.set_join_anchor's
 -- time plus Ref.JOIN_GRACE). model.note(st, report, t) gives the model an attack report on the enemy of
--- `st` (Ref.note).
+-- `st` (Ref.note), or on one without a state (st = false).
 local function timer_model(t, engine)
 	local Ref = support(t, "timer_reference")
 	local Status = engine.Status
@@ -431,8 +431,11 @@ local function timer_model(t, engine)
 	local hits = setmetatable({}, { __mode = "k" })
 
 	function model.note(st, report, t_report)
-		hits[st] = hits[st] or Ref.memory()
-		Ref.note(hits[st], report, t_report)
+		if st then
+			hits[st] = hits[st] or Ref.memory()
+		end
+
+		Ref.note(st and hits[st] or nil, report, t_report)
 	end
 
 	function model.poll(st, fake, peer, now, join_until)
@@ -4292,8 +4295,20 @@ return {
 		local LASGUN, SWORD, STAFF = with("burn_crit"), with("warp_sword"), with("warp_staff")
 		-- Every blessing on the weapon that is not in hand.
 		local HOLSTERED = E.wielding(E.item("other"), nil, E.item("skull", "rend"))
-		local CRIT = { crit = true }
+		-- A weakspot hit on an enemy with Sanctification, or on one without; and an enemy without a healthbar.
+		local CRIT, WEAKSPOT = { crit = true }, { weakspot = true, enemy = { enemy = true, buffs = { holy = 2 } } }
+		local UNHOLY, ELSEWHERE = { weakspot = true, enemy = { enemy = true, buffs = {} } }, { enemy = { enemy = true } }
 		local DRONE = { talents = {}, rules = { dauntless_buff_drone_brittleness = true } }
+		local VETERAN = { talents = { veteran_consecutive_hits_apply_rending = 1 } }
+		local PUSHER = { talents = { ogryn_pushing_applies_brittleness = 1 } }
+		local SKITARIUS = { talents = { cryptic_electrocution_applies_brittleness = 1 } }
+		-- A teammate's stance, the own player's while it runs and after it; a sword whose blade is blessed or not.
+		local RULE = { ogryn_ranged_stance_fire_shots = true }
+		local MATE, AFTER = { talents = {}, rules = RULE }, { talents = {}, rules = RULE, buffs = {} }
+		local STANCE = { talents = {}, rules = RULE, buffs = { ogryn_ranged_stance_fire_shots = 1 } }
+		local BLESSED, DULL = with("rend_listed"), with("rend_listed")
+
+		BLESSED.buffs, DULL.buffs = { melee_power_bonus_on_bless = 1 }, {}
 
 		-- A blessed weapon that hits every `every` seconds with `profile`, one stack a hit up to `max`.
 		local function blessed(player, max, every, profile, attack_type, more, adds)
@@ -4324,12 +4339,20 @@ return {
 			{ "light_combatsword", 60, "damaged", "melee", BOLTER }, { "krak_grenade_impact", 60, "damaged", "ranged", BOLTER },
 			{ "default_lasgun_killshot", 60, "damaged", "ranged", LASGUN }, { "light_combatsword", 60, "damaged", "melee", SWORD },
 			{ "light_combatsword", 60, "damaged", "melee", STAFF, CRIT }, { "dauntless_buff_drone", 0, "damaged", "buff", DRONE,
-				{ enemy = { enemy = true } } } }
+				{ enemy = { enemy = true } } }, { "ogryn_push", 0, "damaged", "push", VETERAN },
+			{ "frag_grenade", 60, "damaged", "explosion", VETERAN }, { "light_combatsword", 60, "damaged", "melee", PUSHER },
+			{ "light_combatsword", 60, "damaged", "melee", SKITARIUS }, { "ogryn_push", 0, "damaged", "push", SKITARIUS },
+			{ "default_lasgun_killshot", 60, "damaged", "ranged", AFTER }, { "light_combatsword", 60, "damaged", "melee", STANCE },
+			{ "light_combatsword", 60, "damaged", "melee", DULL, WEAKSPOT }, { "light_combatsword", 60, "damaged", "melee", BLESSED },
+			{ "light_combatsword", 60, "damaged", "melee", with("rend_listed"), UNHOLY },
+			{ "default_meltagun_secondary", 60, "damaged", "ranged", { talents = VETERAN.talents } } }
 
 		-- Appliers: { max = the stacks at which a hit renews and up to which it adds, adds = stacks a hit adds
 		-- (1), above = whether it renews above max too, every = seconds between its hits, late = its stacks
 		-- start later than the hit, name = its own source in a case with `several`, whose time is the soonest's,
-		-- idle = the share of its hits that do nothing on the server and which no client can tell, report }.
+		-- idle = the share of its hits that do nothing on the server and which no client can tell, elsewhere = the
+		-- share of its hits that reached another enemy first (the Veteran's talent then renews nothing, nor at the next
+		-- one, whose first enemy is another than the last), report }.
 		-- normal, worst: the lowest and the highest error in seconds (the shown time less the true one); p95:
 		-- of its size, every report delivered.
 		local CASES = {
@@ -4349,6 +4372,10 @@ return {
 			{ "an Ogryn's explosions", "burn", "flamer_assault", { { max = 8, adds = 4, above = true, every = 1.1,
 				report = { "frag_grenade", 40, "damaged", "explosion", OGRYN } } }, normal = { -0.7, 0.9 }, p95 = 0.6,
 				worst = { -5, 4.5 } },
+			{ "the Ogryns' stances", "burn", "flamer_assault", { { max = 16, adds = 4, above = true, every = 0.5,
+				report = { "default_lasgun_killshot", 40, "damaged", "ranged", STANCE } }, { max = 16, adds = 4, above = true,
+				every = 1.3, report = { "ogryn_thumper_p1_m2_default", 40, "damaged", "explosion", MATE } } },
+				normal = { -0.7, 0.9 }, p95 = 0.6, worst = { -5, 4.5 } },
 			{ "a servo skull's order", "burn", "flamer_assault", { { max = 8, above = true, every = 0.7,
 				report = { "default_companion_servo_skull_lasgun_killshot", 40, "damaged", "ranged", ORDER } } },
 				normal = { -0.7, 0.9 }, p95 = 0.6, worst = { -5, 4.5 } },
@@ -4392,6 +4419,21 @@ return {
 					"ranged"), { max = 16, adds = 4, every = 2, report = { "dauntless_buff_drone", 0, "damaged", "buff", DRONE,
 						{ enemy = { enemy = true, elite = true } } } } }, silent = 16, normal = { -0.3, 0.3 }, p95 = 0.2,
 				worst = { -5, 0.3 } },
+			{ "Brittleness by a Veteran's shots and an Ogryn's pushes", "brittleness", "rending_debuff",
+				{ blessed(VETERAN, 16, 0.3, "default_lasgun_killshot", "ranged"), { max = 16, adds = 4, every = 1.7,
+					report = { "ogryn_push", 0, "damaged", "push", PUSHER } } }, silent = 16, normal = { -0.3, 0.3 }, p95 = 0.2,
+				worst = { -5, 0.3 } },
+			{ "a Veteran's swings, one in three at another enemy first", "brittleness", "rending_debuff",
+				{ { max = 16, adds = 4, every = 0.7, elsewhere = 1 / 3,
+					report = { "light_combatsword", 40, "damaged", "melee", VETERAN } } }, silent = 16, normal = { -0.3, 0.3 },
+				p95 = 0.2, worst = { -5, 5 } },
+			{ "a Skitarius's arcs and power maul", "brittleness", "rending_debuff",
+				{ { max = 16, adds = 3, every = 0.6, report = { "arc_rifle_arc_chain_lightning_link_damage", 40, "damaged", "arc",
+					SKITARIUS } }, { max = 16, adds = 3, every = 0.9, report = { "powermaul_p3_heavy_tank", 0, "shield_blocked", "melee",
+						SKITARIUS } } }, silent = 16, normal = { -0.3, 0.3 }, p95 = 0.2, worst = { -5, 0.3 } },
+			{ "the combat sword p4's blessed blade", "brittleness", "rending_debuff",
+				{ blessed(BLESSED, 16, 0.6, "light_combatsword", "melee", WEAKSPOT, 2) }, silent = 16, normal = { -0.3, 0.3 },
+				p95 = 0.2, worst = { -5, 0.3 } },
 			{ "Brittleness by a flamer", "brittleness", "rending_burn_debuff",
 				{ blessed(with("rend_flame"), 20, 0.25, "default_flamer_assault", "ranged") }, silent = 20, normal = { -0.3, 0.3 },
 				p95 = 0.2, worst = { -5, 0.3 } },
@@ -4437,8 +4479,10 @@ return {
 				local where = label .. (lossy and ", 30 % of the reports lost" or "")
 
 				pair.on_report = function(report, t_)
-					engine:note(st, report, t_)
-					model.note(st, report, t_)
+					local on = report.enemy ~= ELSEWHERE.enemy and st
+
+					engine:note(on, report, t_)
+					model.note(on, report, t_)
 				end
 
 				-- Whether the client's copy, or one of the `several`, ended in this frame.
@@ -4467,6 +4511,23 @@ return {
 						pair:report(report[1], now, report[2], report[3], false, report[4], report[5], report[6])
 
 						return
+					end
+
+					if applier.elsewhere then
+						local first = stacks >= max and rnd(1000) < applier.elsewhere * 1000 and ELSEWHERE or st
+						local last = applier.first
+
+						applier.first = first
+
+						if first == ELSEWHERE then
+							pair:report(report[1], now, report[2], report[3], false, report[4], report[5], ELSEWHERE)
+						end
+
+						if stacks >= max and (first == ELSEWHERE or last ~= first) then
+							pair:report(report[1], now, report[2], report[3], false, report[4], report[5], report[6])
+
+							return
+						end
 					end
 
 					-- A flamer's and a shell's stacks start up to 0.3 s after the hit.

@@ -7274,6 +7274,8 @@ return {
 
 		section(true)
 		t.ok(rules.note ~= before.note, "swapped for the section")
+		-- A report on an enemy without a state.
+		rules.note(nil, { attack_type = "melee", attacking_unit = "u1", attacked_unit = "u2" }, 1)
 		t.eq(game.exec({ op = "renewals", on = true }).error, nil)
 		section(false)
 		t.ok(rules.note ~= before.note, "kept for the log")
@@ -7590,8 +7592,8 @@ return {
 			{ "Skullcrusher from 9 stacks on", RULES, "staggered", "missed", "local STAGGERED = { ANY_HIT, from = 8",
 				"local STAGGERED = { ANY_HIT, from = 9" },
 			{ "a push does not renew Thunderstrike", RULES, "staggered", "missed",
-				"{ \"increase_impact_received_while_staggered\", {}, own = STAGGERED,\n\t\ttypes = { melee = STAGGERED, push",
-				"{ \"increase_impact_received_while_staggered\", {}, own = STAGGERED,\n\t\ttypes = { melee = STAGGERED, shout" },
+				"{ \"increase_impact_received_while_staggered\", {}, own = STAGGERED,\n\t\ttypes = { melee = { STAGGERED }, push",
+				"{ \"increase_impact_received_while_staggered\", {}, own = STAGGERED,\n\t\ttypes = { melee = { STAGGERED }, shout" },
 			{ "every weapon has every blessing", RULES, "staggered", "false", "if not blessing or blessing.n ~= n then",
 				"if not blessing then\n\t\treturn true\n\telseif blessing.n ~= n then" },
 			{ "the melee weapon instead of the one in hand", RULES, "staggered", "false", "loadout:item_from_slot(slot_name)",

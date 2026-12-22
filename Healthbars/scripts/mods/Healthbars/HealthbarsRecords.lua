@@ -1915,7 +1915,8 @@ function Records.poll_ring(st, manager, t, parent)
 		if note and unit then
 			local status, boss = e and e.status, boss_states[unit]
 
-			if status then
+			-- Without a state too: a swing can reach an enemy without a healthbar first.
+			if status or not boss then
 				note(status, entry, hit_t)
 			end
 

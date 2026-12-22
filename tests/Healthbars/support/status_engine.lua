@@ -31,7 +31,8 @@
 -- { [special rule] = true } are its talents'. `items` = { [slot name] = item } is its loadout, the
 -- inventory component's wielded_slot the one in hand (Engine.wielding, Engine.item). `companions` =
 -- { { buffs = { [buff template] = stacks } } } are its companions' units (one without `buffs` is gone);
--- without it the player has none.
+-- without it the player has none. `buffs`, likewise, are the own player's: without it a player is a
+-- teammate, of whose buffs a client is told nothing. An enemy's `buffs` every client knows.
 
 local Engine = {}
 
@@ -41,7 +42,7 @@ Engine.STATUS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
 Engine.RENEWALS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsRenewals.lua"
 
 -- Blessings by a short name: { the trait's template, which its buff template is named after but for a
--- parent's suffix, the source it applies, its maximum by tier or for all, the buff template's own }. The
+-- parent's suffix, the source it applies, the buff template's own maximum, the trait's by tier }. The
 -- game's (test_audit.lua holds every one of the game against the rules).
 Engine.BLESSINGS = {
 	skull = { "combataxe_p3_staggered_targets_receive_increased_damage_debuff",
@@ -62,11 +63,12 @@ Engine.BLESSINGS = {
 	burn_pistol = { "phosphor_pistol_p1_burninating_on_crit", "flamer_assault", 10, { 4, 9, 12, 15 } },
 	warp_staff = { "forcestaff_p1_warp_burninating_on_crits", "warp_fire", 6 },
 	warp_sword = { "forcesword_p1_warp_burninating_on_crit", "warp_fire", 6, { 3, 6, 9, 12 } },
-	-- The combat sword p4's names its two buffs by a list, which the mod does not read: a rule it does not
-	-- have (HealthbarsRenewals.lua's SOURCES), so its hits count for nothing.
-	listed = { "combatsword_p4_bless", { "holy", "rending_debuff" }, 31 },
-	-- A blessing of something else, which makes the enemy bleed.
+	-- The combat sword p4's names its two buffs and their maxima by lists.
+	rend_listed = { "combatsword_p4_targets_receive_holy_dot_and_rending_debuff_on_weakspot_hit",
+		{ "holy", "rending_debuff" }, { 31, 31 } },
+	-- A blessing of something else, which makes the enemy bleed, and one of a buff that no hit renews.
 	other = { "bolter_p1_bleed_on_ranged", "bleed", 31 },
+	unrelated = { "combatsword_p4_holy_on_hit", "holy", 31 },
 }
 
 -- A weapon with the blessings `...` (names of Engine.BLESSINGS, or { name, tier }; tier 4), as a player's
@@ -144,7 +146,8 @@ end
 -- PlayerHuskDataExtension.read_component, whose components raise for a field they do not have
 -- (player_husk_data_extension.lua:207-211, 247-250);
 -- CompanionSpawnerExtension.companion_units (companion_spawner_extension.lua:295-297) and
--- BuffExtensionBase.current_stacks (buff_extension_base.lua:659-663).
+-- BuffExtensionBase.current_stacks and has_buff_using_buff_template (buff_extension_base.lua:659-663, 818-831),
+-- of which a teammate's raises for the first and lacks the second (player_husk_buff_extension.lua:108-110).
 local COMPONENT_FIELDS = { __index = function(_, field)
 	error("status_engine: the component has no field " .. tostring(field), 2)
 end }
@@ -196,6 +199,15 @@ local function attacker_extension(attacker, system)
 			current_stacks = function(_, name)
 				return attacker.buffs[name] or 0
 			end,
+			has_buff_using_buff_template = function(_, name)
+				return attacker.buffs[name] ~= nil
+			end,
+		}
+	elseif system == "buff_system" and attacker.talents then
+		return {
+			current_stacks = function()
+				error("status_engine: current_stacks can only be called on server", 2)
+			end,
 		}
 	end
 
@@ -230,6 +242,7 @@ function Engine.new(t, options)
 		stagger_left = nil,
 		stagger_calls = 0,
 		blessing_loads = 0,
+		asked = 0,
 	}, Engine)
 
 	env.mod.textures = colors.textures
@@ -255,10 +268,12 @@ function Engine.new(t, options)
 
 	engine.Status, engine.Renewals = Status, Renewals
 
-	-- Each attacker's extensions are made once, as the game's.
+	-- Each attacker's extensions are made once, as the game's; engine.asked counts the questions for one.
 	local extensions = setmetatable({}, { __mode = "k" })
 
 	function engine.has_extension(attacker, system)
+		engine.asked = engine.asked + 1
+
 		if type(attacker) ~= "table" then
 			return nil
 		end
@@ -368,11 +383,11 @@ end
 -- One attack report on the enemy of state `st` at gameplay time `t` (default: now), as the ring poll
 -- notes it (HealthbarsRecords.lua): `report` = { profile = a damage profile's name, damage, result,
 -- type = its attack type or nil, attacker = its attacker (above) or nil, crit, weakspot, enemy = the unit
--- hit (a table as an attacker's) }.
+-- hit (a table as an attacker's; default: `st` stands for it) }. `st` false: an enemy without a state.
 function Engine:note(st, report, t)
 	self.Renewals.note(st, { damage_profile = self.damage_profiles[report.profile], damage = report.damage,
 		attack_result = report.result or "damaged", attack_type = report.type, attacking_unit = report.attacker,
-		attacked_unit = report.enemy, is_critical_strike = report.crit == true, hit_weakspot = report.weakspot == true },
+		attacked_unit = report.enemy or st, is_critical_strike = report.crit == true, hit_weakspot = report.weakspot == true },
 		t or self.env.t)
 end
 

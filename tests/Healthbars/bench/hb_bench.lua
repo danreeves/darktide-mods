@@ -1890,9 +1890,10 @@ end
 
 -- The swap of HealthbarsRenewals.lua's note, while a section or the renewal log runs: keeps what it
 -- wrote. st.hits alone does not tell: when a drain loses a stack the poll writes the end of its window
--- into it (HealthbarsStatus.lua's read_time), which is no hit, and can do so in the frame of a hit.
+-- into it (HealthbarsStatus.lua's read_time), which is no hit, and can do so in the frame of a hit. An enemy
+-- without a state (st nil) has no hits.
 local function hit_noted(original, st, entry, t)
-	if not (B.timer.on or B.renewals.on) then
+	if not st or not (B.timer.on or B.renewals.on) then
 		return original(st, entry, t)
 	end
 

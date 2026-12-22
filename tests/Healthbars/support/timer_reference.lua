@@ -83,7 +83,8 @@ Ref.REMOVAL_SLACK = 0.4
 --   at 10 (action_shoot_pellets.lua:746-767); the 2h maul's hits at 12, from 40 charges on, and its shout
 --   (weapon_buff_templates.lua:3278-3338); two talents (dauntless_buff_templates.lua:3436-3462;
 --   ogryn_buff_templates.lua:2412-2446), whose procs a profile with skip_on_hit_proc does not fire
---   (attack.lua:600).
+--   (attack.lua:600); from 16 on the shots of an Ogryn whose talent adds to his ranged stance (:2354-2410), of
+--   which only his own client knows whether it runs.
 -- * Warpfire: Purgatus at 8 to 16. Chordclaw Bleed: the stab's damage
 --   (cryptic_damage_profile_templates.lua:340-344). Toxins, and two
 --   talents of Hive Scum in no talent tree: none.
@@ -94,6 +95,10 @@ Ref.REMOVAL_SLACK = 0.4
 --   (proximity_dauntless_area_buff_drone.lua:377-392), the Arbitrator's dog
 --   (adamant_buff_templates.lua:2735-2759). A weapon that applies it with every hit and makes the enemy
 --   bleed (the chainaxe) also with the bleed's ticks, whose item it is (weapon_buff_templates.lua:273-276).
+--   Three more talents: the Veteran's at a shot or swing, on the first enemy it hits if the last one hit the same
+--   first (veteran_buff_templates.lua:2499-2547; Ref.note tells the shots and swings apart), but for a melta's
+--   beam, the Ogryn's at a push (ogryn_buff_templates.lua:3377-3398) and the Skitarius's at an electrocution
+--   (cryptic_buff_templates.lua:2513-2553).
 local FLAMERS = { default_flamer_assault = true, default_flamer_assault_burst = true,
 	default_flamer_pistol_assault = true, default_flamer_pistol_assault_double = true,
 	default_flamer_pistol_assault_burst = true, default_flamer_pistol_assault_burst_double = true }
@@ -104,6 +109,13 @@ local MAUL_SWINGS = { maul_2h_light_tank = true, maul_2h_light_pushfollow = true
 local SAW_SWINGS = { saw_light_linesman_ap = true, saw_light_smiter_ap = true, saw_heavy_linesman_ap = true,
 	saw_heavy_sticky_ap = true }
 local PRIMARY_STAFF_ATTACKS = { force_staff_ball = true, default_warpfire_assault_burst = true }
+-- The Skitarius's hits that electrocute, beside every arc: his power maul p3's, the other power maul's special, his
+-- grenade's, Discharge's, the force field's and the Overload keystone's blasts.
+local ELECTROCUTING = { powermaul_p3_light_linesman = true, powermaul_p3_light_tank = true,
+	powermaul_p3_light_smiter = true, powermaul_p3_light_smiter_pushfollow = true, powermaul_p3_heavy_tank = true,
+	powermaul_p3_heavy_smiter = true, powermaul_p3_pushfollow_special = true, powermaul_weapon_special = true,
+	arc_grenade = true, cryptic_discharge_explosion = true, force_field_explosion_damage = true,
+	cryptic_overload_keystone_debuff_explosion = true }
 
 local function damaged(report)
 	return report.damage > 0 and report.result == "damaged"
@@ -113,6 +125,14 @@ local function has_talent(report, name)
 	local attacker = report.attacker
 
 	return attacker ~= nil and attacker.talents ~= nil and attacker.talents[name] ~= nil
+end
+
+-- Whether the attacker has a buff as far as a client can tell: it knows the own player's (an attacker with
+-- `buffs`) and nothing of a teammate's.
+local function may_have_buff(report, name)
+	local buffs = report.attacker and report.attacker.buffs
+
+	return buffs == nil or buffs[name] ~= nil
 end
 
 local function skull_burns(report)
@@ -193,6 +213,12 @@ Ref.BLESSINGS = {
 	rend_weakspot = { "rending_debuff", 16, function(report)
 		return report.weakspot == true
 	end },
+	rend_listed = { "rending_debuff", 16, function(report)
+		local enemy = report.enemy
+
+		return report.type == "melee" and report.weakspot == true and may_have_buff(report, "melee_power_bonus_on_bless") and
+			enemy ~= nil and enemy.buffs ~= nil and (enemy.buffs.holy or 0) > 0
+	end },
 	rend_special = { "rending_debuff", 16, function(report)
 		return SPECIALS[report.profile] == true
 	end },
@@ -269,6 +295,8 @@ local function has_rule(report, name)
 	return attacker ~= nil and attacker.talents ~= nil and attacker.rules ~= nil and attacker.rules[name] == true
 end
 
+-- By source: whether the report renews it at so many stacks; `repeated`: the hit is on the enemy that the attacker's
+-- last two shots or swings, this one included, hit first (Ref.note).
 Ref.RENEWS = {
 	phosphor_burn = function(report)
 		return report.profile == "phosphor_pistol_backblast_explosion" or
@@ -295,7 +323,9 @@ Ref.RENEWS = {
 			stacks >= 8 and stacks <= 16 and FLAMERS[profile] == true or
 			stacks >= 8 and SKULL_SHOTS[profile] == true and skull_burns(report) or
 			stacks >= 8 and report.type == "explosion" and report.damage > 0 and profile ~= "powermaul_explosion" and
-				has_talent(report, "ogryn_explosions_burn") or blessed(report, "flamer_assault", stacks)
+				has_talent(report, "ogryn_explosions_burn") or
+			stacks >= 16 and by_shot(report) and has_rule(report, "ogryn_ranged_stance_fire_shots") and
+				may_have_buff(report, "ogryn_ranged_stance_fire_shots") or blessed(report, "flamer_assault", stacks)
 	end,
 	warp_fire = function(report, stacks)
 		return stacks >= 8 and stacks <= 16 and
@@ -328,8 +358,16 @@ Ref.RENEWS = {
 	increase_impact_received_while_staggered = function(report, stacks)
 		return blessed(report, "increase_impact_received_while_staggered", stacks)
 	end,
-	rending_debuff = function(report, stacks)
-		local profile = report.profile
+	rending_debuff = function(report, stacks, repeated)
+		local profile, kind = report.profile, report.type
+
+		if stacks == 16 and (repeated and
+				has_talent(report, "veteran_consecutive_hits_apply_rending") or
+				kind == "push" and has_talent(report, "ogryn_pushing_applies_brittleness") or
+				(kind == "arc" or ELECTROCUTING[profile]) and
+				has_talent(report, "cryptic_electrocution_applies_brittleness")) then
+			return true
+		end
 
 		return stacks == 16 and (profile == "arc_grenade_chain_jump_damage" and
 			has_rule(report, "cryptic_arc_grenade_gives_brittleness") or profile == "dauntless_buff_drone" and
@@ -419,17 +457,46 @@ local function remembered(memory, name)
 	return own
 end
 
--- One attack report (above) on the enemy that a client read at `t`. A DoT's tick is no hit but a bleed's, and
--- the drone's pulse comes as one.
+-- Each attacker's shots and swings: a list of { when, the enemy hit first }.
+local shots_of = setmetatable({}, { __mode = "k" })
+
+-- Whether the hit is on the enemy that the attacker's last two shots or swings hit first. A swing's hits come within
+-- 0.25 s and a shot's within 0.05 s of its first; a hit that kills counts for nothing, nor does a melta's beam.
+local function is_repeated(report, enemy, t)
+	local melee = report.type == "melee"
+
+	if not report.attacker or not melee and report.type ~= "ranged" or report.result == "died" or
+			report.profile == "default_meltagun_secondary" or NOT_THE_WEAPON[report.profile] or NO_PROCS[report.profile] then
+		return false
+	end
+
+	local shots = shots_of[report.attacker] or {}
+	local n = #shots
+
+	shots_of[report.attacker] = shots
+
+	if n == 0 or t > shots[n][1] + (melee and 0.25 or 0.05) then
+		n = n + 1
+		shots[n] = { t, enemy }
+	end
+
+	return n > 1 and shots[n][2] == enemy and shots[n - 1][2] == enemy
+end
+
+-- One attack report (above) on the enemy that a client read at `t`; `memory` nil: an enemy without a state, whose
+-- name the report must have. A DoT's tick is no hit but a bleed's, and the drone's pulse comes as one.
 function Ref.note(memory, report, t)
-	if report.type == "buff" and report.profile ~= "dauntless_buff_drone" and report.profile ~= "bleeding" then
+	local repeated = is_repeated(report, report.enemy or memory, t)
+
+	if not memory or report.type == "buff" and report.profile ~= "dauntless_buff_drone" and
+			report.profile ~= "bleeding" then
 		return
 	end
 
 	for name, renews in pairs(Ref.RENEWS) do
 		local own = remembered(memory, name)
 
-		if renews(report, own.stacks) then
+		if renews(report, own.stacks, repeated) then
 			own.hit = t
 		end
 	end

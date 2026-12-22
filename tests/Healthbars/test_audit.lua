@@ -366,13 +366,18 @@ return {
 		local pinned = dofile(t.root .. "tests/Healthbars/fixtures/hit_sites.lua")
 
 		-- The fixture names each profile where the game defines it.
-		t.same(others, { "adamant_dog_applies_brittleness", "broker_passive_melee_apply_brittleness_stack",
-			"broker_passive_ranged_apply_brittleness_stack", "cryptic_arc_grenade_gives_brittleness",
-			"cryptic_servo_skull_order", "cryptic_servo_skull_temporary_buff", "dauntless_ability_whip_brittleness",
-			"dauntless_buff_drone_brittleness", "dauntless_passive_burn_on_melee_hit",
-			"dauntless_passive_first_target_hit_gets_burn", "force_staff_primary", "initial_pounce", "ogryn_explosions_burn",
-			"psyker_force_staff_quick_attack_bonus", "saw_heavy_smiter_ap", "saw_p1_coating_poison_bleed_plus_brittleness",
-			"saw_p1_coating_poison_burn_plus_brittleness", "shotgun_p3_m1_ads_special", "shotgun_p3_m1_hip_special",
+		t.same(others, { "adamant_dog_applies_brittleness", "arc_ability_spread_target", "arc_grenade_spread_target",
+			"arc_spread_target", "broker_passive_melee_apply_brittleness_stack",
+			"broker_passive_ranged_apply_brittleness_stack", "count_as_ranged_attack",
+			"cryptic_arc_grenade_gives_brittleness", "cryptic_discharge_shock", "cryptic_electrocution_applies_brittleness",
+			"cryptic_overload_keystone_increase_damage_taken_debuff", "cryptic_servo_skull_order",
+			"cryptic_servo_skull_temporary_buff", "dauntless_ability_whip_brittleness", "dauntless_buff_drone_brittleness",
+			"dauntless_passive_burn_on_melee_hit", "dauntless_passive_first_target_hit_gets_burn", "force_staff_primary",
+			"initial_pounce", "melee_power_bonus_on_bless", "ogryn_explosions_burn", "ogryn_pushing_applies_brittleness",
+			"ogryn_ranged_stance_fire_shots", "power_maul_sticky_tick", "power_maul_stun", "powermaul_always_shock_hit",
+			"powermaul_p3_shock_effect_long", "psyker_force_staff_quick_attack_bonus", "saw_heavy_smiter_ap",
+			"saw_p1_coating_poison_bleed_plus_brittleness", "saw_p1_coating_poison_burn_plus_brittleness",
+			"shotgun_p3_m1_ads_special", "shotgun_p3_m1_hip_special", "veteran_consecutive_hits_apply_rending",
 			"veteran_crits_apply_rending" })
 		t.eq(table.concat(Sites.scan_texts(files, profiles, others), "\n"), table.concat(pinned, "\n"),
 			"the game's appliers changed; check the rules of HealthbarsRenewals.lua, then write " ..
@@ -445,7 +450,8 @@ return {
 		local settings = "scripts/settings/talent/talent_settings_"
 
 		for _, case in ipairs({ { "dauntless", "dauntless_passive_burn_on_melee_hit", "max_stacks = 12" },
-			{ "ogryn", "explosions_burn", "max_stacks = 8" }, { "cryptic", "servo_skull_shooting_base", "max_burn_stacks = 8" } }) do
+			{ "ogryn", "explosions_burn", "max_stacks = 8" }, { "ogryn", "combat_ability_1", "max_stacks = 16" },
+			{ "cryptic", "servo_skull_shooting_base", "max_burn_stacks = 8" } }) do
 			t.ok(sources[settings .. case[1] .. ".lua"]:match("\n\t\t" .. case[2] .. " = (%b{})"):find("\t" .. case[3] .. ",", 1,
 				true), case[2])
 		end
@@ -487,11 +493,103 @@ return {
 			:find("%.current_stacks = function %(self, buff_name%)\n\tlocal buff_instance = self%._stacking_buffs%[buff_name%]" ..
 				"\n\n\treturn buff_instance and buff_instance:stack_count%(%) or 0\n"), "a companion's buffs")
 
+		-- The own player's buffs, asked for his stance and his blessed blade, and a teammate's, which a client does not
+		-- know: his extension lacks the method by which the mod tells them apart.
+		local buffs = "scripts/extension_systems/buff/"
+
+		t.ok(sources[buffs .. "player_unit_buff_extension.lua"]:find("class(\"PlayerUnitBuffExtension\", " ..
+			"\"BuffExtensionBase\")", 1, true), "the own player's buffs")
+		t.ok(sources[buffs .. "buff_extension_base.lua"]:find("BuffExtensionBase.has_buff_using_buff_template = ", 1, true),
+			"has_buff_using_buff_template")
+		t.ok(sources[buffs .. "player_husk_buff_extension.lua"]:find("class(\"PlayerHuskBuffExtension\")", 1, true) and
+			not sources[buffs .. "player_husk_buff_extension.lua"]:find("has_buff_using_buff_template", 1, true),
+			"a teammate's buffs")
+		t.ok(not sources["scripts/settings/buff/buff_settings.lua"]:match("network_synced_keywords = (%b{})")
+			:find("ogryn_combat_ability_stance", 1, true), "a teammate's stance")
+
+		-- The keywords by which the Skitarius's talent knows an electrocution, the arcs' among them.
+		local electrocuted = {}
+
+		for keyword in sources["scripts/settings/buff/buff_settings.lua"]
+			:match("%[group_keywords%.electrocuted%] = (%b{})"):gmatch("%[buff_settings%.keywords%.([%w_]+)%] = true,") do
+			electrocuted[#electrocuted + 1] = keyword
+		end
+
+		table.sort(electrocuted)
+		t.same(electrocuted, { "electrocuted", "electrocuted_arc", "electrocuted_arc_ability", "electrocuted_arc_grenade",
+			"electrocuted_chain_lightning", "electrocuted_shock_mine" })
+
+		-- What begins a shot or swing for the Veteran's talent: these actions tell it. A melta's beam does not, whose
+		-- hits all have the profile that the rule leaves out.
+		local begins, beams = {}, {}
+
+		for _, file in ipairs(files) do
+			for event in file[2]:gmatch("add_proc_event%(proc_events%.(on_s[%w_]+),") do
+				if event == "on_shoot" or event == "on_sweep_start" then
+					begins[#begins + 1] = event .. " " .. file[1]:match("([%w_]+)%.lua$")
+				end
+			end
+
+			if file[1]:find("/weapon_templates/", 1, true) then
+				for beam in file[2]:gmatch("beam_template = BeamTemplates%.([%w_]+)") do
+					beams[#beams + 1] = sources["scripts/settings/projectile/beam_templates.lua"]
+						:match("\nbeam_templates%." .. beam .. " = (%b{})"):match("damage_profile = DamageProfileTemplates%.([%w_]+)")
+				end
+			end
+		end
+
+		table.sort(begins)
+		t.same(begins, { "on_shoot action_shoot_flamer_gas", "on_shoot action_shoot_flamer_gas_burst",
+			"on_shoot action_shoot_hit_scan", "on_shoot action_shoot_pellets", "on_sweep_start action_sweep" })
+		t.same(beams, { "default_meltagun_secondary", "default_meltagun_secondary" }, "the melta's beams")
+
+		-- A push and an arc renew without an on_hit proc (NO_PROC), which each of their profiles has all the same.
+		local made = {}
+
+		for _, file in ipairs(files) do
+			for _, pattern in ipairs({ "er_damage_profile = DamageProfileTemplates%.([%w_]+)",
+				"damage_profile = DamageProfileTemplates%.([%w_]+),%s+damage_type = damage_types%.arc_chain" }) do
+				for name in file[2]:gmatch(pattern) do
+					made[name] = true
+				end
+			end
+		end
+
+		t.ok(made.light_push and made.ogryn_push and made.arc_rifle_arc_chain_lightning_link_damage and
+			made.force_field_chain_jump_damage, "the pushes and arcs")
+
+		for name in pairs(made) do
+			t.eq(t.ok(definition(name), name):find("skip_on_hit_proc", 1, true) or
+				definitions:find("\n" .. name .. ".skip_on_hit_proc", 1, true), nil, name)
+		end
+
 		t.ok(definitions:match("\ndamage_templates%.chordclaw_stab_bleed = (%b{})")
 			:find("on_damage_dealt = {%s+bleed_long = 6,"), "the stab's own buff")
 
 		t.ok(not text:find("not found", 1, true), "an applier is gone")
 		t.eq(#engine.logs, 0)
+	end },
+
+	-- The offline bench has damage profiles of its own (scripts/bench/healthbars/bench.lua): one it lacks turns a
+	-- rule off in the client recordings with no more than a log line.
+	{ "the offline bench's damage profiles are the rules' ones, with the flags of the tests' stand-ins", function(t)
+		local engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua").new(t)
+		local file = assert(io.open(t.root .. "scripts/bench/healthbars/bench.lua", "rb"))
+		local text = file:read("*a"):gsub("\r\n", "\n")
+
+		file:close()
+
+		local first = text:find("\nlocal DAMAGE_PROFILES = {}\n", 1, true)
+		local last = first and text:find("\npackage.preload[\"scripts/settings/damage/damage_profile_templates\"]", first, true)
+
+		t.ok(last, "the bench's profiles")
+
+		local bench = assert(loadstring(text:sub(first, last) .. "return DAMAGE_PROFILES"))()
+		local Sites = dofile(t.root .. "tests/Healthbars/tools/hit_sites.lua")
+
+		for _, name in ipairs((Sites.names(engine.Renewals))) do
+			t.same(bench[name], engine.damage_profiles[name], name)
+		end
 	end },
 
 	-- Every blessing that applies a source, its stacks by tier and its hits, by the game's own trait, buff
@@ -522,29 +620,20 @@ return {
 		t.eq(table.concat(chunk(), "\n"), table.concat(pinned, "\n"), "the game's blessings or the mod's rules for them " ..
 			"changed; check BLESSING_HITS in HealthbarsRenewals.lua, then write fixtures/blessings.lua again")
 
-		-- The list is of blessings alone: no hit on which the game and the mod differ, no file that did not load,
-		-- and one blessing without a rule, as it names its two sources by a list.
+		-- The list is of blessings alone: no hit on which the game and the mod differ, no file that did not load.
 		local engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua").new(t)
 		local sources, seen = {}, {}
-
-		local listed = {}
 
 		for _, line in ipairs(pinned) do
 			local source, blessing = line:match("^([%w_]+) (weapon_trait_[%w_]+) at %d+/%d+/%d+/%d+$")
 
-			if source then
-				sources[source] = (sources[source] or 0) + 1
-				seen[blessing] = true
-			else
-				listed[#listed + 1] = line
-			end
+			t.ok(source, line)
+			sources[source] = (sources[source] or 0) + 1
+			seen[blessing] = true
 		end
 
-		t.same(listed, { "rending_debuff weapon_trait_bespoke_combatsword_p4_targets_receive_holy_dot_and_rending_debuff_" ..
-			"on_weakspot_hit in a list" })
-
 		t.same(sources, { flamer_assault = 6, warp_fire = 4, increase_damage_received_while_staggered = 11,
-			increase_impact_received_while_staggered = 10, rending_debuff = 25, rending_burn_debuff = 4 })
+			increase_impact_received_while_staggered = 10, rending_debuff = 26, rending_burn_debuff = 4 })
 
 		for blessing in pairs(engine.Renewals.BLESSING_HITS) do
 			t.ok(seen[blessing], blessing .. " applies no source")
@@ -558,6 +647,7 @@ return {
 				"templates.two = {\n\tmax_stacks = 9,\n}\n" },
 			{ "b.lua", "x.damage_profile = P.shot_dmg\ny = P.shot_dmg_2\nz = \"shot_dmg\"\nlocal most = s.max_stacks\n" ..
 				"local list = {\n\tpowermaul = true,\n}\n" },
+			{ "c.lua", "a = attack_types.arc\nb = attack_types.arcs\nc = { attack_types.push, attack_types.arc }" },
 			{ "scripts/settings/sound/a.lua", "shot_dmg = 1\n" },
 		}
 
@@ -571,6 +661,8 @@ return {
 			"b.lua code most | local most = s.max_stacks",
 			"b.lua name powermaul x1",
 			"b.lua profile shot_dmg x2",
+			"c.lua text attack_types.arc x2",
+			"c.lua text attack_types.push x1",
 		})
 	end },
 

@@ -5,6 +5,7 @@
 --   Checks.engine   the rules, the countdown from a hit and a client's window entries, on the engine
 --                   alone (support/status_engine.lua)
 --   Checks.rules    which hit renews which source, at which stacks, by whose attack
+--   Checks.order    whose hit is a shot's or swing's first on the enemy of the one before (the Veteran's talent)
 --   Checks.blessings  the weapon in the attacker's hand: read once, late, and let go
 --   Checks.errors   an error of the game's own functions: one log line, the other rules go on
 --   Checks.drains   each source's texts from a hit, and what a removal does to a drain's hits
@@ -342,7 +343,8 @@ local function led(buffs)
 	return { talents = {}, components = {}, companions = { {}, { buffs = buffs } } }
 end
 
--- A hit: its profile, attack type, damage, result and attacker, and what `more` adds (crit, weakspot, enemy).
+-- A hit: its profile, attack type, damage, result and attacker, and what `more` adds (crit, weakspot, enemy; `again`:
+-- the attacker's shot or swing before it, 1 s earlier, hit the same enemy).
 local function report(profile, attack_type, damage, result, attacker, more)
 	local hit = { profile = profile, type = attack_type, damage = damage or 60, result = result or "damaged",
 		attacker = attacker }
@@ -453,7 +455,8 @@ local RULES = {
 	{ "shotgun_special_rending_debuff", report("shotgun_p4_m2", "ranged"), false },
 }
 
--- The blessings' rows of RULES, and the three talents' Brittleness; E: support/status_engine.lua.
+-- The blessings' rows of RULES, the six talents' Brittleness and Burn by the Ogryn's stance; E:
+-- support/status_engine.lua.
 local function blessing_rules(E)
 	local SKULL_BUFF, THUNDER_BUFF = "increase_damage_received_while_staggered", "increase_impact_received_while_staggered"
 	local REND, REND_BURN, BURN, WARP = "rending_debuff", "rending_burn_debuff", "flamer_assault", "warp_fire"
@@ -514,7 +517,7 @@ local function blessing_rules(E)
 		never(source, E.wielding({ name = "no traits" }), "light_combatsword", "melee")
 		never(source, E.wielding({ traits = { { id = "a trait the game no longer has", rarity = 4 }, {} } }),
 			"light_combatsword", "melee")
-		never(source, with("listed"), "light_combatsword", "melee")
+		never(source, with("unrelated"), "light_combatsword", "melee")
 		never(source, ENEMY, "light_combatsword", "melee")
 		never(source, GONE, "light_combatsword", "melee")
 		never(source, nil, "light_combatsword", "melee")
@@ -595,7 +598,27 @@ local function blessing_rules(E)
 		never(REND, with(name, "other"), "bleeding", "buff")
 	end
 
-	-- The three talents, each with its own hit alone.
+	-- The combat sword p4's, whose sources are a list: a weakspot swing with the blade blessed, which only the own
+	-- player's client knows, on an enemy with the Sanctification that comes with it, which every client knows.
+	local HOLY = { enemy = true, buffs = { holy = 1 } }
+	local WEAKSPOT = { weakspot = true, enemy = HOLY }
+	local blessed, dull = with("rend_listed"), with("rend_listed")
+
+	blessed.buffs, dull.buffs = { melee_power_bonus_on_bless = 1 }, { block_cost_reduction_on_bless = 1 }
+	counts(REND, 16, blessed, "light_combatsword", "melee", 0, WEAKSPOT)
+	counts(REND, 16, with("rend_listed"), "light_combatsword", "melee", 0, WEAKSPOT)
+	counts(REND, 16, with("unrelated", { "rend_listed", 1 }), "light_combatsword", "melee", 60, WEAKSPOT)
+	never(REND, dull, "light_combatsword", "melee", 60, WEAKSPOT)
+	never(REND, blessed, "light_combatsword", "melee", 60, { enemy = HOLY })
+	never(REND, blessed, "light_combatsword", "push", 60, WEAKSPOT)
+	never(REND, blessed, "default_lasgun_killshot", "ranged", 60, WEAKSPOT)
+	never(REND, blessed, "zealot_dash_impact", "melee", 60, WEAKSPOT)
+
+	for _, enemy in ipairs({ { enemy = true, buffs = { holy = 0, bleed = 3 } }, { enemy = true }, GONE }) do
+		never(REND, with("rend_listed"), "light_combatsword", "melee", 60, { weakspot = true, enemy = enemy })
+	end
+
+	-- Three talents, each with its own hit alone.
 	local ELITE = { enemy = { enemy = true, elite = true } }
 
 	local function ruled(name)
@@ -603,7 +626,7 @@ local function blessing_rules(E)
 	end
 
 	for _, case in ipairs({
-		{ "arc_grenade_chain_jump_damage", "explosion", ruled("cryptic_arc_grenade_gives_brittleness") },
+		{ "arc_grenade_chain_jump_damage", "arc", ruled("cryptic_arc_grenade_gives_brittleness") },
 		{ "dauntless_buff_drone", "buff", ruled("dauntless_buff_drone_brittleness"), ELITE },
 		{ "adamant_companion_initial_pounce", "companion_dog", talented("adamant_dog_applies_brittleness") } }) do
 		counts(REND, 16, case[3], case[1], case[2], 0, case[4])
@@ -620,6 +643,85 @@ local function blessing_rules(E)
 	end
 
 	never(REND, ruled("dauntless_buff_drone_brittleness"), "dauntless_buff_drone", "buff", 0)
+
+	-- Three more, at any weapon's hits: the Veteran's at a shot or swing that repeats the last one (Checks.order has
+	-- its order), the Ogryn's at a push, the Skitarius's at those that electrocute. With a blessing that takes the hit
+	-- too, or one of something else, just the same.
+	local TALENTS = { veteran = "veteran_consecutive_hits_apply_rending", ogryn = "ogryn_pushing_applies_brittleness",
+		skitarius = "cryptic_electrocution_applies_brittleness" }
+	local TAKEN = {
+		veteran = { { "light_combatsword", "melee" }, { "default_lasgun_killshot", "ranged" },
+			{ "heavy_powersword_active", "melee" } },
+		ogryn = { { "ogryn_push", "push" }, { "light_combatsword", "push" } },
+		skitarius = { { "arc_rifle_arc_chain_lightning_link_damage", "arc" },
+			{ "powermaul_p3_arc_chain_lightning_link_damage", "arc" }, { "arc_grenade_chain_jump_damage", "arc" },
+			{ "discharge_chain_jump_damage", "arc" }, { "force_field_chain_jump_damage", "arc" },
+			{ "powermaul_p3_light_linesman", "melee" }, { "powermaul_p3_light_tank", "melee" },
+			{ "powermaul_p3_light_smiter", "melee" }, { "powermaul_p3_light_smiter_pushfollow", "melee" },
+			{ "powermaul_p3_heavy_tank", "melee" }, { "powermaul_p3_heavy_smiter", "melee" },
+			{ "powermaul_p3_pushfollow_special", "shout" }, { "powermaul_weapon_special", "melee" },
+			{ "arc_grenade", "explosion" }, { "cryptic_discharge_explosion", "explosion" },
+			{ "force_field_explosion_damage", "explosion" }, { "cryptic_overload_keystone_debuff_explosion", "explosion" } },
+	}
+	local LEFT = {
+		veteran = { { "ogryn_push", "push" }, { "frag_grenade", "explosion" }, { "light_combatsword", nil },
+			{ "arc_rifle_arc_chain_lightning_link_damage", "arc" }, { "bleeding", "buff" },
+			-- No on_hit proc; hits that begin no shot or swing: a melta's beam, what was thrown, of the body.
+			{ "powermaul_weapon_special", "melee" }, { "default_meltagun_secondary", "ranged" },
+			{ "krak_grenade_impact", "ranged" }, { "slide_knockdown", "melee" } },
+		ogryn = { { "light_combatsword", "melee" }, { "default_lasgun_killshot", "ranged" }, { "ogryn_charge_impact", "melee" },
+			{ "frag_grenade", "explosion" } },
+		skitarius = { { "light_combatsword", "melee" }, { "default_lasgun_killshot", "ranged" }, { "ogryn_push", "push" },
+			{ "frag_grenade", "explosion" }, { "powermaul_explosion", "explosion" }, { "bleeding", "buff" } },
+	}
+
+	for who, talent in pairs(TALENTS) do
+		local player, armed_player = talented(talent), with("rend")
+		local AGAIN = { again = who == "veteran" }
+
+		armed_player.talents = player.talents
+
+		for _, hit in ipairs(TAKEN[who]) do
+			counts(REND, 16, player, hit[1], hit[2], 0, AGAIN)
+			add(REND, report(hit[1], hit[2], 0, "shield_blocked", player, AGAIN), 16, false)
+			counts(REND, 16, armed_player, hit[1], hit[2])
+			never(REND, talented("another"), hit[1], hit[2], 60, AGAIN)
+			never(REND, ruled(talent), hit[1], hit[2], 60, AGAIN)
+			never(REND, ENEMY, hit[1], hit[2], 60, AGAIN)
+			never(REND, GONE, hit[1], hit[2], 60, AGAIN)
+			never(REND, nil, hit[1], hit[2], 60, AGAIN)
+		end
+
+		for _, hit in ipairs(LEFT[who]) do
+			never(REND, player, hit[1], hit[2], 60, AGAIN)
+		end
+	end
+
+	-- Burn by the Ogryn's stance: his shots, the thumper's and the gauntlet's explosions among them, from 16 stacks
+	-- on; the own player's only in the stance, a teammate's whenever.
+	local STANCE = "ogryn_ranged_stance_fire_shots"
+	local mate, own, own_after = ruled(STANCE), ruled(STANCE), ruled(STANCE)
+
+	own.buffs, own_after.buffs = { [STANCE] = 1 }, { ogryn_ranged_stance_armor_pierce = 1 }
+
+	for _, hit in ipairs({ { "default_lasgun_killshot", "ranged" }, { "ogryn_friendly_rock_impact", "ranged" },
+		{ "ogryn_thumper_p1_m2_default", "explosion" }, { "ogryn_thumper_p1_m2_default_instant", "explosion" },
+		{ "ogryn_thumper_p1_m2_close", "explosion" }, { "ogryn_thumper_p1_m2_close_instant", "explosion" },
+		{ "default_gauntlet_demolitions", "explosion" }, { "close_gauntlet_demolitions", "explosion" },
+		{ "close_special_gauntlet_demolitions", "explosion" } }) do
+		counts(BURN, 16, own, hit[1], hit[2], 0)
+		add(BURN, report(hit[1], hit[2], 0, "shield_blocked", mate), 16, false)
+		never(BURN, own_after, hit[1], hit[2])
+		never(BURN, talented(STANCE), hit[1], hit[2])
+		never(BURN, ENEMY, hit[1], hit[2])
+		never(BURN, GONE, hit[1], hit[2])
+		never(BURN, nil, hit[1], hit[2])
+	end
+
+	for _, hit in ipairs({ { "light_combatsword", "melee" }, { "ogryn_push", "push" }, { "frag_grenade", "explosion" },
+		{ "powermaul_explosion", "explosion" }, { "burning", "buff" } }) do
+		never(BURN, own, hit[1], hit[2])
+	end
 
 	-- The flamers' and Purgatus's Brittleness, and the 2h maul's.
 	for _, profile in ipairs({ "default_flamer_assault", "default_flamer_assault_burst", "default_flamer_pistol_assault",
@@ -692,9 +794,16 @@ function Checks.rules(t, sources)
 				if n >= 1 and n <= cap then
 					local fake, st = engine:fake({ expire = false, is_server = false }), engine:state()
 
+					-- The clock begins anew, as in another session.
+					engine.Renewals.reset()
 					fake:add(template, 10, n)
 					engine:at(11, fake)
 					engine:poll(st, fake)
+
+					if hit.again then
+						engine:note(st, hit, 10.5)
+					end
+
 					engine:note(st, hit, 11.5)
 
 					local where = string.format("rule %d, %s at %d, %s, %s, %s, %s", i, template, n, hit.profile,
@@ -724,6 +833,150 @@ function Checks.rules(t, sources)
 		engine.Status.reset_state(st, engine.BREEDS.executor, 0)
 		engine:note(st, report("default_flamer_assault"), 11)
 		expect("a reused state before its first poll", st.hits[SLOT.flamer_assault], false)
+	end)
+end
+
+-- The Veteran's talent: a shot or swing counts on the first enemy it hits, if the one before had the same enemy first.
+-- Which hits are of one shot or swing follows from their times alone.
+function Checks.order(t, sources)
+	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+	local SETTINGS = dofile(t.root .. "tests/Healthbars/support/timed_registry.lua").SETTINGS
+
+	return checked(function(expect)
+		local engine = Engine.new(t, { sources = sources, settings = SETTINGS })
+		local REND = engine.Renewals.SLOT.rending_debuff
+		local first, second = talented("veteran_consecutive_hits_apply_rending"),
+			talented("veteran_consecutive_hits_apply_rending")
+		local states = {}
+
+		-- Enemies by name, at 16 stacks; `trash` has no state.
+		for _, name in ipairs({ "a", "b", "c" }) do
+			states[name] = engine:state()
+			states[name].seen_n[REND] = 16
+		end
+
+		local units = { a = {}, b = {}, c = {}, trash = {} }
+
+		-- One hit on `name` at `now`, which counts or does not.
+		local function hit(now, name, renews, options)
+			options = options or {}
+
+			local st = states[name] or false
+
+			engine:note(st, { profile = options.profile or (options.melee and "light_combatsword" or "default_lasgun_killshot"),
+				damage = 60, result = options.result, type = options.type or (options.melee and "melee" or "ranged"),
+				attacker = options.attacker or first, enemy = units[name] }, now)
+
+			if st then
+				expect(string.format("the hit on %s at %s", name, now), st.hits[REND] == now, renews)
+			end
+		end
+
+		local SWING, OTHER = { melee = true }, { attacker = second }
+
+		-- Shots: the first at an enemy tells nothing, the next counts, and a change begins anew.
+		hit(1, "a", false)
+		hit(1.1, "a", true)
+		hit(1.2, "b", false)
+		hit(1.3, "a", false)
+		hit(1.4, "a", true)
+		-- A shot through a and b, whose reports come in one frame or two; b first, then again.
+		hit(2, "a", true)
+		hit(2, "b", false)
+		hit(3, "a", true)
+		hit(3.04, "b", false)
+		hit(4, "b", false)
+		hit(4, "a", false)
+		hit(5, "b", true)
+		hit(5, "a", false)
+		-- Several hits of a shot on a new enemy, as of pellets, do not make it the one before.
+		hit(6, "a", false)
+		hit(6, "a", false)
+		hit(6.03, "a", false)
+
+		-- Swings: a, b and c in 0.2 s; the next one likewise; then from the other side, twice.
+		hit(10, "a", true, SWING)
+		hit(10.1, "b", false, SWING)
+		hit(10.2, "c", false, SWING)
+		hit(10.5, "a", true, SWING)
+		hit(10.6, "b", false, SWING)
+		hit(10.7, "c", false, SWING)
+		hit(11, "c", false, SWING)
+		hit(11.1, "b", false, SWING)
+		hit(11.2, "a", false, SWING)
+		hit(11.5, "c", true, SWING)
+		hit(11.6, "a", false, SWING)
+		-- A swing that hits a new enemy twice; the next one.
+		hit(12, "a", false, SWING)
+		hit(12.2, "a", false, SWING)
+		hit(12.4, "a", true, SWING)
+		-- A swing and a shot are one row to the talent.
+		hit(13, "a", true)
+		hit(13.5, "a", true, SWING)
+
+		-- An enemy without a state counts as any: it was the first.
+		hit(20, "trash", false, SWING)
+		hit(20.1, "a", false, SWING)
+		hit(20.5, "a", false, SWING)
+		hit(21, "a", true, SWING)
+		-- A hit that kills does not: the next enemy is the first.
+		hit(22, "trash", false, { melee = true, result = "died" })
+		hit(22.1, "a", true, SWING)
+
+		-- What begins no shot or swing changes nothing: a push, a grenade's impact, an explosion, a hit without an
+		-- on_hit proc, a melta's beam.
+		for k, options in ipairs({ { profile = "ogryn_push", type = "push" }, { profile = "krak_grenade_impact" },
+			{ profile = "frag_grenade", type = "explosion" }, { profile = "powermaul_weapon_special", type = "melee" },
+			{ profile = "default_meltagun_secondary" } }) do
+			hit(23 + k, "b", false, options)
+			hit(23.5 + k, "a", true)
+		end
+
+		-- Another Veteran's hits are his own, and a hit without an attacker is nobody's.
+		hit(30, "b", false, OTHER)
+		hit(31, "a", true)
+		hit(31, "b", true, OTHER)
+		engine:note(states.a, { profile = "default_lasgun_killshot", damage = 60, type = "ranged", enemy = units.a }, 32)
+		expect("without an attacker", states.a.hits[REND], 31)
+		hit(33, "a", true)
+
+		-- An enemy's healthbar and its boss bar have a state each, and both take the hit.
+		local boss = engine:state()
+
+		boss.seen_n[REND] = 16
+
+		for k, renews in ipairs({ false, true }) do
+			local report = { profile = "default_lasgun_killshot", damage = 60, type = "ranged", attacker = second, enemy = units.c }
+
+			engine:note(states.c, report, 40 + k)
+			engine:note(boss, report, 40 + k)
+			expect("a boss's healthbar, shot " .. k, states.c.hits[REND] == 40 + k, renews)
+			expect("its boss bar, shot " .. k, boss.hits[REND] == 40 + k, renews)
+		end
+
+		-- A hit counts for the order whatever the enemy's stacks.
+		states.b.seen_n[REND] = 3
+		hit(50, "b", false)
+		states.b.seen_n[REND] = 16
+		hit(51, "b", true)
+
+		-- Enemies hit players, and those reports arrive too: none of them is kept once it is gone.
+		local kept = setmetatable({ {}, {} }, { __mode = "v" })
+
+		for k = 1, 2 do
+			engine:note(false, { profile = k == 1 and "light_combatsword" or "default_lasgun_killshot", damage = 10,
+				type = k == 1 and "melee" or "ranged", attacker = kept[k], enemy = first }, 55)
+		end
+
+		collectgarbage()
+		collectgarbage()
+		expect("an enemy that hit a player is let go", kept[1] or kept[2], nil)
+
+		-- The next game session knows of none of them.
+		engine.Renewals.reset()
+		hit(60, "b", false)
+		hit(61, "b", true)
+		expect("log", engine.logs[1], nil)
 	end)
 end
 
@@ -807,7 +1060,7 @@ function Checks.blessings(t, sources)
 
 		-- One without a matching blessing, the most common, likewise.
 		reads = 0
-		player.items.slot_secondary = counted(Engine.item("listed"))
+		player.items.slot_secondary = counted(Engine.item("unrelated"))
 
 		for k = 1, 5 do
 			hit(9, nil, { weakspot = true, crit = true })
@@ -816,37 +1069,60 @@ function Checks.blessings(t, sources)
 		expect("a weapon without a matching blessing read", reads, 1)
 		player.items.slot_secondary = sword
 
+		-- A source that this frame's hits have renewed already asks nobody again.
+		local asked = engine.asked
+
+		st.seen_n[SKULL_SLOT] = 0
+		hit(9.5, nil, { weakspot = true, crit = true })
+		expect("a hit asks", engine.asked > asked, true)
+		asked = engine.asked
+		hit(9.5, nil, { weakspot = true, crit = true })
+		expect("the frame's next hit asks no more", engine.asked, asked)
+		hits("two hits of a frame", 8, 9.5, 9.5)
+		st.seen_n[SKULL_SLOT] = 8
+
 		-- Let go with the session.
 		engine.Renewals.reset()
 		hit(10, nil, { weakspot = true })
 		expect("read again after a reset", reads, 2)
 		expect("not loaded again", engine.blessing_loads, 1)
-		hits("after a reset", 8, 10, 9)
+		hits("after a reset", 8, 10, 9.5)
 
 		-- An item without traits applies nothing, and is no fault: a bot's weapon, a grenade, bare hands.
 		player.items.slot_secondary = { name = "a bot's weapon" }
 		hit(11, nil, { weakspot = true, crit = true })
 		expect("log", engine.logs[1], nil)
-		hits("weapons without traits", 8, 10, 9)
+		hits("weapons without traits", 8, 10, 9.5)
 
 		-- What a tier changes: the trait's own, or the highest below it; the buff template's without one; at
 		-- most the source's stack cap. An unknown trait, item or buff applies nothing.
 		local buffs = { warp_fire = { max_stacks = 31 }, rending_debuff = { max_stacks = 16 },
 			rending_debuff_medium = { max_stacks = 5, max_stacks_cap = 2 },
 			crit = { target_buff_data = { internal_buff_name = "warp_fire", max_stacks = 5 } },
-			named = {}, none = { target_buff_data = {} } }
+			named = {}, none = { target_buff_data = {} }, listed = { target_buff_data = { internal_buff_name = { "holy",
+				"rending_debuff", "warp_fire" }, max_stacks = { 1, 2, 5 } } },
+			bare = { target_buff_data = { internal_buff_name = { "holy", "warp_fire" }, max_stacks = { 1 } } } }
 		local items = { crit = { trait = "crit" }, partly = { trait = "partly" }, named = { trait = "named" },
-			none = { trait = "none" }, plain = { trait = "plain" }, gone = { trait = "a trait nobody has" }, odd = {} }
+			none = { trait = "none" }, plain = { trait = "plain" }, gone = { trait = "a trait nobody has" }, odd = {},
+			listed = { trait = "listed" }, bare = { trait = "bare" } }
 		local traits = { crit = { buffs = { crit = { { target_buff_data = { max_stacks = 3 } },
 			{ target_buff_data = { max_stacks = 4 } }, { target_buff_data = { max_stacks = 7 } },
 			{ target_buff_data = { max_stacks = 8 } } } } },
 			partly = { buffs = { crit = { {}, { target_buff_data = { max_stacks = 4 } } } } },
 			named = { buffs = { named = { { target_buff_data = { internal_buff_name = "warp_fire", max_stacks = 6 } } } } },
-			none = { buffs = { none = { {} }, a_buff_nobody_has = { {} } } }, plain = {} }
+			none = { buffs = { none = { {} }, a_buff_nobody_has = { {} } } }, plain = {},
+			listed = { buffs = { listed = { { target_buff_data = { num_stacks_on_proc = { 1, 1, 1 } } },
+				-- A tier can change some of the entries alone; the rest are the template's.
+				{ target_buff_data = { internal_buff_name = { "bleed" }, max_stacks = { 1, 2, 4 } } },
+				{ target_buff_data = { internal_buff_name = { "warp_fire", "rending_debuff", "holy" }, max_stacks = { 7 } } },
+				{ target_buff_data = { max_stacks = { 1, 2 } } } } } },
+			-- A source without a maximum of its own renews at its stack cap, here 31.
+			bare = { buffs = { bare = { {} } } } }
 
 		for _, case in ipairs({ { "crit", 1, 3 }, { "crit", 2, 4 }, { "crit", 3, 7 }, { "crit", 4, 8 }, { "crit", nil, 3 },
 			{ "partly", 1, 5 }, { "partly", 2, 4 }, { "partly", 4, 4 }, { "named", 3, 6 }, { "none", 4 }, { "plain", 4 },
-			{ "gone", 4 }, { "odd", 4 }, { "an item nobody has", 4 } }) do
+			{ "gone", 4 }, { "odd", 4 }, { "an item nobody has", 4 }, { "listed", 1, 5 }, { "listed", 2, 4 },
+			{ "listed", 3, 7 }, { "listed", 4, 5 }, { "bare", 1 } }) do
 			engine = Engine.new(t, { sources = sources, settings = SETTINGS, blessing_data = function()
 				return traits, { get_cached = function()
 					return items
@@ -859,6 +1135,7 @@ function Checks.blessings(t, sources)
 				hit(20, Engine.wielding({ traits = { { id = case[1], rarity = case[2] } } }), { crit = true })
 				expect(string.format("%s, tier %s, at %d", case[1], tostring(case[2]), n), st.hits[WARP_SLOT],
 					n == case[3] and 20)
+				expect(case[1] .. ": log", engine.logs[1], nil)
 			end
 		end
 
@@ -1170,7 +1447,8 @@ function Checks.records(t, sources)
 	local function world(is_server, settings)
 		local w = World.new(t, { logic = "stand_in", is_server = is_server, buffs = true, polls_status = true,
 			sources = sources, features = { show_dots = true, show_debuffs = true }, settings = settings or
-				{ phosphor_burn = true, phosphor_burn_display = "time", skullcrusher = true, skullcrusher_display = "time" } })
+				{ phosphor_burn = true, phosphor_burn_display = "time", skullcrusher = true, skullcrusher_display = "time",
+					brittleness_indicator = true, brittleness_indicator_display = "time" } })
 
 		-- The gameplay clock is not the main one the HUD updates with.
 		w.env:set_gameplay_clock({ offset = 1000 })
@@ -1301,6 +1579,25 @@ function Checks.records(t, sources)
 		end
 
 		expect("a hit with the blessing", st.hits[skull], 1000 + w.t - DT / 2)
+
+		-- A Veteran's repeated shots: at an enemy without a healthbar too, the last one was another's.
+		local rend = Renewals.SLOT.rending_debuff
+
+		w:buff_ext(unit):add("rending_debuff", 1000 + w.t, 16)
+		w.env.units.veteran = { talent_system = { buff_template_tier = function(_, name)
+			return name == "veteran_consecutive_hits_apply_rending" and 1 or nil
+		end } }
+		w:run(0.2)
+
+		for k, case in ipairs({ { unit, false }, { unit, true }, { "enemy_other" }, { unit, false }, { unit, true } }) do
+			w:run(0.2)
+			w:report(case[1], { profile = "default_lasgun_killshot", attack_type = "ranged", attacker = "veteran" })
+			w:frame()
+
+			if case[2] ~= nil then
+				expect("the Veteran's shot " .. k, st.hits[rend] == 1000 + w.t - DT / 2, case[2])
+			end
+		end
 
 		-- The enemy tracked anew: its state, reused or new, has no hit of the last one.
 		w.Records.drop(w.st, unit)
@@ -1448,7 +1745,7 @@ Checks.MUTANTS = {
 		edits = { { "phosphor_pistol_backblast_explosion = { ANY_HIT }",
 			"phosphor_pistol_backblast_explosion = { DAMAGING_HIT }" } } },
 	{ name = "a shot on a shield renews", check = Checks.engine, path = RENEWALS,
-		edits = { { "(when == DAMAGE or result == \"damaged\") and", "true and" } } },
+		edits = { { "damage > 0 and (when == DAMAGE or result == \"damaged\")", "damage > 0" } } },
 	{ name = "a shot without damage renews", check = Checks.engine, path = RENEWALS,
 		edits = { { "renews = damage > 0 and (when", "renews = (when" } } },
 	{ name = "the backblast renews the pistol's Brittleness", check = Checks.engine, path = RENEWALS,
@@ -1540,7 +1837,9 @@ Checks.MUTANTS = {
 	{ name = "a DoT's tick counts as a hit", check = Checks.rules, path = RENEWALS,
 		edits = { { "\tif attack_type == \"buff\" and not BUFF_HITS[profile] then\n", "\tif false then\n" } } },
 	{ name = "the stacks are not asked", check = Checks.rules, path = RENEWALS,
-		edits = { { "if n >= rule.from and n <= rule.to and (", "if (" } } },
+		edits = { { "if n >= rule.from and n <= rule.to and hits", "if hits" } } },
+	{ name = "a profile left out counts", check = Checks.rules, path = RENEWALS,
+		edits = { { " and entry.damage_profile ~= rule.except then\n", " then\n" } } },
 	{ name = "a flamer renews from 7", check = Checks.rules, path = RENEWALS,
 		edits = { { "local FLAME = { ANY_HIT, from = 8,", "local FLAME = { ANY_HIT, from = 7," } } },
 	{ name = "a flamer renews from 9", check = Checks.rules, path = RENEWALS,
@@ -1557,23 +1856,23 @@ Checks.MUTANTS = {
 	{ name = "the servo skull's talent is not seen", check = Checks.rules, path = RENEWALS,
 		edits = { { "if tier_of and tier_of(extension, talent) ~= nil then", "if false then" } } },
 	{ name = "any companion will do", check = Checks.rules, path = RENEWALS,
-		edits = { { "if buffs and buffs:current_stacks(name) > 0 then", "if buffs then" } } },
+		edits = { { "return buffs ~= nil and buffs:current_stacks(name) > 0", "return buffs ~= nil" } } },
 	{ name = "a companion that is gone is asked", check = Checks.rules, path = RENEWALS, raises = true,
-		edits = { { "if buffs and buffs:current_stacks(name) > 0 then", "if buffs:current_stacks(name) > 0 then" } } },
+		edits = { { "return buffs ~= nil and buffs:current_stacks(name) > 0", "return buffs:current_stacks(name) > 0" } } },
 	{ name = "an attacker without companions is asked for them", check = Checks.rules, path = RENEWALS, raises = true,
 		edits = { { "\tif spawner then\n", "\tif true then\n" } } },
 	{ name = "a profile's rules hide the talents", check = Checks.rules, path = RENEWALS,
-		edits = { { "\trules = BY_TYPE[attack_type]\n", "\trules = not rules and BY_TYPE[attack_type]\n" } } },
+		edits = { { "\tif by_type then\n", "\tif by_type and not rules then\n" } } },
 	{ name = "a shell renews another source too", check = Checks.rules, path = RENEWALS,
 		edits = { { "\t\tphosphor_pistol_backblast_explosion = { ANY_HIT },\n",
 			"\t\tphosphor_pistol_backblast_explosion = { ANY_HIT },\n\t\tshotgun_p4_m2 = { ANY_HIT },\n" } } },
 	{ name = "the maul's swing renews Chordclaw Bleed", check = Checks.rules, path = RENEWALS,
 		edits = { { "\t{ \"bleed_long\", {", "\t{ \"bleed_long\", { maul_2h_heavy_tank = { ANY_HIT }," } } },
 	{ name = "the Zealot's talent counts a push", check = Checks.rules, path = RENEWALS,
-		edits = { { "\t}, types = {\n", "\t}, types = {\n\t\tpush = { DAMAGE, from = 12, to = 12, " ..
-			"talent = \"dauntless_passive_burn_on_melee_hit\" },\n" } } },
+		edits = { { "count_as_ranged_attack = STANCE_SHOT }, types = {\n", "count_as_ranged_attack = STANCE_SHOT }, " ..
+			"types = {\n\t\tpush = { { DAMAGE, from = 12, to = 12, talent = \"dauntless_passive_burn_on_melee_hit\" } },\n" } } },
 	{ name = "the Ogryn's talent does not count on a shield", check = Checks.rules, path = RENEWALS,
-		edits = { { "explosion = { DAMAGE,", "explosion = { DAMAGING_HIT," } } },
+		edits = { { "explosion = { { DAMAGE,", "explosion = { { DAMAGING_HIT," } } },
 	{ name = "the lower bound off by one", check = Checks.rules, path = RENEWALS,
 		edits = { { "if n >= rule.from and", "if n > rule.from and" } } },
 	{ name = "the upper bound off by one", check = Checks.rules, path = RENEWALS,
@@ -1591,17 +1890,17 @@ Checks.MUTANTS = {
 	{ name = "the maul's shout needs damage", check = Checks.rules, path = RENEWALS,
 		edits = { { "maul_2h_p1_m1_special_shout = { ANY_HIT,", "maul_2h_p1_m1_special_shout = { DAMAGE," } } },
 	{ name = "the Zealot's talent renews above 12", check = Checks.rules, path = RENEWALS,
-		edits = { { "melee = { DAMAGE, from = 12, to = 12, talent", "melee = { DAMAGE, from = 12, talent" } } },
+		edits = { { "melee = { { DAMAGE, from = 12, to = 12, talent", "melee = { { DAMAGE, from = 12, talent" } } },
 	{ name = "the Zealot's talent needs no damage", check = Checks.rules, path = RENEWALS,
-		edits = { { "melee = { DAMAGE,", "melee = { ANY_HIT," } } },
+		edits = { { "melee = { { DAMAGE,", "melee = { { ANY_HIT," } } },
 	{ name = "the Zealot's talent is every player's", check = Checks.rules, path = RENEWALS,
 		edits = { { "to = 12, talent = \"dauntless_passive_burn_on_melee_hit\" }", "to = 12 }" } } },
 	{ name = "the Ogryn's talent renews at 8 alone", check = Checks.rules, path = RENEWALS,
-		edits = { { "explosion = { DAMAGE, from = 8, talent", "explosion = { DAMAGE, from = 8, to = 8, talent" } } },
+		edits = { { "explosion = { { DAMAGE, from = 8, talent", "explosion = { { DAMAGE, from = 8, to = 8, talent" } } },
 	{ name = "the power maul's explosion counts for the Ogryn's talent", check = Checks.rules, path = RENEWALS,
 		edits = { { ", except = \"powermaul_explosion\" }", " }" } } },
 	{ name = "a profile without on_hit procs fires the talents", check = Checks.rules, path = RENEWALS,
-		edits = { { "if rules and not NO_PROC[profile] then", "if rules then" } } },
+		edits = { { "local by_type = not NO_PROC[profile] and BY_TYPE", "local by_type = BY_TYPE" } } },
 	{ name = "any talent will do", check = Checks.rules, path = RENEWALS,
 		edits = { { "if tier_of and tier_of(extension, talent) ~= nil then", "if tier_of then" } } },
 	{ name = "a talent is asked of whoever left", check = Checks.rules, path = RENEWALS, raises = true,
@@ -1653,14 +1952,13 @@ Checks.MUTANTS = {
 			{ "local slot = source and SLOT[source]\n", "local slot = source and SLOT[source]\n\n" ..
 				"\t\t\tslot = slot == 10 and 11 or slot == 11 and 10 or slot\n" } } },
 	{ name = "a push is no hit of the weapon", check = Checks.rules, path = RENEWALS,
-		edits = { { "types = { melee = REND, push = REND, ranged = REND }", "types = { melee = REND, ranged = REND }" } } },
+		edits = { { "\t\tpush = { REND, {", "\t\tpush = { {" } } },
 	{ name = "the weapon's waves are no hits of it", check = Checks.rules, path = RENEWALS,
 		edits = { { "\t\tif source.own then\n", "\t\tif false then\n" } } },
 	{ name = "a dash's impact is a hit of the weapon", check = Checks.rules, path = RENEWALS,
 		edits = { { "\tif OTHER[entry.damage_profile] then\n", "\tif false then\n" } } },
 	{ name = "every explosion is a hit of the weapon", check = Checks.rules, path = RENEWALS,
-		edits = { { "types = { melee = REND, push = REND, ranged = REND }",
-			"types = { melee = REND, push = REND, ranged = REND, explosion = REND }" } } },
+		edits = { { "\t\tarc = { REND_SHOCK },\n", "\t\tarc = { REND_SHOCK },\n\t\texplosion = { REND },\n" } } },
 	{ name = "every weapon carries every blessing", check = Checks.rules, path = RENEWALS,
 		edits = { { "if not blessing or blessing.n ~= n then", "if not blessing then\n\t\treturn true\n\telseif blessing.n ~= n then" } } },
 	{ name = "the blessing's own maximum is not asked", check = Checks.rules, path = RENEWALS,
@@ -1686,9 +1984,9 @@ Checks.MUTANTS = {
 	{ name = "a critical hit is not asked for", check = Checks.rules, path = RENEWALS,
 		edits = { { "(not rule.crit or entry.is_critical_strike)", "true" } } },
 	{ name = "a critical shot needs no damage", check = Checks.rules, path = RENEWALS,
-		edits = { { "ranged = { DAMAGE, from = 3,", "ranged = { ANY_HIT, from = 3," } } },
+		edits = { { "ranged = { { DAMAGE, from = 3,", "ranged = { { ANY_HIT, from = 3," } } },
 	{ name = "the lowest tier of the critical shots is left out", check = Checks.rules, path = RENEWALS,
-		edits = { { "ranged = { DAMAGE, from = 3,", "ranged = { DAMAGE, from = 4," } } },
+		edits = { { "ranged = { { DAMAGE, from = 3,", "ranged = { { DAMAGE, from = 4," } } },
 	{ name = "a force sword's critical hit needs no damage", check = Checks.rules, path = RENEWALS,
 		edits = { { ".warp_slice == true) and (entry.damage or 0) > 0", ".warp_slice == true)" } } },
 	{ name = "a force sword's slash does not count", check = Checks.rules, path = RENEWALS,
@@ -1704,7 +2002,7 @@ Checks.MUTANTS = {
 		edits = { { "return entry.attack_type == \"ranged\" or entry.damage_profile.count_as_ranged_attack == true",
 			"return entry.attack_type == \"ranged\"" } } },
 	{ name = "a hit off the weakspot counts", check = Checks.rules, path = RENEWALS,
-		edits = { { "return entry.hit_weakspot == true", "return true" } } },
+		edits = { { "return entry.hit_weakspot == true\n", "return true\n" } } },
 	{ name = "a hit without the special counts", check = Checks.rules, path = RENEWALS,
 		edits = { { "return entry.damage_profile.weapon_special == true", "return true" } } },
 	{ name = "the crowbar's hits with its special off count", check = Checks.rules, path = RENEWALS,
@@ -1716,7 +2014,7 @@ Checks.MUTANTS = {
 	{ name = "every arc grenade makes brittle", check = Checks.rules, path = RENEWALS,
 		edits = { { "from = 16, special_rule = \"cryptic_arc_grenade_gives_brittleness\" }", "from = 16 }" } } },
 	{ name = "a talent's special rule is not read", check = Checks.rules, path = RENEWALS,
-		edits = { { "return has_special_rule and has_special_rule(extension, special_rule) == true", "return false" } } },
+		edits = { { "return has_special_rule and has_special_rule(extension, special_rule) == true and", "return false and" } } },
 	{ name = "the drone's pulse is a DoT's tick", check = Checks.rules, path = RENEWALS,
 		edits = { { "elite = true,\n\t\t\tbuff = true },", "elite = true }," } } },
 	{ name = "a bleed's ticks are never the weapon's", check = Checks.rules, path = RENEWALS,
@@ -1729,6 +2027,117 @@ Checks.MUTANTS = {
 		edits = { { " and (not rule.elite or is_elite(entry.attacked_unit))\n", "\n" } } },
 	{ name = "every dog's pounce makes brittle", check = Checks.rules, path = RENEWALS,
 		edits = { { "from = 16, talent = \"adamant_dog_applies_brittleness\" }", "from = 16 }" } } },
+	{ name = "a list names one source", check = Checks.rules, path = RENEWALS,
+		edits = { { "for k = 1, type(sources) == \"table\" and #sources or 1 do", "for k = 1, 1 do" } } },
+	{ name = "a list's sources have its first maximum", check = Checks.blessings, path = RENEWALS,
+		edits = { { "nth(own.max_stacks, k) or nth(base.max_stacks, k) or", "nth(own.max_stacks, 1) or nth(base.max_stacks, 1) or" } } },
+	{ name = "a tier's list hides the template's maxima", check = Checks.blessings, path = RENEWALS,
+		edits = { { "nth(own.max_stacks, k) or nth(base.max_stacks, k) or", "nth(own.max_stacks or base.max_stacks, k) or" } } },
+	{ name = "a tier's list hides the template's names", check = Checks.blessings, path = RENEWALS,
+		edits = { { "nth(own.internal_buff_name, k) or nth(base.internal_buff_name, k)",
+			"nth(own.internal_buff_name or base.internal_buff_name, k)" } } },
+	{ name = "a tier's names are not read", check = Checks.blessings, path = RENEWALS,
+		edits = { { "nth(own.internal_buff_name, k) or nth(base.internal_buff_name, k)",
+			"nth(base.internal_buff_name, k) or nth(own.internal_buff_name, k)" } } },
+	{ name = "a list without a source's maximum is an error", check = Checks.blessings, path = RENEWALS, raises = true,
+		edits = { { "nth(base.max_stacks, k) or math_huge,", "nth(base.max_stacks, k)," } } },
+	{ name = "the combat sword p4's blessing takes every hit", check = Checks.rules, path = RENEWALS,
+		edits = { { "rending_debuff_on_weakspot_hit = blessed_swing,", "rending_debuff_on_weakspot_hit = nil," } } },
+	{ name = "the combat sword p4's blessing takes a push", check = Checks.rules, path = RENEWALS,
+		edits = { { "return entry.attack_type == \"melee\" and entry.hit_weakspot == true and", "return entry.hit_weakspot == true and" } } },
+	{ name = "the combat sword p4's blessing takes a hit off the weakspot", check = Checks.rules, path = RENEWALS,
+		edits = { { "return entry.attack_type == \"melee\" and entry.hit_weakspot == true and", "return entry.attack_type == \"melee\" and" } } },
+	{ name = "the combat sword p4's blade is always blessed", check = Checks.rules, path = RENEWALS,
+		edits = { { "may_have_buff(entry.attacking_unit, \"melee_power_bonus_on_bless\") and", "" } } },
+	{ name = "a teammate's combat sword p4 needs no Sanctification", check = Checks.rules, path = RENEWALS,
+		edits = { { "\"melee_power_bonus_on_bless\") and has_buff(entry.attacked_unit, \"holy\")",
+			"\"melee_power_bonus_on_bless\")" } } },
+
+	-- The talents at any weapon's hits.
+	{ name = "one rule per attack type", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\t\t\tfor i = 1, #rules do\n", "\t\t\t\tfor i = 1, 1 do\n" } } },
+	{ name = "the Veteran's swings renew nothing", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\tmelee = { REND, REND_AGAIN },\n", "\t\tmelee = { REND },\n" } } },
+	{ name = "the Veteran's shots renew nothing", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\tranged = { REND, REND_AGAIN },\n", "\t\tranged = { REND },\n" } } },
+	{ name = "the Veteran's talent takes a push", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\tpush = { REND, {", "\t\tpush = { REND, REND_AGAIN, {" } } },
+	{ name = "the Veteran's talent is every player's", check = Checks.rules, path = RENEWALS,
+		edits = { { "from = 16, talent = \"veteran_consecutive_hits_apply_rending\",", "from = 16," } } },
+	{ name = "the Veteran's talent renews at 15", check = Checks.rules, path = RENEWALS,
+		edits = { { "local REND_AGAIN = { ANY_HIT, from = 16,", "local REND_AGAIN = { ANY_HIT, from = 15," } } },
+	{ name = "the Veteran's talent needs damage", check = Checks.rules, path = RENEWALS,
+		edits = { { "local REND_AGAIN = { ANY_HIT,", "local REND_AGAIN = { DAMAGE," } } },
+	{ name = "a melta's beam renews", check = Checks.rules, path = RENEWALS,
+		edits = { { "again = true,\n\texcept = \"default_meltagun_secondary\" }", "again = true }" } } },
+	{ name = "every hit of the Veteran's renews", check = Checks.order, path = RENEWALS,
+		edits = { { "(not rule.again or again) and", "true and" } } },
+	{ name = "the enemies behind a swing's first count", check = Checks.order, path = RENEWALS,
+		edits = { { "return shot.again and shot.enemy == enemy", "return shot.again" } } },
+	{ name = "the first hit on a new enemy counts", check = Checks.order, path = RENEWALS,
+		edits = { { "return shot.again and shot.enemy == enemy", "return shot.enemy == enemy" } } },
+	{ name = "a swing ends with its first hit", check = Checks.order, path = RENEWALS,
+		edits = { { "(attack_type == \"melee\" and SWING or SHOT)", "SHOT" } } },
+	{ name = "a shot lasts as long as a swing", check = Checks.order, path = RENEWALS,
+		edits = { { "(attack_type == \"melee\" and SWING or SHOT)", "SWING" } } },
+	{ name = "a shot's reports in two frames are two shots", check = Checks.order, path = RENEWALS,
+		edits = { { "local SWING, SHOT = 0.25, 0.05", "local SWING, SHOT = 0.25, 0" } } },
+	{ name = "a swing lasts as long as two", check = Checks.order, path = RENEWALS,
+		edits = { { "local SWING, SHOT = 0.25, 0.05", "local SWING, SHOT = 0.5, 0.05" } } },
+	{ name = "a hit that kills is a swing's first", check = Checks.order, path = RENEWALS,
+		edits = { { "if entry.attack_result == \"died\" or", "if" } } },
+	{ name = "a grenade's impact is a shot", check = Checks.order, path = RENEWALS,
+		edits = { { "profile == rule.except or OTHER[profile] then", "profile == rule.except then" } } },
+	{ name = "a melta's beam is a shot", check = Checks.order, path = RENEWALS,
+		edits = { { "== \"died\" or profile == rule.except or", "== \"died\" or" } } },
+	{ name = "a push begins a swing", check = Checks.order, path = RENEWALS,
+		edits = { { "by_type and by_type.again and first_again(by_type.again,", "by_type and first_again(by_type.again or {}," } } },
+	{ name = "a hit without an on_hit proc begins a swing", check = Checks.order, path = RENEWALS,
+		edits = { { "local by_type = not NO_PROC[profile] and BY_TYPE", "local by_type = BY_TYPE" } } },
+	{ name = "all Veterans share their shots", check = Checks.order, path = RENEWALS,
+		edits = { { "local shot = SHOTS[attacker]\n", "local shot = SHOTS[1]\n" }, { "SHOTS[attacker] = shot\n", "SHOTS[1] = shot\n" } } },
+	{ name = "an enemy that hits a player is kept", check = Checks.order, path = RENEWALS,
+		edits = { { "if not HAS_EXTENSION(attacker, \"talent_system\") then", "if not attacker then" } } },
+	{ name = "a hit without an attacker is an error", check = Checks.order, path = RENEWALS, raises = true,
+		edits = { { "if not HAS_EXTENSION(attacker, \"talent_system\") then", "if false then" } } },
+	{ name = "the shots outlive the session", check = Checks.order, path = RENEWALS,
+		edits = { { "\ttable_clear(SHOTS)\n", "" } } },
+	{ name = "an enemy without a healthbar is not hit first", check = Checks.records, path = RECORDS,
+		edits = { { "if status or not boss then\n", "if status then\n" } } },
+	{ name = "the Ogryn's push renews nothing", check = Checks.rules, path = RENEWALS,
+		edits = { { "push = { REND, { ANY_HIT, from = 16, talent = \"ogryn_pushing_applies_brittleness\" } }", "push = { REND }" } } },
+	{ name = "every player's push makes brittle", check = Checks.rules, path = RENEWALS,
+		edits = { { "from = 16, talent = \"ogryn_pushing_applies_brittleness\" }", "from = 16 }" } } },
+	{ name = "a push renews at 15", check = Checks.rules, path = RENEWALS,
+		edits = { { "from = 16, talent = \"ogryn_pushing_applies_brittleness\"", "from = 15, talent = \"ogryn_pushing_applies_brittleness\"" } } },
+	{ name = "an arc renews nothing", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\tarc = { REND_SHOCK },\n", "" } } },
+	{ name = "the power maul's special electrocutes nobody", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\tpowermaul_weapon_special = REND_SHOCK,\n", "" } } },
+	{ name = "Discharge electrocutes nobody", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\tcryptic_discharge_explosion = REND_SHOCK,\n", "" } } },
+	{ name = "every electrocution makes brittle", check = Checks.rules, path = RENEWALS,
+		edits = { { "from = 16, talent = \"cryptic_electrocution_applies_brittleness\" }", "from = 16 }" } } },
+	{ name = "the Skitarius's every hit electrocutes", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\tmelee = { REND, REND_AGAIN },\n", "\t\tmelee = { REND, REND_AGAIN, REND_SHOCK },\n" } } },
+	{ name = "the stance's shots renew nothing", check = Checks.rules, path = RENEWALS,
+		edits = { { "crit = true, blessing = true }, STANCE_SHOT },", "crit = true, blessing = true } }," } } },
+	{ name = "the stance's explosions are no shots", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t}, flags = { count_as_ranged_attack = STANCE_SHOT }, types = {", "\t}, types = {" } } },
+	{ name = "the stance's shots renew at 15", check = Checks.rules, path = RENEWALS,
+		edits = { { "local STANCE_SHOT = { ANY_HIT, from = 16,", "local STANCE_SHOT = { ANY_HIT, from = 15," } } },
+	{ name = "the stance's shots renew at 16 alone", check = Checks.rules, path = RENEWALS,
+		edits = { { "local STANCE_SHOT = { ANY_HIT, from = 16,", "local STANCE_SHOT = { ANY_HIT, from = 16, to = 16," } } },
+	{ name = "the own player's shots after his stance count", check = Checks.rules, path = RENEWALS,
+		edits = { { "(not rule.while_buff or may_have_buff(unit, rule.while_buff))", "true" } } },
+	{ name = "a teammate is asked for his buffs", check = Checks.rules, path = RENEWALS, raises = true,
+		edits = { { "return not (buffs and buffs.has_buff_using_buff_template) or buffs:current_stacks(name) > 0",
+			"return not buffs or buffs:current_stacks(name) > 0" } } },
+	{ name = "a teammate's shots in the stance do not count", check = Checks.rules, path = RENEWALS,
+		edits = { { "return not (buffs and buffs.has_buff_using_buff_template) or",
+			"return buffs and buffs.has_buff_using_buff_template and" } } },
+	{ name = "a source renewed in this frame asks again", check = Checks.blessings, path = RENEWALS,
+		edits = { { "n <= rule.to and hits[slot] ~= t and (", "n <= rule.to and (" } } },
 	{ name = "an item is read at every hit", check = Checks.blessings, path = RENEWALS,
 		edits = { { "\tITEMS[item] = blessings\n", "" } } },
 	{ name = "a player's first weapon is kept", check = Checks.blessings, path = RENEWALS,
@@ -1814,7 +2223,7 @@ Checks.MUTANTS = {
 		edits = { { "if last_t >= 0 then\n\t\t\thit_t",
 			"if true then\n\t\t\thit_t" } } },
 	{ name = "the healthbars' states get no hits", check = Checks.records, path = RECORDS,
-		edits = { { "\t\t\tif status then\n\t\t\t\tnote(status, entry, hit_t)\n\t\t\tend\n", "" } } },
+		edits = { { "\t\t\tif status or not boss then\n\t\t\t\tnote(status, entry, hit_t)\n\t\t\tend\n", "" } } },
 	{ name = "a boss without a healthbar gets no hits", check = Checks.records, path = RECORDS,
 		edits = { { "\t\tif note and unit then\n", "\t\tif note and e then\n" } } },
 	{ name = "a boss bar gets no hits beside a healthbar", check = Checks.records, path = RECORDS,

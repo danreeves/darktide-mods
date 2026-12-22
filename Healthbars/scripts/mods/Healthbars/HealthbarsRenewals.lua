@@ -9,7 +9,7 @@
 -- HealthbarsCore.lua loads it once and hands it to the engine and to Path R.
 --
 --   Renewals.SLOT, Renewals.SLOTS   a source's place in a state's `hits` (by buff template), their number
---   Renewals.note(st, entry, t)     one attack report on the enemy of state `st`
+--   Renewals.note(st, entry, t)     one attack report on the enemy of state `st` (false: it has none)
 --   Renewals.BOSS_STATES            the boss bars' states by unit
 --   Renewals.reset()                a game session's units and items are let go
 --   Renewals.SOURCES, OWN_HITS, OTHER_HITS, BLESSING_HITS   the rules as written (for the tests)
@@ -71,13 +71,50 @@ local REND_BURN = { ANY_HIT, from = 20, blessing = true }
 -- Warpfire at a critical hit: the staffs at 6 stacks, the force swords at 3, 6, 9 or 12 by their tier.
 local WARP_CRIT = { ANY_HIT, from = 3, crit = true, blessing = true }
 
+-- Talents. Some of what they ask no report tells, so a hit can count that renews nothing: the time is then too
+-- long, by the source's window at most (Brittleness 5 s, Burn 4 s), and only until its stacks go.
+--
+-- The Ogryn's shots in his ranged stance: each shot renews Burn once on every enemy it hits, from 16 stacks on
+-- (ogryn_buff_templates.lua:2354-2410). The stance gives him a buff of the rule's name, but tells no other player
+-- of it, nor of its keyword (buff_settings.lua:26-31). So a teammate's shots outside it count too, on an enemy with 16
+-- stacks or more: mostly just after his stance, or where a flamer keeps it there.
+local STANCE_SHOT = { ANY_HIT, from = 16, special_rule = "ogryn_ranged_stance_fire_shots",
+	while_buff = "ogryn_ranged_stance_fire_shots" }
+-- The Veteran's: a shot or swing renews Brittleness on the first enemy it hits, if the last one that hit had the
+-- same enemy first (veteran_buff_templates.lua:2499-2547), which the order of the reports tells (first_again). A
+-- melta's beam tells the talent of no shot (action_shoot_beam.lua), so its hits renew nothing. Where the shell of a
+-- bolter, bolt pistol or plasma gun explodes, the talent hears of the blast's hits after the shot itself
+-- (action_shoot_hit_scan.lua:242; weapon_system.lua:92-99): it renews the first enemy of the blast, which need not
+-- be the one aimed at.
+local REND_AGAIN = { ANY_HIT, from = 16, talent = "veteran_consecutive_hits_apply_rending", again = true,
+	except = "default_meltagun_secondary" }
+-- The Skitarius's: every electrocution he applies or renews makes brittle (cryptic_buff_templates.lua:2513-2553).
+-- With one come every hit of his own power maul (p3; powermaul_always_shock_hit, weapon_buff_templates.lua:986-1012)
+-- and of the other one's special (action_sweep.lua:792-814; powermaul_p1_m1.lua:49-63), the explosions of his arc
+-- grenade, Discharge, the force field and the Overload keystone (player_grenade_explosion_templates.lua:484-493,
+-- player_explosion_templates.lua:255-309; weapon_system.lua:335-339, 451-479), and every arc, whose attack type no
+-- other hit has: each enemy an arc of the arc rifle, the power maul p3, the grenade, Discharge or the force field
+-- reaches is electrocuted and then hit (chain_lightning_action.lua:78-88, action_shoot_hit_scan.lua:288-303,
+-- action_sweep.lua:1860-1873, arc_chain_lightning_source_utils.lua:191-195).
+--
+-- Without a rule, as no report says that they electrocuted: his hits while Discharge charges his weapon, the first
+-- enemy of a critical swing, a push, the enemies around one that hit him (cryptic_buff_templates.lua:801-838,
+-- 2450-2468, 3437-3466, 2267-2331), the other power maul's staggering hits (power_maul_shock_hit, weapon_buff_
+-- templates.lua:649-677), and the 3 s after a perfect block or a staggering hit with one of the power maul p3's
+-- blessings, whose every tick electrocutes anew (weapon_traits_bespoke_powermaul_p3_buff_templates.lua:22-60, 75-100;
+-- power_maul_stun, weapon_buff_templates.lua:876-920): other electrocutions tick with the same profile. And an
+-- electrocution that two Skitarii keep up tells the first one's talents alone (buff_extension_base.lua:1437-1451).
+local REND_SHOCK = { ANY_HIT, from = 16, talent = "cryptic_electrocution_applies_brittleness" }
+
 -- The sources with hits, in slot order: the buff template, then which hits renew it by their damage
 -- profile (its name in DamageProfileTemplates), by a flag of their profile (`flags`) and by their
--- attack type (`types`, for a talent or a blessing any weapon's hit can carry); `own` is a rule for the
--- profiles of OWN_HITS. A rule: what the hit must have done, and
+-- attack type (`types`, each a list of rules, for the talents and blessings any weapon's hit can carry); `own`
+-- is a rule for the profiles of OWN_HITS. A hit renews a source if one of its rules takes it. A rule: what the
+-- hit must have done, and
 --   from, to   the source's own stacks at the last poll, where an applier renews at its own maximum
 --              (default: any)
 --   crit       it is a critical hit
+--   again      it is on the enemy that this shot or swing of the attacker's and his last one hit first
 --   blessing   a blessing of the weapon in the attacker's hand applies the source, renews it at this many
 --              stacks and takes such a hit (BLESSING_HITS)
 --   talent     a buff template that a talent of the attacker's gives
@@ -85,9 +122,11 @@ local WARP_CRIT = { ANY_HIT, from = 3, crit = true, blessing = true }
 --   charges    special charges on the attacker's melee weapon, at least
 --   shell      the attacker's shot is a special shell
 --   special_rule   a special rule that a talent of the attacker's gives
+--   while_buff and with it a buff he has at that moment, asked of the own player alone, as a client is told
+--              nothing of a teammate's
 --   elite      the enemy is an elite
 --   buff       its report has the attack type of a buff's damage, as a DoT's tick has
---   except     a damage profile that does not count (`types`)
+--   except     a damage profile whose hits do not count (`types`), nor as shots for `again`
 -- Game data from the appliers' code, which test_audit.lua pins. Not here, so that a client counts them from
 -- their stacks alone: Bleed and Sanctification, whose windows are short; the toxins, which Hive Scum's spread
 -- and the toxin grenade's cloud (at exactly 6 stacks, weapon_buff_templates.lua:1555-1593) renew without a hit,
@@ -115,9 +154,10 @@ local SOURCES = {
 	-- action_shoot_pellets.lua:752-764), the 2h maul, its shout by burn_on_special_hit
 	-- (weapon_buff_templates.lua:3316-3338), and two talents: a melee hit at exactly 12
 	-- (dauntless_buff_templates.lua:3436-3462) and an explosion from 8 (ogryn_buff_templates.lua:2412-2446).
-	-- Without a rule: the Ogryn's shots in his burning stance, at 16 (ogryn_buff_templates.lua:2357-2410), the
-	-- Zealot's hits while he cannot die (zealot_buff_templates.lua:5018-5059), the Dauntless's push, once in its
-	-- cooldown (dauntless_buff_templates.lua:5183-5220), live events and Mortis.
+	-- The Ogryn's shots in his ranged stance are those of attack type ranged and the gauntlet's and thumper's
+	-- explosions, whose profiles count as ranged (CheckProcFunctions.on_ranged_hit, check_proc_functions.lua:
+	-- 362-366). Without a rule: the Zealot's hits while he cannot die (zealot_buff_templates.lua:5018-5059), the
+	-- Dauntless's push, once in its cooldown (dauntless_buff_templates.lua:5183-5220), live events and Mortis.
 	{ "flamer_assault", {
 		default_flamer_assault = FLAME,
 		default_flamer_assault_burst = FLAME,
@@ -135,17 +175,17 @@ local SOURCES = {
 		maul_2h_light_smiter = MAUL_HIT,
 		maul_2h_heavy_smiter = MAUL_HIT,
 		maul_2h_p1_m1_special_shout = { ANY_HIT, from = 12, to = 12 },
-	}, types = {
+	}, flags = { count_as_ranged_attack = STANCE_SHOT }, types = {
 		-- The lasguns', the Laspistol's, the Ogryn heavy stubber's and the Phosphor Blast Pistol's blessing:
 		-- a critical shot with damage, at 3 to 15 stacks by its tier.
-		ranged = { DAMAGE, from = 3, crit = true, blessing = true },
-		melee = { DAMAGE, from = 12, to = 12, talent = "dauntless_passive_burn_on_melee_hit" },
-		explosion = { DAMAGE, from = 8, talent = "ogryn_explosions_burn", except = "powermaul_explosion" },
+		ranged = { { DAMAGE, from = 3, crit = true, blessing = true }, STANCE_SHOT },
+		melee = { { DAMAGE, from = 12, to = 12, talent = "dauntless_passive_burn_on_melee_hit" } },
+		explosion = { { DAMAGE, from = 8, talent = "ogryn_explosions_burn", except = "powermaul_explosion" } },
 	} },
 	-- Warpfire, by Purgatus (flamer_gas_templates.lua:97-126) and by blessings (base_weapon_trait_buff_
 	-- templates.lua:2242-2340).
 	{ "warp_fire", { default_warpfire_assault = FLAME, default_warpfire_assault_burst = FLAME }, own = WARP_CRIT,
-		types = { melee = WARP_CRIT, ranged = WARP_CRIT } },
+		types = { melee = { WARP_CRIT }, ranged = { WARP_CRIT } } },
 	-- Chordclaw Bleed: the stab's own buff, with its damage (cryptic_damage_profile_templates.lua:340-344;
 	-- attack.lua:732-767).
 	{ "bleed_long", { chordclaw_stab_bleed = { DAMAGE } } },
@@ -170,27 +210,43 @@ local SOURCES = {
 	-- (shotgun_shotshell_templates.lua:283-339, shotshell_templates.lua:299, 322).
 	{ "shotgun_special_rending_debuff", { shotgun_p4_m2 = { ANY_HIT, shell = true } } },
 	{ "increase_damage_received_while_staggered", {}, own = STAGGERED,
-		types = { melee = STAGGERED, push = STAGGERED } },
+		types = { melee = { STAGGERED }, push = { STAGGERED } } },
 	{ "increase_impact_received_while_staggered", {}, own = STAGGERED,
-		types = { melee = STAGGERED, push = STAGGERED } },
-	-- Brittleness by blessings, and by three of its talents: the Skitarius's arc grenade at each enemy its arcs
-	-- reach (arc_grenade_chain_lightning_source.lua:66-84, 123), the Dauntless's drone at an elite with each
-	-- pulse (proximity_dauntless_area_buff_drone.lua:327-392) and the Arbitrator's dog where it pounces first
-	-- (adamant_buff_templates.lua:2735-2759). A bleed's ticks are hits of the weapon that made it
+		types = { melee = { STAGGERED }, push = { STAGGERED } } },
+	-- Brittleness by blessings, and by six talents: the Skitarius's arc grenade at each enemy its arcs reach
+	-- (arc_grenade_chain_lightning_source.lua:66-84, 123) and his electrocutions (REND_SHOCK), the Dauntless's drone
+	-- at an elite with each pulse (proximity_dauntless_area_buff_drone.lua:327-392), the Arbitrator's dog where it
+	-- pounces first (adamant_buff_templates.lua:2735-2759), the Veteran's repeated shots and swings (REND_AGAIN), and
+	-- the Ogryn's push, on every enemy pushed (ogryn_buff_templates.lua:3377-3398; push_attack.lua:93-108, which alone
+	-- makes hits of this attack type but for a Psyker's shield). A bleed's ticks are hits of the weapon that made it
 	-- (weapon_buff_templates.lua:262-276), which the chainaxe's blessing takes like its others; the other
-	-- weapons that bleed ask for more than a hit. Without a rule: the Veteran's consecutive hits
-	-- (veteran_buff_templates.lua:2499-2547), the Ogryn's push (ogryn_buff_templates.lua:3377-3398), the
-	-- Skitarius's electrocution (cryptic_buff_templates.lua:2513-2553) and the combat sword p4's blessing, whose
-	-- buffs are a list (weapon_traits_bespoke_combatsword_p4_buff_templates.lua:185-277).
+	-- weapons that bleed ask for more than a hit.
 	{ "rending_debuff", {
 		arc_grenade_chain_jump_damage = { ANY_HIT, from = 16, special_rule = "cryptic_arc_grenade_gives_brittleness" },
 		dauntless_buff_drone = { ANY_HIT, from = 16, special_rule = "dauntless_buff_drone_brittleness", elite = true,
 			buff = true },
 		bleeding = { ANY_HIT, from = 16, blessing = true, buff = true },
+		powermaul_p3_light_linesman = REND_SHOCK,
+		powermaul_p3_light_tank = REND_SHOCK,
+		powermaul_p3_light_smiter = REND_SHOCK,
+		powermaul_p3_light_smiter_pushfollow = REND_SHOCK,
+		powermaul_p3_heavy_tank = REND_SHOCK,
+		powermaul_p3_heavy_smiter = REND_SHOCK,
+		powermaul_p3_pushfollow_special = REND_SHOCK,
+		powermaul_weapon_special = REND_SHOCK,
+		arc_grenade = REND_SHOCK,
+		cryptic_discharge_explosion = REND_SHOCK,
+		force_field_explosion_damage = REND_SHOCK,
+		cryptic_overload_keystone_debuff_explosion = REND_SHOCK,
 	}, own = REND, flags = {
 		initial_pounce = { ANY_HIT, from = 16, talent = "adamant_dog_applies_brittleness" },
-	}, types = { melee = REND, push = REND, ranged = REND } },
-	{ "rending_burn_debuff", {}, types = { melee = REND_BURN, ranged = REND_BURN } },
+	}, types = {
+		melee = { REND, REND_AGAIN },
+		ranged = { REND, REND_AGAIN },
+		push = { REND, { ANY_HIT, from = 16, talent = "ogryn_pushing_applies_brittleness" } },
+		arc = { REND_SHOCK },
+	} },
+	{ "rending_burn_debuff", {}, types = { melee = { REND_BURN }, ranged = { REND_BURN } } },
 }
 
 -- The blessed weapons' own hits of another attack type than melee, push and ranged: explosions, the power
@@ -228,6 +284,26 @@ local OTHER_HITS = {
 	"broker_flash_grenade_impact", "broker_missile_launcher_impact",
 }
 
+-- What Renewals.init was given.
+local DAMAGE_PROFILES, BLESSING_DATA, HAS_EXTENSION, LOG
+
+-- Whether the attacker `unit` can have the buff `name`. A client knows its own player's buffs; of a teammate's
+-- it is told nothing, and their extension raises for current_stacks and lacks the other method asked for here
+-- (player_husk_buff_extension.lua), so he counts as having it.
+local function may_have_buff(unit, name)
+	local buffs = HAS_EXTENSION(unit, "buff_system")
+
+	return not (buffs and buffs.has_buff_using_buff_template) or buffs:current_stacks(name) > 0
+end
+
+-- Whether an enemy or a companion, `unit`, has the buff `name`: every client is told of theirs
+-- (minion_buff_extension.lua:403-441). One that is gone has no extension.
+local function has_buff(unit, name)
+	local buffs = HAS_EXTENSION(unit, "buff_system")
+
+	return buffs ~= nil and buffs:current_stacks(name) > 0
+end
+
 -- What a blessing asks of the hit `entry` beyond its rule, as its buff template's check_proc_func does;
 -- `unit_data` and `slot_name`: the attacker's unit data and the weapon's slot.
 local function ranged_hit(entry)
@@ -244,6 +320,15 @@ end
 
 local function weakspot_hit(entry)
 	return entry.hit_weakspot == true
+end
+
+-- The combat sword p4's, while its blade is blessed: a buff of 40 s that its special gives
+-- (weapon_traits_bespoke_combatsword_p4_buff_templates.lua:185-228). A client does not see a teammate's, but each of
+-- the blessed hits also adds Sanctification (:253-277), so an enemy without it was hit by none. While that lasts, his
+-- hits with the blade no longer blessed count too, which makes the time too long as a talent's do.
+local function blessed_swing(entry)
+	return entry.attack_type == "melee" and entry.hit_weakspot == true and
+		may_have_buff(entry.attacking_unit, "melee_power_bonus_on_bless") and has_buff(entry.attacked_unit, "holy")
 end
 
 local function special_hit(entry)
@@ -287,6 +372,7 @@ local BLESSING_HITS = {
 	weapon_trait_bespoke_combatsword_p3_stacking_rending_on_weakspot_parent = weakspot_hit,
 	weapon_trait_bespoke_dual_shivs_p1_stacking_rending_on_weakspot_parent = weakspot_hit,
 	weapon_trait_bespoke_forcesword_p1_stacking_rending_on_weakspot_parent = weakspot_hit,
+	weapon_trait_bespoke_combatsword_p4_targets_receive_holy_dot_and_rending_debuff_on_weakspot_hit = blessed_swing,
 	weapon_trait_bespoke_ogryn_powermaul_p1_targets_receive_rending_debuff_on_weapon_special_attacks = special_hit,
 	weapon_trait_bespoke_powersword_p1_targets_receive_rending_debuff_on_weapon_special_attacks = special_hit,
 	weapon_trait_bespoke_powersword_p3_targets_receive_rending_debuff_on_weapon_special_attacks = special_hit,
@@ -320,14 +406,14 @@ local BOSS_STATES = {}
 Renewals.BOSS_STATES = BOSS_STATES
 
 -- The rules as compile resolves them: by damage profile (the table a client's report holds,
--- attack_report_manager.lua:154-155) and by attack type, each a list of rules { n = }. NO_PROC: the
--- profiles whose hits fire no on_hit proc (skip_on_hit_proc, attack.lua:600), which the talents and the
--- blessings behind `types` are. OTHER: the profiles of OTHER_HITS. BUFF_HITS: the profiles of the rules
--- with `buff`, which note asks first as a shortcut for the most common report, a DoT's tick: the game gives no
--- other profile of the rules a buff's attack type. BY_PROFILE is false until the first report a client looks
--- up, so a host builds none of them.
+-- attack_report_manager.lua:154-155) and by attack type, each a list of rules { n =, again = the one with `again` or
+-- nil }. NO_PROC: the profiles whose hits fire no on_hit proc (skip_on_hit_proc, attack.lua:600), which the talents
+-- and the blessings behind `types` are; the Ogryn's talent at a push and the Skitarius's at an arc rest on no such
+-- proc, but each profile of a push or an arc fires one. OTHER: the profiles of OTHER_HITS. BUFF_HITS: the profiles of
+-- the rules with `buff`, which note asks first as a shortcut for the most common report, a DoT's tick: the game gives
+-- no other profile of the rules a buff's attack type. BY_PROFILE is false until the first report a client looks up,
+-- so a host builds none of them.
 local BY_PROFILE, BY_TYPE, NO_PROC, OTHER, BUFF_HITS = false, nil, nil, nil, nil
-local DAMAGE_PROFILES, BLESSING_DATA, HAS_EXTENSION, LOG
 -- Whether a question about an attacker raised in this load (attacker_fits).
 local ATTACKERS_OFF = false
 
@@ -338,6 +424,16 @@ local ATTACKERS_OFF = false
 local ITEMS, NOTHING = {}, {}
 -- The game's WeaponTraitTemplates, MasterItems and BuffTemplates (false until the first item is read).
 local TRAIT_TEMPLATES, MASTER_ITEMS, BUFF_TEMPLATES = false, nil, nil
+
+-- The last shot or swing of each player (first_again): { enemy = the first it hit, began = when, again = whether
+-- the one before it hit the same enemy first }. Emptied with the game session.
+local SHOTS = {}
+-- For how long after its first hit another one is still of the same swing or shot, in seconds. A swing's hits come
+-- within its damage window, mostly of 0.1 to 0.2 s, and the next swing's begins 0.25 s after it at the earliest,
+-- mostly 0.35 s or more (damage_window_start, damage_window_end and chain_time in the weapon templates). A shot's
+-- come in one frame, but can reach a client in two; the fastest gun shoots every 0.059 s
+-- (weapon_handling_templates.lua:654-656).
+local SWING, SHOT = 0.25, 0.05
 
 local function add_rule(lists, key, slot, rule, except)
 	local list = lists[key]
@@ -361,11 +457,17 @@ local function add_rule(lists, key, slot, rule, except)
 		blessing = rule.blessing or false,
 		talent = rule.talent or false,
 		special_rule = rule.special_rule or false,
+		again = rule.again or false,
+		while_buff = rule.while_buff or false,
 		elite = rule.elite or false,
 		companion = rule.companion or false,
 		charges = rule.charges or false,
 		except = except or false,
 	}
+
+	if rule.again then
+		list.again = list[n]
+	end
 end
 
 local function report(message)
@@ -463,8 +565,12 @@ local function compile()
 		end
 
 		if source.types then
-			for attack_type, rule in pairs(source.types) do
-				add_rule(BY_TYPE, attack_type, slot, rule, rule.except and rawget(profiles, rule.except))
+			for attack_type, rules in pairs(source.types) do
+				for i = 1, #rules do
+					local rule = rules[i]
+
+					add_rule(BY_TYPE, attack_type, slot, rule, rule.except and rawget(profiles, rule.except))
+				end
 			end
 		end
 	end
@@ -491,12 +597,22 @@ function Renewals.init(deps)
 	HAS_EXTENSION, LOG = deps.has_extension, deps.log
 end
 
+-- The `k`th of a blessing's list, or its one value.
+local function nth(value, k)
+	if type(value) == "table" then
+		return value[k]
+	end
+
+	return value
+end
+
 -- Reads into ITEMS what the blessings on `item` apply, as the game does when it makes their buffs
 -- (weapon_tweak_templates.lua:167-211; buff.lua:194-241): each trait's master item names its template, whose
 -- buffs hold what they change of the buff template by tier, the highest up to the trait's. A teammate's item
 -- is made from the profile the server syncs, traits and tiers included (profile_utils.lua:366-434). An item
 -- without traits is no fault (weapon.lua:73): the game's own bots' have none (ingame_bot_profiles.lua:31-32).
--- What is missing, or a buff that names no single source, applies nothing.
+-- What is missing applies nothing. One blessing, the combat sword p4's, names its sources and their maxima by lists,
+-- of which a tier can change an entry alone (weapon_traits_bespoke_combatsword_p4_buff_templates.lua:229-255).
 local function read_item(item)
 	local blessings = NOTHING
 	local traits = item.traits or NOTHING
@@ -526,22 +642,26 @@ local function read_item(item)
 
 			own = own or NOTHING
 
-			local source = own.internal_buff_name or base.internal_buff_name
-			local slot = source and SLOT[source]
-			local target = slot and rawget(BUFF_TEMPLATES, source)
+			local sources = base.internal_buff_name or own.internal_buff_name
 
-			if blessings == NOTHING and (target or source == "bleed") then
-				blessings = {}
-			end
+			for k = 1, type(sources) == "table" and #sources or 1 do
+				local source = nth(own.internal_buff_name, k) or nth(base.internal_buff_name, k)
+				local slot = source and SLOT[source]
+				local target = slot and rawget(BUFF_TEMPLATES, source)
 
-			if source == "bleed" then
-				blessings.bleeds = true
-			elseif target then
-				blessings[slot] = {
-					n = math_min(own.max_stacks or base.max_stacks or math_huge,
-						target.max_stacks_cap or target.max_stacks or math_huge),
-					takes = BLESSING_HITS[name] or false,
-				}
+				if blessings == NOTHING and (target or source == "bleed") then
+					blessings = {}
+				end
+
+				if source == "bleed" then
+					blessings.bleeds = true
+				elseif target then
+					blessings[slot] = {
+						n = math_min(nth(own.max_stacks, k) or nth(base.max_stacks, k) or math_huge,
+							target.max_stacks_cap or target.max_stacks or math_huge),
+						takes = BLESSING_HITS[name] or false,
+					}
+				end
 			end
 		end
 	end
@@ -594,8 +714,7 @@ local function blessed(entry, slot, n)
 end
 
 -- Whether one of `unit`'s companions has the buff `name`: every client knows a player's companions, also
--- after a hot join (minion_companion_servo_skull_unit_template.lua:215-220), and is told of their buffs
--- (minion_buff_extension.lua:403-441). A companion that is gone has no extension.
+-- after a hot join (minion_companion_servo_skull_unit_template.lua:215-220).
 local function companion_has(unit, name)
 	local spawner = HAS_EXTENSION(unit, "companion_spawner_system")
 
@@ -603,9 +722,7 @@ local function companion_has(unit, name)
 		local companions = spawner:companion_units()
 
 		for i = 1, #companions do
-			local buffs = HAS_EXTENSION(companions[i], "buff_system")
-
-			if buffs and buffs:current_stacks(name) > 0 then
+			if has_buff(companions[i], name) then
 				return true
 			end
 		end
@@ -642,7 +759,8 @@ local function attacker_has(rule, unit)
 		local extension = HAS_EXTENSION(unit, "talent_system")
 		local has_special_rule = extension and extension.has_special_rule
 
-		return has_special_rule and has_special_rule(extension, special_rule) == true
+		return has_special_rule and has_special_rule(extension, special_rule) == true and
+			(not rule.while_buff or may_have_buff(unit, rule.while_buff))
 	end
 
 	local extension = HAS_EXTENSION(unit, "unit_data_system")
@@ -705,8 +823,40 @@ local function attacker_fits(rule, entry, n)
 	return false
 end
 
--- The hit `entry` against each rule of the list `rules`: the stacks first, the attacker last.
-local function apply(st, entry, t, rules)
+-- Whether the melee or ranged hit `entry` is on the first enemy of its attacker's shot or swing, and the one before
+-- had the same enemy first, as the Veteran's talent keeps it (its current_unit and new_shot). A hit that kills does
+-- not count for the talent, nor, but after a miss, does one that no shot or swing makes: what the rule leaves out
+-- and OTHER_HITS.
+local function first_again(rule, entry, attack_type, t)
+	local attacker, enemy, profile = entry.attacking_unit, entry.attacked_unit, entry.damage_profile
+
+	if entry.attack_result == "died" or profile == rule.except or OTHER[profile] then
+		return false
+	end
+
+	local shot = SHOTS[attacker]
+
+	if not shot then
+		-- Players alone have talents. The others are enemies, whose hits on players have reports too, or nobody.
+		if not HAS_EXTENSION(attacker, "talent_system") then
+			return false
+		end
+
+		shot = { enemy = false, began = -math_huge, again = false }
+		SHOTS[attacker] = shot
+	end
+
+	if t - shot.began > (attack_type == "melee" and SWING or SHOT) then
+		shot.again = shot.enemy == enemy
+		shot.enemy, shot.began = enemy, t
+	end
+
+	return shot.again and shot.enemy == enemy
+end
+
+-- The hit `entry` against each rule of the list `rules`: the stacks first, the attacker last; `again`: what
+-- first_again says of it. A source that this hit, or another of the frame, has renewed already asks no more.
+local function apply(st, entry, t, rules, again)
 	local hits, seen_n = st.hits, st.seen_n
 	local damage, result = entry.damage or 0, entry.attack_result
 
@@ -715,7 +865,8 @@ local function apply(st, entry, t, rules)
 		local slot = rule.slot
 		local n = seen_n[slot]
 
-		if n >= rule.from and n <= rule.to and (not rule.crit or entry.is_critical_strike) then
+		if n >= rule.from and n <= rule.to and hits[slot] ~= t and (not rule.crit or entry.is_critical_strike) and
+				(not rule.again or again) and entry.damage_profile ~= rule.except then
 			local when = rule.when
 			local renews
 
@@ -724,8 +875,7 @@ local function apply(st, entry, t, rules)
 			elseif when == UNSHIELDED_HIT then
 				renews = result ~= "shield_blocked" and result ~= "shield_absorbed"
 			else
-				renews = damage > 0 and (when == DAMAGE or result == "damaged") and
-					entry.damage_profile ~= rule.except
+				renews = damage > 0 and (when == DAMAGE or result == "damaged")
 			end
 
 			if renews and (not rule.attacker or attacker_fits(rule, entry, n)) then
@@ -739,7 +889,8 @@ end
 -- gameplay time `t`: writes st.hits[slot] for every source it renews. The stacks are those of the last
 -- poll (st.seen_n, the timer model), so a hit on an enemy without the source can count too. That does no
 -- harm, nor does a report that arrives before the stack it applied: a hit older than the buff's own
--- start counts for nothing (the timer model).
+-- start counts for nothing (the timer model). `st` is false or nil for an enemy without a state: its report then
+-- says only which enemy a shot or swing hit first.
 function Renewals.note(st, entry, t)
 	local attack_type, profile = entry.attack_type, entry.damage_profile
 	local by_profile = BY_PROFILE or compile()
@@ -749,17 +900,22 @@ function Renewals.note(st, entry, t)
 		return
 	end
 
+	-- A report without an attack type has none of these.
+	local by_type = not NO_PROC[profile] and BY_TYPE[attack_type]
+	local again = by_type and by_type.again and first_again(by_type.again, entry, attack_type, t)
+
+	if not st then
+		return
+	end
+
 	local rules = by_profile[profile]
 
 	if rules then
 		apply(st, entry, t, rules)
 	end
 
-	-- A report without an attack type has none of these.
-	rules = BY_TYPE[attack_type]
-
-	if rules and not NO_PROC[profile] then
-		apply(st, entry, t, rules)
+	if by_type then
+		apply(st, entry, t, by_type, again)
 	end
 end
 
@@ -767,6 +923,7 @@ end
 function Renewals.reset()
 	table_clear(BOSS_STATES)
 	table_clear(ITEMS)
+	table_clear(SHOTS)
 end
 
 return Renewals

@@ -41,7 +41,7 @@ return {
 	end,
 
 	-- DamageProfileTemplates: the profiles of the hits that renew a timed source (HealthbarsRenewals.lua),
-	-- the burn's tick, melee ones and an explosion without rules, each with its name
+	-- the burn's tick, melee ones, arcs, a push and an explosion without rules, each with its name
 	-- (damage_profile_templates.lua:85-87) and the flags the mod reads; test_audit.lua holds the names
 	-- and the flags of the rules' profiles against the game's.
 	["scripts/settings/damage/damage_profile_templates"] = function()
@@ -65,6 +65,10 @@ return {
 			ogryn_thumper_p1_m2_default ogryn_thumper_p1_m2_default_instant close_force_staff_demolition
 			default_force_staff_demolition close_force_staff_p4_demolition force_staff_p4_demolition
 			arc_grenade_chain_jump_damage dauntless_buff_drone adamant_companion_initial_pounce
+			powermaul_p3_light_linesman powermaul_p3_light_tank powermaul_p3_light_smiter
+			powermaul_p3_light_smiter_pushfollow powermaul_p3_heavy_tank powermaul_p3_heavy_smiter arc_grenade
+			cryptic_discharge_explosion force_field_explosion_damage cryptic_overload_keystone_debuff_explosion
+			arc_rifle_arc_chain_lightning_link_damage discharge_chain_jump_damage force_field_chain_jump_damage ogryn_push
 			zealot_dash_impact ogryn_charge_impact ogryn_charge_impact_damage adamant_charge_impact slide_knockdown
 			ogryn_dodge_impact push_test psyker_shield_stagger dauntless_whip dauntless_whip_flay
 			hordes_buff_damage_reflection_hit hordes_buff_high_damage_reflection_hit zealot_throwing_knives
@@ -73,7 +77,8 @@ return {
 			krak_grenade_impact fire_grenade_impact adamant_grenade_impact ogryn_grenade_impact ogryn_grenade_box_impact
 			ogryn_grenade_box_cluster_impact ogryn_friendly_rock_impact broker_flash_grenade_impact
 			broker_missile_launcher_impact
-			default_lasgun_killshot heavy_powersword_active forcesword_force_slash_middle powermaul_weapon_special]]
+			default_lasgun_killshot default_meltagun_secondary heavy_powersword_active forcesword_force_slash_middle
+			powermaul_weapon_special]]
 			):gmatch("%S+") do
 			templates[name] = { name = name }
 		end

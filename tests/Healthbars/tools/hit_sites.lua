@@ -7,8 +7,9 @@
 -- One string per site, sorted, the file relative to the game source:
 --   <file> profile <name> x<n>        how often the file names a damage profile of the rules
 --   <file> name <name> x<n>            likewise a profile flag or a talent's buff the rules ask for, or one
---                                      of Sites.UNUSED
+--                                      of Sites.BUFFS or Sites.UNUSED
 --                                      (not in the sound and UI settings, whose keys are weapon names)
+--   <file> text <text> x<n>            likewise one of Sites.TEXTS
 --   <file> code <definition> | <line>  a line of an applier's definition (Sites.APPLIERS) that says what
 --                                      applies which buff when (TELLING), each once
 --
@@ -26,6 +27,10 @@ local ACTIONS = "scripts/extension_systems/weapon/actions/"
 local SHELLS = "scripts/settings/equipment/weapon_templates/shotguns/settings_templates/shotgun_shotshell_templates.lua"
 local DRONE = "scripts/extension_systems/proximity/side_relation_gameplay_logic/proximity_dauntless_area_buff_drone.lua"
 local FLAMER_GAS = "scripts/settings/projectile/flamer_gas_templates.lua"
+local ARC_SOURCES = "scripts/settings/fx/effect_templates/arc_chain_lightning_source/"
+local POWER_MAULS = "scripts/settings/equipment/weapon_templates/power_mauls/"
+local BASE_EXTENSION = "scripts/extension_systems/buff/buff_extension_base.lua"
+local MAUL_BLESSINGS = "scripts/settings/buff/weapon_traits_buff_templates/weapon_traits_bespoke_powermaul_p3_buff_templates.lua"
 
 -- Names that no weapon or talent of the game uses, but that would need a rule if one did: the saw's
 -- profile and coatings, the shells, the talents that apply a source or their buffs, the two Hive Scum
@@ -34,6 +39,17 @@ Sites.UNUSED = { "saw_heavy_smiter_ap", "saw_p1_coating_poison_burn_plus_brittle
 	"saw_p1_coating_poison_bleed_plus_brittleness", "shotgun_p3_m1_hip_special", "shotgun_p3_m1_ads_special",
 	"veteran_crits_apply_rending", "dauntless_passive_first_target_hit_gets_burn", "dauntless_ability_whip_brittleness",
 	"broker_passive_melee_apply_brittleness_stack", "broker_passive_ranged_apply_brittleness_stack" }
+
+-- Buffs that a rule or a blessing's function rests on without its table naming them: the electrocutions that the hits
+-- of the Skitarius's rule come with, what applies them at every hit of his power maul, the stun of that maul's
+-- blessings, which electrocutes without such a hit, and the blessed blade.
+Sites.BUFFS = { "arc_spread_target", "arc_grenade_spread_target", "arc_ability_spread_target", "cryptic_discharge_shock",
+	"cryptic_overload_keystone_increase_damage_taken_debuff", "powermaul_p3_shock_effect_long",
+	"powermaul_always_shock_hit", "power_maul_sticky_tick", "power_maul_stun", "melee_power_bonus_on_bless" }
+
+-- The attack types that are rules of their own, as the game's code writes them: a new hit of one needs the rule to
+-- hold for it too.
+Sites.TEXTS = { "attack_types.arc", "attack_types.push" }
 
 -- The definitions the rules follow from: { file, the definition's first line, plain text; all = true for
 -- each of its lines instead of the telling ones }.
@@ -89,6 +105,10 @@ Sites.APPLIERS = {
 	{ TALENT_BUFFS .. "dauntless_buff_templates.lua", "templates.dauntless_passive_burn_on_melee_hit = {" },
 	{ TALENT_BUFFS .. "ogryn_buff_templates.lua", "templates.ogryn_explosions_burn = {" },
 	{ TALENT_BUFFS .. "ogryn_buff_templates.lua", "local ogryn_explosions_burn_blacklist = {", all = true },
+	{ CHECKS, "CheckProcFunctions.on_ranged_hit = function (params, template_data, template_context, t)" },
+	{ TALENT_BUFFS .. "ogryn_buff_templates.lua", "templates.ogryn_ranged_stance = {" },
+	{ TALENT_BUFFS .. "ogryn_buff_templates.lua", "local max_burn_stacks = talent_settings_1.combat_ability_1.max_stacks" },
+	{ TALENT_BUFFS .. "ogryn_buff_templates.lua", "templates.ogryn_ranged_stance_fire_shots = {", all = true },
 	-- The shotguns' shells.
 	{ ACTIONS .. "action_shoot_pellets.lua", "ActionShootPellets._add_shotshell_buff = function (self, t, buff_name, " ..
 		"shotshell_template, hit_unit, player_unit, damage_config, weapon_item, number_of_hits)" },
@@ -105,13 +125,55 @@ Sites.APPLIERS = {
 	{ WEAPON_BUFFS, "templates.combatsword_p2_weapon_special_debuff = {" },
 	-- Brittleness by a bleed's ticks and by talents (the blessings: tools/blessings.lua).
 	{ WEAPON_BUFFS, "templates.bleed = {" },
-	{ "scripts/settings/fx/effect_templates/arc_chain_lightning_source/arc_grenade_chain_lightning_source.lua",
-		"local arc_chain_damage_settings = {" },
-	{ "scripts/settings/fx/effect_templates/arc_chain_lightning_source/arc_grenade_chain_lightning_source.lua",
-		"local function _on_chain_node_add_func(node, context)" },
+	{ ARC_SOURCES .. "arc_grenade_chain_lightning_source.lua", "local arc_chain_damage_settings = {" },
+	{ ARC_SOURCES .. "arc_grenade_chain_lightning_source.lua", "local function _on_chain_node_add_func(node, context)" },
 	{ DRONE, "ProximityDauntlessAreaBuffDrone._trigger_pulse = function (self, t, progress)" },
 	{ DRONE, "ProximityDauntlessAreaBuffDrone._add_buff_to_unit = function (self, t, unit)" },
 	{ TALENT_BUFFS .. "adamant_buff_templates.lua", "templates.adamant_dog_applies_brittleness = {" },
+	{ TALENT_BUFFS .. "veteran_buff_templates.lua", "templates.veteran_consecutive_hits_apply_rending = {", all = true },
+	{ TALENT_BUFFS .. "ogryn_buff_templates.lua", "templates.ogryn_pushing_applies_brittleness = {", all = true },
+	{ "scripts/utilities/attack/push_attack.lua", "PushAttack.push = function (physics_world, push_position, " ..
+		"push_direction, rewind_ms, power_level, push_settings, attacking_unit, is_predicted, optional_weapon_item, weak_push)",
+		all = true },
+	-- The Skitarius's electrocutions, whose owner's talents are told of each, a renewal at the cap or by its time alone
+	-- too: with every arc, each hit of his power maul, the other power maul's special and four explosions. Without a
+	-- hit: the stun of his power maul's blessings.
+	{ BASE_EXTENSION, "BuffExtensionBase._proc_on_buff_event = function (self, template_name, buff_instance, " ..
+		"proc_event_name)", all = true },
+	{ BASE_EXTENSION, "BuffExtensionBase._check_max_stacks_cap = function (self, template, t)", all = true },
+	{ BASE_EXTENSION, "BuffExtensionBase.refresh_duration_of_stacking_buff = function (self, buff_name, t)", all = true },
+	{ TALENT_BUFFS .. "cryptic_buff_templates.lua", "templates.cryptic_electrocution_applies_brittleness = {", all = true },
+	{ ACTIONS .. "utilities/chain_lightning_action.lua", "ChainLightningAction.make_chain_from_target = function " ..
+		"(chain_lightning_action_data, root_target_unit, t)", all = true },
+	{ ACTIONS .. "action_shoot_hit_scan.lua", "function _on_chain_node_add_func(node, context)", all = true },
+	{ ACTIONS .. "action_sweep.lua", "function _on_chain_node_add_func(node, context)", all = true },
+	{ ARC_SOURCES .. "arc_chain_lightning_source_utils.lua", "ChainLightningSourceUtils.start_chain_from_unit = function " ..
+		"(chain_lightning_data, is_server, player_unit, chain_source_unit, attack_origin_pos, attack_direction, " ..
+		"chain_settings, t)", all = true },
+	{ ARC_SOURCES .. "discharge_ability_arc_chain_lightning_source.lua", "local arc_chain_damage_settings = {" },
+	{ ARC_SOURCES .. "discharge_ability_arc_chain_lightning_source.lua",
+		"local function _on_chain_node_add_func(node, context)" },
+	{ ARC_SOURCES .. "force_field_arc_chain_lightning_source.lua", "local arc_chain_damage_settings = {" },
+	{ ARC_SOURCES .. "force_field_arc_chain_lightning_source.lua", "local function _on_chain_node_add_func(node, context)" },
+	{ WEAPON_BUFFS, "templates.powermaul_always_shock_hit = {", all = true },
+	{ WEAPON_BUFFS, "templates.power_maul_stun = {" },
+	{ MAUL_BLESSINGS, "templates.weapon_trait_bespoke_powermaul_p3_block_has_chance_to_stun = {" },
+	{ MAUL_BLESSINGS, "templates.weapon_trait_bespoke_powermaul_p3_staggering_hits_has_chance_to_stun = {" },
+	{ WEAPON_BUFFS, "local function _shock_effect_buff_generator(duration, optional_particle_effect_name, " ..
+		"optional_looping_wwise_event_start, optional_looping_wwise_event_stop)" },
+	{ WEAPON_BUFFS, "templates.shockmaul_stun_interval = {" },
+	{ WEAPON_BUFFS, "templates.arc_spread_target.keywords = {" },
+	{ WEAPON_BUFFS, "templates.arc_grenade_spread_target.keywords = {" },
+	{ WEAPON_BUFFS, "templates.arc_ability_spread_target.keywords = {" },
+	{ WEAPON_BUFFS, "templates.cryptic_discharge_shock = {" },
+	{ TALENT_BUFFS .. "cryptic_buff_templates.lua", "templates.cryptic_overload_keystone_increase_damage_taken_debuff = {" },
+	{ ACTIONS .. "action_sweep.lua",
+		"ActionSweep._update_hit_stickyness = function (self, dt, t, action_sweep_component, hit_stickyness_settings)" },
+	{ POWER_MAULS .. "powermaul_p1_m1.lua", "local hit_stickyness_settings_light = {" },
+	{ POWER_MAULS .. "powermaul_p1_m2.lua", "local hit_stickyness_settings_light = {" },
+	{ "scripts/extension_systems/weapon/weapon_system.lua", "WeaponSystem._handle_explosion_on_hit_buffs = function (self, " ..
+		"explosion_template, attacking_unit_owner_unit, hit_unit, item_or_nil, t, optional_attacking_unit_owner_unit)" },
+	{ WEAPON_BUFFS, "templates.melee_power_bonus_on_bless = {" },
 	-- How a weapon's blessings become buffs.
 	{ "scripts/extension_systems/weapon/utilities/weapon_tweak_templates.lua", "WeaponTweakTemplates.extract_trait_buffs " ..
 		"= function (weapon_template, buffs, traits)", all = true },
@@ -120,7 +182,8 @@ Sites.APPLIERS = {
 -- What such a line contains, plain text; the rest is effects, sounds, ranges and brackets.
 local TELLING = { "buff_name", "buff_template_name", "damage_profile", "proc", "stacks", "explosion_template", "explode_",
 	"return", "buff_to_add", "buff_extension:", "special_active", "special_charges", "modifier_per_charge", "weapon_special",
-	"_debuff\",", "== \"shield\"", "sticky_attack", "initial_pounce", "special_rule", "attack_type" }
+	"_debuff\",", "== \"shield\"", "sticky_attack", "initial_pounce", "special_rule", "attack_type",
+	"keywords.electrocuted" }
 
 local function telling(line)
 	for i = 1, #TELLING do
@@ -133,8 +196,8 @@ local function telling(line)
 end
 
 -- The sites in `files`, a list of { path relative to the game source, text }, for the damage profile
--- names `profiles` and the other `names` (lists), with `appliers` (default Sites.APPLIERS). Returns the
--- sorted list of strings.
+-- names `profiles` and the other `names` (lists), with `appliers` (default Sites.APPLIERS), and Sites.TEXTS.
+-- Returns the sorted list of strings.
 function Sites.scan_texts(files, profiles, names, appliers)
 	local sites, tracked, text_of = {}, {}, {}
 
@@ -161,6 +224,14 @@ function Sites.scan_texts(files, profiles, names, appliers)
 
 		for name, n in pairs(counts) do
 			sites[#sites + 1] = string.format("%s %s %s x%d", file[1], tracked[name], name, n)
+		end
+
+		for _, text in ipairs(Sites.TEXTS) do
+			local _, n = (file[2] .. "\n"):gsub(text:gsub("%.", "%%.") .. "[^%w_]", "")
+
+			if n > 0 then
+				sites[#sites + 1] = string.format("%s text %s x%d", file[1], text, n)
+			end
 		end
 	end
 
@@ -199,8 +270,8 @@ function Sites.scan_texts(files, profiles, names, appliers)
 end
 
 -- What the mod's rules (Renewals.SOURCES, OWN_HITS, OTHER_HITS) name, each once, sorted: the damage
--- profiles, the exceptions among them, and the profile flags, the talents' and companions' buffs and the
--- special rules with Sites.UNUSED.
+-- profiles, the exceptions among them, and the profile flags, the talents', companions' and players' buffs and the
+-- special rules with Sites.BUFFS and Sites.UNUSED.
 function Sites.names(Renewals)
 	local lists, seen = { profiles = {}, others = {} }, {}
 
@@ -211,22 +282,29 @@ function Sites.names(Renewals)
 		end
 	end
 
+	local function add_rule(rule)
+		add(lists.profiles, rule.except)
+		add(lists.others, rule.talent)
+		add(lists.others, rule.companion)
+		add(lists.others, rule.special_rule)
+		add(lists.others, rule.while_buff)
+	end
+
 	for _, source in ipairs(Renewals.SOURCES) do
 		for name, rule in pairs(source[2]) do
 			add(lists.profiles, name)
-			add(lists.others, rule.talent)
-			add(lists.others, rule.companion)
-			add(lists.others, rule.special_rule)
+			add_rule(rule)
 		end
 
 		for flag, rule in pairs(source.flags or {}) do
 			add(lists.others, flag)
-			add(lists.others, rule.talent)
+			add_rule(rule)
 		end
 
-		for _, rule in pairs(source.types or {}) do
-			add(lists.profiles, rule.except)
-			add(lists.others, rule.talent)
+		for _, rules in pairs(source.types or {}) do
+			for _, rule in ipairs(rules) do
+				add_rule(rule)
+			end
 		end
 	end
 
@@ -236,8 +314,10 @@ function Sites.names(Renewals)
 		end
 	end
 
-	for _, name in ipairs(Sites.UNUSED) do
-		add(lists.others, name)
+	for _, list in ipairs({ Sites.BUFFS, Sites.UNUSED }) do
+		for _, name in ipairs(list) do
+			add(lists.others, name)
+		end
 	end
 
 	table.sort(lists.profiles)

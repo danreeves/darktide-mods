@@ -1000,13 +1000,18 @@ stats many of the weapons never get it to 8. [The game's stagger functions run o
 times, at power level 500 and every weapon stat, without talents or other blessings.]
 
 Scene 17 without an Ogryn: a Power Sword with Supercharge, 1 to 4 stacks a hit with its special on, hits without it
-between them. A Combat Axe or another weapon with Thunderous renews with every hit, so it has none to leave out.
+between them; not a Veteran whose talent makes repeated hits brittle, as those then renew it too. A Combat Axe or
+another weapon with Thunderous renews with every hit, so it has none to leave out.
 
 `rending_burn_debuff` (renewed at 20) has no scene of its own: 5 and 6 test it too if the weapon has Penetrating Flame,
 and 10 if the maul has Burning Persecution. The rules that no scene tests rest on test_renewals.lua and
-tools/blessings.lua alone: Burn by the servo skull, a Sister's melee hits, an Ogryn's explosions and the maul's special
-attack; Warpfire by critical hits; Brittleness by the arc grenade, the drone, the dog, a bleed's ticks and the blessings
-that ask for another hit than 17's, such as one on a weakspot; pushes and explosions of a weapon with a blessing.
+tools/blessings.lua alone: Burn by the servo skull, a Sister's melee hits, an Ogryn's explosions, his shots in his ranged
+stance and the maul's special attack; Warpfire by critical hits; Brittleness by the arc grenade, the drone, the dog, a
+Veteran's repeated hits, an Ogryn's pushes, a Skitarius's electrocutions, a bleed's ticks and the blessings that ask for
+another hit than 17's, such as one on a weakspot (the combat sword p4's, with its blade blessed); pushes and explosions
+of a weapon with a blessing. A Veteran's hit counts where the order of the reports says that his last two shots or swings
+hit the same enemy first; with a bolter, bolt pistol or plasma gun log it on one enemy alone, as the blast of the shell
+can renew another one than the shot hit.
 
 Scenes 5 and 6 test nothing while the stacks still rise: a flamer renews only at its own maximum, 8 to 16 stacks by its
 burn stat, which one charge or clip often does not reach. The 3 m matter too: from about 0.8 of the flame's range on

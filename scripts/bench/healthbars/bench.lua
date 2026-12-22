@@ -378,10 +378,12 @@ package.preload["scripts/settings/buff/buff_templates"] = function() return BUFF
 
 -- The game's DamageProfileTemplates, for the reports of the fight's hits and what a client's Time (s)
 -- looks up of them (HealthbarsRenewals.lua): the fight's shot, a rifle's, which renews nothing, and
--- the profiles of the mod's rules that no hit here has.
+-- the profiles of the mod's rules that no hit here has, with their flags (test_audit.lua holds them against the
+-- tests' own stand-ins).
 local DAMAGE_PROFILES = {}
 
-for name in ([[default_lasgun_killshot phosphor_pistol_m1_m1_dmg phosphor_pistol_backblast_explosion
+for name in ([[default_lasgun_killshot default_meltagun_secondary
+	phosphor_pistol_m1_m1_dmg phosphor_pistol_backblast_explosion
 	default_flamer_assault default_flamer_assault_burst default_flamer_pistol_assault
 	default_flamer_pistol_assault_double default_flamer_pistol_assault_burst
 	default_flamer_pistol_assault_burst_double companion_servo_skull_flamer
@@ -398,6 +400,9 @@ for name in ([[default_lasgun_killshot phosphor_pistol_m1_m1_dmg phosphor_pistol
 	ogryn_thumper_p1_m2_default ogryn_thumper_p1_m2_default_instant close_force_staff_demolition
 	default_force_staff_demolition close_force_staff_p4_demolition force_staff_p4_demolition
 	arc_grenade_chain_jump_damage dauntless_buff_drone adamant_companion_initial_pounce bleeding
+	powermaul_p3_light_linesman powermaul_p3_light_tank powermaul_p3_light_smiter
+	powermaul_p3_light_smiter_pushfollow powermaul_p3_heavy_tank powermaul_p3_heavy_smiter powermaul_weapon_special
+	arc_grenade cryptic_discharge_explosion force_field_explosion_damage cryptic_overload_keystone_debuff_explosion
 	zealot_dash_impact ogryn_charge_impact ogryn_charge_impact_damage adamant_charge_impact slide_knockdown
 	ogryn_dodge_impact push_test psyker_shield_stagger dauntless_whip dauntless_whip_flay
 	hordes_buff_damage_reflection_hit hordes_buff_high_damage_reflection_hit zealot_throwing_knives
@@ -412,7 +417,19 @@ end
 DAMAGE_PROFILES.force_staff_ball.force_staff_primary = true
 DAMAGE_PROFILES.default_warpfire_assault_burst.force_staff_primary = true
 DAMAGE_PROFILES.saw_heavy_sticky_ap_rip.skip_on_hit_proc = true
+DAMAGE_PROFILES.powermaul_weapon_special.skip_on_hit_proc = true
 DAMAGE_PROFILES.adamant_companion_initial_pounce.initial_pounce = true
+
+for name in ([[light_combatsword_p2_special maul_2h_p1_m1_special_shout powermaul_p3_pushfollow_special
+	powermaul_weapon_special]]):gmatch("%S+") do
+	DAMAGE_PROFILES[name].weapon_special = true
+end
+
+for name in ([[close_gauntlet_demolitions close_special_gauntlet_demolitions default_gauntlet_demolitions
+	ogryn_thumper_p1_m2_close ogryn_thumper_p1_m2_close_instant ogryn_thumper_p1_m2_default
+	ogryn_thumper_p1_m2_default_instant]]):gmatch("%S+") do
+	DAMAGE_PROFILES[name].count_as_ranged_attack = true
+end
 
 package.preload["scripts/settings/damage/damage_profile_templates"] = function() return DAMAGE_PROFILES end
 
