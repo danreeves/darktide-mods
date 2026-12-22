@@ -835,10 +835,49 @@ local function count_full_writes(Status)
 	return counts
 end
 
+-- Watches a full write's marking, by state: `presented`, the entries Status.present_marked presented
+-- since the last Status.unmark, and `left`, the active entries Status.mark_unplaced found unmarked
+-- (nil until it runs after that unmark). present_marked marks each entry it presents, so after a full
+-- write `left` is the active entries it did not present (a ninth debuff), never more: mark_unplaced
+-- would mark the others again, with a second text_of and color_of each.
+local function watch_marking(Status)
+	local unmark, present_marked, mark_unplaced = Status.unmark, Status.present_marked, Status.mark_unplaced
+	local marking = { presented = {}, left = {} }
+
+	Status.unmark = function(st)
+		marking.presented[st], marking.left[st] = 0, nil
+
+		return unmark(st)
+	end
+
+	Status.present_marked = function(st, i)
+		marking.presented[st] = (marking.presented[st] or 0) + 1
+
+		return present_marked(st, i)
+	end
+
+	Status.mark_unplaced = function(st)
+		local shown_on, list, left = st.shown_on, st.list, 0
+
+		for k = 1, st.n do
+			if not shown_on[list[k]] then
+				left = left + 1
+			end
+		end
+
+		marking.left[st] = left
+
+		return mark_unplaced(st)
+	end
+
+	return marking
+end
+
 -- One write of a tested cache and its twin under the writer's condition: the tested one as Path R
 -- writes it, the twin in full (its key emptied first, so the texts-only rewrite cannot run). Returns
 -- the tested cache's path ("texts", "full" or "none" for nothing active) and the first difference
--- between the two caches or the two states (nil for none). The caller polled both states alike.
+-- between the two caches or the two states, or of a full write's marking from watch_marking's rule
+-- (nil for none). The caller polled both states alike.
 local function write_twins(Layout, Status, w, rev)
 	local st, ref = w.st, w.ref
 
@@ -861,6 +900,15 @@ local function write_twins(Layout, Status, w, rev)
 		return path, "returned " .. m .. " vs " .. m_ref
 	end
 
+	if path == "full" then
+		local presented, left = w.marking.presented[st] or 0, w.marking.left[st]
+
+		if left ~= n - presented then
+			return path, string.format("mark_unplaced found %s of %d active entries unmarked, against %d not presented",
+				tostring(left), n, n - presented)
+		end
+	end
+
 	return path, slot_caches_differ(w.cache, w.ref_cache) or baselines_differ(st, ref, Status.COUNT)
 end
 
@@ -874,8 +922,10 @@ local function write_cases(t, sources)
 	local fake = engine:fake({ expire = false })
 	local grids = { Layout.overhead_grid(120, 6), Layout.overhead_grid(200, 10) }
 	local w = { st = engine:state(), ref = engine:state(), cache = false, ref_cache = false, grid = grids[1], row = false,
-		fulls = count_full_writes(Status) }
+		fulls = count_full_writes(Status), marking = false }
 	local results = {}
+
+	w.marking = watch_marking(Status)
 	local now = 0
 
 	-- A poll of both states.
@@ -1087,7 +1137,7 @@ end
 -- entry at once (the ninth debuff was never presented), 200 polls with nothing changed, Stagger off
 -- (the ninth debuff gets a slot) and back (its record goes to another entry), then Stagger's
 -- seconds (texts only, past the record the ninth debuff no longer holds). Returns { steps = { name,
--- expected, path, problem }, active, drawn: the first step's active entries and drawn slots,
+-- expected, path, problem, left: a full write's active entries left to Status.mark_unplaced }, active, drawn: the first step's active entries and drawn slots,
 -- writes, marks, quiet: the tested state's writes, the marked state's markings and the first
 -- difference over the 200 polls, stale: whether the ninth debuff's last record holds another entry
 -- before the last step }.
@@ -1096,8 +1146,10 @@ local function ninth_debuff(t, sources)
 	local fake = engine:fake({ expire = false })
 	local gunner = engine.BREEDS.gunner
 	local w = { st = Status.new_state(gunner, 0), ref = Status.new_state(gunner, 0), cache = false, ref_cache = false,
-		grid = Layout.overhead_grid(120, 6), row = false, fulls = count_full_writes(Status) }
+		grid = Layout.overhead_grid(120, 6), row = false, fulls = count_full_writes(Status), marking = false }
 	local marked = Status.new_state(gunner, 0)
+
+	w.marking = watch_marking(Status)
 	local result = { steps = {}, active = 0, drawn = 0, writes = 0, marks = 0, stale = false }
 	local writes, marks = 0, 0
 	local now = 0
@@ -1117,7 +1169,7 @@ local function ninth_debuff(t, sources)
 		Status.step(marked, fake, "unit", 3)
 
 		local rev, row = engine.revision, w.row
-		local path, problem = "none", nil
+		local path, problem, left = "none", nil, nil
 
 		if w.st.dirty ~= marked.dirty then
 			problem = string.format("dirty after the poll: %s vs %s", tostring(w.st.dirty), tostring(marked.dirty))
@@ -1129,6 +1181,10 @@ local function ninth_debuff(t, sources)
 			path, twin_problem = write_twins(Layout, Status, w, rev)
 			problem = problem or twin_problem
 			writes = writes + 1
+
+			if path == "full" then
+				left = w.marking.left[w.st]
+			end
 		end
 
 		if marked.dirty or marked.applied_revision ~= rev or marked.applied_label_row ~= row then
@@ -1137,13 +1193,13 @@ local function ninth_debuff(t, sources)
 			marks = marks + 1
 		end
 
-		return path, problem or baselines_differ(w.st, marked, Status.COUNT)
+		return path, problem or baselines_differ(w.st, marked, Status.COUNT), left
 	end
 
 	local function case(name, expected, change)
-		local path, problem = step(change)
+		local path, problem, left = step(change)
 
-		result.steps[#result.steps + 1] = { name = name, expected = expected, path = path, problem = problem }
+		result.steps[#result.steps + 1] = { name = name, expected = expected, path = path, problem = problem, left = left }
 	end
 
 	case("every entry at once, the ninth debuff without a slot", "full", function()
@@ -1205,6 +1261,7 @@ local function write_fuzz(t, sources, seed, steps)
 	local rnd = lcg(seed)
 	local names = engine.fixture.names
 	local fulls = count_full_writes(Status)
+	local marking = watch_marking(Status)
 	local grids = { Layout.overhead_grid(120, 6), Layout.overhead_grid(200, 10) }
 	local choices = { { "dot_numbers_only", { true, false } }, { "dot_text_font_size", { 10, 14, 24 } },
 		{ "debuff_text_font_size", { 10, 14, 24 } }, { "stagger", { true, false } } }
@@ -1232,7 +1289,7 @@ local function write_fuzz(t, sources, seed, steps)
 
 		enemies[k] = { fake = engine:fake({ timing = game and "game" or nil, expire = game or k == 1 }), game = game,
 			st = Status.new_state(breeds[k], 0), ref = Status.new_state(breeds[k], 0), cache = false, ref_cache = false,
-			grid = grids[1], row = false, combo = 3, fulls = fulls, own = own }
+			grid = grids[1], row = false, combo = 3, fulls = fulls, marking = marking, own = own }
 	end
 
 	local function pick(w)
@@ -1407,6 +1464,8 @@ local GUARD_DEFECTS = {
 		"\t\tif not shown_on[i] then\n\t\t\tshown_on[i] = true\n", "\t\tif false then\n\t\t\tshown_on[i] = true\n" },
 	{ "Status.mark_unplaced without the unplaced entries' texts", STATUS_PATH,
 		"\t\t\tshown_on[i] = true\n\t\t\tst.shown_text[i] = text_of(st, i)\n", "\t\t\tshown_on[i] = true\n" },
+	{ "Status.present_marked not marking the entries it presents", STATUS_PATH,
+		"\tst.shown_on[i] = true\n\tst.shown_text[i] = p.text\n", "\tst.shown_text[i] = p.text\n" },
 }
 
 return {
@@ -2588,6 +2647,11 @@ return {
 
 		t.eq(r.active, 16, "active entries")
 		t.eq(r.drawn, 15, "drawn slots: every entry but the ninth debuff")
+		-- Only the ninth debuff is left to Status.mark_unplaced: present_marked marked every other entry.
+		t.eq(r.steps[1].left, 1, "left to mark_unplaced with the ninth debuff without a slot")
+		t.eq(r.steps[2].left, 0, "left to mark_unplaced with every entry in a slot")
+		t.eq(r.steps[3].left, 1, "left to mark_unplaced with the ninth debuff without a slot again")
+		t.eq(r.steps[4].left, nil, "no mark_unplaced in a texts-only rewrite")
 		t.eq(r.quiet, nil, "200 polls with nothing changed: against the marked state")
 		t.eq(r.writes, 0, "200 polls with nothing changed: writes")
 		t.eq(r.marks, 0, "200 polls with nothing changed: the marked state's")
@@ -2611,7 +2675,7 @@ return {
 		end
 	end },
 
-	{ "the write tests catch each texts-only guard removed alone, and a ninth debuff left unmarked", function(t)
+	{ "the write tests catch each texts-only guard removed alone, and a full write leaving entries unmarked", function(t)
 		for _, defect in ipairs(GUARD_DEFECTS) do
 			local sources = planted(t, defect[2], defect[3], defect[4])
 			local caught = {}
