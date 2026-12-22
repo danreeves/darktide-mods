@@ -668,8 +668,11 @@ Optional, if the maintainer wants them: R-05 and CMP-08 (UIThrottle, after a res
 
 ## Protocol: increment 14, timers (D1)
 
-Increment 14's in-game session (#157, #159; its design's section 8, decisions D9 (a) and D10 (a)): solo, the Psykhanium
-as host, steps 1, 2 and 4 to 7 below, step 3 (the Mortis multiplier) as the maintainer likes. The client's timing, a
+Increment 14's in-game protocol (#157, #159; its design's section 8, decisions D9 (a) and D10 (a)): solo, the Psykhanium
+as host, steps 1, 2 and 4 to 7 below, step 3 (the Mortis multiplier) as the maintainer likes. Run on 2026-12-21 on
+`fd96d37`'s mod files, and in part again on 2026-12-22 on `f463c54`'s: timer sections on the host and by a client's
+rules, and of step 6 R-20, R-25's measured runs, PF-07's Time (s) row and R-27 (what ran of each row: regression tests,
+"Increment 14's sessions"; performance report 7.27). What the runs taught is in the steps below. The client's timing, a
 hot join, real latency, the burning multiplier of a remote owner on a client and a dedicated server's frames need a
 second player (the plan's checkpoint D2); the offline pair of tests/Healthbars/support/fake_buff_extension.lua and
 step 7's census and shadow stand for them until then.
@@ -681,13 +684,16 @@ Set-up:
 2. A fresh game start, no reload; DMF, Healthbars, LuaExec and at most one unrelated mod; frame generation off and
    2560×1440 at HUD scale 100 % (see "Rules").
 3. Settings change only through `settings_apply` and go back with `settings_restore` before any game-state change; the
-   settings file is compared before and after: the tester's values plus exactly `warpfire_display = "stacks"`, which DMF
-   saves at its default at the first load. Never a public mission.
+   settings file is compared before and after: the tester's values plus only the settings the file did not have yet,
+   which DMF saves at their defaults at the first load: `warpfire_display = "stacks"`, and increment 13's three
+   Sanctification settings in a file from before it. Never a public mission.
 4. The timer session's tools (see "Commands"): `timer_rec` and `timer_dump`, `hold`, `pause_kw`, `peer`, `glyphs`,
    `census` and the `dots7` load. All of them but `peer` and `glyphs` run as host in the Psykhanium, on the harness's
    own enemies. Every buff change and keyword runs inside the frame, at the start of the frame in the `UIManager.update`
    swap, never straight from `dt-cli exec` (see "Rules"); `install` first. The enemies the harness gives a DoT are
-   unkillable first: never kill one by hand during a timer section (its buffs would go with it).
+   unkillable first: never kill one by hand during a timer section (its buffs would go with it). Their damage still adds
+   up, so such an enemy can be left at 0 health, and the next hit or shove kills it once it is killable again: `despawn`
+   and spawn fresh enemies for each step after one with DoTs.
 5. "Every timed display in Time (s)" is this `settings_apply`, with the breeds of step 2 shown with their DoTs and
    debuffs (Poxwalkers and monsters are off by default):
 
@@ -718,7 +724,8 @@ and then, offline, `luajit tests/Healthbars/tools/timer_check.lua header.lua row
 section with the tester's own shotgun or flamer hits). It runs the reference timer model
 (tests/Healthbars/support/timer_reference.lua) on the recorded fields, prints a line per watch and indicator and the
 first failures, and exits with 1 on any. A section's columns hold `frames` frames (12,000 by default, about 75 s at
-160 fps); a full one ends it (`full: frames`), so record each step's effects in sections of their own.
+160 fps); a full one ends it (`full: frames`), so record each step's effects in sections of their own, and give a
+section that waits for the tester (steps 5 and 7) more, such as `frames = 60000`.
 
 What timer_rec records, per frame after the game's update: the gameplay time and the frame's length; per watched
 indicator its slot's text (the state's shown baseline, what the writer last wrote into Path R's slot cache or the boss
@@ -742,8 +749,8 @@ for Brittleness, combined by the minimum, the removal of the source whose time i
 
 Steps (A: the harness or `dt-cli exec` does it; H: the maintainer by hand):
 
-1. **Smoke** (A, the Psykhanium as host): the settings file (the tester's values plus `warpfire_display`); no Healthbars
-   line in the log; the engine's field check and the timer's flags clean and the time on the gameplay clock:
+1. **Smoke** (A, the Psykhanium as host): the settings file (set-up 3); no Healthbars line in the log; the engine's
+   field check and the timer's flags clean and the time on the gameplay clock:
 
    ```lua
    local status = (rawget(get_mod("Healthbars"), "_hb_runtime").get_status())
@@ -760,10 +767,15 @@ Steps (A: the harness or `dt-cli exec` does it; H: the maintainer by hand):
 2. **Host timers** (A drives, H watches; ISS-157-1, ST-CCB-H, ST-PHB-H, ST-SAN-H, ST-BRT-H, ST-HSB-H, ST-SKC-H,
    ST-THS-H, ST-EMP-H, ST-STG-H and the Time (s) parts of ST-BLD-H, ST-BRN-H, ST-WPF-H, ST-TOX-H): `stop_enemies_loop`,
    `despawn_all`; spawn one Crusher (`chaos_ogryn_executor`), one Poxwalker (`chaos_poxwalker`), one Plague Ogryn
-   (`chaos_plague_ogryn`) and a second Crusher, in that order, then `show_boss_bars`; every timed display in Time (s);
-   a section on the two Crushers, the Poxwalker and boss bar 1 (`units = { 1, 2, 4 }, boss = 1`; Brittleness counts on
-   armoured enemies only). Each effect with `hold` through its
-   build-up, 3-5 s at its count (`seconds`), the release and its drain, then a mid-drain re-add (`add`):
+   (`chaos_plague_ogryn`) and a second Crusher, in that order and side by side, then `show_boss_bars`. A harness
+   `spawn` of one enemy always uses the same spot, so queue the four from an exec of your own, each with
+   `queue_minion_to_spawn` at its own place on the nav mesh, `optional_aggro_state = "passive"` and, as
+   `optional_on_spawned`, the harness's callback, which puts the enemy on the harness's list:
+   `get_mod("LuaExec"):persistent_table("healthbars_bench").state.on_spawned`. The callback exists only once the
+   harness's own `spawn` has run since the game start, so `spawn` one enemy and `despawn` it before. Then every timed
+   display in Time (s) and a section on the two Crushers, the Poxwalker and boss bar 1 (`units = { 1, 2, 4 }, boss = 1`;
+   Brittleness counts on armoured enemies only). Each effect with `hold` through its build-up, 3-5 s at its count
+   (`seconds`), the release and its drain, then a mid-drain re-add (`add`):
    Chordclaw Bleed (`bleed_long`, 18, then `add = 6`), Phosphor Burn (`phosphor_burn`, re-added after 10 s),
    Sanctification (`holy`, 5, then 20), Brittleness (`rending_debuff`, `rending_debuff_medium`, `rending_burn_debuff`,
    `saw_rending_debuff` together; the grenade's
@@ -777,8 +789,8 @@ Steps (A: the harness or `dt-cli exec` does it; H: the maintainer by hand):
    goes on dropping a stack a tick although its progress reads open again (`buff.lua:598-623, 680-700`), which no
    applier does (nothing calls `add_duration_of_stacking_buff` on a DoT) and the model does not follow. `pause_kw` on
    `holy` (`infinite_holy_debuff`) and on `flamer_assault` (`infinite_flamer_assault_debuff`) for 3 s each: `?`, then a
-   number. Stagger: a shove by hand, its seconds as before. Each section stopped and dumped; `timer_check.lua`: no
-   failure.
+   number. Stagger: a shove by hand on a fresh enemy, its seconds as before. Each section stopped and dumped;
+   `timer_check.lua`: no failure.
 3. **Optional (D9): the Mortis multiplier** (ISS-157-1's multiplier): a fresh Crusher as the target and another as the
    owner, which gets `hordes_buff_burning_duration_increase` first (`hold`, `count = 6`; +0.5 a stack); then `holy` and
    `flamer_assault` on the target with `owner =` the owner's index (`hold`): the multiplier is fixed when the buff is
@@ -789,18 +801,44 @@ Steps (A: the harness or `dt-cli exec` does it; H: the maintainer by hand):
 4. **The settings page** (H; ISS-159-1's host half, UT-03's look): Bleed's, Burn's and Toxin's dropdowns end with Time
    (s) in their icon and colour; Warpfire's checkbox unfolds Warpfire display (Stacks, the default, and Time (s)) before
    its colour; every default as before. No tooltip on any dropdown (D4 (a)). Screenshots.
-5. **The client's look** (H looks, A sets; D10 (a); FT-08's three-glyph part, ISS-157-2's display only):
-   `{ op = "peer", peer = "client" }`, then `?` and `~N` on healthbars and a boss bar with step 2's effects held and
-   drained; DOT numbers only (`dot_numbers_only = true`: `?` centred in the effect's colour keeps the slot); text sizes
-   14 and 24 with a `~16`, and `{ op = "glyphs" }` at 10-24 (input for #158: `~16` is expected to wrap at 24, as two
-   digits already do since increment 13's session; at the default 14 measured, not predicted); Skullcrusher held at 8
-   `?`, below 8 a number; Burn `?` while held, `~N` in its tail. Then `{ op = "peer" }`. Screenshots.
-6. **Cost** (A; R-20, R-24, R-25, PF-07, R-27), with frame generation off and fresh Ragers before each run:
+5. **The client's look** (H looks, A sets; D10 (a); FT-08's three-glyph part, ISS-157-2's display only), on fresh
+   enemies as in step 2, with a section over it: `{ op = "peer", peer = "client" }`, then `?` and `~N` on healthbars and
+   a boss bar with step 2's effects held and drained; the debuffs and Chordclaw Bleed below their caps too (for example
+   Skullcrusher 7, Thunderstrike 6, Empyric Shock 3, `bleed_long` 12), as at the cap they show `?` and
+   `timer_check.lua` has no number to judge; DOT numbers only (`dot_numbers_only = true`: `?` centred in the effect's
+   colour keeps the slot); text sizes 14 and 24, for DoTs and debuffs, with two-digit estimates (`~16`), and
+   `{ op = "glyphs" }` at 10-24 (input for #158). Judge a size by `glyphs`' `wraps`, not by its `fits`, as a text just
+   narrower than the box can wrap too, and by `88` and `~88`, not by the number on screen, as a `10` can stay on one
+   line where `88` wraps. Skullcrusher held at 8 `?`, below 8 a number; Burn `?` while held, `~N` in its tail. Then
+   `{ op = "peer" }`. Screenshots.
+6. **Cost** (A; R-20, R-24, R-25, PF-07, R-27), with frame generation off and fresh Ragers before each run. Set "the
+   defaults" explicitly before each run that names them, as `settings_restore` brings back the tester's own display
+   modes: `settings_restore`, the acceptance scene's step 4 with `renegade_berzerker_show_dots` and
+   `renegade_berzerker_show_debuffs` on, then the mod's defaults:
+
+   ```lua
+   { op = "settings_apply", values = {
+     bleed_display = "stacks", chordclaw_bleed_display = "stacks", burn_display = "stacks",
+     phosphor_burn_display = "icon_only", sanctification_display = "stacks", warpfire_display = "stacks",
+     toxin_display = "stacks", brittleness_indicator_display = "icon_text", skullcrusher_display = "stacks",
+     thunderstrike_display = "stacks", melee_damage_taken_display = "icon_only", damage_taken_display = "icon_text",
+     empyric_shock_display = "stacks", dot_numbers_only = false, dot_text_font_size = 14, debuff_text_font_size = 14 } }
+   ```
+
+   The runs in performance report 7.27 had `phosphor_burn_display = "time"` in these defaults, which gives every timed
+   slot a text in both configurations; set it so to compare with them. A run's first block shows whether the settings
+   are right: `grid_counters` gives per Rager the icons and texts of the load's row in "The status condition" (with
+   `dots7` one text more when Phosphor Burn is in Time (s)). Keep `stats.frame_ms.median` with each result: a longer
+   frame has more due polls, so compare per-frame numbers only between runs at about the same frame time, and two builds
+   only when they were measured back to back.
    - R-20: "Protocol: R3"'s step 2 on this build with the defaults, then again with every timed display in Time (s)
      (applied between runs);
    - R-24: its step 6, each category off; every kind off, `sanctification` included; only Sanctification on; Show DoTs
      off with Sanctification on;
-   - R-25: its step 8 with the defaults and with every timed display in Time (s), the toggles and the display changes;
+   - R-25: its step 8 with the defaults and with every timed display in Time (s), the toggles and the display changes,
+     each display set back to its default by name; the DoTs' toggles and displays in a run with `dots7`, as `free6` has
+     no DoT to show them. Note `stats.kb.min` and `max` as well: `kb` adds up the world-marker element's and Path R's
+     updates and draws, so a step in a single frame can be placed only once the harness counts them apart;
    - PF-07: Sanctification's row with `dots7`; a Time (s) row with `free6` and with `dots7`, the defaults against every
      timed display in Time (s);
    - R-27 (new): 80 forced-visible Ragers, Path R alone, `{ op = "start", repeats = 4, a = "t", conditions = { t =
@@ -809,26 +847,30 @@ Steps (A: the harness or `dt-cli exec` does it; H: the maintainer by hand):
      first, as R-22's), then the same with `dots7`. Δ`r_us` (the `t` blocks' median `stats.r_us.median`, Time (s) less
      defaults) over `status_per_frame.polls` is the cost per timed poll. Then the same over `dots7` in Time (s), with
      `{ op = "peer", peer = "client" }` against without, set between runs: the `?` and `~N` texts' draw cost
-     (`grid_counters.r_grid_texts` and `r_grid_glyphs` give their count). The bound on the cost per timed poll covers
-     this client run too: its `r_us` less that of the `dots7` runs with the defaults, over its own polls. Note which
-     display Phosphor Burn had in those runs, `Icon only` (the mod's default) or Time (s): performance report 7.26 has
-     a row for each.
-7. **The census** (A, with the tester's own weapons; compat §7.4's silent points, D7's bounds): harness enemies,
-   `{ op = "census", on = true }`, then the tester hits them with at least a flamer or Purgatus (blessings and a
-   Sister's Acts as they have them), no `hold` meanwhile (a hold's refreshes count too); `{ op = "census" }` gives per
-   template the renewals and the stack counts they came at (`refreshed_at`): the appliers' maxima, against the
-   registry's `silent_at` (`flamer_assault` 1, `warp_fire` 1, `neurotoxin_interval_buff3` 2, `rending_debuff_medium` 1)
-   and tests/Healthbars/fixtures/renewal_sites.lua. `{ op = "census", on = false }`, then `{ op = "timer_dump", part =
-   "census", from = 1 }` (and on while `more`) and `timer_check.lua` on those files: the would-be client's shadow, the
-   reference client model on the stream of buff RPCs the host sent (a client at no latency), against the server's own
-   removals: no failure; misses after a renewal the stream does not show are listed apart.
+     (`grid_counters.r_grid_texts` and `r_grid_glyphs` give the count of all texts and characters). Count every `?`
+     slot for its bound, Phosphor Burn's too, whose cap is its one stack: with `dots7` a Rager has three (Burn, Phosphor
+     Burn, Warpfire) and four `~` texts, so 80 Ragers have 240 and 320. The bound on the cost per timed poll covers
+     this client run too: its `r_us` less that of the `dots7` runs with the defaults, over its own polls. Take that
+     bound from the row of performance report 7.26 for the display Phosphor Burn had in the defaults.
+7. **The census** (A, with the tester's own weapons; compat §7.4's silent points, D7's bounds): fresh harness enemies,
+   side by side as in step 2, with a section on them, which keeps them unkillable under the hits (`timer_check.lua` with
+   `--offsets` for it); `{ op = "census", on = true }`, then the tester hits them with at least a flamer or Purgatus
+   (blessings and a Sister's Acts as they have them), no `hold` meanwhile (a hold's refreshes count too);
+   `{ op = "census" }` gives per template the renewals and the stack counts they came at (`refreshed_at`): the
+   appliers' maxima, against the registry's `silent_at` (`flamer_assault` 1, `warp_fire` 1, `neurotoxin_interval_buff3`
+   2, `rending_debuff_medium` 1) and tests/Healthbars/fixtures/renewal_sites.lua. `{ op = "census", on = false }`, then
+   `{ op = "timer_dump", part = "census", from = 1 }` (and on while `more`) and `timer_check.lua` on those files: the
+   would-be client's shadow, the reference client model on the stream of buff RPCs the host sent (a client at no
+   latency), against the server's own removals: no failure; misses after a renewal the stream does not show are listed
+   apart.
 
 Pass bounds for the cost rows, fixed now: R-20 at most about 16.4 µs at 80 Ragers with the defaults, and equal within
 the spread with every timed display in Time (s) (idle Ragers carry no buff); R-24 lane 0 and 0 polls with every kind
-off; R-25 0 KB a frame both ways; PF-07's Time (s) row at most 2 µs a frame at 30 Ragers; R-27's Δ`r_us` per timed poll
-at most 3 × the performance report's 7.26 offline cost per timed poll, on the host and with `peer` client; the client
-variant's draw at most 2.4 µs per `?` slot and 0.43 µs per `~` glyph a frame, plus the spread. A row over its bound
-fails and is investigated, not re-bounded.
+off; R-25 0 KB a frame (the median) both ways; PF-07's Time (s) row at most 2 µs a frame at 30 Ragers (derived for one
+timed DoT per enemy, where `dots7` has seven); R-27's Δ`r_us` per timed poll at most 3 × the performance report's 7.26
+offline cost per timed poll, on the host and with `peer` client; the client variant's draw at most 2.4 µs per `?` slot
+and 0.43 µs per `~` glyph a frame, plus the spread. A row over its bound fails and is investigated, not re-bounded; it
+stays failed when the maintainer accepts its cost.
 
 Clean up: `remove` (it stops a section, releases every hold, ends every pause, stops the census and resets `peer`),
 `settings_restore`, `despawn`, `start_enemies_loop`; then a save of the mod settings and the settings file checked.
