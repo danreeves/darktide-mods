@@ -48,12 +48,12 @@ local function game_text(t, path)
 	return text
 end
 
--- How often a plain string occurs in a text.
-local function occurrences(text, pattern)
+-- How often a Lua pattern matches in a text, a match counted at each position it starts at.
+local function matches(text, pattern)
 	local n, at = 0, 1
 
 	while true do
-		local found = text:find(pattern, at, true)
+		local found = text:find(pattern, at)
 
 		if not found then
 			return n
@@ -63,19 +63,29 @@ local function occurrences(text, pattern)
 	end
 end
 
+-- How many definitions of `Class.name` a game file's text holds: an assignment (`Class.name =` or
+-- `Class["name"] =`) or a function statement (`function Class.name(` or `function Class:name(`) at
+-- the start of a line, indented or not (the decompiler indents a redefinition inside an `if`), or
+-- after a `;`, with any spacing around the names. An alias of the class or rawset is not counted.
+local function definitions(text, name)
+	local class, method = name:match("^(.*)%.([^.]+)$")
+	local c, m = class:gsub("%p", "%%%0"), method:gsub("%p", "%%%0")
+
+	text = "\n" .. text
+
+	return matches(text, "[\n;][ \t]*" .. c .. "%s*%.%s*" .. m .. "%s*=[^=]")
+		+ matches(text, "[\n;][ \t]*" .. c .. "%s*%[%s*[\"']" .. m .. "[\"']%s*%]%s*=[^=]")
+		+ matches(text, "[\n;][ \t]*function%s+" .. c .. "%s*[.:]%s*" .. m .. "%s*%(")
+end
+
 -- A function's definition in a game file's text (`Class.name = function (...)`), from its first line
--- to its `end` at column 0. It must be the file's only one: Lua runs the last assignment, so a later
--- `Class.name = ...`, `function Class.name(` or `function Class:name(` would replace it unseen.
+-- to its `end` at column 0. It must be the file's only one: Lua runs the last definition, so another
+-- one (definitions) would replace it unseen.
 local function definition(t, text, name)
 	local first = text:find("\n" .. name .. " = function (", 1, true)
 
 	t.ok(first, name .. " is defined")
-
-	local colon_name = name:gsub("%.([^.]+)$", ":%1")
-
-	t.eq(occurrences(text, "\n" .. name .. " ="), 1, name .. " is assigned once")
-	t.eq(occurrences(text, "\nfunction " .. name .. "("), 0, name .. " has no function statement")
-	t.eq(occurrences(text, "\nfunction " .. colon_name .. "("), 0, colon_name .. " has no function statement")
+	t.eq(definitions(text, name), 1, name .. " is defined once")
 
 	local last = text:find("\nend\n", first + 1, true)
 
@@ -464,6 +474,7 @@ return {
 		-- those classes (buff_extension_base.lua:520-521 takes the class by the template's class_name).
 		t.ok(interval_buff:find('\nlocal IntervalBuff = class("IntervalBuff", "Buff")\n', 1, true), "IntervalBuff is a Buff")
 		t.eq(interval_buff:find("IntervalBuff.duration_progress", 1, true), nil, "IntervalBuff's own duration_progress")
+		t.eq(definitions(interval_buff, "IntervalBuff.duration_progress"), 0, "IntervalBuff defines no duration_progress")
 		t.ok(classes:find('\n\tbuff = _require_buff_class("buff"),\n', 1, true), "class_name buff")
 		t.ok(classes:find('\n\tinterval_buff = _require_buff_class("interval_buff"),\n', 1, true),
 			"class_name interval_buff")
