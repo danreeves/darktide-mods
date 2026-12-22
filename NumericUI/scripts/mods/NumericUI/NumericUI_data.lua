@@ -456,6 +456,19 @@ return {
 						has_alpha = true,
 					},
 					{
+						-- no alpha: the text markup that colours each of these timers only takes the other channels
+						setting_id = "blitz_purgator_text_color",
+						type = "color",
+						default_value = { 255, 255, 165, 0 }, -- ARGB
+						has_alpha = false,
+					},
+					{
+						setting_id = "blitz_medicae_text_color",
+						type = "color",
+						default_value = { 255, 38, 205, 26 }, -- ARGB, the Med Stimm's
+						has_alpha = false,
+					},
+					{
 						setting_id = "blitz_cooldown_text_color",
 						type = "color",
 						default_value = { 255, 216, 237, 190 }, -- ARGB, the game's HUD text colour

@@ -22,6 +22,7 @@ local Hud = require("scripts/utilities/ui/hud")
 local MasterItems = require("scripts/backend/master_items")
 local TalentSettings = require("scripts/settings/talent/talent_settings")
 local BreedActions = require("scripts/settings/breed/breed_actions")
+local CharacterStateAssistSettings = require("scripts/settings/character_state/character_state_assist_settings")
 local CompanionServoSkullSettings = require("scripts/settings/companion/companion_servo_skull_settings")
 local Explosion = require("scripts/utilities/attack/explosion")
 local LiquidAreaSettings = require("scripts/settings/liquid_area/liquid_area_settings")
@@ -74,11 +75,11 @@ local BLITZ_COOLDOWN_Y_OFFSET_DEFAULT = 0
 local BLITZ_BUFF_SCAN_INTERVAL = 0.5
 local BLITZ_TEXT_COLOR_DEFAULT = { 255, 216, 237, 190 } -- ARGB, the game's HUD text colour
 
--- The buff the starter Servo-Skull's order gives the Skitarius while the skull is empowered. The Artificer
--- Servo-Skull stays empowered, so only Noospheric Command's faster fire after each order is timed for it, from the
--- buff that talent gives the skull itself.
+--- Buffs that time the starter Servo-Skull's order and the Artificer's Noospheric Command.
 local SERVO_SKULL_ORDER_BUFF = CompanionServoSkullSettings.buffs.base_order_ability_buff_name_player_dummy
 local NOOSPHERIC_COMMAND_BUFF = CompanionServoSkullSettings.buffs.shooting_tagging_buff_name
+--- Special rule of the skull that shoots, since the Purgator and Medicae are companions too.
+local SHOOTING_SKULL_SPECIAL_RULE = SpecialRulesSettings.special_rules.cryptic_servo_skull_hack
 
 -- The Purgator's flames run for a fixed time from when the skull is sent off, through the two states it shows then:
 -- flying to its spot, and burning once there
@@ -88,6 +89,13 @@ local PURGATOR_DURATION = purgator_flames_action and purgator_flames_action.dura
 local PURGATOR_SPECIAL_RULE = SpecialRulesSettings.special_rules.cryptic_servo_skull_flamethrower
 local PURGATOR_FLAMES_STATE = CompanionServoSkullSettings.STATES.flamethrower
 local PURGATOR_FLAMES_SHOOTING_STATE = CompanionServoSkullSettings.STATES.flamethrower_shooting
+
+--- Seconds from the Medicae reaching an ally until they are up, and the effect that runs meanwhile.
+local medicae_action = servo_skull_actions and servo_skull_actions.inject_ally
+local MEDICAE_RESCUE_DURATION = medicae_action
+	and medicae_action.delay_before_reviving + CharacterStateAssistSettings.force_assist_duration
+local MEDICAE_EFFECT_NAME = medicae_action and medicae_action.syringe_effect_template_name
+local MEDICAE_SPECIAL_RULE = SpecialRulesSettings.special_rules.cryptic_servo_skull_inject_ally
 
 local adamant_blitz_settings = TalentSettings.adamant and TalentSettings.adamant.blitz_ability
 local shock_mine_settings = adamant_blitz_settings and adamant_blitz_settings.shock_mine
@@ -183,10 +191,8 @@ local POCKETABLE_SMALL_ORDER_INDEX =
 	HudElementPlayerWeaponHandlerSettings.slots_settings[POCKETABLE_SMALL_SLOT].order_index
 -- what the inventory holds for an empty slot
 local SLOT_NOT_EQUIPPED = "not_equipped"
--- The Stimm slot's text box is as wide as its icon, and the game wraps a line with spaces in it at the box's edge, so
--- the box is widened around the same middle once several timers share the line, enough for the Cartel Special's text
--- and three timers at the largest font size
-local STIMM_LINE_BOX_WIDTH = 800
+--- Width of a slot's text box for a line of timers, which would wrap in the default box.
+local TIMER_LINE_BOX_WIDTH = 800
 local COLOR_RESET = "{#reset()}"
 
 -- Blinder's talent buff, and the buff whose stacks count its kills towards the next grenade. The server adds a stack
@@ -1005,12 +1011,82 @@ local function _update_cooldown_text_style(self, widget, font_size, x_offset, y_
 	end
 end
 
-local function _update_blitz_cooldown_style(self, widget)
+--- Widens a slot's text box once, around the same middle, so a line of timers doesn't wrap.
+-- tab: widget slot text widget
+-- treturn: tab text style
+local function _widen_text_box(widget)
+	local style = widget.style.blitz_cooldown
+
+	if not style._numericui_widened then
+		style._numericui_widened = true
+		style.offset[1] = style.offset[1] + (TIMER_LINE_BOX_WIDTH - style.size[1]) * 0.5
+		style.size[1] = TIMER_LINE_BOX_WIDTH
+		widget.dirty = true
+	end
+
+	return style
+end
+
+--- Returns how far a centred line moves left so its right edge stays where the line without its tail would end.
+-- The measured widths are cached until the tail or the font size changes.
+-- tab: content widget content, which holds the cache
+-- param: ui_renderer UI renderer, nil for no shift
+-- tab: style text style
+-- number: font_size font size
+-- ?string: tail added part of the line, without colours
+-- treturn: number
+local function _text_shift(content, ui_renderer, style, font_size, tail)
+	if not tail or not ui_renderer then
+		return 0
+	end
+
+	if content._numericui_shift_tail ~= tail or content._numericui_shift_font_size ~= font_size then
+		local font_type = style.font_type
+
+		if content._numericui_shift_font_size ~= font_size then
+			content._numericui_shift_font_size = font_size
+			content._numericui_shift_anchor_width = UIRenderer.text_size(ui_renderer, "00", font_type, font_size)
+		end
+
+		content._numericui_shift_tail = tail
+		content._numericui_shift = (
+			UIRenderer.text_size(ui_renderer, "0" .. tail .. "0", font_type, font_size)
+			- content._numericui_shift_anchor_width
+		) * 0.5
+	end
+
+	return content._numericui_shift
+end
+
+--- Returns the text markup that colours a timer, rebuilt when its colour changes.
+-- tab: timer_color colour setting and default, which also holds the cached markup
+-- treturn: string
+local function _timer_color_prefix(timer_color)
+	local color = _setting_color(timer_color.color_setting_id, timer_color.default_color)
+	local r, g, b = color[2], color[3], color[4]
+
+	if timer_color.prefix_r ~= r or timer_color.prefix_g ~= g or timer_color.prefix_b ~= b then
+		timer_color.prefix_r = r
+		timer_color.prefix_g = g
+		timer_color.prefix_b = b
+		timer_color.prefix = string_format("{#color(%d,%d,%d)}", math_floor(r), math_floor(g), math_floor(b))
+	end
+
+	return timer_color.prefix
+end
+
+--- Applies the Blitz text's font size and position.
+-- tab: self weapon HUD element
+-- tab: widget Blitz text widget
+-- number: shift distance to the left, to make room for more timers
+local function _update_blitz_cooldown_style(self, widget, shift)
 	_update_cooldown_text_style(
 		self,
 		widget,
 		mod.setting("blitz_cooldown_font_size") or BLITZ_COOLDOWN_FONT_SIZE_DEFAULT,
-		(mod.setting("blitz_cooldown_x_offset") or BLITZ_COOLDOWN_X_OFFSET_DEFAULT) - _blitz_counter_extra_width(self),
+		(mod.setting("blitz_cooldown_x_offset") or BLITZ_COOLDOWN_X_OFFSET_DEFAULT)
+			- _blitz_counter_extra_width(self)
+			- shift,
 		mod.setting("blitz_cooldown_y_offset") or BLITZ_COOLDOWN_Y_OFFSET_DEFAULT
 	)
 end
@@ -1194,8 +1270,8 @@ local function _noospheric_command_time_remaining(self, t)
 	local player_unit = self._data.player.player_unit
 	local companion_spawner_extension = player_unit
 		and ScriptUnit.has_extension(player_unit, "companion_spawner_system")
-	-- the skull is the Skitarius' only companion
-	local skull_unit = companion_spawner_extension and companion_spawner_extension:companion_units()[1]
+	local skull_unit = companion_spawner_extension
+		and companion_spawner_extension:spawned_unit_lookup(SHOOTING_SKULL_SPECIAL_RULE)
 
 	return _skull_buff_time_remaining(
 		self,
@@ -1241,6 +1317,50 @@ local function _purgator_time_remaining(self, t)
 	end
 
 	return end_t and end_t - t
+end
+
+--- Returns the seconds left on the Medicae's rescue, from its arrival at the ally until they are up.
+-- An effect already running when first seen has an unknown start, so it gets no timer.
+-- tab: self weapon HUD element
+-- number: t fixed time
+-- treturn: ?number
+local function _medicae_time_remaining(self, t)
+	local player_unit = self._data.player.player_unit
+	local companion_spawner_extension = player_unit
+		and ScriptUnit.has_extension(player_unit, "companion_spawner_system")
+	local skull_unit = companion_spawner_extension
+		and companion_spawner_extension:spawned_unit_lookup(MEDICAE_SPECIAL_RULE)
+	local reviving = false
+
+	if skull_unit and ALIVE[skull_unit] then
+		reviving = Managers.state.extension
+			:system("fx_system")
+			:has_running_template_of_name(skull_unit, MEDICAE_EFFECT_NAME)
+	end
+
+	local end_t = self._numericui_medicae_end_t
+	local was_reviving = self._numericui_medicae_reviving
+
+	if reviving ~= was_reviving then
+		self._numericui_medicae_reviving = reviving
+
+		end_t = reviving and was_reviving == false and t + MEDICAE_RESCUE_DURATION or nil
+		self._numericui_medicae_end_t = end_t
+	end
+
+	return end_t and end_t - t
+end
+
+--- Returns the timers of an Artificer Servo-Skull with the Purgator, the Medicae or both.
+-- tab: self weapon HUD element
+-- number: t fixed time
+-- treturn: ?number Purgator
+-- treturn: ?number Medicae
+-- treturn: ?number Noospheric Command
+local function _upgraded_servo_skull_time_remaining(self, t)
+	return PURGATOR_DURATION and _purgator_time_remaining(self, t),
+		MEDICAE_RESCUE_DURATION and _medicae_time_remaining(self, t),
+		_noospheric_command_time_remaining(self, t)
 end
 
 -- The Veteran's smoke clouds, the only kind a Veteran owns
@@ -1380,22 +1500,38 @@ local function _shock_mine_time_remaining(self, t)
 	return remaining
 end
 
--- Blitzes with a timed effect of their own, by ability name. The Artificer Servo-Skull's lasting bonuses, the
--- Medicae Servo-Skull's healing, enemy debuffs and talent buffs are left out, apart from Noospheric Command, which
--- times the Artificer Servo-Skull's orders.
+--- Timer function of each Blitz with a timed effect of its own, by ability name.
 local BLITZ_ACTIVE_TIME_FUNCS = {
 	cryptic_force_field = _refraction_emitter_time_remaining,
 	cryptic_servo_skull_order_base = _servo_skull_order_time_remaining,
 	cryptic_servo_skull_order_base_inactive = _noospheric_command_time_remaining,
-	cryptic_servo_skull_order = PURGATOR_DURATION and _purgator_time_remaining,
+	cryptic_servo_skull_order = _upgraded_servo_skull_time_remaining,
 	veteran_smoke_grenade = _smoke_time_remaining,
 	zealot_fire_grenade = _pool_time_remaining,
 	broker_tox_grenade = _pool_time_remaining,
 	adamant_shock_mine = SHOCK_MINE_DURATION and _shock_mine_time_remaining,
 }
 
--- Seconds left on the equipped Blitz's timed effect, or nil when none is running. How it is read is cached on the
--- element, which keeps the ability it was created with; false for Blitzes without a timed effect.
+--- Colours of the timers that have their own, by ability name, in the order the Blitz's timer function returns them.
+local BLITZ_TIMER_COLORS = {
+	cryptic_servo_skull_order = {
+		{
+			color_setting_id = "blitz_purgator_text_color",
+			default_color = { 255, 255, 165, 0 }, -- ARGB
+		},
+		{
+			color_setting_id = "blitz_medicae_text_color",
+			default_color = { 255, 38, 205, 26 }, -- ARGB, the Med Stimm's
+		},
+	},
+}
+
+--- Returns the seconds left on each of the equipped Blitz's timed effects, always in the same order.
+-- The timer function is cached on the element, as false for a Blitz without a timed effect.
+-- tab: self weapon HUD element
+-- treturn: ?number first timer
+-- treturn: ?number second timer
+-- treturn: ?number third timer
 local function _blitz_active_time_remaining(self)
 	local time_func = self._numericui_blitz_active_time_func
 
@@ -1408,11 +1544,36 @@ local function _blitz_active_time_remaining(self)
 		return
 	end
 
-	local remaining = time_func(self, FixedFrame.get_latest_fixed_time())
+	local first, second, third = time_func(self, FixedFrame.get_latest_fixed_time())
 
-	if remaining and remaining > 0 then
-		return remaining
+	return first and first > 0 and first or nil,
+		second and second > 0 and second or nil,
+		third and third > 0 and third or nil
+end
+
+--- Adds a timer on the left of a line of timers.
+-- ?string: line line so far
+-- ?string: tail line so far without its rightmost timer and without colours
+-- ?int: tenths timer in tenths of a second, nil to leave the line as it is
+-- ?string: color_prefix colour markup, nil for the text's own colour
+-- treturn: ?string line
+-- treturn: ?string tail
+local function _add_timer(line, tail, tenths, color_prefix)
+	if not tenths then
+		return line, tail
 	end
+
+	local text = string_format("%.1f", tenths / 10)
+
+	if line then
+		tail = text .. " " .. (tail or "")
+	end
+
+	if color_prefix then
+		text = color_prefix .. text .. COLOR_RESET
+	end
+
+	return line and text .. " " .. line or text, tail
 end
 
 -- The recharge as a countdown or as a percentage of the vanilla progress, or nil while the shown value is unchanged
@@ -1447,8 +1608,8 @@ local function _cooldown_text(content, cooldown_format, remaining, progress)
 end
 
 -- Vanilla never colours this text, so all four channels are the player's
-local function _update_blitz_text_style(self, widget, color_setting_id)
-	_update_blitz_cooldown_style(self, widget)
+local function _update_blitz_text_style(self, widget, color_setting_id, shift)
+	_update_blitz_cooldown_style(self, widget, shift)
 
 	local text_color = _setting_color(color_setting_id, BLITZ_TEXT_COLOR_DEFAULT)
 
@@ -1457,7 +1618,7 @@ local function _update_blitz_text_style(self, widget, color_setting_id)
 	end
 end
 
-local function _update_blitz_cooldown_text(self, dt)
+local function _update_blitz_cooldown_text(self, dt, ui_renderer)
 	local widget = self._widgets_by_name.blitz_cooldown
 
 	if not widget then
@@ -1465,24 +1626,58 @@ local function _update_blitz_cooldown_text(self, dt)
 	end
 
 	local content = widget.content
-	local active_remaining = mod.setting("show_blitz_active_timer") and _blitz_active_time_remaining(self)
-	local new_text
+	local first_remaining, second_remaining, third_remaining, new_text
 
-	if active_remaining then
-		_update_blitz_text_style(self, widget, "blitz_active_text_color")
+	if mod.setting("show_blitz_active_timer") then
+		first_remaining, second_remaining, third_remaining = _blitz_active_time_remaining(self)
+	end
 
+	if first_remaining or second_remaining or third_remaining then
 		-- tenths of a second, so a running effect reads differently from the whole-second recharge after it
-		local tenths = math_floor(active_remaining * 10)
+		local first_tenths = first_remaining and math_floor(first_remaining * 10)
+		local second_tenths = second_remaining and math_floor(second_remaining * 10)
+		local third_tenths = third_remaining and math_floor(third_remaining * 10)
+		local timer_colors = BLITZ_TIMER_COLORS[self._ability.name]
+		local first_prefix = timer_colors and _timer_color_prefix(timer_colors[1])
+		local second_prefix = timer_colors and _timer_color_prefix(timer_colors[2])
 
 		-- the recharge text below must be rebuilt once the effect ends
 		content._numericui_last_value = nil
 
-		if content._numericui_last_active_value ~= tenths then
-			content._numericui_last_active_value = tenths
-			new_text = string_format("%.1f", tenths / 10)
+		if
+			not content._numericui_active_line
+			or content._numericui_first_tenths ~= first_tenths
+			or content._numericui_second_tenths ~= second_tenths
+			or content._numericui_third_tenths ~= third_tenths
+			or content._numericui_first_prefix ~= first_prefix
+			or content._numericui_second_prefix ~= second_prefix
+		then
+			content._numericui_first_tenths = first_tenths
+			content._numericui_second_tenths = second_tenths
+			content._numericui_third_tenths = third_tenths
+			content._numericui_first_prefix = first_prefix
+			content._numericui_second_prefix = second_prefix
+
+			local line, tail = _add_timer(nil, nil, first_tenths, first_prefix)
+
+			line, tail = _add_timer(line, tail, second_tenths, second_prefix)
+			content._numericui_active_line, content._numericui_active_tail = _add_timer(line, tail, third_tenths)
+			new_text = content._numericui_active_line
 		end
+
+		local tail = content._numericui_active_tail
+		local shift = 0
+
+		-- further timers go on the left, away from the charge count, and the rightmost one stays where it is
+		if tail then
+			local font_size = mod.setting("blitz_cooldown_font_size") or BLITZ_COOLDOWN_FONT_SIZE_DEFAULT
+
+			shift = _text_shift(content, ui_renderer, _widen_text_box(widget), font_size, tail)
+		end
+
+		_update_blitz_text_style(self, widget, "blitz_active_text_color", shift)
 	else
-		content._numericui_last_active_value = nil
+		content._numericui_active_line = nil
 
 		local cooldown_format = mod.setting("blitz_cooldown_format")
 
@@ -1493,7 +1688,7 @@ local function _update_blitz_cooldown_text(self, dt)
 			local remaining, progress, kills_remaining = _blitz_remaining_cooldown(self, dt)
 
 			if kills_remaining then
-				_update_blitz_text_style(self, widget, "blitz_cooldown_text_color")
+				_update_blitz_text_style(self, widget, "blitz_cooldown_text_color", 0)
 
 				-- a timer or percent value equal to the kill count must still be rebuilt once the timer is back
 				content._numericui_last_value = nil
@@ -1502,7 +1697,7 @@ local function _update_blitz_cooldown_text(self, dt)
 				content._numericui_last_value = nil
 				new_text = " "
 			else
-				_update_blitz_text_style(self, widget, "blitz_cooldown_text_color")
+				_update_blitz_text_style(self, widget, "blitz_cooldown_text_color", 0)
 
 				new_text = _cooldown_text(content, cooldown_format, remaining, progress)
 			end
@@ -1590,21 +1785,6 @@ local function _pickup_stimm_time_remaining(buff, t)
 	return duration and buff:start_time() + duration - t
 end
 
--- The text markup that colours a timer in its Stimm's colour, built again when the colour changes
-local function _pickup_stimm_color_prefix(pickup_stimm)
-	local color = _setting_color(pickup_stimm.color_setting_id, pickup_stimm.default_color)
-	local r, g, b = color[2], color[3], color[4]
-
-	if pickup_stimm.prefix_r ~= r or pickup_stimm.prefix_g ~= g or pickup_stimm.prefix_b ~= b then
-		pickup_stimm.prefix_r = r
-		pickup_stimm.prefix_g = g
-		pickup_stimm.prefix_b = b
-		pickup_stimm.prefix = string_format("{#color(%d,%d,%d)}", math_floor(r), math_floor(g), math_floor(b))
-	end
-
-	return pickup_stimm.prefix
-end
-
 -- The timers of the pickup Stimms running on the local player, oldest first, each in its Stimm's colour, or nil while
 -- none runs. Also returns the line without colours, and that from its second timer on, with the space before it, which
 -- is nil for a single timer. A timer's text is only built again when its tenth changes.
@@ -1648,7 +1828,7 @@ local function _pickup_stimm_line(content)
 
 			-- tenths of a second, like the Cartel Special's running Stimm
 			local tenths = math_floor(remaining * 10)
-			local prefix = _pickup_stimm_color_prefix(pickup_stimm_defs[i])
+			local prefix = _timer_color_prefix(pickup_stimm_defs[i])
 
 			if buffs[count] ~= buff or tenths_shown[count] ~= tenths or prefixes[count] ~= prefix then
 				local text = string_format("%.1f", tenths / 10)
@@ -1691,46 +1871,6 @@ local function _pickup_stimm_line(content)
 	return cache.line, cache.plain_line, cache.tail
 end
 
--- Widens the Stimm slot's text box around the same middle, once, so a line of several timers doesn't wrap and a single
--- text stays where it was
-local function _widen_stimm_text_box(widget)
-	local style = widget.style.blitz_cooldown
-
-	if not style._numericui_widened then
-		style._numericui_widened = true
-		style.offset[1] = style.offset[1] + (STIMM_LINE_BOX_WIDTH - style.size[1]) * 0.5
-		style.size[1] = STIMM_LINE_BOX_WIDTH
-		widget.dirty = true
-	end
-
-	return style
-end
-
--- How far a centred line moves left so its right edge stays where its first part ends: half the width tail adds. The
--- tail is measured after a "0", so its leading space counts, and only again when it changes. The "0" alone is measured
--- once per font size.
-local function _text_shift(content, ui_renderer, style, font_size, tail)
-	if not tail or not ui_renderer then
-		return 0
-	end
-
-	if content._numericui_shift_tail ~= tail or content._numericui_shift_font_size ~= font_size then
-		local font_type = style.font_type
-
-		if content._numericui_shift_font_size ~= font_size then
-			content._numericui_shift_font_size = font_size
-			content._numericui_shift_anchor_width = UIRenderer.text_size(ui_renderer, "0", font_type, font_size)
-		end
-
-		content._numericui_shift_tail = tail
-		content._numericui_shift = (
-			UIRenderer.text_size(ui_renderer, "0" .. tail, font_type, font_size) - content._numericui_shift_anchor_width
-		) * 0.5
-	end
-
-	return content._numericui_shift
-end
-
 -- The Cartel Special's text with the pickup Stimm timers on its right, or the timers alone while its own text is blank,
 -- and how far the line moves left. Without a pickup Stimm the text stays as it is.
 local function _append_pickup_stimm_line(content, ui_renderer, widget, font_size, text)
@@ -1740,7 +1880,7 @@ local function _append_pickup_stimm_line(content, ui_renderer, widget, font_size
 		return text, 0
 	end
 
-	local style = _widen_stimm_text_box(widget)
+	local style = _widen_text_box(widget)
 
 	if not text or text == " " or text == "" then
 		return line, _text_shift(content, ui_renderer, style, font_size, tail)
@@ -2418,7 +2558,7 @@ local function _update_pickup_stimm_slot(self, ui_renderer)
 
 	if line then
 		local font_size = mod.setting("pickup_stimm_font_size") or STIMM_COOLDOWN_FONT_SIZE_DEFAULT
-		local style = _widen_stimm_text_box(widget)
+		local style = _widen_text_box(widget)
 
 		_update_cooldown_text_style(
 			self,
@@ -2597,7 +2737,7 @@ mod:hook_safe("HudElementPlayerWeapon", "update", function(self, dt, t, ui_rende
 			_update_stimm_ready_notification(self, t)
 			_update_background_progress(self, "disable_stimm_background_progress")
 		else
-			_update_blitz_cooldown_text(self, dt)
+			_update_blitz_cooldown_text(self, dt, ui_renderer)
 			_update_background_progress(self, "disable_blitz_background_progress")
 		end
 	elseif self._slot_name == POCKETABLE_SMALL_SLOT then
