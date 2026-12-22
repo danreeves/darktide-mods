@@ -1,6 +1,4 @@
--- Ammo pickup notifications
--- Description: Shows the Ammo Tins, Ammo Stashes and Grenades you and your teammates pick up in the combat feed, with
--- the ammo and Blitz charges gained and wasted, and how much ammo each Ammo Crate charge refilled.
+--- Shows the ammo and Grenades you and your teammates pick up in the combat feed.
 local mod = get_mod("NumericUI")
 
 local BuffSettings = require("scripts/settings/buff/buff_settings")
@@ -18,8 +16,7 @@ local weapon_ammo_totals = mod.weapon_ammo_totals
 
 local SETTING_ID = "show_ammo_pickup_notifications"
 
--- A client starts its own pickup itself, and the server's start of the same pickup follows within a round trip. Until
--- then, a start of the same interaction keeps the ammo from before the pickup.
+--- Seconds a repeated start of a pickup keeps the ammo from before it, as a client sees its own start twice.
 local SNAPSHOT_LIFETIME = 2
 
 local MESSAGE_KEYS = {
@@ -27,8 +24,7 @@ local MESSAGE_KEYS = {
 	large_clip = "ammo_pickup_notification_large_clip",
 }
 
--- What each weapon family fires, by the family its ammo template name starts with (bots' weapons share these ammo
--- templates). Every other weapon that uses ammo fires rounds.
+--- What each weapon family fires, by the start of its ammo template's name. All others fire rounds.
 local AMMO_UNIT_BY_AMMO_FAMILY = {
 	flamer = "fuel",
 	flamer_pistol = "fuel",
@@ -47,14 +43,12 @@ local AMMO_UNIT_BY_AMMO_FAMILY = {
 	ogryn_thumper = "shells",
 	ogryn_gauntlet = "grenades",
 }
--- Marks that fire something else than the rest of their family
 local AMMO_UNIT_BY_AMMO_TEMPLATE = {
 	-- the Rumbler
 	ogryn_thumper_p1_m2 = "grenades",
 }
 local DEFAULT_AMMO_UNIT = "rounds"
 
--- The ammo gained, in its unit. Ammo counted one by one has its own text for exactly 1.
 local GAINED_KEYS = {
 	rounds = "ammo_pickup_gained_rounds",
 	shells = "ammo_pickup_gained_shells",
@@ -73,47 +67,38 @@ local GAINED_ONE_KEYS = {
 }
 local WASTED_KEY = "ammo_pickup_wasted"
 local WASTED_ONE_KEY = "ammo_pickup_wasted_one"
--- joins an amount gained and the amount wasted
 local JOIN_KEY = "ammo_pickup_join"
--- The deployable crate, and the expedition crate the game also calls an Ammo Crate
 local CRATE_PICKUPS = {
 	ammo_cache_deployable = true,
 	large_ammunition_crate = true,
 }
 local CRATE_MESSAGE_KEY = "ammo_pickup_notification_crate"
--- for a crate that refilled something, but less than 1%
 local CRATE_UNDER_ONE_PERCENT_MESSAGE_KEY = "ammo_pickup_notification_crate_under_one_percent"
-
--- The Grenade pickup, which refills a Blitz instead of ammo
 local GRENADE_MESSAGE_KEY = "ammo_pickup_notification_grenade"
 local BLITZ_GAINED_KEY = "ammo_pickup_blitz_gained"
--- an ammo pickup's message with the Blitz charges the pickup also restored
 local WITH_BLITZ_MESSAGE_KEY = "ammo_pickup_notification_with_blitz"
--- the game's own word for a Blitz, for an ability no talent names
 local BLITZ_FALLBACK_NAME_KEY = "loc_talents_category_tactical"
 local GRENADE_ABILITY_TYPE = "grenade_ability"
 local special_rules = SpecialRulesSettings.special_rules
 local IMPROVED_AMMO_PICKUPS_KEYWORD = BuffSettings.keywords.improved_ammo_pickups
-
--- the combat feed's colour for a player without a slot colour
 local PLAYER_DEFAULT_COLOR = Color.ui_hud_green_light(255, true)
-
--- The ammo pickup each interactor started last, with its result worked out from the ammo before the pickup. Every
--- interactor unit keeps one entry, reused for its next pickup.
 local pending_by_interactor = {}
-
--- The ammo unit of each weapon template, worked out on the first pickup with it
 local ammo_unit_by_weapon_template = {}
-
--- The loc key of each ability's name, from the talent that grants it. Built on the first Blitz refill.
 local ability_name_keys = nil
 
+--- Returns whether a unit is the local player's.
+-- param: unit player unit
+-- treturn: bool
 local function _is_local_player_unit(unit)
 	local local_player = Managers.player:local_player(1)
 
 	return local_player ~= nil and local_player.player_unit == unit
 end
 
+--- Returns what a weapon's ammo counts as in the messages, such as rounds or shells.
+-- param: unit player unit
+-- string: slot_name weapon slot
+-- treturn: string
 local function _ammo_unit(unit, slot_name)
 	local visual_loadout_extension = ScriptUnit.has_extension(unit, "visual_loadout_system")
 	local weapon_template = visual_loadout_extension and visual_loadout_extension:weapon_template_from_slot(slot_name)
@@ -141,6 +126,10 @@ local function _ammo_unit(unit, slot_name)
 	return ammo_unit
 end
 
+--- Returns the loc key of a player's Blitz name.
+-- The names come from the talents that grant the abilities, collected on the first call.
+-- tab: ability_extension player's ability extension
+-- treturn: string the game's own word for a Blitz without a name
 local function _blitz_name_key(ability_extension)
 	if not ability_name_keys then
 		ability_name_keys = {}
@@ -164,9 +153,12 @@ local function _blitz_name_key(ability_extension)
 	return ability and ability_name_keys[ability.name] or BLITZ_FALLBACK_NAME_KEY
 end
 
--- Splits the Blitz charges a pickup restores into the charges gained and the charges left over, the way ammo is split.
--- The game restores charges up to the Blitz's max, so a pickup offers a full Blitz at most. A Grenade, which restores
--- 100 charges, always offers a full Blitz.
+--- Splits the Blitz charges a pickup restores into charges gained and wasted.
+-- tab: ability_extension player's ability extension
+-- number: max_charges maximum Blitz charges
+-- number: pickup_charges charges the pickup restores
+-- treturn: number charges gained
+-- treturn: number charges wasted
 local function _split_blitz_charges(ability_extension, max_charges, pickup_charges)
 	return split_pickup_ammo(
 		math_min(pickup_charges, max_charges),
@@ -175,8 +167,9 @@ local function _split_blitz_charges(ability_extension, max_charges, pickup_charg
 	)
 end
 
--- Whether anyone on the interactor's side makes Ammo Crates share grenades, through a Veteran talent. The keyword
--- reaches clients, as the game syncs it over the network.
+--- Returns whether a Veteran's talent on the interactor's side makes Ammo Crates share grenades.
+-- param: interactor_unit player unit
+-- treturn: bool
 local function _side_shares_grenades(interactor_unit)
 	local side = Managers.state.extension:system("side_system").side_by_unit[interactor_unit]
 	local player_units = side and side.player_units
@@ -194,7 +187,12 @@ local function _side_shares_grenades(interactor_unit)
 	return false
 end
 
--- The Blitz charges an ammo pickup also restores and wastes, decided and worked out the way AmmunitionInteraction does
+--- Returns the Blitz charges an ammo pickup also restores and wastes, the way AmmunitionInteraction does.
+-- param: interactor_unit player unit
+-- tab: ability_extension player's ability extension
+-- tab: pickup_data pickup settings
+-- treturn: number charges gained
+-- treturn: number charges wasted
 local function _ammo_pickup_blitz_charges(interactor_unit, ability_extension, pickup_data)
 	local talent_extension = ScriptUnit.has_extension(interactor_unit, "talent_system")
 	local refills
@@ -216,7 +214,10 @@ local function _ammo_pickup_blitz_charges(interactor_unit, ability_extension, pi
 	return _split_blitz_charges(ability_extension, max_charges, pickup_ammo_amount(pickup_data, max_charges, 0))
 end
 
--- An amount with the amount wasted joined on, if any was
+--- Joins the amount wasted onto an amount gained, if any was.
+-- string: text amount gained
+-- number: wasted amount wasted
+-- treturn: string
 local function _with_wasted(text, wasted)
 	if wasted > 0 then
 		return mod:localize(JOIN_KEY, text, mod:localize(wasted == 1 and WASTED_ONE_KEY or WASTED_KEY, wasted))
@@ -225,9 +226,8 @@ local function _with_wasted(text, wasted)
 	return text
 end
 
--- Every ammo and Grenade pickup is instant: the server starts it, adds the ammo or Blitz charges and stops it in the
--- same frame, and clients receive the start and stop together, before they read a teammate's new ammo and charges. So
--- what is read here is from before the pickup.
+--- Works out a pickup's result from the ammo and Blitz charges before it.
+-- Pickups are instant, and clients get the start before a teammate's new ammo and charges.
 mod:hook_safe("InteracteeExtension", "started", function(self, interactor_unit)
 	local scope = mod.setting(SETTING_ID)
 
@@ -349,7 +349,7 @@ mod:hook_safe("InteracteeExtension", "started", function(self, interactor_unit)
 	entry.blitz_wasted = blitz_wasted
 end)
 
--- Runs once per interaction on every machine: on the host straight away, on clients when the server's stop arrives
+--- Runs once per interaction on every machine: on the host straight away, on clients when the server's stop arrives.
 mod:hook_safe("InteracteeExtension", "stopped", function(self, result, interactor_unit)
 	local entry = interactor_unit and pending_by_interactor[interactor_unit]
 
@@ -413,7 +413,7 @@ mod:hook_safe("InteracteeExtension", "stopped", function(self, result, interacto
 	Managers.event:trigger("event_add_combat_feed_message", message)
 end)
 
--- Pickups that never stopped, and the units of players who died or left, must not outlive the mission
+--- Forgets the last pickups, so none outlive the mission.
 mod.clear_ammo_pickup_notifications = function()
 	table.clear(pending_by_interactor)
 end

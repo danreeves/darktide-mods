@@ -11,6 +11,8 @@ table.sort(color_options, function(a, b)
 	return a.text < b.text
 end)
 
+--- Returns a copy of the colour options, so no two dropdowns share a table.
+-- treturn: tab
 local function get_color_options()
 	return table.clone(color_options)
 end

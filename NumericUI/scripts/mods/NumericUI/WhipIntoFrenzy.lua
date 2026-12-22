@@ -1,42 +1,22 @@
 local mod = get_mod("NumericUI")
 
--- Teammates' Whip Into Frenzy stacks (#359), kept apart from the HUD: the team panel only asks for the text to show.
---
--- The buff only reaches the whipped player's own game, so a teammate's count is rebuilt from what every client receives
--- for each ally a whip hits (action_dauntless_whip.lua, server only), in this order on the one ordered channel to the
--- server: the impact particle on the caster's unit, sent to everyone but the whipped player, then the ally-boost sound,
--- sent to everyone, then the whipped player's first- and third-person hit reactions, sent to everyone but that player.
--- Only this sound means "an ally was whipped", and the first first-person hit reaction after it names who. A sound
--- without its particle was a hit on this client's own player, whose panel isn't a team panel. The count follows the
--- game's rules (buff_extension_base.lua): one counter per player whoever whipped them, a hit adds a stack without
--- touching the timer, a hit at the cap changes nothing, and once the timer runs out one stack drops and the timer
--- restarts. That makes it an estimate, shown as "~2". When this machine is the server, every player's real buff is read
--- instead and shown as "2".
---
--- Stacks can be missed: whips from before tracking started, or a whip that couldn't be paired with its hit reaction.
--- Those show "?" for as long as the missed stacks could last, max_stacks * duration, so the counts never claim to be
--- complete while they might not be. When tracking starts later than a fresh mission start (joining a mission in
--- progress, a mods reload, turning the setting or the mod on), every teammate shows "?" that long, as long as a Sister
--- with the talent is in the mission. A teammate whipped meanwhile, or credited a hit by a guess, keeps the "?" until that
--- long after their last such hit, as it may have landed on stacks that weren't seen.
+--- Tracks teammates' Whip Into Frenzy stacks for the team panel (#359).
+-- A client never gets a teammate's buffs, so their count is rebuilt from the particle, sound and hit reaction of each
+-- whip and shown as "~2". The server reads the real buffs and shows "2". "?" means stacks may have been missed.
 
 local SETTING_ID = "team_whip_into_frenzy_stacks"
 local BUFF_NAME = "dauntless_ally_hit_by_whip"
 local ALLY_BOOST_EVENT = "wwise/events/player/play_dauntless_ability_whip_ally_boost"
 local ALLY_PARTICLE = "content/fx/particles/weapons/whip/whip_holy_impact_effect_allies"
 local UNKNOWN_TEXT = "?"
--- the particle and the sound are sent with the same position; a network position differs by far less than this
 local PART_MATCH_DISTANCE = 0.05
--- All four messages normally arrive in the same frame. A particle waits this long for its sound, and a paired sound this
--- long for its hit reaction; without one by then the hit goes to the teammate closest to where it landed, within reach
--- of the whip's impact effect, and shows "?"
+--- Seconds a particle waits for its sound, and a sound for its hit reaction, before the hit's target is guessed.
 local PAIRING_TIMEOUT = 1
 local FALLBACK_DISTANCE = 2
--- the sound sits 0.35 m from the whipped player's hips, towards the caster
 local HIPS_OFFSET = 0.35
--- the server drops a stack on the first tick after its time is up, and its messages take a moment to arrive
+--- The server drops a stack on the first tick after its time is up, and its messages take a moment to arrive.
 local UNKNOWN_MARGIN = 0.5
--- nobody can whip yet when a mission has run this long, so tracking that starts earlier has seen every hit
+--- Nobody can whip yet when a mission has run this long, so tracking that starts earlier has seen every hit.
 local FRESH_START_TIME = 5
 local PRESENCE_CHECK_INTERVAL = 1
 
@@ -46,7 +26,6 @@ local pairs = pairs
 local rawget = rawget
 local table_clear = table.clear
 
--- resolved once in gameplay, where the buff templates and network lookups are loaded
 local resolved = false
 local ready = false
 local ally_boost_event_id = nil
@@ -60,8 +39,7 @@ local buff_icon_gradient_map = nil
 local estimate_texts = {}
 local exact_texts = {}
 
--- per mission. Tracking (re)starts at a mission start, a mods reload or when the setting or the mod is turned on, often
--- before the gameplay clock runs, so that moment is kept in main time and turned into gameplay time on first use
+--- State of the current mission. Tracking can start before the gameplay clock, so its start is kept in main time.
 local tracking_started_main_t = nil
 local mission_known = false
 local in_hub = false
@@ -70,12 +48,10 @@ local unknown_until = 0
 local whip_present = false
 local presence_check_t = 0
 
--- per whipped unit
 local counts = {}
 local starts = {}
 local uncertain_until = {}
 
--- the impact particle waiting for its sound, and the hit waiting for its hit reaction
 local part_caster = nil
 local part_x, part_y, part_z = 0, 0, 0
 local part_main_t = 0
@@ -83,6 +59,8 @@ local awaiting_caster = nil
 local awaiting_x, awaiting_y = 0, 0
 local awaiting_main_t = 0
 
+--- Looks up the whip's buff, talent, sound and particle, once.
+-- Without one of them, tracking stays off.
 local function resolve()
 	resolved = true
 
@@ -122,16 +100,24 @@ local function resolve()
 	end
 end
 
+--- Returns the gameplay time.
+-- treturn: ?number nil outside a mission
 local function gameplay_time()
 	local time_manager = Managers.time
 
 	return time_manager and time_manager:has_timer("gameplay") and time_manager:time("gameplay") or nil
 end
 
+--- Returns the main time, which also runs outside a mission.
+-- treturn: number
 local function main_time()
 	return Managers.time:time("main")
 end
 
+--- Returns a unit's horizontal position.
+-- ?param: unit unit
+-- treturn: ?number x, nil if the unit is gone
+-- treturn: ?number y
 local function unit_xy(unit)
 	if unit and ALIVE[unit] and Unit.alive(unit) then
 		local x, y = Vector3.to_elements(Unit.world_position(unit, 1))
@@ -142,7 +128,10 @@ local function unit_xy(unit)
 	return nil
 end
 
--- The count after the stacks that ran out by now have dropped
+--- Returns a unit's stacks after dropping those that have run out.
+-- param: unit whipped unit
+-- number: now gameplay time
+-- treturn: int
 local function current_count(unit, now)
 	local count = counts[unit]
 
@@ -174,6 +163,8 @@ local function current_count(unit, now)
 	return count
 end
 
+--- Reads the current mission's state, and works out until when earlier stacks may have been missed.
+-- number: now gameplay time
 local function start_mission(now)
 	mission_known = true
 
@@ -196,6 +187,10 @@ local function start_mission(now)
 	presence_check_t = 0
 end
 
+--- Adds a stack to a teammate.
+-- param: caster unit that whipped, not used
+-- ?param: unit whipped unit
+-- bool: guessed whether the teammate was only the closest one
 local function credit(caster, unit, guessed)
 	local now = gameplay_time()
 
@@ -226,7 +221,7 @@ local function credit(caster, unit, guessed)
 	end
 end
 
--- The hit reaction never came: the hit goes to the teammate closest to the whip's impact, if one is within reach
+--- Credits a hit without a hit reaction to the teammate closest to the whip's impact, if one is within reach.
 local function credit_without_pairing()
 	local caster = awaiting_caster
 	local x, y = awaiting_x, awaiting_y
@@ -271,14 +266,18 @@ local function credit_without_pairing()
 	end
 end
 
+--- Credits a hit whose hit reaction hasn't arrived in time.
 local function check_pairing_timeout()
 	if awaiting_caster and main_time() - awaiting_main_t > PAIRING_TIMEOUT then
 		credit_without_pairing()
 	end
 end
 
--- A client handles RPCs before GameplayStateRun.update refreshes POSITION_LOOKUP, which then still holds last frame's
--- stale vectors, so positions come from the RPCs' own arguments and from the engine, never from POSITION_LOOKUP
+--- Handles a whip's impact particle.
+-- Never reads POSITION_LOOKUP, which still holds last frame's vectors while a client handles RPCs.
+-- tab: self RPC receiver
+-- int: particle_name_id network id of the particle
+-- param: position_offset position of the particle
 local function on_particles(
 	self,
 	_channel_id,
@@ -306,6 +305,10 @@ local function on_particles(
 	part_main_t = main_time()
 end
 
+--- Handles a whip's sound, and pairs it with the particle sent just before it.
+-- tab: self RPC receiver
+-- int: event_id network id of the sound
+-- param: sound_position position of the sound
 local function on_sound(self, _channel_id, _game_object_id, event_id, sound_position)
 	if not mod.setting(SETTING_ID) then
 		return
@@ -345,7 +348,9 @@ local function on_sound(self, _channel_id, _game_object_id, event_id, sound_posi
 	awaiting_main_t = now_main
 end
 
--- The first first-person reaction after a paired sound is the whipped player's own, however late it comes
+--- Handles a hit reaction. The first first-person one after a paired sound is the whipped player's own.
+-- int: unit_id game object id of the unit
+-- bool: is_first_person whether it is a first-person reaction
 local function on_anim(_self, _channel_id, unit_id, _event_index, is_first_person)
 	if not awaiting_caster then
 		return
@@ -367,8 +372,7 @@ end
 
 local hooks_installed = false
 
--- Only once the setting is first turned on, so players who leave it off don't pay for the hooks. Turned off again, the
--- handlers return at once
+--- Installs the hooks once, when the setting is first turned on.
 local function install_hooks()
 	if hooks_installed then
 		return
@@ -381,7 +385,7 @@ local function install_hooks()
 	mod:hook_safe("AnimationSystem", "rpc_player_anim_event", on_anim)
 end
 
--- Forgets every count and starts tracking over from now
+--- Forgets every count and starts tracking over from now.
 mod.reset_whip_tracker = function()
 	local time_manager = Managers.time
 
@@ -394,6 +398,7 @@ mod.reset_whip_tracker = function()
 	awaiting_caster = nil
 end
 
+--- Starts counting over when the setting changes, and installs the hooks when it is turned on.
 mod.on_whip_setting_changed = function()
 	if mod.setting(SETTING_ID) then
 		install_hooks()
@@ -402,8 +407,9 @@ mod.on_whip_setting_changed = function()
 	mod.reset_whip_tracker()
 end
 
--- Whether a Sister with the talent is in the mission, checked once a second while unseen stacks are possible. From the
--- profiles, so a dead Sister counts too, and once seen it stays for the mission, as her stacks outlast her
+--- Returns whether a Sister with the talent is or was in the mission, checked once a second.
+-- number: now gameplay time
+-- treturn: bool
 local function update_whip_present(now)
 	if whip_present or now < presence_check_t then
 		return whip_present
@@ -425,7 +431,9 @@ local function update_whip_present(now)
 	return whip_present
 end
 
--- The buff's icon and gradient map, for the team panel's definition. Nil if the game no longer has them
+--- Returns the buff's icon and gradient map for the team panel.
+-- treturn: ?string icon
+-- treturn: ?string gradient map
 mod.whip_buff_icon = function()
 	if not resolved then
 		resolve()
@@ -434,10 +442,11 @@ mod.whip_buff_icon = function()
 	return buff_icon, buff_icon_gradient_map
 end
 
--- The text a teammate's panel shows, or nil to hide it: "~2" counted from whips seen, "2" read from the real buff while
--- hosting, "?" when stacks may have been missed. Second, the share of the current stack's time left, from 1 down to 0,
--- the way vanilla's buff bar gets it from Buff.duration_progress: each dropped stack restarts the timer, so it runs down
--- to the next drop. Nil while the stacks are unknown. buff_extension is only read on the server
+--- Returns the text and timer a teammate's panel shows for their stacks.
+-- param: unit teammate's unit
+-- ?tab: buff_extension teammate's buff extension, only read on the server
+-- treturn: ?string "~2" counted, "2" read on the server, "?" if stacks may have been missed, nil for none
+-- treturn: ?number share of the current stack's time left, nil while the stacks are unknown
 mod.whip_stacks_text = function(unit, buff_extension)
 	if not mod.setting(SETTING_ID) then
 		return nil

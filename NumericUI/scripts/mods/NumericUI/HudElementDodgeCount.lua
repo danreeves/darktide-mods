@@ -34,8 +34,10 @@ local color_inefficient = Color.ui_hud_warp_charge_low(255, true)
 local color_limit = Color.ui_hud_warp_charge_high(255, true)
 local color_timer_hidden = Color.text_default(0, true)
 
--- timer gradient colors by color name, so the update loop never allocates new color tables
 local timer_gradient_colors = {}
+--- Returns a named colour, created only the first time it's asked for.
+-- string: color_name name of a Color function
+-- treturn: tab ARGB colour
 local function _timer_gradient_color(color_name)
 	local color = timer_gradient_colors[color_name]
 	if not color then
@@ -45,6 +47,9 @@ local function _timer_gradient_color(color_name)
 	return color
 end
 
+--- Copies a colour into another colour.
+-- tab: destination colour to write to
+-- tab: source colour to copy
 local function _copy_color(destination, source)
 	destination[1] = source[1]
 	destination[2] = source[2]
@@ -56,6 +61,13 @@ local timer_x_offset = (-UIWorkspaceSettings.screen.size[1] + scenegraph_definit
 
 local timer_size = { 0, 0 }
 local timer_color = { 0, 0, 0, 0 }
+--- Returns the size and colour of the dodge timer's bar, in tables it reuses.
+-- number: time_to_refresh seconds since the dodges reset, negative until then
+-- number: cooldown full length of the timer
+-- number: current_dodges dodges used
+-- bool: force_show_max_width whether to keep the bar full, as while dodging or sliding
+-- treturn: ?tab size, nil to hide the bar
+-- treturn: ?tab ARGB colour
 local timer_size_color = function(time_to_refresh, cooldown, current_dodges, force_show_max_width)
 	-- NB: time_to_refresh will increase towards zero
 	local t_max = cooldown
@@ -143,6 +155,11 @@ local widget_definitions = {
 
 local HudElementDodgeCount = class("HudElementDodgeCount", "HudElementBase")
 
+--- Creates the element's widgets.
+-- tab: self dodge HUD element
+-- tab: parent player HUD
+-- int: draw_layer draw layer
+-- number: start_scale HUD scale
 HudElementDodgeCount.init = function(self, parent, draw_layer, start_scale)
 	HudElementDodgeCount.super.init(self, parent, draw_layer, start_scale, {
 		scenegraph_definition = scenegraph_definition,
@@ -152,6 +169,8 @@ HudElementDodgeCount.init = function(self, parent, draw_layer, start_scale)
 	self._is_in_hub = mod._is_in_hub()
 end
 
+--- Applies the position settings to the live widgets, so moving a slider needs no HUD rebuild.
+-- tab: self dodge HUD element
 HudElementDodgeCount._refresh_offsets = function(self)
 	local widgets_by_name = self._widgets_by_name
 	local count_x_offset = mod.setting("dodge_count_x_offset") or 0
@@ -170,6 +189,9 @@ HudElementDodgeCount._refresh_offsets = function(self)
 	timer_offset[2] = mod.setting("dodge_timer_y_offset") or 0
 end
 
+--- Looks up the local player's extensions and components again when their unit changes.
+-- tab: self dodge HUD element
+-- treturn: bool whether the dodges can be read
 HudElementDodgeCount._resolve_player = function(self)
 	local player = Managers.player:local_player(1)
 	local player_unit = player and player.player_unit
@@ -208,6 +230,17 @@ HudElementDodgeCount._resolve_player = function(self)
 	return true
 end
 
+--- Returns the local player's dodge values, calculated the way the game does it.
+-- tab: dodge_character_state_component dodge component
+-- tab: movement_state_component movement component
+-- tab: slide_state_component slide component
+-- ?tab: weapon_dodge_template wielded weapon's dodge settings
+-- number: extra_consecutive_dodges efficient dodges added by buffs
+-- number: t gameplay time
+-- treturn: number dodges used, 0 once they have reset
+-- treturn: number efficient dodges
+-- treturn: number further dodges over which the distance shrinks
+-- treturn: number dodge distance multiplier
 local function _calculate_dodge_diminishing_return(
 	dodge_character_state_component,
 	movement_state_component,
@@ -245,6 +278,9 @@ end
 
 local ZERO_SIZE = { 0, 0 }
 
+--- Shows a text on a widget, and redraws it only when the text changes.
+-- tab: widget text widget
+-- ?string: text text to show, nil for none
 local function _set_text(widget, text)
 	text = text or ""
 
@@ -254,6 +290,8 @@ local function _set_text(widget, text)
 	end
 end
 
+--- Hides the count and the timer, and has the next update read the dodges again.
+-- tab: self dodge HUD element
 HudElementDodgeCount._clear = function(self)
 	local widgets_by_name = self._widgets_by_name
 
@@ -265,6 +303,16 @@ HudElementDodgeCount._clear = function(self)
 	self._displayed_count_text = nil
 end
 
+--- Returns whether anything the count depends on has changed since the last call, and remembers the new values.
+-- tab: self dodge HUD element
+-- number: consecutive_dodges dodges used
+-- bool: is_cooled_down whether the dodges have reset
+-- bool: is_dodging whether the player is dodging
+-- string: method movement method
+-- bool: was_in_dodge_cooldown whether the slide started before the dodges had reset
+-- ?tab: weapon_dodge_template wielded weapon's dodge settings
+-- number: extra_consecutive_dodges efficient dodges added by buffs
+-- treturn: bool
 HudElementDodgeCount._sample_changed = function(
 	self,
 	consecutive_dodges,
@@ -300,6 +348,11 @@ HudElementDodgeCount._sample_changed = function(
 	return true
 end
 
+--- Returns the text of the dodge count, as the settings want it.
+-- tab: self dodge HUD element
+-- number: current_dodges dodges used
+-- number: num_efficient_dodges efficient dodges
+-- treturn: string
 HudElementDodgeCount._count_text = function(self, current_dodges, num_efficient_dodges)
 	if num_efficient_dodges == math_huge then
 		if mod.setting("show_dodge_count_for_infinite_dodge") then
@@ -319,6 +372,13 @@ HudElementDodgeCount._count_text = function(self, current_dodges, num_efficient_
 	return tostring(math_ceil(display_dodges))
 end
 
+--- Updates the count and the timer.
+-- tab: self dodge HUD element
+-- number: dt seconds since the last frame
+-- number: t HUD time
+-- param: ui_renderer UI renderer
+-- tab: render_settings render settings
+-- tab: input_service input service
 HudElementDodgeCount.update = function(self, dt, t, ui_renderer, render_settings, input_service)
 	HudElementDodgeCount.super.update(self, dt, t, ui_renderer, render_settings, input_service)
 

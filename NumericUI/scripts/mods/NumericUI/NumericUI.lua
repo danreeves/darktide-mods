@@ -12,7 +12,6 @@ local pairs = pairs
 local SETTINGS_SCHEMA_VERSION_ID = "settings_schema_version"
 local SETTINGS_SCHEMA_VERSION = 2
 
--- The Blitz timer used to time the Hive Scum's Stimm as well, until the Stimm got settings of its own
 local STIMM_SETTINGS_FROM_BLITZ = {
 	blitz_cooldown_format = "stimm_cooldown_format",
 	blitz_cooldown_font_size = "stimm_cooldown_font_size",
@@ -21,9 +20,7 @@ local STIMM_SETTINGS_FROM_BLITZ = {
 	disable_blitz_background_progress = "disable_stimm_background_progress",
 }
 
--- Settings a release moved are copied over once, so the HUD looks the same after updating. DMF has saved the new
--- settings' defaults by now. The Stimm defaults match the Blitz ones and golden health text's default matches health
--- text's, so a fresh install keeps its defaults.
+--- Copies settings that a release moved, once, so the HUD looks the same after updating.
 local function migrate_settings()
 	local schema_version = mod:get(SETTINGS_SCHEMA_VERSION_ID)
 
@@ -96,6 +93,7 @@ for _, hud_element in ipairs(hud_elements) do
 	mod:add_require_path(hud_element.filename)
 end
 
+--- Adds NumericUI's own HUD elements before the HUD creates its elements.
 mod:hook("UIHud", "init", function(func, self, elements, visibility_groups, params)
 	for _, hud_element in ipairs(hud_elements) do
 		if not table_find_by_key(elements, "class_name", hud_element.class_name) then
@@ -116,6 +114,8 @@ mod:hook("UIHud", "init", function(func, self, elements, visibility_groups, para
 	mod:pcall(mod.preload_pickup_stimm_icons, self)
 end)
 
+--- Rebuilds the player HUD, so it picks up changed settings.
+-- treturn: bool false while the HUD or the player isn't ready
 local function recreate_hud()
 	local ui_manager = Managers.ui
 
@@ -152,7 +152,7 @@ local live_applied_settings = {
 	dodge_timer_height = true,
 }
 
--- the pickup Stimm timer reads these every frame, and a rebuilt HUD would drop its recreated Stimm slot for a moment
+--- Settings read every frame, which need no HUD rebuild when they change.
 local pickup_stimm_live_settings = {
 	pickup_stimm_font_size = true,
 	pickup_stimm_x_offset = true,
@@ -167,11 +167,11 @@ local RECREATE_HUD_DELAY = 0.25
 
 local initialized = false
 local recreate_hud_delay = 0
--- the ability icons, one per slot, whose active timer PlayerAbility.lua has handed to the update
 local ability_active_timer_elements = mod._ability_active_timer_elements
--- set while PlayerWeapon.lua times a pickup Stimm or shows a recreated Stimm slot
 local pickup_stimms = mod._pickup_stimms
 
+--- Updates the timers that run without a HUD update, and rebuilds the HUD once a requested rebuild is due.
+-- number: dt seconds since the last frame
 mod.update = function(dt)
 	if ability_active_timer_elements and next(ability_active_timer_elements) then
 		mod.update_ability_active_timer()
@@ -193,6 +193,7 @@ mod.update = function(dt)
 	initialized = recreate_hud()
 end
 
+--- Rebuilds the HUD after the mods have loaded or reloaded.
 mod.on_all_mods_loaded = function()
 	mod.flush_settings()
 
@@ -206,6 +207,8 @@ mod.on_all_mods_loaded = function()
 	end
 end
 
+--- Applies a changed setting, with a HUD rebuild unless it is read live.
+-- string: setting_id changed setting
 mod.on_setting_changed = function(setting_id)
 	mod.flush_settings()
 
@@ -232,13 +235,15 @@ mod.on_setting_changed = function(setting_id)
 	recreate_hud_delay = RECREATE_HUD_DELAY
 end
 
--- the hooks were off while NumericUI was turned off, so Stimms injected meanwhile are looked for, and whips that
--- landed meanwhile were missed
+--- Catches up with the pickup Stimms and whips that were missed while NumericUI was turned off.
 mod.on_enabled = function()
 	mod.rescan_pickup_stimms()
 	mod.reset_whip_tracker()
 end
 
+--- Clears what must not outlive a mission.
+-- string: status "enter" or "exit"
+-- string: state game state
 mod.on_game_state_changed = function(status, state)
 	if state == "GameplayStateRun" then
 		-- Mission-scoped caches (Havoc modifiers, ammo pickup preview and notifications, the team's improved crates)

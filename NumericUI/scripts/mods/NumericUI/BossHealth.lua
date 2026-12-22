@@ -12,7 +12,7 @@ local tostring = tostring
 local text_size = 20
 local text_width = 100
 local padding = 10
--- Vanilla shrinks the boss names on the extra bars, the ones it adds from the third boss onwards, to this size
+--- Size vanilla shrinks the boss names to on the extra bars, which it adds from the third boss onwards.
 local dynamic_text_size = 16
 
 local text_style = {
@@ -58,7 +58,6 @@ local left_toughness_text_style = table_merge_recursive(table_clone(toughness_te
 	offset = { [1] = -(text_width + padding) },
 })
 
--- The extra bars' passes sit on their node's centre line. The side is set per bar by _layout_dynamic_numbers.
 local dynamic_health_text_style = table_merge_recursive(table_clone(health_text_style), {
 	size = { [2] = dynamic_text_size },
 	font_size = dynamic_text_size,
@@ -155,6 +154,11 @@ mod:hook_require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_de
 	end
 end)
 
+--- Returns a boss's Toughness values as synced to clients.
+-- param: game_session game session
+-- int: game_object_id game object id of the boss
+-- treturn: number Toughness damage taken
+-- treturn: number maximum Toughness
 local function _get_network_values(game_session, game_object_id)
 	local toughness_damage = GameSession.game_object_field(game_session, game_object_id, "toughness_damage")
 	local max_toughness = GameSession.game_object_field(game_session, game_object_id, "toughness")
@@ -162,6 +166,9 @@ local function _get_network_values(game_session, game_object_id)
 	return toughness_damage, max_toughness
 end
 
+--- Shows a number on a text widget, and redraws it only when the number changes.
+-- ?tab: widget text widget
+-- ?number: value number to show, nil for none
 local function _set_number(widget, value)
 	if not widget then
 		return
@@ -176,6 +183,10 @@ local function _set_number(widget, value)
 	end
 end
 
+--- Places a text widget next to a boss bar.
+-- tab: text_widget text widget
+-- tab: bar_widget bar's widget
+-- bool: right_side whether the text goes to the right of the bar
 local function _follow_bar(text_widget, bar_widget, right_side)
 	local text_offset = text_widget.offset
 	local bar_offset = bar_widget.offset
@@ -198,10 +209,9 @@ local function _follow_bar(text_widget, bar_widget, right_side)
 	text_widget.dirty = true
 end
 
--- Puts an extra bar's numbers next to it. The centre anchor places the extra bars side by side around the screen
--- centre, 112 px apart, so the numbers go on the side away from the centre and each gap holds one bar's numbers. The
--- left and right anchors stack the bars instead, so the numbers go on the side facing the screen centre. Vanilla
--- 1.14.0 only defines the centre anchor's scenegraph node, so the other two only work for a mod that adds theirs.
+--- Puts an extra bar's numbers next to it, on the side where they don't run into another bar.
+-- tab: widget_group extra bar's widgets
+-- string: anchor "left" or "right" for stacked bars, anything else for bars side by side
 local function _layout_dynamic_numbers(widget_group, anchor)
 	local health = widget_group.health
 	local right_side
@@ -218,8 +228,10 @@ local function _layout_dynamic_numbers(widget_group, anchor)
 	_follow_bar(widget_group.toughness_text, widget_group.toughness, right_side)
 end
 
--- Vanilla creates the extra bars on demand with only its own health and toughness widgets. Their numbers are
--- created once per bar for the life of the HUD, named the way vanilla names the bar's own widgets.
+--- Creates the numbers of an extra bar, once for the life of the HUD.
+-- tab: self boss health HUD element
+-- tab: widget_group extra bar's widgets
+-- int: widget_group_index index of the extra bar's widgets
 local function _add_dynamic_numbers(self, widget_group, widget_group_index)
 	local template = self._definitions.right_side_widget_template
 	local health_text_definition = template and template.health_text
@@ -305,7 +317,7 @@ mod:hook_safe("HudElementBossHealth", "update", function(self)
 	end
 end)
 
--- Vanilla lays the extra bars out again whenever it adds one, or the anchor changes
+--- Vanilla lays the extra bars out again whenever it adds one, or the anchor changes.
 mod:hook_safe("HudElementBossHealth", "event_boss_hud_update_dynamic_bar_anchors", function(self)
 	local widget_groups = self._widget_groups
 	local anchor = self._additional_bars_anchor_point

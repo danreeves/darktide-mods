@@ -57,11 +57,7 @@ local ammo_gained_data = {
 	alpha_multiplier = 1,
 }
 
--- Templates for the ammo-gained widget pool. Every HudElementPlayerWeapon gets its own copy,
--- because there is one element per weapon slot and each owns its own ammo_gained_* widgets.
 local ammo_gained_widget_templates = {}
-
--- "ammo_text_" .. i built once instead of every frame
 local _ammo_text_widget_names = {}
 
 local AMMO_TEXT_FONT_SIZE_DEFAULT = 16
@@ -75,14 +71,12 @@ local BLITZ_COOLDOWN_Y_OFFSET_DEFAULT = 0
 local BLITZ_BUFF_SCAN_INTERVAL = 0.5
 local BLITZ_TEXT_COLOR_DEFAULT = { 255, 216, 237, 190 } -- ARGB, the game's HUD text colour
 
---- Buffs that time the starter Servo-Skull's order and the Artificer's Noospheric Command.
 local SERVO_SKULL_ORDER_BUFF = CompanionServoSkullSettings.buffs.base_order_ability_buff_name_player_dummy
 local NOOSPHERIC_COMMAND_BUFF = CompanionServoSkullSettings.buffs.shooting_tagging_buff_name
 --- Special rule of the skull that shoots, since the Purgator and Medicae are companions too.
 local SHOOTING_SKULL_SPECIAL_RULE = SpecialRulesSettings.special_rules.cryptic_servo_skull_hack
 
--- The Purgator's flames run for a fixed time from when the skull is sent off, through the two states it shows then:
--- flying to its spot, and burning once there
+--- Duration of the Purgator's flames, and the states its skull shows while flying to its spot and burning there.
 local servo_skull_actions = BreedActions.companion_servo_skull
 local purgator_flames_action = servo_skull_actions and servo_skull_actions.shoot_flames
 local PURGATOR_DURATION = purgator_flames_action and purgator_flames_action.duration
@@ -101,7 +95,6 @@ local adamant_blitz_settings = TalentSettings.adamant and TalentSettings.adamant
 local shock_mine_settings = adamant_blitz_settings and adamant_blitz_settings.shock_mine
 local SHOCK_MINE_DURATION = shock_mine_settings and shock_mine_settings.duration
 
--- The pool each fire and chem grenade leaves, by the explosion it leaves it with
 local POOL_GRENADE_PROJECTILES = { "fire_grenade", "broker_tox_grenade" }
 local pool_liquid_area_by_explosion = {}
 
@@ -114,13 +107,12 @@ for i = 1, #POOL_GRENADE_PROJECTILES do
 	end
 end
 
--- A pool spawns on the nav mesh found closest to its grenade's explosion, which the game looks for this far away
+--- How far from its grenade's explosion a pool can spawn, as the game searches the nav mesh for a spot.
 local pool_pairing_reach = math_max(LiquidAreaSettings.nav_mesh_above, LiquidAreaSettings.nav_mesh_below)
 	+ LiquidAreaSettings.nav_mesh_lateral
 local POOL_PAIRING_DISTANCE_SQ = pool_pairing_reach * pool_pairing_reach
 local POOL_PAIRING_TIME = 1
 
--- The Hive Scum's Stimm is the only pocketable with an ability, and the buff it gives whoever it is injected into
 local STIMM_ABILITY_TYPE = "pocketable_ability"
 local STIMM_ABILITY_GROUP = "broker_syringe"
 local STIMM_BUFF = "syringe_broker_buff"
@@ -133,24 +125,15 @@ local STIMM_ACTIVE_ICON_COLOR_DEFAULT = { 255, 226, 216, 0 } -- ARGB, ui_termina
 local STIMM_COOLDOWN_ICON_COLOR_DEFAULT = { 255, 246, 69, 69 } -- ARGB, the game's alert red
 local STIMM_TEXT_COLOR_DEFAULT = { 255, 216, 237, 190 } -- ARGB, the game's HUD text colour
 
--- How long the Stimm must be seen without a charge before getting one back counts as a recharge. A client that
--- mispredicts a use, or a use the server turns down, can show the spent charge back until the server corrects it,
--- while a real recharge takes at least 15 seconds. A correction first seen later than this, behind a menu or after a
--- long frame, still reads as a recharge.
+--- Seconds the Stimm must be seen empty before a charge counts as recharged, not as a corrected misprediction.
 local STIMM_READY_MIN_EMPTY_TIME = 1
--- The Stimm ready notification's icon, the Havoc "Stimmed" mutator's. It has no package of its own, and the only HUD
--- package that has it is the tactical overlay's, which every HUD with a weapon HUD loads. The notification feed outlives
--- a HUD (death, hogtie, mission end), so NumericUI holds that package itself while the notification is turned on.
+--- Icon of the Stimm ready notification, and the package that has it.
+-- NumericUI holds the package itself, since the notification feed outlives the HUD that loads it.
 local STIMM_READY_ICON = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_stimmed_minions"
 local STIMM_READY_ICON_PACKAGE = "packages/ui/hud/tactical_overlay/tactical_overlay"
 local STIMM_READY_ICON_PACKAGE_REFERENCE = "NumericUI_stimm_ready_icon"
--- the notification feed's background behind a found Plasteel stash
 local STIMM_READY_NOTIFICATION_COLOR = Color.terminal_grid_background(100, true)
 
--- The pickup Stimms whose effect the Stimm slot counts down, by the buff each gives whoever it is injected into: the
--- item, whose icon the slot shows, and the Stimm's colour, StimmsPickupIcon's by default. The Med Stimm heals at once,
--- but its buff keeps healing new damage from what is left of that heal until it ends. The Cartel Special's buff and the
--- Stimm Field's copies of these have other names.
 local PICKUP_STIMM_SETTING_ID = "show_pickup_stimm_active_timer"
 local PICKUP_STIMMS = {
 	syringe_power_boost_buff = {
@@ -189,14 +172,12 @@ local PICKUP_STIMM_ICON_PACKAGE_REFERENCE = "NumericUI_pickup_stimm_icon"
 local POCKETABLE_SMALL_SLOT = "slot_pocketable_small"
 local POCKETABLE_SMALL_ORDER_INDEX =
 	HudElementPlayerWeaponHandlerSettings.slots_settings[POCKETABLE_SMALL_SLOT].order_index
--- what the inventory holds for an empty slot
 local SLOT_NOT_EQUIPPED = "not_equipped"
 --- Width of a slot's text box for a line of timers, which would wrap in the default box.
 local TIMER_LINE_BOX_WIDTH = 800
 local COLOR_RESET = "{#reset()}"
 
--- Blinder's talent buff, and the buff whose stacks count its kills towards the next grenade. The server adds a stack
--- for every kill it counts and sends it to the owner, so the stack count is the game's own count on every client.
+--- Blinder's talent buff, and the buff whose stacks are its kills towards the next grenade.
 local BLITZ_KILL_COUNTER_BUFF = "broker_passive_blitz_charge_on_kill"
 local BLITZ_KILL_STACK_BUFF = "broker_passive_blitz_charge_on_kill_stack"
 
@@ -206,33 +187,24 @@ local flash_grenade_settings = broker_talent_settings
 	and broker_talent_settings.blitz.flash_grenade
 local blitz_kills_per_charge = flash_grenade_settings and flash_grenade_settings.num_kills
 
--- "20" .. "1" built once instead of every frame
 local blitz_kill_texts = {}
 
 for i = 1, blitz_kills_per_charge or 0 do
 	blitz_kill_texts[i] = string_format("%d", i)
 end
 
--- The upgrade icon of an improved Ammo or Medical Crate stands where a Blitz shows its charge count: its chevrons as
--- tall as a digit of the count, at the digit's right edge and middle. Vanilla places the count's right edge just inside
--- the slot's icon and grows its font from the default to the focused size as the slot is wielded.
 local ammo_offsets_icon = HudElementPlayerWeaponHandlerSettings.ammo_offsets_icon
 local AMMO_OFFSET_X_DEFAULT = ammo_offsets_icon.default[1]
 local AMMO_OFFSET_X_SHRINK = ammo_offsets_icon.small[1] - AMMO_OFFSET_X_DEFAULT
 local AMMO_FONT_SIZE_DEFAULT = HudElementPlayerWeaponSettings.ammo_font_size_default
 local AMMO_FONT_SIZE_GROWTH = HudElementPlayerWeaponSettings.ammo_font_size_focused - AMMO_FONT_SIZE_DEFAULT
--- Per point of the count's font size, measured against a count in game: the icon's size, and how far its right edge
--- lies from the count's right edge. A digit is 0.716 tall and ends 0.034 inside the count's right edge; the chevrons
--- fill 48 x 78 of the icon's 128 x 128, centred.
+--- Size and right edge of the upgrade icon per point of the count's font size, measured in game.
 local DEPLOYABLE_UPGRADE_ICON_SIZE = 0.716 * 128 / 78
 local DEPLOYABLE_UPGRADE_ICON_X = DEPLOYABLE_UPGRADE_ICON_SIZE * 40 / 128 - 0.034
--- The digit's middle, measured in game with the slot wielded and not: this far below the slot's middle, moving up by
--- this much per point of font size
+--- Middle of the count's digits below the slot's middle, and how far it rises per point of font size.
 local DEPLOYABLE_UPGRADE_ICON_Y = 9.7
 local DEPLOYABLE_UPGRADE_ICON_Y_PER_FONT_SIZE = -0.309
--- As the slot is wielded, vanilla moves the count 10 further into the icon, which a Blitz icon leaves room for. The
--- crates fill more of their icon, so a wielded crate's upgrade icon stays this much further left, which leaves it the
--- gap a wielded Blitz's count leaves to its icon (measured in game).
+--- How much further left a wielded crate's upgrade icon stays than a Blitz's count, measured in game.
 local DEPLOYABLE_UPGRADE_ICON_WIELDED_SHIFT = 7.3
 
 local blitz_icon_size = HudElementPlayerWeaponHandlerSettings.icon_size
@@ -448,6 +420,11 @@ mod:hook_require(PLAYER_WEAPON_HUD_DEF_PATH, function(instance)
 	end
 end)
 
+--- Moves and fades the grenades gained text, which shows for 2.5 seconds.
+-- number: dt seconds since the last frame
+-- tab: widget grenades gained widget
+-- tab: data amount shown and how long it has been
+-- treturn: bool whether the text has just gone
 local function display_grenade_gained(dt, widget, data)
 	if data.amount == 0 then
 		return false
@@ -478,6 +455,11 @@ local function display_grenade_gained(dt, widget, data)
 	return widget_cleared
 end
 
+--- Moves and fades an ammo gained text, which shows for 2.5 seconds.
+-- number: dt seconds since the last frame
+-- tab: widget ammo gained widget
+-- tab: data the text's state, described below
+-- treturn: bool whether the widget is free again
 local function display_ammo_gained(dt, widget, data)
 	--[[
 	Display an ammo_gained widget based on the information in data, as it is manipulated by the delta time.
@@ -528,6 +510,8 @@ local function display_ammo_gained(dt, widget, data)
 	return widget_cleared
 end
 
+--- Gives a weapon HUD element its own state for the ammo and grenades gained texts, once.
+-- tab: self weapon HUD element
 local function _element_state(self)
 	if self._numericui_ammo_available then
 		return
@@ -548,11 +532,13 @@ local function _element_state(self)
 	}
 end
 
--- Each colour setting's channels. mod.setting hands out a new table after every settings change, so a setting is
--- only validated again when its table changes.
 local setting_colors = {}
 local setting_color_sources = {}
 
+--- Returns a colour setting with its channels clamped, or the default for anything but an ARGB table.
+-- string: setting_id colour setting
+-- tab: default_color ARGB colour
+-- treturn: tab ARGB colour, reused for every call with this setting
 local function _setting_color(setting_id, default_color)
 	local color_setting = mod.setting(setting_id)
 	local color = setting_colors[setting_id]
@@ -587,7 +573,11 @@ local function _setting_color(setting_id, default_color)
 	return color
 end
 
--- Copies a colour's channels from first_channel on (1 with alpha, 2 without), returning whether any changed
+--- Copies a colour's channels into another colour.
+-- tab: target colour to write to
+-- tab: color colour to copy
+-- int: first_channel 1 to include alpha, 2 for RGB only
+-- treturn: bool whether any channel changed
 local function _set_color_channels(target, color, first_channel)
 	local changed = false
 
@@ -601,6 +591,8 @@ local function _set_color_channels(target, color, first_channel)
 	return changed
 end
 
+--- Applies the maximum ammo text's size, position and colour settings.
+-- tab: self weapon HUD element
 local function _update_max_ammo_style(self)
 	if not mod.setting("max_ammo_text") then
 		return
@@ -663,6 +655,10 @@ local function _update_max_ammo_style(self)
 	end
 end
 
+--- Updates the text next to the ammo count: the maximum reserve, or the share of all ammo left in percent.
+-- tab: self weapon HUD element
+-- number: total_current ammo in the clips and the reserve
+-- number: total_max maximum of both
 local function _update_max_ammo_text(self, total_current, total_max)
 	local slot_component = self._slot_component
 	local max_reserve = slot_component and slot_component.max_ammunition_reserve
@@ -714,6 +710,10 @@ local function _update_max_ammo_text(self, total_current, total_max)
 	self._numericui_max_reserve = max_reserve
 end
 
+--- Colours the ammo icon by how much ammo is left.
+-- tab: self weapon HUD element
+-- number: total_current ammo in the clips and the reserve
+-- number: total_max maximum of both
 local function _update_ammo_icon_color(self, total_current, total_max)
 	if not mod.setting("show_ammo_icon") then
 		return
@@ -754,6 +754,9 @@ local function _update_ammo_icon_color(self, total_current, total_max)
 	end
 end
 
+--- Returns how many digits an ammo count has, 4 at most.
+-- number: value ammo count
+-- treturn: int
 local function _digit_count(value)
 	if value >= 1000 then
 		return 4
@@ -766,7 +769,11 @@ local function _digit_count(value)
 	return 1
 end
 
--- the reserve as vanilla's _set_ammo_amount draws it: the total minus the clips in use
+--- Returns the reserve ammo the way vanilla draws it, without the clips in use.
+-- tab: self weapon HUD element
+-- tab: slot_component weapon slot component
+-- number: amount total ammo
+-- treturn: number
 local function _spare_ammo(self, slot_component, amount)
 	local clips_in_use = slot_component.current_ammunition_clips_in_use
 	local current_clips = self._current_ammunition_clips
@@ -781,6 +788,7 @@ local function _spare_ammo(self, slot_component, amount)
 	return spare
 end
 
+--- Runs only when the ammo or the Blitz's charges change, so gains are worked out here and shown by the update.
 mod:hook_safe("HudElementPlayerWeapon", "_set_ammo_amount", function(self, amount, total_max_amount)
 	-- called once from init with (nil, nil), before any clip data exists
 	if not amount then
@@ -849,6 +857,7 @@ mod:hook_safe("HudElementPlayerWeapon", "_set_ammo_amount", function(self, amoun
 	self._numericui_prev_ammo = amount
 end)
 
+--- Vanilla places the ammo text here, so everything placed next to it follows.
 mod:hook_safe("HudElementPlayerWeapon", "set_wield_anim_progress", function(self, _progress, ui_renderer)
 	if self._numericui_rebuild_ammo_text and ui_renderer then
 		self._numericui_rebuild_ammo_text = nil
@@ -907,6 +916,10 @@ mod:hook_safe("HudElementPlayerWeapon", "set_wield_anim_progress", function(self
 	icon_widget.dirty = true
 end)
 
+--- Shows ammo just gained, and moves the texts already showing.
+-- tab: self weapon HUD element
+-- number: dt seconds since the last frame
+-- ?number: gained ammo gained since the last call
 local function _step_ammo_gained(self, dt, gained)
 	local widgets_by_name = self._widgets_by_name
 
@@ -954,6 +967,9 @@ local function _step_ammo_gained(self, dt, gained)
 	end
 end
 
+--- Shows grenades just gained, and moves the text while it shows.
+-- tab: self weapon HUD element
+-- number: dt seconds since the last frame
 local function _step_grenade_gained(self, dt)
 	local grenade = self._numericui_grenade
 	local widget = self._widgets_by_name.grenade_gained
@@ -968,6 +984,9 @@ local function _step_grenade_gained(self, dt)
 	display_grenade_gained(dt, widget, grenade)
 end
 
+--- Returns how much wider the Blitz's charge count is than a single digit.
+-- tab: self weapon HUD element
+-- treturn: number
 local function _blitz_counter_extra_width(self)
 	local max_ammunition_clips = self._max_ammunition_clips
 	local max_charges = max_ammunition_clips and max_ammunition_clips[1]
@@ -989,6 +1008,12 @@ local function _blitz_counter_extra_width(self)
 	return extra_digits * digit_width
 end
 
+--- Applies a slot text's font size and position, and redraws it only when one changes.
+-- tab: self weapon HUD element
+-- tab: widget slot text widget
+-- number: font_size font size
+-- number: x_offset horizontal position
+-- number: y_offset vertical position
 local function _update_cooldown_text_style(self, widget, font_size, x_offset, y_offset)
 	local height_offset = (self._height_offset or 0) + y_offset
 	local offset = widget.offset
@@ -1091,7 +1116,10 @@ local function _update_blitz_cooldown_style(self, widget, shift)
 	)
 end
 
--- shift moves the text left, to make room for pickup Stimm timers on its right
+--- Applies the Cartel Special text's font size and position.
+-- tab: self weapon HUD element
+-- tab: widget Stimm text widget
+-- number: shift distance to the left, to make room for pickup Stimm timers
 local function _update_stimm_cooldown_style(self, widget, shift)
 	_update_cooldown_text_style(
 		self,
@@ -1102,6 +1130,10 @@ local function _update_stimm_cooldown_style(self, widget, shift)
 	)
 end
 
+--- Returns a running buff by its name.
+-- tab: buff_extension player's buff extension
+-- string: buff_name buff template name
+-- treturn: ?tab
 local function _find_buff(buff_extension, buff_name)
 	local buffs = buff_extension:buffs()
 
@@ -1114,6 +1146,9 @@ local function _find_buff(buff_extension, buff_name)
 	end
 end
 
+--- Returns the talent buff that restores Blitz charges on its own timer.
+-- tab: buff_extension player's buff extension
+-- treturn: ?tab
 local function _find_blitz_replenishment_buff(buff_extension)
 	local buffs = buff_extension:buffs()
 
@@ -1127,6 +1162,12 @@ local function _find_blitz_replenishment_buff(buff_extension)
 	end
 end
 
+--- Returns the recharge of a Blitz that a talent buff restores.
+-- A buff that was found is kept for half a second before the next search.
+-- tab: self weapon HUD element
+-- number: dt seconds since the last frame
+-- treturn: ?number seconds until the next charge, nil while none is coming
+-- treturn: ?number share of the recharge time left
 local function _blitz_replenishment_cooldown(self, dt)
 	local buff = self._numericui_blitz_buff
 	local scan_delay = (self._numericui_blitz_buff_scan or 0) - dt
@@ -1161,8 +1202,10 @@ local function _blitz_replenishment_cooldown(self, dt)
 	return remaining, total and total > 0 and remaining / total or nil
 end
 
--- Kills left until Blinder restores a grenade, or nil without the talent. The kill that restores it can leave the
--- stacks at or above the threshold until the server's removal of them all arrives, which already starts a new cycle.
+--- Returns the kills left until Blinder restores a grenade.
+-- Stacks at the threshold are about to be removed by the server, so they count as a new cycle.
+-- ?tab: buff_extension player's buff extension
+-- treturn: ?number nil without the talent
 local function _blitz_kills_remaining(buff_extension)
 	if
 		not blitz_kills_per_charge
@@ -1181,6 +1224,12 @@ local function _blitz_kills_remaining(buff_extension)
 	return blitz_kills_per_charge - kills
 end
 
+--- Returns what a Blitz still needs for its next charge, or nothing at full charges.
+-- tab: self weapon HUD element
+-- number: dt seconds since the last frame
+-- treturn: ?number seconds left
+-- treturn: ?number progress
+-- treturn: ?number kills left, only without a timed recharge
 local function _blitz_remaining_cooldown(self, dt)
 	local ability_extension = self._ability_extension
 	local ability_type = self._ability_type
@@ -1215,8 +1264,10 @@ local function _blitz_remaining_cooldown(self, dt)
 	return nil, nil, _blitz_kills_remaining(buff_extension)
 end
 
--- The Refraction Emitter's field lasts as long as its activation action, which ends early only when a Daemonhost
--- grabs the Skitarius or a Beast of Nurgle swallows them. Its buff has no duration of its own.
+--- Returns the seconds left on the Refraction Emitter's field, which lasts as long as its activation action.
+-- tab: self weapon HUD element
+-- number: t fixed time
+-- treturn: number zero or less while it isn't running
 local function _refraction_emitter_time_remaining(self, t)
 	local unit_data_extension = self._parent:get_player_extension(self._data.player, "unit_data_system")
 	local action_component = unit_data_extension and unit_data_extension:read_component("grenade_ability_action")
@@ -1226,7 +1277,13 @@ local function _refraction_emitter_time_remaining(self, t)
 	end
 end
 
--- Seconds left on a Servo-Skull buff. The instance is cached on the element, which has a single Blitz.
+--- Returns the seconds left on a Servo-Skull buff.
+-- The instance is cached on the element, which has a single Blitz.
+-- tab: self weapon HUD element
+-- ?tab: buff_extension buff extension of the player or the skull
+-- string: buff_name buff template name
+-- number: t fixed time
+-- treturn: ?number nil while it isn't running
 local function _skull_buff_time_remaining(self, buff_extension, buff_name, t)
 	-- the buff has max_stacks, so whether it runs is a stack count instead of a search through every buff
 	if not buff_extension or buff_extension:current_stacks(buff_name) == 0 then
@@ -1254,7 +1311,10 @@ local function _skull_buff_time_remaining(self, buff_extension, buff_name, t)
 	end
 end
 
--- The starter Servo-Skull's order, read from its buff on the Skitarius
+--- Returns the seconds left on the starter Servo-Skull's order, from its buff on the Skitarius.
+-- tab: self weapon HUD element
+-- number: t fixed time
+-- treturn: ?number nil while it isn't running
 local function _servo_skull_order_time_remaining(self, t)
 	return _skull_buff_time_remaining(
 		self,
@@ -1264,8 +1324,10 @@ local function _servo_skull_order_time_remaining(self, t)
 	)
 end
 
--- Noospheric Command's faster fire after an order to the Artificer Servo-Skull, read from its buff on the skull. The
--- server syncs the skull's buffs to every client, and a new order restarts the buff.
+--- Returns the seconds left on Noospheric Command's faster fire, from its buff on the skull.
+-- tab: self weapon HUD element
+-- number: t fixed time
+-- treturn: ?number nil while it isn't running
 local function _noospheric_command_time_remaining(self, t)
 	local player_unit = self._data.player.player_unit
 	local companion_spawner_extension = player_unit
@@ -1281,10 +1343,11 @@ local function _noospheric_command_time_remaining(self, t)
 	)
 end
 
--- The Purgator's flames are timed on the server alone. Every machine sees the skull's state, though, so the clock
--- starts when it turns to flames and stops when it turns back. The skull reaching its spot only switches between the
--- two flame states, so it leaves the clock running. A flame state seen before the skull was seen idle has an unknown
--- start, so it gets no timer. A client sees the state slightly later than the server, so its timer is an estimate.
+--- Returns the seconds left on the Purgator's flames, timed from the skull's state.
+-- A flame state seen before the skull was seen idle has an unknown start, so it gets no timer.
+-- tab: self weapon HUD element
+-- number: t fixed time
+-- treturn: ?number nil while it isn't running
 local function _purgator_time_remaining(self, t)
 	local player_unit = self._data.player.player_unit
 	local companion_spawner_extension = player_unit
@@ -1363,21 +1426,22 @@ local function _upgraded_servo_skull_time_remaining(self, t)
 		_noospheric_command_time_remaining(self, t)
 end
 
--- The Veteran's smoke clouds, the only kind a Veteran owns
+--- Returns the seconds left on the Veteran's smoke clouds, the only kind a Veteran owns.
+-- tab: self weapon HUD element
+-- number: t fixed time
+-- treturn: ?number nil while it isn't running
 local function _smoke_time_remaining(self, t)
 	return mod.smoke_fog_time_remaining(self._data.player, t)
 end
 
--- The local player's fire and chem pools by liquid area unit, with the fixed time each one ends. Only the server
--- knows whose pool is whose, so each pool is paired with the explosion that left it: every machine sees who threw
--- the grenade that exploded, and its pool spawns next to the explosion straight after. A client sees both slightly
--- later than the server, so its timer is an estimate.
+--- End times of the local player's fire and chem pools, by liquid area unit.
+-- A pool's owner is only known to the server, so each pool is paired with the explosion that left it.
 local pool_end_times = {}
 local pending_pool_area_template
 local pending_pool_t
 local pending_pool_position = Vector3Box()
 
--- Runs for every explosion on clients, and on the server when it isn't dedicated
+--- Runs for every explosion on clients, and on the server when it isn't dedicated.
 mod:hook_safe(
 	Explosion,
 	"create_husk_explosion",
@@ -1398,6 +1462,10 @@ mod:hook_safe(
 	end
 )
 
+--- Returns the seconds left on the local player's fire or chem pool that runs out first.
+-- Also pairs a new pool with the explosion that left it.
+-- number: t fixed time
+-- treturn: ?number nil while it isn't running
 local function _pool_time_remaining(_self, t)
 	local extension_manager = Managers.state.extension
 	local liquid_area_system = extension_manager and extension_manager:system("liquid_area_system")
@@ -1449,15 +1517,10 @@ local function _pool_time_remaining(_self, t)
 	return remaining
 end
 
--- The local player's Shock Mines by unit, with the fixed time each one ends. A mine starts its time when the first
--- enemy triggers it, on the server alone. Its script component, which every machine runs, links the first target
--- straight after, so the clock starts there. A client sees the link slightly later than the server, so its timer is
--- an estimate. A mine keeps its entry until it is destroyed, so later links never start it again.
+--- End times of the local player's Shock Mines, by unit, counted from each mine's first link to a target.
 local shock_mine_end_times = {}
 
--- Component scripts need the component() function from scripts/components/components.lua, which the game first loads
--- when the title screen spawns its level. That can be after NumericUI loads, and a component required before then fails
--- and makes the game crash when it requires the component itself, so the hook waits for the game's own load.
+-- The hook waits for the game to load this component itself. Required too early, it fails and later crashes the game.
 if SHOCK_MINE_DURATION then
 	mod:hook_require("scripts/components/shock_mine", function(ShockMineComponent)
 		if not ShockMineComponent._play_target_vfx then
@@ -1478,8 +1541,10 @@ if SHOCK_MINE_DURATION then
 	end)
 end
 
--- With two mines running, the one triggered first runs out first. The game releases a mine's ownership when the mine
--- is destroyed, and every mission starts with a new spawn manager, so mines from an earlier mission are dropped too.
+--- Returns the seconds left on the Shock Mine that runs out first.
+-- tab: self weapon HUD element
+-- number: t fixed time
+-- treturn: ?number nil while it isn't running
 local function _shock_mine_time_remaining(self, t)
 	local player_unit_spawn_manager = Managers.state.player_unit_spawn
 	local player = self._data.player
@@ -1500,7 +1565,6 @@ local function _shock_mine_time_remaining(self, t)
 	return remaining
 end
 
---- Timer function of each Blitz with a timed effect of its own, by ability name.
 local BLITZ_ACTIVE_TIME_FUNCS = {
 	cryptic_force_field = _refraction_emitter_time_remaining,
 	cryptic_servo_skull_order_base = _servo_skull_order_time_remaining,
@@ -1576,7 +1640,12 @@ local function _add_timer(line, tail, tenths, color_prefix)
 	return line and text .. " " .. line or text, tail
 end
 
--- The recharge as a countdown or as a percentage of the vanilla progress, or nil while the shown value is unchanged
+--- Returns the recharge as a countdown or a percentage.
+-- tab: content widget content, which caches the last shown value
+-- string: cooldown_format format setting
+-- ?number: remaining seconds until the next charge
+-- ?number: progress vanilla's progress
+-- treturn: ?string nil while the shown value is unchanged
 local function _cooldown_text(content, cooldown_format, remaining, progress)
 	if cooldown_format == "percent" then
 		if progress then
@@ -1607,7 +1676,11 @@ local function _cooldown_text(content, cooldown_format, remaining, progress)
 	end
 end
 
--- Vanilla never colours this text, so all four channels are the player's
+--- Applies the Blitz text's position and colour, alpha included.
+-- tab: self weapon HUD element
+-- tab: widget Blitz text widget
+-- string: color_setting_id colour setting
+-- number: shift distance to the left, to make room for more timers
 local function _update_blitz_text_style(self, widget, color_setting_id, shift)
 	_update_blitz_cooldown_style(self, widget, shift)
 
@@ -1618,6 +1691,10 @@ local function _update_blitz_text_style(self, widget, color_setting_id, shift)
 	end
 end
 
+--- Updates the Blitz's text: its active timers while an effect runs, otherwise its recharge or Blinder's kills.
+-- tab: self weapon HUD element
+-- number: dt seconds since the last frame
+-- param: ui_renderer UI renderer
 local function _update_blitz_cooldown_text(self, dt, ui_renderer)
 	local widget = self._widgets_by_name.blitz_cooldown
 
@@ -1710,6 +1787,9 @@ local function _update_blitz_cooldown_text(self, dt, ui_renderer)
 	end
 end
 
+--- Hides the slot's recharge glow when a setting turns it off.
+-- tab: self weapon HUD element
+-- string: setting_id setting that turns it off
 local function _update_background_progress(self, setting_id)
 	if not mod.setting(setting_id) then
 		return
@@ -1725,7 +1805,9 @@ local function _update_background_progress(self, setting_id)
 	end
 end
 
--- Whether this slot holds the Hive Scum's Stimm. An element keeps the ability it was created with.
+--- Returns whether this slot holds the Hive Scum's Stimm, cached on the element.
+-- tab: self weapon HUD element
+-- treturn: bool
 local function _is_stimm(self)
 	local is_stimm = self._numericui_is_stimm
 
@@ -1737,9 +1819,12 @@ local function _is_stimm(self)
 	return is_stimm
 end
 
--- Seconds left on the Hive Scum's own Stimm, or nil when it isn't running. The Stimm holds its recharge until its buff
--- ends, so the buff is only looked for while that recharge is paused: a Stimm injected into a teammate starts the
--- recharge straight away, and one a teammate injects into you leaves your own Stimm as it was.
+--- Returns the seconds left on the Hive Scum's own Stimm.
+-- Its buff is only looked for while the recharge is paused, so Stimms for or from teammates don't count.
+-- tab: self weapon HUD element
+-- tab: ability_extension player's ability extension
+-- tab: buff_extension player's buff extension
+-- treturn: ?number nil while it isn't running
 local function _stimm_active_time_remaining(self, ability_extension, buff_extension)
 	if not ability_extension:is_ability_resource_regen_paused(STIMM_ABILITY_TYPE) then
 		self._numericui_stimm_buff = nil
@@ -1772,22 +1857,26 @@ local function _stimm_active_time_remaining(self, ability_extension, buff_extens
 	end
 end
 
--- The pickup Stimms running on the local player, oldest first, and which Stimm each is
+--- The pickup Stimms running on the local player, oldest first, and which Stimm each is.
 local pickup_stimm_buffs = {}
 local pickup_stimm_defs = {}
 local num_pickup_stimm_buffs = 0
 
--- Seconds left on a pickup Stimm, or nil without a duration. The buff only reaches a client when the server sends it,
--- so a client's clock starts a little late and runs out shortly before the buff is taken away.
+--- Returns the seconds left on a pickup Stimm, slightly too few on clients.
+-- tab: buff buff instance
+-- number: t fixed time
+-- treturn: ?number nil without a duration
 local function _pickup_stimm_time_remaining(buff, t)
 	local duration = buff:duration()
 
 	return duration and buff:start_time() + duration - t
 end
 
--- The timers of the pickup Stimms running on the local player, oldest first, each in its Stimm's colour, or nil while
--- none runs. Also returns the line without colours, and that from its second timer on, with the space before it, which
--- is nil for a single timer. A timer's text is only built again when its tenth changes.
+--- Returns the timers of the running pickup Stimms, oldest first, each in its Stimm's colour.
+-- tab: content widget content, which caches the line
+-- treturn: ?string line, nil while none runs
+-- treturn: ?string line without colours
+-- treturn: ?string that line from its second timer on, nil for a single timer
 local function _pickup_stimm_line(content)
 	local extension_manager = num_pickup_stimm_buffs > 0 and Managers.state.extension
 
@@ -1871,8 +1960,14 @@ local function _pickup_stimm_line(content)
 	return cache.line, cache.plain_line, cache.tail
 end
 
--- The Cartel Special's text with the pickup Stimm timers on its right, or the timers alone while its own text is blank,
--- and how far the line moves left. Without a pickup Stimm the text stays as it is.
+--- Joins the Cartel Special's text with the pickup Stimm timers on its right.
+-- tab: content widget content, which caches the joined text
+-- param: ui_renderer UI renderer
+-- tab: widget Stimm text widget
+-- number: font_size font size
+-- ?string: text Cartel Special's text
+-- treturn: ?string line
+-- treturn: number distance the line moves left
 local function _append_pickup_stimm_line(content, ui_renderer, widget, font_size, text)
 	local line, plain_line, tail = _pickup_stimm_line(content)
 
@@ -1901,7 +1996,11 @@ local function _append_pickup_stimm_line(content, ui_renderer, widget, font_size
 		_text_shift(content, ui_renderer, style, font_size, content._numericui_join_tail)
 end
 
--- Vanilla never colours this text, so all four channels are the player's
+--- Applies the Cartel Special text's position and colour, alpha included.
+-- tab: self weapon HUD element
+-- tab: widget Stimm text widget
+-- string: color_setting_id colour setting
+-- number: shift distance to the left, to make room for pickup Stimm timers
 local function _update_stimm_text_style(self, widget, color_setting_id, shift)
 	_update_stimm_cooldown_style(self, widget, shift)
 
@@ -1912,6 +2011,9 @@ local function _update_stimm_text_style(self, widget, color_setting_id, shift)
 	end
 end
 
+--- Updates the Cartel Special's icon colour and text, with pickup Stimm timers after it.
+-- tab: self weapon HUD element
+-- param: ui_renderer UI renderer
 local function _update_stimm(self, ui_renderer)
 	local widget = self._widgets_by_name.blitz_cooldown
 
@@ -2016,15 +2118,11 @@ local function _update_stimm(self, ui_renderer)
 	end
 end
 
--- The package reference that keeps the notification's icon loaded while the notification is turned on, or false when
--- the package is gone after a game update
+--- Load id of the notification's icon package, or false when the package doesn't exist.
 local stimm_ready_icon_load_id = nil
--- The notification feed's data for the message, built the first time it shows
 local stimm_ready_notification_data = nil
 
--- Posts the Stimm ready notification, its icon in the ready Stimm icon colour. The icon only goes with it once the game
--- has it loaded, in case a game update moves it out of the package, so the feed never draws a material that isn't
--- there.
+--- Posts the Stimm ready notification, without its icon when that isn't loaded.
 local function _post_stimm_ready_notification()
 	local data = stimm_ready_notification_data
 
@@ -2052,9 +2150,10 @@ local function _post_stimm_ready_notification()
 	Managers.event:trigger("event_add_notification_message", "custom", data)
 end
 
--- Posts a notification when the Hive Scum's own Stimm gets a charge back. Only a change this element sees counts: a new
--- one (mission start, respawn, rescue, HUD recreation, mod reload, turning the setting on) starts from what it reads
--- first, silently.
+--- Posts a notification when the Hive Scum's own Stimm gets a charge back.
+-- A new element starts from what it reads first, silently.
+-- tab: self weapon HUD element
+-- number: t HUD time
 local function _update_stimm_ready_notification(self, t)
 	if not mod.setting("show_stimm_ready_notification") then
 		self._numericui_stimm_charged = nil
@@ -2102,29 +2201,25 @@ local function _update_stimm_ready_notification(self, t)
 	end
 end
 
--- Whether the local player's buffs must be searched once for pickup Stimms already running, as when the timer is turned
--- on or NumericUI is reloaded during a Stimm
 local pickup_stimm_scan_pending = false
--- The local player's weapon HUD, and the Stimm slot recreated in it, as the slot's data there
 local pickup_stimm_handler = nil
 local pickup_stimm_phantom = nil
--- mod.update only calls mod.update_pickup_stimms while active is set
 local pickup_stimms = {
 	active = false,
 }
 
 mod._pickup_stimms = pickup_stimms
 
--- Loaded on first use, long after NumericUI itself
 local HudElementPlayerWeaponClass = nil
 local WeaponTemplates = nil
 
--- The pickup Stimm icons each HUD holds: hud -> { load_ids = icon -> load id, ready = icon -> whether it was there once
--- loaded }. The game unloads a Stimm's icon with the Stimm, and a HUD whose renderer still draws an icon then crashes
--- the game, so a HUD holds them until it has destroyed its renderer. Kept across mod reloads, so no reference is lost.
+--- Pickup Stimm icons each HUD holds until it has destroyed its renderer, kept across mod reloads.
+-- hud -> { load_ids = icon -> load id, ready = icon -> whether it was there once loaded }
 local held_pickup_stimm_icons = mod:persistent_table("held_pickup_stimm_icons")
 
--- The icon the weapon HUD shows for a pickup Stimm, from its item, or false without one
+--- Returns the icon the weapon HUD shows for a pickup Stimm.
+-- tab: pickup_stimm pickup Stimm definition
+-- treturn: string|bool false without one
 local function _pickup_stimm_icon_name(pickup_stimm)
 	local icon = pickup_stimm.icon
 
@@ -2139,6 +2234,9 @@ local function _pickup_stimm_icon_name(pickup_stimm)
 	return icon
 end
 
+--- Loads the pickup Stimm icons for a HUD, unless it already holds them.
+-- tab: hud player HUD
+-- treturn: tab the HUD's load ids and which icons are ready
 local function _hold_pickup_stimm_icons(hud)
 	local held = held_pickup_stimm_icons[hud]
 
@@ -2165,8 +2263,10 @@ local function _hold_pickup_stimm_icons(hud)
 	return held
 end
 
--- The pickup Stimm's icon once this HUD has it loaded, or nil until then, and for good if it can't load. The icon
--- itself is checked once too, in case a game update moves it out of its package, so the placeholder never draws.
+--- Returns a pickup Stimm's icon once this HUD has it loaded.
+-- tab: hud player HUD
+-- tab: pickup_stimm pickup Stimm definition
+-- treturn: ?string nil until then, and for good if it can't load
 local function _pickup_stimm_icon(hud, pickup_stimm)
 	local icon = _pickup_stimm_icon_name(pickup_stimm)
 
@@ -2191,7 +2291,8 @@ local function _pickup_stimm_icon(hud, pickup_stimm)
 	return ready and icon or nil
 end
 
--- Called once the HUD has destroyed its elements and its renderer
+--- Releases a HUD's pickup Stimm icons, once it has destroyed its elements and its renderer.
+-- tab: hud player HUD
 mod.release_pickup_stimm_icons = function(hud)
 	local held = held_pickup_stimm_icons[hud]
 
@@ -2206,8 +2307,8 @@ mod.release_pickup_stimm_icons = function(hud)
 	end
 end
 
--- Called when a HUD is created, so the first Stimm's recreated slot has its icon straight away. A HUD destroyed while
--- NumericUI was turned off never let go of its icons; its renderer is gone, so they go now.
+--- Loads the pickup Stimm icons for a new HUD, and releases those of destroyed HUDs.
+-- tab: hud player HUD
 mod.preload_pickup_stimm_icons = function(hud)
 	for held_hud in pairs(held_pickup_stimm_icons) do
 		if rawget(held_hud, "_elements") == nil then
@@ -2220,8 +2321,9 @@ mod.preload_pickup_stimm_icons = function(hud)
 	end
 end
 
--- Adds a pickup Stimm after every one that started earlier, so a search of the buffs keeps the order they were
--- injected in
+--- Tracks a pickup Stimm, keeping the order the Stimms were injected in.
+-- tab: buff buff instance
+-- tab: pickup_stimm pickup Stimm definition
 local function _track_pickup_stimm(buff, pickup_stimm)
 	for i = 1, num_pickup_stimm_buffs do
 		if pickup_stimm_buffs[i] == buff then
@@ -2253,8 +2355,8 @@ local function _track_pickup_stimm(buff, pickup_stimm)
 	pickup_stimms.active = true
 end
 
--- Every new buff on a player's own unit: on a client the local player's only, on a host every player's and bot's.
--- Self-injected and teammate-injected Stimms both arrive here, from the server.
+--- Tracks the pickup Stimms injected into the local player, by themselves or by a teammate.
+-- On a host, this also runs for every other player and bot.
 mod:hook_safe("PlayerUnitBuffExtension", "_on_add_buff", function(self, buff_instance)
 	local pickup_stimm = PICKUP_STIMMS[buff_instance:template_name()]
 
@@ -2267,6 +2369,7 @@ mod:hook_safe("PlayerUnitBuffExtension", "_on_add_buff", function(self, buff_ins
 	end
 end)
 
+--- Tracks the pickup Stimms already running on the local player.
 local function _scan_pickup_stimms()
 	pickup_stimm_scan_pending = false
 
@@ -2294,7 +2397,8 @@ local function _scan_pickup_stimms()
 	end
 end
 
--- The local player's weapon HUD, found again whenever the HUD was rebuilt. The recreated slot went with an old one.
+--- Returns the local player's weapon HUD, forgetting the recreated slot when the HUD was rebuilt.
+-- treturn: ?tab
 local function _pickup_stimm_handler()
 	local handler = pickup_stimm_handler
 
@@ -2321,8 +2425,9 @@ local function _pickup_stimm_handler()
 	end
 end
 
--- Takes the recreated slot out of the weapon HUD the way vanilla takes an emptied slot out, and moves the other slots
--- back straight away, as vanilla does after its own scan
+--- Takes the recreated Stimm slot out of the weapon HUD, and moves the other slots back.
+-- tab: handler weapon HUD
+-- tab: phantom recreated slot's data
 local function _remove_pickup_stimm_phantom(handler, phantom)
 	pickup_stimm_phantom = nil
 
@@ -2348,10 +2453,10 @@ local function _remove_pickup_stimm_phantom(handler, phantom)
 	handler:_update_weapon_count(handler._num_weapons - 1, true)
 end
 
--- Recreates the empty Stimm slot the way vanilla creates a slot, for the pickup Stimm running on the local player. Its
--- data names the slot as empty, so vanilla keeps it until a Stimm is picked up, then replaces it with that Stimm's
--- slot. It has no item, which keeps mods that colour a held Stimm off it. The other slots make room for it straight
--- away, as vanilla does after its own scan, so the weapon HUD sizes and places it before it is first drawn.
+--- Recreates the empty Stimm slot in the weapon HUD for a running pickup Stimm.
+-- Its data names the slot as empty, so vanilla replaces it once a Stimm is picked up.
+-- tab: handler weapon HUD
+-- tab: pickup_stimm pickup Stimm definition
 local function _create_pickup_stimm_phantom(handler, pickup_stimm)
 	local hud = handler._parent
 	local player = hud:player()
@@ -2423,7 +2528,8 @@ local function _create_pickup_stimm_phantom(handler, pickup_stimm)
 	handler:_update_weapon_count(handler._num_weapons + 1, true)
 end
 
--- Keeps the recreated Stimm slot showing the newest pickup Stimm still running, or takes it away
+--- Keeps the recreated Stimm slot showing the newest pickup Stimm, or takes it away.
+-- ?tab: newest_pickup_stimm pickup Stimm definition, nil while none runs
 local function _update_pickup_stimm_phantom(newest_pickup_stimm)
 	local handler = (newest_pickup_stimm or pickup_stimm_phantom) and _pickup_stimm_handler()
 
@@ -2467,7 +2573,7 @@ local function _update_pickup_stimm_phantom(newest_pickup_stimm)
 	end
 end
 
--- Forgets every pickup Stimm and takes the recreated slot away
+--- Forgets every pickup Stimm and takes the recreated slot away.
 mod.reset_pickup_stimms = function()
 	local handler = pickup_stimm_handler
 	local phantom = pickup_stimm_phantom
@@ -2489,14 +2595,14 @@ mod.reset_pickup_stimms = function()
 	pickup_stimms.active = false
 end
 
--- Looks for pickup Stimms that started while the timer couldn't see them
+--- Requests a search for pickup Stimms that started while the timer couldn't see them.
 mod.rescan_pickup_stimms = function()
 	pickup_stimm_scan_pending = true
 	pickup_stimms.active = true
 end
 
--- Called from mod.update while a pickup Stimm runs, the recreated slot exists or a search is due. mod.update runs while
--- NumericUI is turned off too.
+--- Updates the tracked pickup Stimms and the recreated slot.
+-- Called from mod.update, which runs while NumericUI is turned off too.
 mod.update_pickup_stimms = function()
 	if not mod:is_enabled() or not mod.setting(PICKUP_STIMM_SETTING_ID) then
 		mod.reset_pickup_stimms()
@@ -2544,8 +2650,9 @@ mod.update_pickup_stimms = function()
 	pickup_stimms.active = count > 0 or pickup_stimm_phantom ~= nil or pickup_stimm_scan_pending
 end
 
--- The Stimm slot without the Cartel Special: a held pickup Stimm, or the recreated slot. Both show the pickup Stimm
--- timers, and the recreated slot takes the newest Stimm's colour.
+--- Updates the Stimm slot without the Cartel Special, which shows the pickup Stimm timers.
+-- tab: self weapon HUD element
+-- param: ui_renderer UI renderer
 local function _update_pickup_stimm_slot(self, ui_renderer)
 	local widget = self._widgets_by_name.blitz_cooldown
 
@@ -2604,7 +2711,9 @@ local function _update_pickup_stimm_slot(self, ui_renderer)
 	end
 end
 
--- The keyword that improves this slot's Ammo or Medical Crate, or false. An element keeps the item it was created with.
+--- Returns the keyword that improves this slot's Ammo or Medical Crate, cached on the element.
+-- tab: self weapon HUD element
+-- treturn: string|bool false for any other item
 local function _improvable_keyword(self)
 	local keyword = self._numericui_improvable_keyword
 
@@ -2618,9 +2727,12 @@ local function _improvable_keyword(self)
 	return keyword
 end
 
--- Marks the slot's Ammo or Medical Crate while placing it would give its improved effect: colours its icon and shows
--- the upgrade icon next to it, in the icon's colour. Vanilla only colours the icon in set_wield_anim_progress, which
--- always runs before this update in the same frame, so the colour written here is the one drawn.
+--- Marks the slot's Ammo or Medical Crate while placing it would give its improved effect.
+-- Vanilla colours the icon earlier in the same frame, so the colour written here is the one drawn.
+-- tab: self weapon HUD element
+-- string: keyword keyword that improves the crate
+-- number: t HUD time
+-- param: ui_renderer UI renderer
 local function _update_improved_deployable(self, keyword, t, ui_renderer)
 	local improved = mod.is_deployable_improved(keyword, t)
 	local widgets_by_name = self._widgets_by_name
