@@ -38,6 +38,28 @@ local function listed(list)
 	return by_name
 end
 
+-- A game file's text, without its byte order mark and with LF line ends.
+local function game_text(t, path)
+	local file = assert(io.open(t.Env.game_source() .. path, "rb"))
+	local text = file:read("*a"):gsub("^\239\187\191", ""):gsub("\r\n", "\n")
+
+	file:close()
+
+	return text
+end
+
+-- A function's definition in a game file's text (`Class.name = function (...)`), from its first line
+-- to its `end` at column 0.
+local function definition(t, text, name)
+	local first = text:find("\n" .. name .. " = function (", 1, true)
+
+	t.ok(first, name .. " is defined")
+
+	local last = text:find("\nend\n", first + 1, true)
+
+	return text:sub(first + 1, last + 3)
+end
+
 return {
 	{ "the scan reads template tables, copies and field assignments, keywords and stats only from their tables", function(t)
 		local Audit = audit(t)
@@ -366,34 +388,13 @@ return {
 		function(t)
 		t.need_game_source()
 
-		-- A game file's text, without its byte order mark and with LF line ends.
-		local function game_text(path)
-			local file = assert(io.open(t.Env.game_source() .. path, "rb"))
-			local text = file:read("*a"):gsub("^\239\187\191", ""):gsub("\r\n", "\n")
-
-			file:close()
-
-			return text
-		end
-
-		-- A method's definition, from its first line to its `end` at column 0.
-		local function method(text, name)
-			local first = text:find("\n" .. name .. " = function (self)\n", 1, true)
-
-			t.ok(first, name .. " is defined")
-
-			local last = text:find("\nend\n", first + 1, true)
-
-			return text:sub(first + 1, last + 3)
-		end
-
-		local buff = game_text("scripts/extension_systems/buff/buffs/buff.lua")
-		local interval_buff = game_text("scripts/extension_systems/buff/buffs/interval_buff.lua")
-		local classes = game_text("scripts/settings/buff/buff_classes.lua")
+		local buff = game_text(t, "scripts/extension_systems/buff/buffs/buff.lua")
+		local interval_buff = game_text(t, "scripts/extension_systems/buff/buffs/interval_buff.lua")
+		local classes = game_text(t, "scripts/settings/buff/buff_classes.lua")
 
 		-- buff.lua:579-596: the template's duration (times the stacks with duration_per_stack, which
 		-- read_time leaves to the method), plus _template_data.extra_duration.
-		t.eq(method(buff, "Buff.duration"), table.concat({
+		t.eq(definition(t, buff, "Buff.duration"), table.concat({
 			"Buff.duration = function (self)",
 			"\tlocal template = self._template",
 			"\tlocal duration = template.duration",
@@ -415,7 +416,7 @@ return {
 		}, "\n"))
 		-- buff.lua:637-648: _duration_progress, unless the template has duration_func or
 		-- inverse_duration_progress (both left to the method).
-		t.eq(method(buff, "Buff.duration_progress"), table.concat({
+		t.eq(definition(t, buff, "Buff.duration_progress"), table.concat({
 			"Buff.duration_progress = function (self)",
 			"\tlocal template = self._template",
 			"\tlocal inverse_duration_progress = template.inverse_duration_progress",
@@ -430,7 +431,7 @@ return {
 			"end",
 		}, "\n"))
 		-- interval_buff.lua:50-54: Buff.duration times the burning-duration multiplier.
-		t.eq(method(interval_buff, "IntervalBuff.duration"), table.concat({
+		t.eq(definition(t, interval_buff, "IntervalBuff.duration"), table.concat({
 			"IntervalBuff.duration = function (self)",
 			"\tlocal base_duration = IntervalBuff.super.duration(self)",
 			"",
@@ -444,6 +445,83 @@ return {
 		t.ok(classes:find('\n\tbuff = _require_buff_class("buff"),\n', 1, true), "class_name buff")
 		t.ok(classes:find('\n\tinterval_buff = _require_buff_class("interval_buff"),\n', 1, true),
 			"class_name interval_buff")
+	end },
+
+	-- What HealthbarsCore.lua's gameplay_time reads in place of TimeManager.time("gameplay"): the
+	-- gameplay timer's _t, as Managers.time keeps it in _timers. Pinned as the game has it: the time
+	-- manager keeps its timers by name in _timers (init, register_timer) and drops one with
+	-- unregister_timer, has_timer tests that table, time is the timer's time(), and Timer.time is its
+	-- _t. So _timers.gameplay._t is the number time("gameplay") gives whenever has_timer("gameplay")
+	-- holds, and nothing once the timer is gone. A patch that changes one of them fails here: check
+	-- gameplay_time against the new code, then pin it again.
+	{ "the game's TimeManager keeps its timers by name in _timers and Timer.time returns _t, which the gameplay clock reads (game source)",
+		function(t)
+		t.need_game_source()
+
+		local manager = game_text(t, "scripts/foundation/managers/time/time_manager.lua")
+		local timer = game_text(t, "scripts/foundation/managers/time/timer.lua")
+
+		-- time_manager.lua:3, 6-15: the timers are the timer.lua class's, by name, the main one from the
+		-- start.
+		t.ok(manager:find('\nlocal Timer = require("scripts/foundation/managers/time/timer")\n', 1, true),
+			"the timers are timer.lua's")
+		t.eq(definition(t, manager, "TimeManager.init"), table.concat({
+			"TimeManager.init = function (self, dt)",
+			"\tself._timers = {",
+			"\t\tmain = Timer:new(\"main\", nil, 0, dt),",
+			"\t}",
+			"\tself._dt_stack = {}",
+			"\tself._dt_stack_max_size = 10",
+			"\tself._dt_stack_index = self._dt_stack_max_size",
+			"\tself._mean_dt = 0",
+			"\tself._dt = dt",
+			"end",
+		}, "\n"))
+		-- :17-25: a timer registered under its name.
+		t.eq(definition(t, manager, "TimeManager.register_timer"), table.concat({
+			"TimeManager.register_timer = function (self, name, parent_name, start_time)",
+			"\tlocal timers = self._timers",
+			"\tlocal parent_timer = timers[parent_name]",
+			"\tlocal new_timer = Timer:new(name, parent_timer, start_time, self._dt)",
+			"",
+			"\tparent_timer:add_child(new_timer)",
+			"",
+			"\ttimers[name] = new_timer",
+			"end",
+		}, "\n"))
+		-- :27-38: and dropped by unregister_timer, so no timer of an earlier session is read.
+		t.eq(definition(t, manager, "TimeManager.unregister_timer"), table.concat({
+			"TimeManager.unregister_timer = function (self, name)",
+			"\tlocal timer = self._timers[name]",
+			"\tlocal parent = timer:parent()",
+			"",
+			"\tif parent then",
+			"\t\tparent:remove_child(timer)",
+			"\tend",
+			"",
+			"\ttimer:destroy()",
+			"",
+			"\tself._timers[name] = nil",
+			"end",
+		}, "\n"))
+		-- :40-42: has_timer tests that table.
+		t.eq(definition(t, manager, "TimeManager.has_timer"), table.concat({
+			"TimeManager.has_timer = function (self, name)",
+			"\treturn self._timers[name] and true or false",
+			"end",
+		}, "\n"))
+		-- :82-84: time is the timer's time().
+		t.eq(definition(t, manager, "TimeManager.time"), table.concat({
+			"TimeManager.time = function (self, name)",
+			"\treturn self._timers[name]:time()",
+			"end",
+		}, "\n"))
+		-- timer.lua:37-39: Timer.time is _t.
+		t.eq(definition(t, timer, "Timer.time"), table.concat({
+			"Timer.time = function (self)",
+			"\treturn self._t",
+			"end",
+		}, "\n"))
 	end },
 
 	{ "the renewal call sites' scan: refresh calls, procs' maxima, named templates, local and talent maxima", function(t)
