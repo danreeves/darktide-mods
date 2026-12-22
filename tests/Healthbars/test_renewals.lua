@@ -9,10 +9,32 @@ local function support(t, name)
 	return dofile(t.root .. "tests/Healthbars/support/" .. name .. ".lua")
 end
 
+-- A full collection also shrinks the Lua stack, and a deeper call chain grows it again by a KB or so,
+-- once. That is no allocation per frame or report, so the stack is grown again before measuring.
+local function grow_stack(depth)
+	local a, b, c, d, e, f, g, h = 1, 2, 3, 4, 5, 6, 7, 8
+
+	if depth > 0 then
+		grow_stack(depth - 1)
+	end
+
+	return a + b + c + d + e + f + g + h
+end
+
 return {
 	{ "which hits renew what, the countdown from a hit, a window's end, the hot join, the soonest source, who needs reports",
 		function(t)
 		t.eq(support(t, "renewal_checks").engine(t), nil)
+	end },
+
+	{ "each source's hits: profile, flag, attack type, damage, shield, stacks, and the attacker's talent, charges or shell",
+		function(t)
+		t.eq(support(t, "renewal_checks").rules(t), nil)
+	end },
+
+	{ "each effect's text from a hit, the hold, two flamers, the wait after a removal, the effect again, a reused state, the hot join",
+		function(t)
+		t.eq(support(t, "renewal_checks").drains(t), nil)
 	end },
 
 	{ "the ring poll notes each report for the enemy's entry and its boss bar, half-way since the last frame, and no unit outlives its HUD",
@@ -35,7 +57,7 @@ return {
 				local problem = mutant.check(t, Mutants.sources(t, mutant))
 
 				t.ok(problem, "survived: " .. mutant.name)
-				t.ok(not problem:find("^error: "), mutant.name .. ": " .. problem)
+				t.eq(problem:find("^error: ") ~= nil, mutant.raises == true, mutant.name .. ": " .. problem)
 			end
 		end
 	end },
@@ -131,16 +153,39 @@ return {
 
 		-- A profile the mod has no rule for, and none at all.
 		note(st, { damage = 10, attack_result = "damaged" }, 2)
-		t.same(st.hits, { 1, 1 })
+
+		-- Hits whose attacker is asked for a talent, charges and a shell, at 12 stacks of Burn.
+		local BURN, SPECIAL = engine.Renewals.SLOT.flamer_assault, engine.Renewals.SLOT.shotgun_special_rending_debuff
+		local ASKED = { { "light_combatsword", "melee" }, { "maul_2h_light_tank", "melee" }, { "shotgun_p4_m2", "ranged" },
+			{ "frag_grenade", "explosion" }, { "force_staff_ball", "ranged" }, { "default_flamer_assault", "ranged" },
+			{ "default_companion_servo_skull_lasgun_killshot", "ranged" } }
+		local attacker = { talents = { dauntless_passive_burn_on_melee_hit = 1, ogryn_explosions_burn = 1,
+			psyker_force_staff_quick_attack_bonus = 1 }, components = { slot_primary = { num_special_charges = 40 },
+			weapon_action = { special_active_at_start = true } },
+			companions = { { buffs = { cryptic_servo_skull_temporary_buff = 1 } } } }
+
+		st.hit_n[BURN] = 12
+
+		for i, hit in ipairs(ASKED) do
+			entries[4 + i] = { damage_profile = engine.damage_profiles[hit[1]], damage = 10, attack_result = "damaged",
+				attack_type = hit[2], attacking_unit = attacker }
+			note(st, entries[4 + i], 1)
+		end
+
+		for slot = 1, engine.Renewals.SLOTS do
+			t.eq(st.hits[slot], (slot <= 2 or slot == BURN or slot == SPECIAL or
+				slot == engine.Renewals.SLOT.psyker_force_staff_quick_attack_debuff) and 1 or false, "slot " .. slot)
+		end
 
 		collectgarbage("collect")
 		collectgarbage("stop")
+		grow_stack(200)
 
 		local before = collectgarbage("count")
 
 		for i = 1, 1000 do
 			engine.Status.report_time(false)
-			note(st, entries[i % 4 + 1], 2)
+			note(st, entries[i % 11 + 1], 2)
 		end
 
 		local after = collectgarbage("count")
@@ -148,16 +193,30 @@ return {
 		collectgarbage("restart")
 		t.eq(after - before, 0, "KB allocated by 1,000 reports")
 
-		-- Without the backblast's profile: the shot still counts, one line names what is off.
-		local gone = Engine.new(t, { settings = SETTINGS, damage_profiles = { [Checks.SHOT] = { name = Checks.SHOT } } })
+		-- Without the backblast's profile and any with the staffs' flag: the shot still counts, one line for
+		-- each names what is off.
+		local fewer = {}
+
+		for name, profile in pairs(engine.damage_profiles) do
+			if name ~= Checks.BLAST and not profile.force_staff_primary then
+				fewer[name] = profile
+			end
+		end
+
+		local gone = Engine.new(t, { settings = SETTINGS, damage_profiles = fewer })
 		local gone_st = gone:state()
 
 		t.eq(#gone.logs, 0, "nothing looked up before the first report")
 		gone:note(gone_st, { profile = Checks.BLAST, damage = 0 }, 1)
 		gone:note(gone_st, { profile = Checks.SHOT, damage = 10 }, 2)
-		t.same(gone_st.hits, { 2, 2 })
-		t.eq(#gone.logs, 1)
-		t.ok(gone.logs[1]:find("no damage profile " .. Checks.BLAST, 1, true), gone.logs[1])
+		t.eq(gone_st.hits[1] == 2 and gone_st.hits[2] == 2, true, "the shot counts")
+		table.sort(gone.logs)
+		t.same(gone.logs, { "Healthbars: the game has no damage profile default_warpfire_assault_burst; Time (s) does " ..
+			"not see its hits renew warp_fire",
+			"Healthbars: the game has no damage profile " .. Checks.BLAST .. "; Time (s) does not see its hits renew " ..
+				"phosphor_burn",
+			"Healthbars: the game has no damage profile with force_staff_primary; Time (s) does not see its hits renew " ..
+				"psyker_force_staff_quick_attack_debuff" })
 	end },
 
 	{ "1,000 frames of the ring poll allocate nothing: a client that counts from hits, one without such a timer, a host",
@@ -200,6 +259,7 @@ return {
 
 			collectgarbage("collect")
 			collectgarbage("stop")
+			grow_stack(200)
 			frames(20)
 
 			local before, reports = collectgarbage("count"), w.st.n_reports

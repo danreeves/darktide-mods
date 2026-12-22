@@ -176,7 +176,8 @@ local REGISTRY = {
 	-- the leftover live event's applier from 1 (action_shoot_flamer_gas.lua:79-82, 381-415;
 	-- dauntless_buff_templates.lua:2577-2611; live_event_leftover_buff_templates.lua:102, 146-156), and
 	-- a client's copy of another player's burn has no burning-duration multiplier
-	-- (player_husk_buff_extension.lua:88-90): silent from 1 stack.
+	-- (player_husk_buff_extension.lua:88-90): silent from 1 stack, so its Time (s) on a client is
+	-- always counted from the hits it sees (HealthbarsRenewals.lua).
 	{ id = "burn", category = "dot", toggle = "burn", rule = "stacks", sources = { { "flamer_assault" } },
 		mode = { "burn_display", "stacks" },
 		text = { stacks = "stacks", icon_only = "none", time = "time", _ = "stacks" },
@@ -203,7 +204,9 @@ local REGISTRY = {
 		time = "drain", silent_at = { warp_fire = 1 }, color = "warpfire" },
 	-- exploding_toxin_interval_buff has no toxin keyword: only its name finds it. Its Time (s) runs
 	-- until the last of its templates ends. Hive Scum's toxin spread renews neurotoxin_interval_buff3
-	-- from 2 stacks (broker_buff_templates.lua:3026-3033, 3049-3072).
+	-- from 2 stacks (broker_buff_templates.lua:3026-3033, 3049-3072), and so does his toxin grenade's
+	-- cloud at exactly 6, every 0.35 s (weapon_buff_templates.lua:1555-1593). No hit tells of either: a
+	-- client's estimate is then up to its window, 2.6 s, too short.
 	{ id = "toxin", category = "dot", toggle = "toxin", rule = "stacks",
 		sources = { { "neurotoxin_interval_buff" }, { "neurotoxin_interval_buff2" }, { "neurotoxin_interval_buff3" },
 			{ "exploding_toxin_interval_buff" } },
@@ -228,7 +231,8 @@ local REGISTRY = {
 		mode = { "brittleness_indicator_display", "icon_text" },
 		text = { stacks = "decimal", icon_text = "percent", icon_only = "none", time = "time", _ = "none" },
 		-- The combat sword p2's special applies rending_debuff_medium with a maximum of 1, renewing it
-		-- at 1 stack without an RPC (weapon_buff_templates.lua:866-869; buff_utils.lua:48-86).
+		-- at 1 stack without an RPC (weapon_buff_templates.lua:866-869; buff_utils.lua:48-86): from there
+		-- a client counts from its hits.
 		time = "window", silent_at = { rending_debuff_medium = 1 },
 		layout = { "brittleness_indicator_display", "icon_text", center = "icon_text" },
 		color = { by = "percent", ge = { 60, MAGENTA, 40, RED, 30, ORANGE, 20, YELLOW }, default = WHITE } },
@@ -453,9 +457,16 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 --   (HealthbarsRenewals.lua) is known at K too. Its window w counts from the later of the copy's start
 --   and the last hit seen to renew it: max(p x D, hit + D - t). Below K the hits are not read, as every
 --   renewal there is a stack gained, with its message. A renewal the client did not see makes w too
---   short, a hit wrongly taken for one too long. Not seen: a report lost or skipped, and every hit
---   before the state took them (Time (s) turned on or the mod enabled during a fight, a HUD built
---   anew, a boss bar that comes back); the next hit puts that right.
+--   short, a hit wrongly taken for one too long. Not seen: a report lost or skipped, a renewal that no
+--   hit makes, and every hit before the state took them (Time (s) turned on or the mod enabled during a
+--   fight, a HUD built anew, a boss bar that comes back); the next hit puts that right.
+-- * A removal: when a drain with a slot loses a stack, the server's window is over, so no hit before
+--   renewed it: w is the copy's own p x D again, 0 but for late messages (a hot join's copy: 0). A hit
+--   after it is noted, but counts only once the next removal is overdue
+--   (st.hit_wait: an interval and STALL_SLACK), as a hit below its applier's own maximum renews
+--   nothing: of two flamers with maxima of 15 and 8 stacks the second one's hits would else move the
+--   number up at each of them while the stacks above 8 burn off. A stack gained, or a new copy, ends
+--   the wait: the copy's start has moved.
 -- * A window: p x D below K, exact. At K with a slot w, an estimate, lasting at least p x D; without a
 --   slot unknown, lasting at least p x D (its floor). Once it has run out: the smallest estimate for
 --   RUN_OUT seconds, in which the server's removal arrives after a normal end, then unknown, as a
@@ -481,7 +492,8 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 --   gameplay time then (Status.set_join_anchor), and a copy whose _start_time is at most JOIN_GRACE
 --   seconds after the mark is unknown, with a floor of 0, until a replicated stack add moves its
 --   start (buff.lua:680-700) or a hit renews it: its window then counts from that hit. Copies the
---   client's own early hits made in those seconds share the mark until then.
+--   client's own early hits made in those seconds share the mark until then. A stack it loses after
+--   such a hit ends that window; before one it stays unknown.
 -- An entry's time is the soonest exact window when it ends no later than the least every other source
 -- lasts (an unknown one's floor, an estimated one's p x D); else the soonest of all, as an estimate,
 -- when it ends no later than every unknown source's floor; else unknown. A drain entry's on a client:
@@ -570,9 +582,11 @@ do
 		duration_fallback = false,
 		ticks_off = false,
 		peer_unknown = false,
-		-- The sources with hits: their slots by template and their number (Status.init's deps.renewals).
+		-- The sources with hits: their slots by template, their number, and by slot whether a hit renews
+		-- the source (Status.init's deps.renewals).
 		slot_of = {},
 		slots = 0,
+		heard = {},
 	}
 
 	-- The gameplay time of this poll, read once: false without a clock.
@@ -697,6 +711,26 @@ do
 			local start = buff._start_time
 			-- Whether it came with a hot join, and the hit its window counts from (or false).
 			local joined, hit = join and start and start <= join, false
+			-- Until when a removal keeps the hits after it from counting, or false.
+			local wait = false
+
+			if slot then
+				-- What changed since the last poll: another start is a new copy or a stack gained, fewer
+				-- stacks a removal.
+				local hit_n, hit_start, hit_wait = st.hit_n, st.hit_start, st.hit_wait
+
+				if start ~= hit_start[slot] then
+					hit_start[slot], hit_wait[slot] = start or false, false
+				elseif stacks < hit_n[slot] and S_KIND[s] == 2 then
+					local hits, now = st.hits, poll_time()
+
+					-- A hit seen before: the window it began ended at the latest now.
+					hits[slot] = hits[slot] and now and now - duration or false
+					hit_wait[slot] = now and now + S_INTERVAL[s] + STALL_SLACK or false
+				end
+
+				hit_n[slot], wait = stacks, hit_wait[slot]
+			end
 
 			if slot and (silent or joined) then
 				hit = st.hits[slot]
@@ -704,8 +738,12 @@ do
 				if hit then
 					local now = poll_time()
 
-					if now and (joined or start and hit > start) then
+					if not now or not (joined or start and hit > start) then
+						hit = false
+					elseif not wait or now >= wait then
 						window = hit + duration - now
+					elseif joined then
+						window = 0
 					else
 						hit = false
 					end
@@ -1151,8 +1189,8 @@ do
 	-- time is unknown, so it shows none), and S_WANT, for every source: 2 for a switch (its value,
 	-- unless the field check found no template data or context; a switch starts at its first value,
 	-- what a client counts), 1 for a timed source of such an entry, else false. The product rule has
-	-- no Time (s) (check_entry), so a switch source never needs both. And whether an enabled one of the
-	-- timed sources counts from hits (Status.report_time).
+	-- no Time (s) (check_entry), so a switch source never needs both. And whether hits renew an enabled
+	-- one of the timed sources (Status.report_time).
 	function TIMER.resolve()
 		HITS_WANTED = false
 
@@ -1170,7 +1208,7 @@ do
 
 				S_WANT[s] = want
 
-				if want and S_SLOT[s] and ENABLED[i] then
+				if want and TIMER.heard[S_SLOT[s]] and ENABLED[i] then
 					HITS_WANTED = true
 				end
 			end
@@ -1890,8 +1928,8 @@ end
 --   time() -> seconds or nil      the gameplay clock, which the game's buffs keep their time in
 --                                 (Status.set_clock; optional: without it a clock set earlier stays)
 --   renewals                      HealthbarsRenewals.lua: the sources whose renewals a client sees as
---                                 hits, and their slots (its SLOT and SLOTS); optional: without it
---                                 no source has any
+--                                 hits, their slots, and which a hit renews (its SLOT, SLOTS and
+--                                 HEARD); optional: without it no source has any
 --   log(message)                  where a disabled registry entry is reported (once per entry), a
 --                                 source that does not count (once per source), and what the field
 --                                 check finds (once per field)
@@ -1918,6 +1956,7 @@ function Status.init(deps)
 	local renewals = deps.renewals
 
 	TIMER.slot_of, TIMER.slots = renewals and renewals.SLOT or {}, renewals and renewals.SLOTS or 0
+	TIMER.heard = renewals and renewals.HEARD or {}
 	compile(deps.registry or REGISTRY, deps.providers or {}, deps.buff_settings, deps.buff_templates)
 
 	return Status
@@ -2090,8 +2129,11 @@ end
 --   tstall, tlong           a client's stall counter per drain entry (polls left, or false) and the
 --                           stacks of its long-window sources at the last poll (the timer model)
 --   hits                    per slot of HealthbarsRenewals.lua: the gameplay time of the last hit that
---                           renewed that source on this enemy, or false; never cleared while the enemy
---                           lives, as one older than the copy's start counts for nothing
+--                           renewed that source on this enemy, or false. One older than the copy's start
+--                           counts for nothing, so only a removal changes it
+--   hit_n, hit_start, hit_wait   per slot, a client's copy at its last poll: its stacks (0 before the
+--                           first; the rules read them too) and its start, and until when a removal keeps
+--                           hits from counting, or false
 --   dirty, shown_n, shown_on, shown_text, shown_color
 --                           the shown baseline: what the writer last wrote, and whether a poll or
 --                           a clear changed what it would write
@@ -2100,7 +2142,7 @@ end
 --                           boss name's left edge, HealthbarsLayout.lua's Layout.apply_boss)
 --   boss_stamp              the stamp of the last boss bar write of this state (HealthbarsLayout.lua's
 --                           Layout.apply_boss), 0 before the first
--- About 3.2 KB with 16 entries. It references no buff, extension, widget or marker.
+-- About 3.9 KB with 16 entries and 13 slots. It references no buff, extension, widget or marker.
 function Status.new_state(breed, timer)
 	return {
 		version = VERSION,
@@ -2119,6 +2161,9 @@ function Status.new_state(breed, timer)
 		tstall = new_array(),
 		tlong = new_array(),
 		hits = filled(TIMER.slots, false),
+		hit_n = filled(TIMER.slots, 0),
+		hit_start = filled(TIMER.slots, false),
+		hit_wait = filled(TIMER.slots, false),
 		dirty = false,
 		shown_n = 0,
 		shown_on = new_array(),
@@ -2145,10 +2190,10 @@ function Status.reset_state(st, breed, timer)
 		tstall[i], tlong[i] = false, false
 	end
 
-	local hits = st.hits
+	local hits, hit_n, hit_start, hit_wait = st.hits, st.hit_n, st.hit_start, st.hit_wait
 
 	for slot = 1, TIMER.slots do
-		hits[slot] = false
+		hits[slot], hit_n[slot], hit_start[slot], hit_wait[slot] = false, 0, false, false
 	end
 
 	st.version, st.timer, st.polls = VERSION, timer, 0

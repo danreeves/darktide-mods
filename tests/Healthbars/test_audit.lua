@@ -355,18 +355,30 @@ return {
 		t.same(classes, { [2] = 15, [3] = 1, [4] = 81, [5] = 11 })
 	end },
 
-	{ "the damage profiles whose hits renew a source, and the code that makes them, are the pinned ones (game source)",
+	{ "the damage profiles, flags and talents whose hits renew a source, and the code that makes them, are the pinned ones (game source)",
 		function(t)
 		t.need_game_source()
 
 		local Sites = dofile(t.root .. "tests/Healthbars/tools/hit_sites.lua")
 		local files = dofile(t.root .. "tests/Healthbars/tools/renewal_sites.lua").files(t.Env.game_source())
 		local engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua").new(t)
-		local profiles = Sites.profiles(engine.Renewals)
+		local profiles, others = Sites.names(engine.Renewals)
 		local pinned = dofile(t.root .. "tests/Healthbars/fixtures/hit_sites.lua")
 
-		t.same(profiles, { "phosphor_pistol_backblast_explosion", "phosphor_pistol_m1_m1_dmg" })
-		t.eq(table.concat(Sites.scan_texts(files, profiles), "\n"), table.concat(pinned, "\n"),
+		t.same(profiles, { "chordclaw_stab_bleed", "companion_servo_skull_flamer",
+			"default_companion_servo_skull_lasgun_killshot", "default_flamer_assault", "default_flamer_assault_burst",
+			"default_flamer_pistol_assault", "default_flamer_pistol_assault_burst",
+			"default_flamer_pistol_assault_burst_double", "default_flamer_pistol_assault_double", "default_warpfire_assault",
+			"default_warpfire_assault_burst", "improved_companion_servo_skull_lasgun_killshot",
+			"light_combatsword_p2_special", "maul_2h_heavy_smiter", "maul_2h_heavy_tank", "maul_2h_light_pushfollow",
+			"maul_2h_light_smiter", "maul_2h_light_tank", "maul_2h_p1_m1_special_shout", "phosphor_pistol_backblast_explosion",
+			"phosphor_pistol_m1_m1_dmg", "powermaul_explosion", "saw_heavy_linesman_ap", "saw_heavy_sticky_ap",
+			"saw_heavy_sticky_ap_rip", "saw_light_linesman_ap", "saw_light_smiter_ap", "shotgun_assault_burninating",
+			"shotgun_p4_m2" })
+		t.same(others, { "cryptic_servo_skull_order", "cryptic_servo_skull_temporary_buff", "dauntless_passive_burn_on_melee_hit", "dauntless_passive_first_target_hit_gets_burn",
+			"force_staff_primary", "ogryn_explosions_burn", "psyker_force_staff_quick_attack_bonus", "saw_heavy_smiter_ap",
+			"shotgun_p3_m1_ads_special", "shotgun_p3_m1_hip_special", "veteran_crits_apply_rending" })
+		t.eq(table.concat(Sites.scan_texts(files, profiles, others), "\n"), table.concat(pinned, "\n"),
 			"the game's appliers changed; check the rules of HealthbarsRenewals.lua, then write " ..
 			"fixtures/hit_sites.lua again")
 
@@ -375,11 +387,100 @@ return {
 			t.ok(engine.fixture.templates[source[1]], source[1])
 		end
 
-		local text = table.concat(pinned, "\n")
+		local text, sources = table.concat(pinned, "\n"), {}
+
+		for _, file in ipairs(files) do
+			if file[1]:find("damage_profile_templates.lua", 1, true) then
+				sources[#sources + 1] = file[2]
+			end
+
+			sources[file[1]] = file[2]
+		end
+
+		local definitions = "\n" .. table.concat(sources, "\n")
+
+		local function definition(name)
+			local clone_of = definitions:match("\ndamage_templates%." .. name .. " = table%.clone%(damage_templates%.([%w_]+)%)")
+
+			return definitions:match("\ndamage_templates%." .. (clone_of or name) .. " = (%b{})") or
+				definitions:match("\noverrides%." .. name .. " = (%b{})")
+		end
 
 		for _, profile in ipairs(profiles) do
-			t.ok(text:find("damage_profile_templates.lua profile " .. profile .. " x1", 1, true), profile)
+			t.ok(definition(profile), profile)
 		end
+
+		-- What the rules read of a profile and an attacker, in the game's code; the tests' stand-ins have
+		-- the same flags.
+		for _, name in ipairs(profiles) do
+			local block, profile = definition(name), engine.damage_profiles[name]
+
+			for _, flag in ipairs({ "force_staff_primary", "skip_on_hit_proc" }) do
+				-- As a field, or as an override of a parent's.
+				t.eq(profile[flag] == true, (block:find("\n\t" .. flag .. " = true", 1, true) or
+					block:find("{%s+\"" .. flag .. "\",%s+true,%s+}")) ~= nil, name .. "'s " .. flag)
+			end
+		end
+
+		local config = sources["scripts/extension_systems/unit_data/player_husk_data_component_config.lua"]
+
+		t.ok(config:match("\n\tweapon_action = (%b{})"):find("\"special_active_at_start\"", 1, true), "the special shell")
+		t.ok(config:match("\n\tslot_primary = (%b{})"):find("\"num_special_charges\"", 1, true), "the special charges")
+
+		for _, role in ipairs({ "husk", "unit" }) do
+			t.ok(sources["scripts/extension_systems/talent/player_" .. role .. "_talent_extension.lua"]
+				:find("%.buff_template_tier = function %(self, buff_template_name%)\n\treturn self%._buff_template_tiers%[" ..
+					"buff_template_name%]\n"), role .. "'s talents")
+		end
+
+		-- The stacks at which the talents renew, and the chordclaw's stab.
+		local settings = "scripts/settings/talent/talent_settings_"
+
+		for _, case in ipairs({ { "dauntless", "dauntless_passive_burn_on_melee_hit", "max_stacks = 12" },
+			{ "ogryn", "explosions_burn", "max_stacks = 8" }, { "cryptic", "servo_skull_shooting_base", "max_burn_stacks = 8" } }) do
+			t.ok(sources[settings .. case[1] .. ".lua"]:match("\n\t\t" .. case[2] .. " = (%b{})"):find("\t" .. case[3] .. ",", 1,
+				true), case[2])
+		end
+
+		-- The stacks at which the flamers and Purgatus renew: their maximum, at the lowest and the highest burn
+		-- stat; nothing else changes it (calculate_lerp_values leaves the perks out).
+		local burns = sources["scripts/settings/equipment/weapon_handling_templates/weapon_burninating_templates.lua"]
+		local traits = sources["scripts/settings/equipment/weapon_templates/weapon_trait_templates/" ..
+			"burninating_trait_templates.lua"]
+		local tweaks = sources["scripts/extension_systems/weapon/utilities/weapon_tweak_templates.lua"]
+		local lowest, highest = math.huge, 0
+
+		for _, case in ipairs({ { "flamer_p1_m1", "flamer_p1_m1" }, { "flamer_pistol_p1_m1", "flamer_p1_m1" },
+			{ "flamer_pistol_p1_m1_double", "flamer_p1_m1" }, { "forcestaff_p2_m1", "forcestaff_p2_m1" } }) do
+			local basic, perfect = burns:match("\n\t" .. case[1] ..
+				" = {.-max_stacks = {%s+lerp_basic = (%d+),%s+lerp_perfect = (%d+),")
+			local max, min = traits:match("%." .. case[2] ..
+				"_burninating_stat = {%s+{%s+\"max_stacks\",%s+{%s+max = ([%d%.]+),%s+min = ([%d%.]+),")
+
+			lowest = math.min(lowest, math.ceil(basic + (perfect - basic) * min))
+			highest = math.max(highest, math.ceil(basic + (perfect - basic) * max))
+		end
+
+		t.same({ lowest, highest }, { 8, 16 }, "the flamers' maxima")
+
+		local _, perks = tweaks:match("\nWeaponTweakTemplates%.calculate_lerp_values = (.-)\nend\n"):gsub("perks", "")
+
+		t.eq(perks, 1, "the perks are a parameter alone")
+
+		-- The servo skull's order: a talent gives it for good, and a client knows the companions.
+		t.ok(sources["scripts/settings/ability/archetype_talents/talents/cryptic_talents.lua"]
+			:find("passive = {%s+buff_template_name = \"cryptic_servo_skull_order\","), "the servo skull's talent")
+		t.ok(sources["scripts/extension_systems/companion_spawner/companion_spawner_extension.lua"]
+			:find("%.companion_units = function %(self%)\n\treturn self%._spawned_units\n"), "the companions")
+		t.ok(sources["scripts/extension_systems/unit_templates/minion_companion_servo_skull_unit_template.lua"]
+			:match("\n\thusk_init = (.-)\n\tend,"):find(":register_spawned_companion_unit(unit)", 1, true),
+			"a client's companions")
+		t.ok(sources["scripts/extension_systems/buff/buff_extension_base.lua"]
+			:find("%.current_stacks = function %(self, buff_name%)\n\tlocal buff_instance = self%._stacking_buffs%[buff_name%]" ..
+				"\n\n\treturn buff_instance and buff_instance:stack_count%(%) or 0\n"), "a companion's buffs")
+
+		t.ok(definitions:match("\ndamage_templates%.chordclaw_stab_bleed = (%b{})")
+			:find("on_damage_dealt = {%s+bleed_long = 6,"), "the stab's own buff")
 
 		t.ok(not text:find("not found", 1, true), "an applier is gone")
 		t.eq(#engine.logs, 0)
@@ -390,14 +491,20 @@ return {
 		local files = {
 			{ "a.lua", "templates.one = {\n\tmax_stacks = 2,\n\tsfx = nil,\n\tproc = {\n\t\tmax_stacks = 2,\n\t},\n}\n" ..
 				"templates.two = {\n\tmax_stacks = 9,\n}\n" },
-			{ "b.lua", "x.damage_profile = P.shot_dmg\ny = P.shot_dmg_2\nz = \"shot_dmg\"\n" },
+			{ "b.lua", "x.damage_profile = P.shot_dmg\ny = P.shot_dmg_2\nz = \"shot_dmg\"\nlocal most = s.max_stacks\n" ..
+				"local list = {\n\tpowermaul = true,\n}\n" },
+			{ "scripts/settings/sound/a.lua", "shot_dmg = 1\n" },
 		}
 
-		t.same(Sites.scan_texts(files, { "shot_dmg" }, { { "a.lua", "templates.one = {" }, { "a.lua", "templates.three = {" } }), {
+		t.same(Sites.scan_texts(files, { "shot_dmg" }, { "powermaul" }, { { "a.lua", "templates.one = {" },
+			{ "a.lua", "templates.three = {" }, { "b.lua", "local most = s.max_stacks" }, { "b.lua", "local list = {", all = true } }), {
 			"a.lua code templates.one | max_stacks = 2,",
 			"a.lua code templates.one | max_stacks = 2,",
 			"a.lua code templates.one | proc = {",
 			"a.lua code templates.three | not found",
+			"b.lua code list | powermaul = true,",
+			"b.lua code most | local most = s.max_stacks",
+			"b.lua name powermaul x1",
 			"b.lua profile shot_dmg x2",
 		})
 	end },

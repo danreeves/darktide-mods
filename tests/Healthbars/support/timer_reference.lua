@@ -28,7 +28,7 @@
 -- * Hits (attack.lua:391-396; attack_report_manager.lua:147-158, 211-242): the server reports every
 --   attack on a living enemy to every client, so a renewal by a hit is seen there as a report
 --   (Ref.RENEWS: which one; Ref.note). The reports are an input of the model, r.hit: the time of the
---   last that renewed the source.
+--   last that renewed the source and counts (Ref.observe).
 --
 -- Values (seconds) and classes, per source (Ref.source) and per entry (Ref.combine; Ref.entry runs
 -- both with a client's stall counter):
@@ -40,8 +40,8 @@
 --             last hit, and one that ran out at most RUN_OUT ago; a host drain without the fields or the
 --             clock it needs
 --   TAIL      (source only) a client's long-window drain after its window: an estimate while the
---             entry's stacks keep changing (the stall counter, Ref.stall). Not with hits and room for
---             several stacks: they still need their intervals, so that one holds
+--             entry's stacks keep changing (the stall counter, Ref.stall). Not for a source of
+--             Ref.RENEWS with room for several stacks: they still need their intervals, so that one holds
 --   UNKNOWN   paused; a client's window, or its long-window drain during its window, at or above K
 --             without hits; a client's window that ran out longer ago; a hot-join copy without a hit; a
 --             stalled tail
@@ -75,12 +75,127 @@ Ref.STALL_SLACK = 0.4
 Ref.JOIN_GRACE = 2
 -- How long a client's window that has run out still counts as about to end.
 Ref.RUN_OUT = 0.6
--- The hits that renew a source, by its template: damage profile -> "any" hit, or one that "damaged"
--- (weapon_buff_templates.lua:2440-2471; phosphor_pistol_explosion_templates.lua:12-22;
--- weapon_system.lua:335-339; check_proc_functions.lua:469-471).
+-- How long after a drain's removal its hits do not count, beyond an interval (Ref.observe).
+Ref.REMOVAL_SLACK = 0.4
+
+-- Which hits renew a source, by its template: a function of one report and the source's stacks at the
+-- last poll. A report: { profile = its damage profile's name, damage, result, type = its attack type or
+-- nil, attacker = support/status_engine.lua's attacker or nil }. Written from the appliers:
+-- * Phosphor: weapon_buff_templates.lua:2440-2471; phosphor_pistol_explosion_templates.lua:12-22;
+--   weapon_system.lua:335-339; check_proc_functions.lua:469-471.
+-- * Burn: the flamers at maxima of 8 to 16 (action_shoot_flamer_gas.lua:396-404,
+--   action_shoot_flamer_gas_burst.lua:340-347; weapon_burninating_templates.lua:4-36), the servo skull's
+--   flamer at 12 (bt_shoot_flames_action.lua:369-374), the shooting servo skull from 8 with its talent or
+--   during its order (cryptic_buff_templates.lua:1057-1103, 1145-1193); incendiary shells
+--   at 10 (action_shoot_pellets.lua:746-767); the 2h maul's hits at 12, from 40 charges on, and its shout
+--   (weapon_buff_templates.lua:3278-3335); two talents (dauntless_buff_templates.lua:3436-3462;
+--   ogryn_buff_templates.lua:2412-2446), whose procs a profile with skip_on_hit_proc does not fire
+--   (attack.lua:602).
+-- * Warpfire: Purgatus at 8 to 16. Chordclaw Bleed: the stab's damage
+--   (cryptic_damage_profile_templates.lua:340-344). Toxins: none.
+-- * Empyric Shock: psyker_buff_templates.lua:3548-3565. The saw: weapon_buff_templates.lua:1909-1993; the
+--   combat sword's special at 1: :860-875; the shotgun's special shell: action_shoot_pellets.lua:700-767.
+local FLAMERS = { default_flamer_assault = true, default_flamer_assault_burst = true,
+	default_flamer_pistol_assault = true, default_flamer_pistol_assault_double = true,
+	default_flamer_pistol_assault_burst = true, default_flamer_pistol_assault_burst_double = true }
+local SKULL_SHOTS = { default_companion_servo_skull_lasgun_killshot = true,
+	improved_companion_servo_skull_lasgun_killshot = true }
+local MAUL_SWINGS = { maul_2h_light_tank = true, maul_2h_light_pushfollow = true, maul_2h_heavy_tank = true,
+	maul_2h_light_smiter = true, maul_2h_heavy_smiter = true }
+local SAW_SWINGS = { saw_light_linesman_ap = true, saw_light_smiter_ap = true, saw_heavy_linesman_ap = true,
+	saw_heavy_sticky_ap = true }
+local PRIMARY_STAFF_ATTACKS = { force_staff_ball = true, default_warpfire_assault_burst = true }
+
+local function damaged(report)
+	return report.damage > 0 and report.result == "damaged"
+end
+
+local function has_talent(report, name)
+	local attacker = report.attacker
+
+	return attacker ~= nil and attacker.talents ~= nil and attacker.talents[name] ~= nil
+end
+
+local function skull_burns(report)
+	if has_talent(report, "cryptic_servo_skull_order") then
+		return true
+	end
+
+	for _, companion in ipairs(report.attacker and report.attacker.companions or {}) do
+		if (companion.buffs or {}).cryptic_servo_skull_temporary_buff then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function component(report, name, field)
+	local components = report.attacker and report.attacker.components
+
+	return components and components[name] and components[name][field]
+end
+
+local function never()
+	return false
+end
+
 Ref.RENEWS = {
-	phosphor_burn = { phosphor_pistol_m1_m1_dmg = "damaged", phosphor_pistol_backblast_explosion = "any" },
-	phosphor_rending_debuff = { phosphor_pistol_m1_m1_dmg = "damaged" },
+	phosphor_burn = function(report)
+		return report.profile == "phosphor_pistol_backblast_explosion" or
+			report.profile == "phosphor_pistol_m1_m1_dmg" and damaged(report)
+	end,
+	phosphor_rending_debuff = function(report)
+		return report.profile == "phosphor_pistol_m1_m1_dmg" and damaged(report)
+	end,
+	flamer_assault = function(report, stacks)
+		local profile = report.profile
+
+		if stacks == 12 then
+			if profile == "maul_2h_p1_m1_special_shout" or profile == "companion_servo_skull_flamer" or
+				MAUL_SWINGS[profile] and damaged(report) and
+				(component(report, "slot_primary", "num_special_charges") or 0) >= 40 then
+				return true
+			elseif report.type == "melee" and report.damage > 0 and profile ~= "saw_heavy_sticky_ap_rip" and
+				has_talent(report, "dauntless_passive_burn_on_melee_hit") then
+				return true
+			end
+		end
+
+		return stacks == 10 and profile == "shotgun_assault_burninating" or
+			stacks >= 8 and stacks <= 16 and FLAMERS[profile] == true or
+			stacks >= 8 and SKULL_SHOTS[profile] == true and skull_burns(report) or
+			stacks >= 8 and report.type == "explosion" and report.damage > 0 and profile ~= "powermaul_explosion" and
+				has_talent(report, "ogryn_explosions_burn")
+	end,
+	warp_fire = function(report, stacks)
+		return stacks >= 8 and stacks <= 16 and
+			(report.profile == "default_warpfire_assault" or report.profile == "default_warpfire_assault_burst")
+	end,
+	bleed_long = function(report)
+		return report.profile == "chordclaw_stab_bleed" and report.damage > 0
+	end,
+	neurotoxin_interval_buff = never,
+	neurotoxin_interval_buff2 = never,
+	neurotoxin_interval_buff3 = never,
+	exploding_toxin_interval_buff = never,
+	psyker_force_staff_quick_attack_debuff = function(report)
+		return PRIMARY_STAFF_ATTACKS[report.profile] == true and
+			has_talent(report, "psyker_force_staff_quick_attack_bonus")
+	end,
+	saw_rending_debuff = function(report)
+		if report.profile == "saw_heavy_sticky_ap_rip" then
+			return report.damage > 0
+		end
+
+		return SAW_SWINGS[report.profile] == true and not report.result:find("^shield_")
+	end,
+	rending_debuff_medium = function(report, stacks)
+		return report.profile == "light_combatsword_p2_special" and stacks == 1
+	end,
+	shotgun_special_rending_debuff = function(report)
+		return report.profile == "shotgun_p4_m2" and component(report, "weapon_action", "special_active_at_start") == true
+	end,
 }
 -- The largest start offset an applier gives a template (seconds the server's copy starts after the
 -- application): flamers up to 0.3 s and burst flamers up to 0.5 s (action_shoot_flamer_gas.lua:398,
@@ -142,15 +257,63 @@ function Ref.facts(template, silent_at)
 	}
 end
 
--- One attack report on an enemy, { profile = its damage profile's name, damage, result }, that a client
--- read at `t`: into `hits` (template -> the time of its last renewing hit).
-function Ref.note(hits, report, t)
-	for name, profiles in pairs(Ref.RENEWS) do
-		local when = profiles[report.profile]
+-- What a client remembers of one enemy, per source (Ref.note, Ref.observe): its stacks and its copy's
+-- start at the last poll, the last hit that renewed it, and when a removal's quiet time ends.
+function Ref.memory()
+	return {}
+end
 
-		if when == "any" or when == "damaged" and report.damage > 0 and report.result == "damaged" then
-			hits[name] = t
+local function remembered(memory, name)
+	local own = memory[name]
+
+	if not own then
+		own = { stacks = 0 }
+		memory[name] = own
+	end
+
+	return own
+end
+
+-- One attack report (above) on the enemy that a client read at `t`. A DoT's tick is no hit.
+function Ref.note(memory, report, t)
+	if report.type == "buff" then
+		return
+	end
+
+	for name, renews in pairs(Ref.RENEWS) do
+		local own = remembered(memory, name)
+
+		if renews(report, own.stacks) then
+			own.hit = t
 		end
+	end
+end
+
+-- One poll of a source with stacks (facts `f`, reading `r`) by a client: puts into r.hit the hit its
+-- window counts from, or nil. A stack lost by a drain whose copy did not start again says that the server's
+-- window has ended: a hit heard before began one that is over by now, and the hits after it do not
+-- count for an interval and REMOVAL_SLACK, in which the next removal comes if they renewed nothing.
+-- `joined`: the copy came with a hot join, so only a hit ever heard makes its window known.
+function Ref.observe(memory, f, r, joined)
+	local own = remembered(memory, f.name)
+	local now = r.now
+
+	if f.pause and r.paused then
+		return
+	end
+
+	if r.start == nil or r.start ~= own.start then
+		own.quiet_until = nil
+	elseif f.drain and r.stacks < own.stacks then
+		own.hit = own.hit and now - r.duration
+		own.quiet_until = now + f.interval + Ref.REMOVAL_SLACK
+	end
+
+	own.start, own.stacks = r.start, r.stacks
+	r.hit = own.hit
+
+	if own.hit and own.quiet_until and now < own.quiet_until then
+		r.hit = joined and now - r.duration or nil
 	end
 end
 

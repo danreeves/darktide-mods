@@ -1478,22 +1478,82 @@ return {
 		t.eq(facts.psyker_force_staff_quick_attack_debuff.silent, 5)
 		t.eq(facts.flamer_assault.pause and facts.holy.pause and not facts.bleed.pause, true)
 
-		-- The sources whose renewals are seen as hits, and which hits those are.
-		for name, f in pairs(facts) do
-			t.eq(f.hits, name == "phosphor_burn" or name == "phosphor_rending_debuff", name .. "'s hits")
+		-- The sources whose renewals are seen as hits or as stacks alone, the mod's own list, and which hits
+		-- those are.
+		local own_slots = 0
+
+		for name, slot in pairs(t.Env.new():load("Healthbars/scripts/mods/Healthbars/HealthbarsRenewals.lua").SLOT) do
+			own_slots = own_slots + 1
+			t.eq(facts[name] and facts[name].hits, true, name .. "'s hits, slot " .. slot)
 		end
 
+		for name, f in pairs(facts) do
+			own_slots = own_slots - (f.hits and 1 or 0)
+		end
+
+		t.eq(own_slots, 0, "as many as the mod's")
 		t.eq(facts.phosphor_burn.single and facts.phosphor_rending_debuff.single and not facts.bleed_long.single, true)
 
-		local hits = {}
+		-- The hits a client heard, by source, after one poll with each source at `stacks`.
+		local function heard(stacks, reports)
+			local memory, hits = Ref.memory(), {}
 
-		Ref.note(hits, { profile = "phosphor_pistol_m1_m1_dmg", damage = 0, result = "damaged" }, 1)
-		Ref.note(hits, { profile = "phosphor_pistol_m1_m1_dmg", damage = 90, result = "shield_absorbed" }, 2)
-		Ref.note(hits, { profile = "phosphor_burning", damage = 90, result = "damaged" }, 3)
-		t.same(hits, {}, "no damage, a shield, a burn's own tick")
-		Ref.note(hits, { profile = "phosphor_pistol_m1_m1_dmg", damage = 90, result = "damaged" }, 4)
-		Ref.note(hits, { profile = "phosphor_pistol_backblast_explosion", damage = 0, result = "shield_blocked" }, 5)
-		t.same(hits, { phosphor_burn = 5, phosphor_rending_debuff = 4 }, "a shot, then a backblast on a shield")
+			for name in pairs(Ref.RENEWS) do
+				Ref.observe(memory, facts[name], { stacks = stacks, start = 0, duration = 5, now = 0 }, false)
+			end
+
+			for i, report in ipairs(reports) do
+				report.damage, report.result = report.damage or 0, report.result or "damaged"
+				Ref.note(memory, report, i)
+			end
+
+			for name, own in pairs(memory) do
+				hits[name] = own.hit
+			end
+
+			return hits
+		end
+
+		t.same(heard(1, { { profile = "phosphor_pistol_m1_m1_dmg" },
+			{ profile = "phosphor_pistol_m1_m1_dmg", damage = 90, result = "shield_absorbed" },
+			{ profile = "phosphor_burning", damage = 90, type = "buff" },
+			{ profile = "phosphor_pistol_m1_m1_dmg", damage = 90, type = "buff" } }), {},
+			"no damage, a shield, a burn's own tick")
+		t.same(heard(1, { { profile = "phosphor_pistol_m1_m1_dmg", damage = 90 },
+			{ profile = "phosphor_pistol_backblast_explosion", result = "shield_blocked" } }),
+			{ phosphor_burn = 2, phosphor_rending_debuff = 1 }, "a shot, then a backblast on a shield")
+
+		local zealot = { talents = { dauntless_passive_burn_on_melee_hit = 1 } }
+
+		for stacks, expected in pairs({ [7] = {}, [8] = { flamer_assault = 1 }, [10] = { flamer_assault = 2 },
+			[12] = { flamer_assault = 3 }, [13] = { flamer_assault = 1 } }) do
+			t.same(heard(stacks, { { profile = "default_flamer_assault" }, { profile = "shotgun_assault_burninating" },
+				{ profile = "light_combatsword", damage = 1, type = "melee", attacker = zealot },
+				{ profile = "light_combatsword", damage = 1, type = "melee" },
+				{ profile = "light_combatsword", type = "melee", attacker = zealot } }), expected, "Burn at " .. stacks)
+		end
+
+		-- A removal: what was heard before ended by then; what comes after waits an interval and 0.4 s;
+		-- another start ends the wait.
+		local memory, r_ = Ref.memory(), { stacks = 9, start = 0, duration = 4, now = 1, paused = false }
+
+		Ref.observe(memory, facts.flamer_assault, r_, false)
+		Ref.note(memory, { profile = "default_flamer_assault", damage = 0, result = "damaged" }, 1.5)
+		r_.now = 2
+		Ref.observe(memory, facts.flamer_assault, r_, false)
+		t.eq(r_.hit, 1.5)
+		r_.stacks, r_.now = 8, 6
+		Ref.observe(memory, facts.flamer_assault, r_, false)
+		t.eq(r_.hit, nil, "a removal")
+		Ref.note(memory, { profile = "default_flamer_assault", damage = 0, result = "damaged" }, 6.1)
+		r_.now = 6.8
+		Ref.observe(memory, facts.flamer_assault, r_, false)
+		t.eq(r_.hit, nil, "0.8 s after it")
+		Ref.observe(memory, facts.flamer_assault, r_, true)
+		t.ok(math.abs(r_.hit - 2.8) < 1e-9, "0.8 s after it, joined: its window is over")
+		r_.now = 7
+		Ref.observe(memory, facts.flamer_assault, r_, false)
+		t.eq(r_.hit, 6.1, "1 s after it")
 
 		-- Each silent point is at most its template's cap.
 		for name, k in pairs(Ref.SILENT_AT) do
@@ -1585,15 +1645,29 @@ return {
 		r.duration, r.stacks = 9.5, 17
 		t.same({ Ref.source(facts.bleed_long, r, "client") }, { Ref.ESTIMATE, 4.75 + 17 * 0.375 })
 		r.stacks = 18
-		t.same({ Ref.source(facts.bleed_long, r, "client") }, { Ref.UNKNOWN, nil, 0 })
+		t.same({ Ref.source(facts.bleed_long, r, "client") }, { Ref.ESTIMATE, 4.75 + 18 * 0.375 }, "at K with hits")
+
+		local without_hits = {}
+
+		for _, name in ipairs({ "bleed_long", "flamer_assault" }) do
+			local copy = {}
+
+			for k, v in pairs(facts[name]) do
+				copy[k] = v
+			end
+
+			copy.hits, without_hits[name] = false, copy
+		end
+
+		t.same({ Ref.source(without_hits.bleed_long, r, "client") }, { Ref.UNKNOWN, nil, 0 })
 		r.progress = 0
-		t.same({ Ref.source(facts.bleed_long, r, "client") }, { Ref.TAIL, 18 * 0.375 })
+		t.same({ Ref.source(without_hits.bleed_long, r, "client") }, { Ref.TAIL, 18 * 0.375 })
 		r.duration, r.stacks, r.progress = 4, 1, 0.5
-		t.same({ Ref.source(facts.flamer_assault, r, "client") }, { Ref.UNKNOWN, nil, 0 }, "Burn's K is 1")
+		t.same({ Ref.source(without_hits.flamer_assault, r, "client") }, { Ref.UNKNOWN, nil, 0 }, "Burn's K is 1")
 
 		-- Client, a source with hits, at K: from the later of the copy's start and the hit; after a hot join
 		-- from a hit alone; run out, the debuff as above, the burn of one stack in its tail, a drain with
-		-- room for more (Burn, had it hits) at what its stacks still need.
+		-- room for more (Burn) at what its stacks still need.
 		r = { stacks = 1, progress = 0.25, duration = 20, start = 0, now = 15, paused = false }
 		t.same({ Ref.source(facts.phosphor_burn, r, "client") }, { Ref.ESTIMATE, 5.55 }, "the copy's own start")
 		t.same({ Ref.source(facts.phosphor_rending_debuff, r, "client") }, { Ref.ESTIMATE, 5, 5 })
@@ -1612,15 +1686,8 @@ return {
 		r.now = 32.7
 		t.same({ Ref.source(facts.phosphor_rending_debuff, r, "client") }, { Ref.UNKNOWN, nil, 0 })
 
-		local burn_with_hits = {}
-
-		for k, v in pairs(facts.flamer_assault) do
-			burn_with_hits[k] = v
-		end
-
-		burn_with_hits.hits = true
 		r = { stacks = 12, progress = 0, duration = 4, start = 0, now = 9, hit = 2, paused = false }
-		t.same({ Ref.source(burn_with_hits, r, "client") }, { Ref.ESTIMATE, 6 }, "12 stacks still need 6 s")
+		t.same({ Ref.source(facts.flamer_assault, r, "client") }, { Ref.ESTIMATE, 6 }, "12 stacks still need 6 s")
 
 		-- Combines: the minimum with floors, the maximum.
 		local E, U, N, X, T = Ref.EXACT, Ref.UNKNOWN, Ref.NONE, Ref.ESTIMATE, Ref.TAIL

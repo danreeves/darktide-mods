@@ -245,24 +245,25 @@ local KILL = {}
 -- hit two frames after each hit merges into its number.
 --
 -- With `status`, every enemy carries Bleed at its cap, Skullcrusher counting down in Time (s), Focus
--- Target, 5 stacks of Sanctification and 6 of Chordclaw Bleed, both in Time (s) as drains
--- (support/fake_buff_extension.lua): Bleed refreshed at its cap
+-- Target, 5 stacks of Sanctification, 6 of Chordclaw Bleed and Phosphor Burn, those three in Time (s)
+-- as drains (support/fake_buff_extension.lua): Bleed refreshed at its cap
 -- every 30 frames, before it runs out, Sanctification's 1 s started again every 15, and
--- Skullcrusher's and Chordclaw Bleed's time left started again every 120 (the same texts come
--- back). On a client the buff extensions follow a client's rules (their _is_server), its copies stay
--- when they run out, as a client's do until the server's removal arrives, and every other enemy's
--- Chordclaw Bleed is started again only every 600 frames, so it reaches its tail and its stall
--- counter turns its estimate to "?". The records poll them (R3): due polls, slot
+-- Skullcrusher's, Chordclaw Bleed's and Phosphor Burn's time left started again every 120 (the same
+-- texts come back; Phosphor Burn at 8 of its 20 s). On a client the buff extensions follow a client's
+-- rules (their _is_server), its copies stay when they run out, as a client's do until the server's
+-- removal arrives, and every other enemy's Chordclaw Bleed and Phosphor Burn are started again only
+-- every 600 frames, so they outlast their windows: Chordclaw Bleed holds what its stacks still need,
+-- and Phosphor Burn's stall counter turns its estimate to "?". The records poll them (R3): due polls, slot
 -- writes at every countdown step, corpses polled through the post-kill time, the post-kill hide, and
 -- released entries' states and slot caches reused by the next spawn; every 500th frame a settings
 -- revision rewrites every lane member's slots, and every 150th one enemy is staggered for 1 s. The
--- indicators keep records visible (draws_status): every third enemy loses its four buffs for 400
+-- indicators keep records visible (draws_status): every third enemy loses its buffs for 400
 -- frames in every 600, so its record fades, shows again and goes back to the candidates between its
 -- hits, and a poll promotes it when they come back. The buff extension makes new buff instances then,
 -- as the game's does at an add; churn.buff_bytes counts their bytes.
 local STATUS_REFRESH = { "bleed", "increase_damage_received_while_staggered", "veteran_improved_tag_debuff", "holy",
-	"bleed_long" }
-local STATUS_STACKS = { 16, 2, 1, 5, 6 }
+	"bleed_long", "phosphor_burn" }
+local STATUS_STACKS = { 16, 2, 1, 5, 6, 1 }
 
 local function new_churn(w, units, shielded, revive, look_away, status)
 	local churn = {
@@ -272,7 +273,7 @@ local function new_churn(w, units, shielded, revive, look_away, status)
 		revive = revive,
 		look_away = look_away,
 		status = status == true,
-		-- With `status` on a client: Chordclaw Bleed's tails (above).
+		-- With `status` on a client: windows outlasted (above).
 		tails = status == true and not w.is_server,
 		frame = 0,
 		dead_at = {},
@@ -372,7 +373,7 @@ local function churn_frame(churn)
 			end
 		end
 
-		-- Bleed (1.5 s, at its cap: a renewal), Sanctification (1 s) and Chordclaw Bleed (9.5 s) are
+		-- Bleed (1.5 s, at its cap: a renewal), Sanctification (1 s) and the two long DoTs are
 		-- refreshed before they run out, so no buff instance is made in the frames.
 		if f % 15 == 0 then
 			local t = w.t
@@ -392,6 +393,7 @@ local function churn_frame(churn)
 
 						if not churn.tails or i % 2 == 1 or f % 600 == 0 then
 							ext:set_progress(STATUS_REFRESH[5], 1, t)
+							ext:set_progress(STATUS_REFRESH[6], 0.4, t)
 						end
 					end
 				end
@@ -498,13 +500,15 @@ local function churn_world(t, is_server, element, numbers, status)
 	}
 
 	if status then
-		for _, kind in ipairs({ "bleed", "skullcrusher", "damage_taken", "stagger", "sanctification", "chordclaw_bleed" }) do
+		for _, kind in ipairs({ "bleed", "skullcrusher", "damage_taken", "stagger", "sanctification", "chordclaw_bleed",
+			"phosphor_burn" }) do
 			options.settings[kind] = true
 		end
 
 		options.settings.skullcrusher_display = "time"
 		options.settings.sanctification_display = "time"
 		options.settings.chordclaw_bleed_display = "time"
+		options.settings.phosphor_burn_display = "time"
 		options.features = { show_dots = true, show_debuffs = true }
 	end
 	local w
@@ -562,6 +566,7 @@ local function churn_world(t, is_server, element, numbers, status)
 			w:add_buff(units[i], "veteran_improved_tag_debuff", 1)
 			w:add_buff(units[i], "holy", 5)
 			w:add_buff(units[i], "bleed_long", 6)
+			w:add_buff(units[i], "phosphor_burn", 1)
 		end
 
 		-- A settings revision as Healthbars.lua's on_setting_changed makes it, one that changes no
@@ -742,8 +747,8 @@ local function measure_churn(t, is_server, element, numbers, status)
 
 		-- Skullcrusher counts down in Time (s) on the live enemies, and the drains of Sanctification and
 		-- Chordclaw Bleed show their times (the timer model): exact on the host, estimates on a client,
-		-- where Chordclaw Bleed's stalled tails show "?".
-		local counting, sanctified, bleeding, stalled = 0, 0, 0, 0
+		-- where some Chordclaw Bleeds hold their 6 x 0.375 s and Phosphor Burn's stalled tails show "?".
+		local counting, sanctified, bleeding, held, stalled = 0, 0, 0, 0, 0
 		local sign = is_server and 1 or -1
 
 		for i = 1, #churn.units do
@@ -761,7 +766,8 @@ local function measure_churn(t, is_server, element, numbers, status)
 					sanctified = sanctified + 1
 				elseif id == "chordclaw_bleed" and type(time) == "number" and time * sign > 0 then
 					bleeding = bleeding + 1
-				elseif id == "chordclaw_bleed" and time == true then
+					held = held + (time == -2.25 and 1 or 0)
+				elseif id == "phosphor_burn" and time == true then
 					stalled = stalled + 1
 				end
 			end
@@ -769,10 +775,11 @@ local function measure_churn(t, is_server, element, numbers, status)
 
 		t.ok(counting >= 40, where .. ": Skullcrusher counting down on " .. counting .. " enemies")
 		t.ok(sanctified >= 40, where .. ": Sanctification in Time (s) on " .. sanctified .. " enemies")
-		t.ok(bleeding >= (is_server and 40 or 15), where .. ": Chordclaw Bleed in Time (s) on " .. bleeding .. " enemies")
+		t.ok(bleeding >= 40, where .. ": Chordclaw Bleed in Time (s) on " .. bleeding .. " enemies")
 
 		if not is_server then
-			t.ok(stalled >= 5, where .. ": Chordclaw Bleed's stalled tail on " .. stalled .. " enemies")
+			t.ok(held >= 5, where .. ": Chordclaw Bleed held on " .. held .. " enemies")
+			t.ok(stalled >= 5, where .. ": Phosphor Burn's stalled tail on " .. stalled .. " enemies")
 		end
 	else
 		t.eq(st.n_states, 0, where .. ": no status state")

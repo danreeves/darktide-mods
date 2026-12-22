@@ -5462,19 +5462,24 @@ return {
 			return set_peer(name)
 		end
 
-		-- Chordclaw Bleed at its cap (18, a client's silent point) and Bleed at 4 on u1, held.
+		-- Chordclaw Bleed at its cap (18, a client's silent point), Bleed at 4 and Skullcrusher at its cap
+		-- (8), whose renewals no client sees, on u1, held.
 		game.exec({ op = "hold", unit = 1, name = "bleed_long", count = 18 })
 		game.exec({ op = "hold", unit = 1, name = "bleed", count = 4 })
+		game.exec({ op = "hold", unit = 1, name = "increase_damage_received_while_staggered", count = 8 })
 		game.timer_frames(30)
 
 		local st = game.state.u1
 		local chordclaw, bleed = game.engine.index.chordclaw_bleed, game.engine.index.bleed
+		local skullcrusher = game.engine.index.skullcrusher
 
 		t.ok(st.shown_text[chordclaw]:match("^%d+$"), "a host's number")
 		t.ok(st.shown_text[bleed]:match("^%d+$"), "a host's number")
+		t.ok(st.shown_text[skullcrusher]:match("^%d+$"), "a host's number")
 		t.eq(game.exec({ op = "peer", peer = "client" }).peer, "client")
 		game.timer_frames(12)
-		t.eq(st.shown_text[chordclaw], "?", "a client's long window at its silent point")
+		t.eq(st.shown_text[skullcrusher], "?", "a client's window at its silent point")
+		t.ok(st.shown_text[chordclaw]:match("^~%d+$"), "a client's estimate: " .. st.shown_text[chordclaw])
 		t.ok(st.shown_text[bleed]:match("^~%d+$"), "a client's estimate: " .. st.shown_text[bleed])
 		t.eq(game.exec({ op = "status" }).timer.peer, "client")
 
@@ -5511,7 +5516,7 @@ return {
 		-- None: the buff extensions' own (_is_server, the host's).
 		game.exec({ op = "hold", unit = 1, name = "bleed_long", count = 18 })
 		game.timer_frames(30)
-		t.eq(st.shown_text[chordclaw], "?")
+		t.ok(st.shown_text[chordclaw]:match("^~%d+$"), st.shown_text[chordclaw])
 		t.eq(game.exec({ op = "peer" }).peer, "the buff extensions' own")
 		game.timer_frames(12)
 		t.ok(st.shown_text[chordclaw]:match("^%d+$"), "a host's number again")
@@ -5732,6 +5737,8 @@ return {
 		-- indicator times, and an enemy the harness did not spawn, are not logged.
 		game.exec({ op = "hold", unit = 1, name = "bleed_long", count = 18, seconds = 1 })
 		game.exec({ op = "hold", unit = 2, name = "bleed", count = 4, seconds = 0.3 })
+		-- Skullcrusher at its cap of 8, whose renewals no client sees.
+		game.exec({ op = "hold", unit = 2, name = "increase_damage_received_while_staggered", count = 8, seconds = 1 })
 		game.timer_frames(30)
 		game.exec({ op = "hold", unit = 1, name = "bleed_long", add = 1 })
 		game.exec({ op = "hold", unit = 1, name = "bleed_long", add_duration = 1 })
@@ -5794,7 +5801,7 @@ return {
 
 		t.eq(report.n_failures, 0, table.concat(Check.lines(report, 10), "\n"))
 		t.ok(shadow.checked > 50, "checked " .. shadow.checked)
-		t.ok(shadow.unknown > 0, "Chordclaw Bleed at its silent point: unknown")
+		t.ok(shadow.unknown > 0, "Skullcrusher at its silent point: unknown")
 
 		-- A server whose removals come 0.5 s later than its stream says fails the shadow.
 		for _, chunk in ipairs(chunks) do

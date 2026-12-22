@@ -6,6 +6,9 @@
 --
 -- One string per site, sorted, the file relative to the game source:
 --   <file> profile <name> x<n>        how often the file names a damage profile of the rules
+--   <file> name <name> x<n>            likewise a profile flag or a talent's buff the rules ask for, or one
+--                                      of Sites.UNUSED
+--                                      (not in the sound and UI settings, whose keys are weapon names)
 --   <file> code <definition> | <line>  a line of an applier's definition (Sites.APPLIERS) that says what
 --                                      applies which buff when (TELLING), each once
 --
@@ -18,8 +21,18 @@ local Sites = {}
 local WEAPON_BUFFS = "scripts/settings/buff/weapon_buff_templates.lua"
 local CHECKS = "scripts/settings/buff/helper_functions/check_proc_functions.lua"
 local PHOSPHOR_PISTOL = "scripts/settings/equipment/weapon_templates/phosphor_pistol/settings_templates/"
+local TALENT_BUFFS = "scripts/settings/buff/archetype_buff_templates/"
+local ACTIONS = "scripts/extension_systems/weapon/actions/"
+local SHELLS = "scripts/settings/equipment/weapon_templates/shotguns/settings_templates/shotgun_shotshell_templates.lua"
+local FLAMER_GAS = "scripts/settings/projectile/flamer_gas_templates.lua"
 
--- The definitions the rules follow from: { file, the definition's first line, plain text }.
+-- Names that no weapon or talent of the game uses, but that would need a rule if one did: the saw's
+-- profile, the shells and the talents' buffs that apply a source.
+Sites.UNUSED = { "saw_heavy_smiter_ap", "shotgun_p3_m1_hip_special", "shotgun_p3_m1_ads_special",
+	"veteran_crits_apply_rending", "dauntless_passive_first_target_hit_gets_burn" }
+
+-- The definitions the rules follow from: { file, the definition's first line, plain text; all = true for
+-- each of its lines instead of the telling ones }.
 Sites.APPLIERS = {
 	{ WEAPON_BUFFS, "templates.phosphor_burn_on_ranged = {" },
 	{ WEAPON_BUFFS, "templates.phosphor_rending_on_ranged = {" },
@@ -30,10 +43,68 @@ Sites.APPLIERS = {
 		"hitscan_templates.phosphor_pistol_p1_m1_hitscan = {" },
 	{ PHOSPHOR_PISTOL .. "phosphor_pistol_hitscan_templates.lua",
 		"hitscan_templates.phosphor_pistol_p1_m2_hitscan = {" },
+	-- Whose hits a report names, and which fire no on_hit proc.
+	{ "scripts/utilities/attack/attack.lua", "function _handle_buffs(is_server, triggered_proc_events_or_nil, " ..
+		"damage_profile, attacker_owner_buff_extension_or_nil, target_buff_extension_or_nil, attacked_unit, damage, " ..
+		"damage_absorbed, actual_damage_dealt, attack_result, stagger_result, was_staggered_before_attack, " ..
+		"hit_zone_name, is_critical_strike, is_backstab, hit_weakspot, one_hit_kill, attack_type, attacking_unit, " ..
+		"attacking_owner_unit, attack_direction, damage_efficiency, target_index, target_number, " ..
+		"attacker_owner_breed_or_nil, attacker_breed_or_nil, target_breed_or_nil, damage_type, charge_level, " ..
+		"hit_world_position_or_nil, attacking_item_or_nil, attacking_slot_name_or_nil, close_explosion_hit, " ..
+		"instakill, attacked_unit_target_unit)" },
+	{ CHECKS, "CheckProcFunctions.on_melee_hit = function (params, template_data, template_context, t)" },
+	{ CHECKS, "CheckProcFunctions.on_explosion_hit = function (params, template_data, template_context, t)" },
+	{ CHECKS, "CheckProcFunctions.on_damaging_hit = function (params, template_data, template_context, t)" },
+	{ "scripts/settings/buff/buff_utils.lua",
+		"BuffUtils.add_proc_debuff = function (t, params, template_data, template_context)" },
+	-- Burn and Warpfire.
+	{ ACTIONS .. "action_shoot_flamer_gas.lua",
+		"ActionShootFlamerGas._burn_targets = function (self, dt, t, force_burn)" },
+	{ ACTIONS .. "action_shoot_flamer_gas_burst.lua",
+		"ActionShootFlamerGasBurst._burn_target = function (self, t, target_unit)" },
+	{ "scripts/settings/projectile/companion_servo_skull_flamer_gas_templates.lua",
+		"companion_servo_skull_flamer_gas_templates.auto = {" },
+	{ FLAMER_GAS, "flamer_gas_templates.burst = {" },
+	{ FLAMER_GAS, "flamer_gas_templates.pistol_burst = {" },
+	{ FLAMER_GAS, "flamer_gas_templates.pistol_burst_double = {" },
+	{ FLAMER_GAS, "flamer_gas_templates.auto = {" },
+	{ FLAMER_GAS, "flamer_gas_templates.pistol_auto = {" },
+	{ FLAMER_GAS, "flamer_gas_templates.pistol_auto_double = {" },
+	{ FLAMER_GAS, "flamer_gas_templates.warp_fire_burst = {" },
+	{ FLAMER_GAS, "flamer_gas_templates.warp_fire_auto = {" },
+	{ "scripts/extension_systems/behavior/nodes/actions/bt_shoot_flames_action.lua",
+		"BtShootFlamesAction._burn_target = function (self, dt, t, force_burn, attacking_unit, action_data, scratchpad)" },
+	{ TALENT_BUFFS .. "cryptic_buff_templates.lua", "templates.cryptic_servo_skull_order = {" },
+	{ TALENT_BUFFS .. "cryptic_buff_templates.lua", "templates.cryptic_servo_skull_temporary_buff = {" },
+	{ "scripts/utilities/companion/companion_servo_skull_ability.lua", "CompanionServoSkullAbility.start_order_ability_base " ..
+		"= function (target_finder_component, position_finder_component, player_unit, is_server)" },
+	{ TALENT_BUFFS .. "cryptic_buff_templates.lua",
+		"local max_burn_stacks = talent_settings.servo_skull_shooting_base.max_burn_stacks" },
+	{ WEAPON_BUFFS, "templates.burn_scaled_on_special_charges = {" },
+	{ WEAPON_BUFFS, "templates.burn_on_special_hit = {" },
+	{ TALENT_BUFFS .. "dauntless_buff_templates.lua", "templates.dauntless_passive_burn_on_melee_hit = {" },
+	{ TALENT_BUFFS .. "ogryn_buff_templates.lua", "templates.ogryn_explosions_burn = {" },
+	{ TALENT_BUFFS .. "ogryn_buff_templates.lua", "local ogryn_explosions_burn_blacklist = {", all = true },
+	-- The shotguns' shells.
+	{ ACTIONS .. "action_shoot_pellets.lua", "ActionShootPellets._add_shotshell_buff = function (self, t, buff_name, " ..
+		"shotshell_template, hit_unit, player_unit, damage_config, weapon_item, number_of_hits)" },
+	{ SHELLS, "shotshell_templates.shotgun_burninating_special = {" },
+	{ SHELLS, "shotshell_templates.shotgun_burninating_special_killshot = {" },
+	{ SHELLS, "shotshell_templates.shotgun_p4_m2_hip_special = {" },
+	{ SHELLS, "shotshell_templates.shotgun_p4_m2_ads_special = {" },
+	{ "scripts/utilities/action/action_handler.lua", "ActionHandler.start_action = function (self, id, action_objects, " ..
+		"action_name, action_params, action_settings, used_input, t, transition_type, condition_func_params, " ..
+		"automatic_input, reset_combo_override)" },
+	-- Empyric Shock, the saw, the combat sword's special.
+	{ TALENT_BUFFS .. "psyker_buff_templates.lua", "templates.psyker_force_staff_quick_attack_bonus = {" },
+	{ WEAPON_BUFFS, "templates.saw_p1_coating_poison_brittleness = {" },
+	{ WEAPON_BUFFS, "templates.combatsword_p2_weapon_special_debuff = {" },
 }
 
 -- What such a line contains, plain text; the rest is effects, sounds, ranges and brackets.
-local TELLING = { "buff_name", "buff_template_name", "damage_profile", "proc", "stacks", "explosion_template", "explode_", "return" }
+local TELLING = { "buff_name", "buff_template_name", "damage_profile", "proc", "stacks", "explosion_template", "explode_",
+	"return", "buff_to_add", "buff_extension:", "special_active", "special_charges", "modifier_per_charge", "weapon_special",
+	"_debuff\",", "== \"shield\"", "sticky_attack" }
 
 local function telling(line)
 	for i = 1, #TELLING do
@@ -46,12 +117,17 @@ local function telling(line)
 end
 
 -- The sites in `files`, a list of { path relative to the game source, text }, for the damage profile
--- names `profiles` (a list), with `appliers` (default Sites.APPLIERS). Returns the sorted list of strings.
-function Sites.scan_texts(files, profiles, appliers)
+-- names `profiles` and the other `names` (lists), with `appliers` (default Sites.APPLIERS). Returns the
+-- sorted list of strings.
+function Sites.scan_texts(files, profiles, names, appliers)
 	local sites, tracked, text_of = {}, {}, {}
 
 	for i = 1, #profiles do
-		tracked[profiles[i]] = true
+		tracked[profiles[i]] = "profile"
+	end
+
+	for i = 1, #names do
+		tracked[names[i]] = "name"
 	end
 
 	for _, file in ipairs(files) do
@@ -59,28 +135,37 @@ function Sites.scan_texts(files, profiles, appliers)
 
 		text_of[file[1]] = file[2]
 
-		for word in file[2]:gmatch("[%a_][%w_]*") do
-			if tracked[word] then
-				counts[word] = (counts[word] or 0) + 1
+		if not file[1]:find("^scripts/settings/sound/") and not file[1]:find("^scripts/settings/ui/") then
+			for word in file[2]:gmatch("[%a_][%w_]*") do
+				if tracked[word] then
+					counts[word] = (counts[word] or 0) + 1
+				end
 			end
 		end
 
 		for name, n in pairs(counts) do
-			sites[#sites + 1] = string.format("%s profile %s x%d", file[1], name, n)
+			sites[#sites + 1] = string.format("%s %s %s x%d", file[1], tracked[name], name, n)
 		end
 	end
 
 	for _, applier in ipairs(appliers or Sites.APPLIERS) do
 		local path, first = applier[1], applier[2]
-		local name = first:match("^(%S+)")
+		local name = first:match("^function ([%w_]+)") or first:match("^local ([%w_]+)") or first:match("^(%S+)")
 		local inside, seen = false, {}
 
 		for line in ((text_of[path] or "") .. "\n"):gmatch("([^\n]*)\n") do
 			if line == first then
 				inside = true
+
+				-- A definition of one line.
+				if not line:find("[{)]$") then
+					sites[#sites + 1] = string.format("%s code %s | %s", path, name, line)
+
+					break
+				end
 			elseif inside and line:find("^%S") then
 				break
-			elseif inside and telling(line) and not seen[line] then
+			elseif inside and line ~= "" and (applier.all or telling(line)) and not seen[line] then
 				seen[line] = true
 				sites[#sites + 1] = string.format("%s code %s | %s", path, name, (line:gsub("^%s+", "")))
 			end
@@ -96,28 +181,50 @@ function Sites.scan_texts(files, profiles, appliers)
 	return sites
 end
 
--- The damage profiles of the mod's rules (Renewals.SOURCES), each once, sorted.
-function Sites.profiles(Renewals)
-	local profiles, seen = {}, {}
+-- What the mod's rules (Renewals.SOURCES) name, each once, sorted: the damage profiles, the exceptions
+-- among them, and the profile flags and the talents' and companions' buffs with Sites.UNUSED.
+function Sites.names(Renewals)
+	local lists, seen = { profiles = {}, others = {} }, {}
 
-	for _, source in ipairs(Renewals.SOURCES) do
-		for name in pairs(source[2]) do
-			if not seen[name] then
-				seen[name] = true
-				profiles[#profiles + 1] = name
-			end
+	local function add(list, name)
+		if name and not seen[name] then
+			seen[name] = true
+			list[#list + 1] = name
 		end
 	end
 
-	table.sort(profiles)
+	for _, source in ipairs(Renewals.SOURCES) do
+		for name, rule in pairs(source[2]) do
+			add(lists.profiles, name)
+			add(lists.others, rule.talent)
+			add(lists.others, rule.companion)
+		end
 
-	return profiles
+		for flag, rule in pairs(source.flags or {}) do
+			add(lists.others, flag)
+			add(lists.others, rule.talent)
+		end
+
+		for _, rule in pairs(source.types or {}) do
+			add(lists.profiles, rule.except)
+			add(lists.others, rule.talent)
+		end
+	end
+
+	for _, name in ipairs(Sites.UNUSED) do
+		add(lists.others, name)
+	end
+
+	table.sort(lists.profiles)
+	table.sort(lists.others)
+
+	return lists.profiles, lists.others
 end
 
 local HEADER = [[
 -- The game code behind the hits that restart a client's Time (s), as tools/hit_sites.lua finds it in
 -- the game source (1.14.3); test_audit.lua pins its scan to this list. A difference is a game patch
--- that uses one of the damage profiles elsewhere or changes an applier: check the rules of
+-- that uses one of the damage profiles or talents elsewhere or changes an applier: check the rules of
 -- HealthbarsRenewals.lua against it, then write the list again:
 --   luajit tests/Healthbars/tools/hit_sites.lua <game source> > tests/Healthbars/fixtures/hit_sites.lua
 ]]
@@ -146,7 +253,7 @@ if arg and arg[0] and arg[0]:match("hit_sites%.lua$") and arg[1] then
 	local files = dofile(root .. "tests/Healthbars/tools/renewal_sites.lua").files(arg[1])
 
 	io.stdout:setvbuf("full")
-	io.write(Sites.fixture(Sites.scan_texts(files, Sites.profiles(Renewals))))
+	io.write(Sites.fixture(Sites.scan_texts(files, Sites.names(Renewals))))
 end
 
 return Sites

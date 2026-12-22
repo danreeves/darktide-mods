@@ -18,15 +18,25 @@
 --                Env:set_gameplay_clock gave it one, as HealthbarsCore.lua gives the mod's engine
 --                the game's); false: none (a host's drain is then an estimate). engine.env.t is the
 --                time a test's polls run at: set it with the buff extension's (Engine:at)
---   renewals   = other sources with hits for the engine, { SLOT = { [template] = slot }, SLOTS = n }
---                (Status.init's renewals; default: HealthbarsRenewals.lua's)
+--   renewals   = other sources with hits for the engine, { SLOT = { [template] = slot }, SLOTS = n,
+--                HEARD = { [slot] = true where hits renew it } }
+--                (Status.init's renewals; default: HealthbarsRenewals.lua's). Engine.NO_HITS: none, so
+--                every source follows the rules for one whose renewals a client never sees
 --   damage_profiles = another DamageProfileTemplates for the renewing hits (default: the game module
 --                stand-in's)
+--
+-- An attacker (a report's, Engine:note) is a table that stands for its unit: { talents = { [buff template]
+-- = tier }, components = { slot_primary = { num_special_charges = n }, weapon_action = {
+-- special_active_at_start = flag } } }. It has a talent extension when it has `talents` and a unit data
+-- extension when it has `components`, a player's; with `enemy` = true a minion's, which knows no
+-- components (minion_unit_data_extension.lua). `companions` = { { buffs = { [buff template] = stacks } } }
+-- are its companions' units (one without `buffs` is gone); without it the player has none.
 
 local Engine = {}
 
 Engine.__index = Engine
 
+Engine.NO_HITS = { SLOT = {}, SLOTS = 0 }
 Engine.STATUS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
 Engine.RENEWALS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsRenewals.lua"
 
@@ -42,6 +52,57 @@ local function merge(base, over)
 	end
 
 	return result
+end
+
+-- An attacker's extension as the game's answer: PlayerHuskTalentExtension.buff_template_tier
+-- (player_husk_talent_extension.lua:74-76) and PlayerHuskDataExtension.read_component, whose
+-- components raise for a field they do not have (player_husk_data_extension.lua:207-211, 247-250);
+-- CompanionSpawnerExtension.companion_units (companion_spawner_extension.lua:295-297) and
+-- BuffExtensionBase.current_stacks (buff_extension_base.lua:659-663).
+local COMPONENT_FIELDS = { __index = function(_, field)
+	error("status_engine: the component has no field " .. tostring(field), 2)
+end }
+
+local function attacker_extension(attacker, system)
+	if system == "talent_system" and attacker.talents then
+		return {
+			buff_template_tier = function(_, name)
+				return attacker.talents[name]
+			end,
+		}
+	elseif system == "unit_data_system" and attacker.enemy then
+		return {
+			breed = function()
+				return {}
+			end,
+		}
+	elseif system == "unit_data_system" and attacker.components then
+		for _, component in pairs(attacker.components) do
+			setmetatable(component, COMPONENT_FIELDS)
+		end
+
+		return {
+			read_component = function(_, name)
+				return attacker.components[name]
+			end,
+		}
+	elseif system == "companion_spawner_system" and not attacker.enemy and attacker.talents then
+		local companions = attacker.companions or {}
+
+		return {
+			companion_units = function()
+				return companions
+			end,
+		}
+	elseif system == "buff_system" and attacker.buffs then
+		return {
+			current_stacks = function(_, name)
+				return attacker.buffs[name] or 0
+			end,
+		}
+	end
+
+	return nil
 end
 
 function Engine.new(t, options)
@@ -95,12 +156,38 @@ function Engine.new(t, options)
 	end
 
 	engine.Status, engine.Renewals = Status, Renewals
+	-- The slots of options.renewals (nil: the mod's own), for the reference model.
+	engine.own_slots = options.renewals and options.renewals.SLOT
+
+	-- Each attacker's extensions are made once, as the game's.
+	local extensions = setmetatable({}, { __mode = "k" })
+
+	function engine.has_extension(attacker, system)
+		if type(attacker) ~= "table" then
+			return nil
+		end
+
+		local own = extensions[attacker]
+
+		if not own then
+			own = {}
+			extensions[attacker] = own
+		end
+
+		if own[system] == nil then
+			own[system] = attacker_extension(attacker, system) or false
+		end
+
+		return own[system] or nil
+	end
+
 	engine.damage_profiles = options.damage_profiles or
 		env.G.require("scripts/settings/damage/damage_profile_templates")
 	Renewals.init({
 		damage_profiles = function()
 			return engine.damage_profiles
 		end,
+		has_extension = engine.has_extension,
 		log = function(message)
 			engine.logs[#engine.logs + 1] = message
 		end,
@@ -178,10 +265,12 @@ function Engine:poll(st, fake, combo)
 end
 
 -- One attack report on the enemy of state `st` at gameplay time `t` (default: now), as the ring poll
--- notes it (HealthbarsRecords.lua): `report` = { profile = a damage profile's name, damage, result }.
+-- notes it (HealthbarsRecords.lua): `report` = { profile = a damage profile's name, damage, result,
+-- type = its attack type or nil, attacker = its attacker (above) or nil }.
 function Engine:note(st, report, t)
 	self.Renewals.note(st, { damage_profile = self.damage_profiles[report.profile], damage = report.damage,
-		attack_result = report.result or "damaged" }, t or self.env.t)
+		attack_result = report.result or "damaged", attack_type = report.type, attacking_unit = report.attacker },
+		t or self.env.t)
 end
 
 -- The ids of the active entries, in list order.

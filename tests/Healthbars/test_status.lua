@@ -321,8 +321,9 @@ end
 -- The fields of a state that hold one value per registry entry, and the one that holds entry indices.
 local BY_ENTRY = { "relevance", "on", "stacks", "name", "sig_percent", "percent", "time", "tstall", "tlong", "shown_on",
 	"shown_text", "shown_color" }
--- Per slot of the renewing hits instead (db47550's engine had none).
-local BY_SLOT = "hits"
+-- Per slot of the renewing hits instead (db47550's engine had none): the hits, which no poll without a
+-- report writes, and what a client's polls keep of its copies.
+local BY_SLOT = { hits = true, hit_n = true, hit_start = true, hit_wait = true }
 
 local function value_differs(x, y)
 	if type(x) == "table" and type(y) == "table" then
@@ -377,14 +378,18 @@ local function states_differ_by_id(ea, a, eb, b, breed)
 		end
 	end
 
-	for _, state in ipairs({ a, b[BY_SLOT] and b or nil }) do
-		if value_differs(state[BY_SLOT], fresh[BY_SLOT]) then
-			return "a poll wrote " .. BY_SLOT
+	for key in pairs(BY_SLOT) do
+		if value_differs(a[key], b[key] or fresh[key]) then
+			return key
 		end
 	end
 
+	if value_differs(a.hits, fresh.hits) then
+		return "a poll wrote hits"
+	end
+
 	for key, value in pairs(a) do
-		if not by_entry[key] and key ~= "list" and key ~= "version" and key ~= BY_SLOT and value ~= b[key] then
+		if not by_entry[key] and key ~= "list" and key ~= "version" and not BY_SLOT[key] and value ~= b[key] then
 			return string.format("%s: %s vs %s", key, tostring(value), tostring(b[key]))
 		end
 	end
@@ -408,13 +413,19 @@ local function all_timed(t)
 	return support(t, "timed_registry").SETTINGS
 end
 
+-- An engine option (renewals): no source's renewals are seen as hits.
+local function no_hits(t)
+	return support(t, "status_engine").NO_HITS
+end
+
 -- The reference model (support/timer_reference.lua) of `engine`'s timed entries: model.poll(st, fake,
 -- peer, now, join_until), right after the engine polled `st` on `fake`, returns id -> the encoded time
 -- the engine must give each active entry whose display is Time (s), at gameplay time `now` (default:
 -- the engine's), with a client's hot-join mark `join_until` (false or nil: none; Status.set_join_anchor's
 -- time plus Ref.JOIN_GRACE). It runs a client's stall counters per state and entry, as the engine
 -- does: an entry not active or not in Time (s) at a poll starts its counter again at its next.
--- model.note(st, report, t) gives the model an attack report on the enemy of `st` (Ref.note).
+-- model.note(st, report, t) gives the model an attack report on the enemy of `st` (Ref.note). An engine
+-- with slots of its own (Engine.new's renewals) has those sources with hits, not Ref.RENEWS's.
 local function timer_model(t, engine)
 	local Ref = support(t, "timer_reference")
 	local Status = engine.Status
@@ -423,21 +434,25 @@ local function timer_model(t, engine)
 
 	for name, template in pairs(engine.fixture.templates) do
 		facts[name] = Ref.facts(template)
+
+		if engine.own_slots then
+			facts[name].hits = engine.own_slots[name] ~= nil
+		end
 	end
 
 	local model = { Ref = Ref, facts = facts, budgets = budgets }
 	local hits = setmetatable({}, { __mode = "k" })
 
 	function model.note(st, report, t_report)
-		hits[st] = hits[st] or {}
+		hits[st] = hits[st] or Ref.memory()
 		Ref.note(hits[st], report, t_report)
 	end
 
 	function model.poll(st, fake, peer, now, join_until)
 		local expected, active = {}, {}
-		local own, seen = stalls[st], hits[st] or {}
+		local own, seen = stalls[st], hits[st] or Ref.memory()
 
-		now = now or engine.env:gameplay_time()
+		now, hits[st] = now or engine.env:gameplay_time(), seen
 
 		if not own then
 			own = {}
@@ -466,7 +481,11 @@ local function timer_model(t, engine)
 						local reading = buff and Ref.read(buff, now)
 
 						if reading and reading.stacks > 0 then
-							reading.hit = seen[source[1]]
+							if peer == "client" then
+								Ref.observe(seen, facts[source[1]], reading,
+									join_until and reading.start and reading.start <= join_until)
+							end
+
 							sources[#sources + 1] = { facts[source[1]], reading }
 						end
 					end
@@ -2099,24 +2118,29 @@ return {
 		t.eq(st.time[i], false)
 		t.eq(engine:present(st, "brittleness").text, "")
 
-		-- A client: the shotgun special's single stack is its cap (K = 1), where a renewal is not sent,
-		-- so its 2 s are only a floor, below the 2.5 s of rending_debuff's two stacks: unknown. With its
-		-- floor at 4 s the 2.5 s are the soonest. A copy at progress 0 has run out (the server may have
-		-- renewed it unseen): unknown, where a host shows nothing.
+		-- A client: the shotgun special's single stack is its cap (K = 1), where a renewal is only seen as a
+		-- hit, so its 2 s are an estimate, and the soonest before the 2.5 s of rending_debuff's two stacks.
+		-- At 4 s it leaves the 2.5 s exact. A copy at progress 0 has run out, just now: about to end, then
+		-- unknown, where a host shows nothing.
 		fake._is_server = false
 		fake:set_progress("rending_debuff", 0.5, 0)
 		fake:set_progress("shotgun_special_rending_debuff", 0.25, 0)
 		engine:poll(st, fake)
-		t.eq(st.time[i], true, "a client's 2.5 s against a floor of 2 s")
-		t.eq(engine:present(st, "brittleness").text, "?")
+		t.eq(st.time[i], -2, "a client's 2.5 s against an estimate of 2 s")
+		t.eq(engine:present(st, "brittleness").text, "~2")
 		fake:set_progress("shotgun_special_rending_debuff", 0.5, 0)
 		engine:poll(st, fake)
-		t.eq(st.time[i], 2.5, "a client's 2.5 s against a floor of 4 s")
+		t.eq(st.time[i], 2.5, "a client's 2.5 s against an estimate of 4 s")
 		fake:set_progress("rending_debuff", 0, 0)
 		fake:set_progress("shotgun_special_rending_debuff", 0, 0)
 		engine:poll(st, fake)
-		t.eq(st.time[i], true, "a client's copies at 0")
+		t.eq(st.time[i], -0.001, "a client's copies at 0")
+		t.eq(engine:present(st, "brittleness").text, "~1")
+		engine.env.t = 0.7
+		engine:poll(st, fake)
+		t.eq(st.time[i], true, "a client's copies 0.7 s over")
 		t.eq(engine:present(st, "brittleness").text, "?")
+		engine.env.t = 0
 		fake._is_server = true
 
 		-- The Mortis grenade's rending has no duration (it lasts until the enemy dies): alone it shows
@@ -2840,7 +2864,12 @@ return {
 		engine:poll(st, fake)
 		t.eq(calls, 6, "a client's window run out")
 		engine:note(st, { profile = "phosphor_pistol_m1_m1_dmg", damage = 10 }, 5.3)
-		t.same(st.hits, { 5.3, 5.3 })
+		t.eq(st.hits[1] == 5.3 and st.hits[2] == 5.3, true, "both hits noted")
+
+		for slot = 3, engine.Renewals.SLOTS do
+			t.eq(st.hits[slot], false, "no hit of slot " .. slot)
+		end
+
 		engine:poll(st, fake)
 		t.eq(calls, 7, "a client's window run out and two hits")
 		fake._is_server = true
@@ -3384,7 +3413,8 @@ return {
 		end
 
 		-- Windows: exact below the silent point (the stack cap here: 8 for Skullcrusher, 5 for Empyric
-		-- Shock), unknown at it, where the server renews without a message; a copy run out for a second
+		-- Shock). At it, where the server renews without a message, an estimate for a source whose renewals
+		-- are seen as hits (Empyric Shock), else unknown (Skullcrusher); a copy run out for a second
 		-- (progress 0) is unknown, as the server renewed it unseen (its copy stays until the removal
 		-- arrives); up to 0.6 s after its end, when a removal is still on its way, it is about to end.
 		set("increase_damage_received_while_staggered", 7, 0.5)
@@ -3408,19 +3438,25 @@ return {
 		set("psyker_force_staff_quick_attack_debuff", 4, 0.3)
 		check("empyric_shock", 3, "3", "Empyric Shock at 4")
 		set("psyker_force_staff_quick_attack_debuff", 5, 0.3)
-		check("empyric_shock", true, "?", "Empyric Shock at its cap")
+		check("empyric_shock", -3, "~3", "Empyric Shock at its cap")
 		fake:remove("psyker_force_staff_quick_attack_debuff", 5)
 
 		-- Brittleness, the soonest: rending_debuff_medium's applier renews it at 1 stack (silent_at), below
-		-- its cap of 2, so its 2.5 s are a floor; rending_debuff's 2 s end before it (exact), 3 s may not.
+		-- its cap of 2, so its 2.5 s are an estimate, and at least that; rending_debuff's 2 s end before it
+		-- (exact), 3 s may not, and at its own cap of 16 nothing is known of its end.
 		set("rending_debuff_medium", 1, 0.5)
-		check("brittleness", true, "?", "rending_debuff_medium at its silent point 1")
+		check("brittleness", -2.5, "~3", "rending_debuff_medium at its silent point 1")
 		set("rending_debuff", 4, 0.4)
-		check("brittleness", 2, "2", "2 s before a floor of 2.5 s")
+		check("brittleness", 2, "2", "2 s before an estimate of 2.5 s")
 		set("rending_debuff", 4, 0.6)
-		check("brittleness", true, "?", "3 s after a floor of 2.5 s")
+		check("brittleness", -2.5, "~3", "3 s after an estimate of 2.5 s")
+		set("rending_debuff", 16, 0.4)
+		check("brittleness", true, "?", "an estimate of 2.5 s after a floor of 2 s")
+		set("rending_debuff", 16, 0.6)
+		check("brittleness", -2.5, "~3", "an estimate of 2.5 s before a floor of 3 s")
+		set("rending_debuff", 4, 0.6)
 		set("rending_debuff_medium", 1, 0.8)
-		check("brittleness", 3, "3", "3 s before a floor of 4 s")
+		check("brittleness", 3, "3", "3 s before an estimate of 4 s")
 		set("rending_debuff_medium", 1, 0)
 		check("brittleness", true, "?", "with a copy run out, a floor of 0")
 		fake:clear()
@@ -3431,39 +3467,42 @@ return {
 		check("bleed", -(0.75 + 16 * 0.5), "~9", "Bleed at its cap")
 		set("holy", 20, 0.5)
 		check("sanctification", -(0.5 + 20 * 1), "~21", "Sanctification at its cap")
-		-- Chordclaw Bleed's 9.5 s: below its cap the estimate; at it unknown while the window runs; in
-		-- the copy's tail the estimate again, with the stall counter (below).
+		-- Chordclaw Bleed's 9.5 s: the estimate, at its cap too, where its renewals are seen as hits; once the
+		-- window is over its stacks still need 6.75 s, which hold however long nothing changes.
 		set("bleed_long", 17, 0.5)
 		check("chordclaw_bleed", -(4.75 + 17 * 0.375), "~12", "Chordclaw Bleed at 17")
 		set("bleed_long", 18, 0.5)
-		check("chordclaw_bleed", true, "?", "Chordclaw Bleed at its cap, the window")
+		check("chordclaw_bleed", -(4.75 + 18 * 0.375), "~12", "Chordclaw Bleed at its cap, the window")
 		set("bleed_long", 18, 0)
-		check("chordclaw_bleed", -(18 * 0.375), "~7", "Chordclaw Bleed's tail")
+
+		for k = 1, 30 do
+			check("chordclaw_bleed", -(18 * 0.375), "~7", "Chordclaw Bleed's window over, poll " .. k)
+		end
+
 		-- Phosphor Burn's cap is 1, but a client sees its renewals as hits (test_renewals.lua): its 20 s
 		-- window counts, its tail is one interval.
 		set("phosphor_burn", 1, 0.5)
 		check("phosphor_burn", -10.55, "~11", "Phosphor Burn's window")
 		set("phosphor_burn", 1, 0)
 		check("phosphor_burn", -0.55, "~1", "Phosphor Burn's tail")
-		-- Burn and Warpfire: silent from 1 stack (silent_at; another player's burn has no
-		-- burning-duration multiplier on a client either): unknown in the window, the estimate after.
+		-- Burn and Warpfire: silent from 1 stack (silent_at), so always counted from the hits.
 		set("flamer_assault", 5, 0.5)
-		check("burn", true, "?", "Burn's window")
+		check("burn", -4.5, "~5", "Burn's window")
 		set("flamer_assault", 5, 0)
-		check("burn", -2.5, "~3", "Burn's tail")
+		check("burn", -2.5, "~3", "Burn's window over")
 		set("warp_fire", 3, 0.2)
-		check("warpfire", true, "?", "Warpfire's window")
+		check("warpfire", -(1.6 + 2.25), "~4", "Warpfire's window")
 		set("warp_fire", 3, 0)
-		check("warpfire", -2.25, "~3", "Warpfire's tail")
+		check("warpfire", -2.25, "~3", "Warpfire's window over")
 		-- Toxin, the last to end: 3.5 s of neurotoxin_interval_buff over neurotoxin_interval_buff2's 1.925;
-		-- neurotoxin_interval_buff3 at its silent point 2 makes it unknown, at 1 an estimate again.
+		-- neurotoxin_interval_buff3 is an estimate at its silent point 2 too, the longest at 10 stacks.
 		set("neurotoxin_interval_buff", 3, 0.5)
 		set("neurotoxin_interval_buff2", 5, 0.5)
 		check("toxin", -(2 + 3 * 0.5), "~4", "Toxin, the longest")
 		set("neurotoxin_interval_buff3", 2, 0.5)
-		check("toxin", true, "?", "neurotoxin_interval_buff3 at 2")
-		set("neurotoxin_interval_buff3", 1, 0.5)
-		check("toxin", -(2 + 3 * 0.5), "~4", "neurotoxin_interval_buff3 at 1")
+		check("toxin", -(2 + 3 * 0.5), "~4", "neurotoxin_interval_buff3 at 2")
+		set("neurotoxin_interval_buff3", 10, 0.5)
+		check("toxin", -(1.3 + 10 * 0.35), "~5", "neurotoxin_interval_buff3 at 10")
 
 		-- Paused (D6): unknown on a client too.
 		set("holy", 5, 0.5, true)
@@ -3484,9 +3523,9 @@ return {
 		t.eq(fake.calls["buff:duration_progress"], nil, "no progress outside Time (s)")
 		engine:set("chordclaw_bleed_display", "time")
 		engine:poll(st, fake)
-		t.eq(engine:present(st, "chordclaw_bleed").text, "?")
+		t.eq(engine:present(st, "chordclaw_bleed").text, "~12")
 		set("bleed_long", 18, 0)
-		t.eq(engine:poll(st, fake), false, "? to ~7: no visibility change")
+		t.eq(engine:poll(st, fake), false, "~12 to ~7: no visibility change")
 		t.eq(engine:present(st, "chordclaw_bleed").text, "~7")
 	end },
 
@@ -3530,10 +3569,10 @@ return {
 		end
 	end },
 
-	{ "a client's stall counter: per state and entry, set in the tail, unknown after its polls until the long-window stacks change (UT-12)",
+	{ "a client's stall counter without hits: per state and entry, set in the tail, unknown after its polls until the long-window stacks change (UT-12)",
 		function(t)
 		local Ref = support(t, "timer_reference")
-		local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t) })
+		local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t), renewals = no_hits(t) })
 		local model = timer_model(t, engine)
 		local Status = engine.Status
 		local facts = model.facts
@@ -3650,7 +3689,7 @@ return {
 		t.eq(st.tstall[engine.index.toxin], false)
 	end },
 
-	{ "a client's stall budgets hold its drains through their appliers' start offsets and 0.3 s of jitter: no ? between removals (UT-12)",
+	{ "a client's stall budgets hold its drains without hits through their appliers' start offsets and 0.3 s of jitter: no ? between removals (UT-12)",
 		function(t)
 		local Scenarios = scenarios_of(t)
 		-- Burn and Warpfire applied by the client's own flamer: their starts 0.5 s ahead on the server, and
@@ -3668,7 +3707,8 @@ return {
 			local rnd = Scenarios.lcg(9500 + seed)
 
 			for _, case in ipairs(CASES) do
-				local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t) })
+				local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t),
+					renewals = no_hits(t) })
 				local pair = engine.Fake.pair({ templates = engine.fixture.templates, jitter = 0.3, seed = seed })
 				local st = engine:state()
 				local i = engine.index[case.id]
@@ -3727,7 +3767,7 @@ return {
 			"tail: Burn %.3f s, Warpfire %.3f s, Toxin %.3f s", gaps.burn, gaps.warpfire, gaps.toxin))
 	end },
 
-	{ "Time (s) on a client against the server's truth: the pair with latency and jitter, the reference at every poll, numbers within the client's bounds, no ? while a drain goes on, never 0 (S4, S5)",
+	{ "Time (s) on a client without hits against the server's truth: the pair with latency and jitter, the reference at every poll, numbers within the client's bounds, no ? while a drain goes on, never 0 (S4, S5)",
 		function(t)
 		local Ref = support(t, "timer_reference")
 		local Scenarios = scenarios_of(t)
@@ -3772,7 +3812,7 @@ return {
 			-- Latency 0-0.3 s, and each message 0-0.3 s more.
 			local latency, jitter = rnd(301) / 1000, rnd(301) / 1000
 			local L = latency + jitter
-			local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t) })
+			local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t), renewals = no_hits(t) })
 			local templates = engine.fixture.templates
 			local model = timer_model(t, engine)
 			local facts = model.facts
@@ -4084,8 +4124,7 @@ return {
 
 		-- 4,727 polls of each peer, 24,821 frames checked against the client's ends; 4,136 exact windows, 12
 		-- about to end and 8,370 estimates kept (690 with a short window renewed unseen), 18,557 unknown
-		-- times, 3,849 polls of long windows renewed unseen (Phosphor Burn's among them, whose hits this
-		-- pair does not report).
+		-- times, 3,849 polls of long windows renewed unseen.
 		t.ok(totals.polls > 4000 and totals.checked > 15000, string.format("polls %d, frames checked %d",
 			totals.polls, totals.checked))
 		t.ok(totals.ending > 5, "windows about to end: " .. totals.ending)
@@ -4308,6 +4347,248 @@ return {
 		t.ok(totals.polls > 9000 and totals.at_cap > 5000 and totals.checked > 1500 and totals.lost > 100 and
 			totals.joins > 5, string.format("polls %d, numbers %d, checked %d, polls without the last hit's report %d, joins %d",
 			totals.polls, totals.at_cap, totals.checked, totals.lost, totals.joins))
+	end },
+
+	{ "Time (s) on a client, every source that has hits: random fights beside the server, the reference at every poll, the error inside the normal range with every report and inside the worst with losses, never 0, no plain number from the silent point on",
+		function(t)
+		local Scenarios = scenarios_of(t)
+		local ZEALOT = { talents = { dauntless_passive_burn_on_melee_hit = 1 } }
+		local OGRYN = { talents = { ogryn_explosions_burn = 1 } }
+		local PSYKER = { talents = { psyker_force_staff_quick_attack_bonus = 1 } }
+		local OTHER = { talents = {}, components = { slot_primary = { num_special_charges = 0 },
+			weapon_action = { special_active_at_start = false } } }
+		local ENEMY = { enemy = true }
+		local MAUL = { talents = {}, components = { slot_primary = { num_special_charges = 80 } } }
+		local SHELL = { talents = {}, components = { weapon_action = { special_active_at_start = true } } }
+		local ORDER = { talents = {}, companions = { { buffs = { cryptic_servo_skull_temporary_buff = 1 } } } }
+		local NO_ORDER = { talents = {}, companions = { { buffs = {} } } }
+
+		local function flamer(max, every)
+			return { max = max, every = every or 0.25, late = true, report = { "default_flamer_assault", 0, "damaged", "ranged", OTHER } }
+		end
+
+		local function staff(max)
+			return { max = max, every = 0.25, late = true, report = { "default_warpfire_assault", 0, "damaged", "ranged", OTHER } }
+		end
+
+		-- Hits that renew nothing, beside every fight: a burn's tick, a shield, enemies and players
+		-- without the talent, the charges, the shell or the servo skull's order.
+		local OTHERS = { { "phosphor_burning", 20, "damaged", "buff", OTHER },
+			{ "light_combatsword", 60, "damaged", "melee", OTHER }, { "light_combatsword", 60, "damaged", "melee", ENEMY },
+			{ "light_combatsword", 0, "shield_blocked", "melee", ZEALOT }, { "powermaul_explosion", 60, "damaged", "explosion", OGRYN },
+			{ "frag_grenade", 60, "damaged", "explosion", OTHER }, { "maul_2h_light_tank", 60, "damaged", "melee", OTHER },
+			{ "force_staff_ball", 60, "damaged", "ranged", OTHER }, { "force_staff_ball", 60, "damaged", "buff", PSYKER },
+			{ "saw_light_linesman_ap", 0, "shield_blocked", "melee", OTHER }, { "shotgun_p4_m2", 60, "damaged", "ranged", OTHER },
+			{ "default_companion_servo_skull_lasgun_killshot", 60, "damaged", "ranged", NO_ORDER },
+			{ "chordclaw_stab_bleed", 0, "damaged", "melee", OTHER }, { "phosphor_pistol_m1_m1_dmg", 0, "shield_absorbed", "ranged",
+				OTHER } }
+
+		-- Appliers: { max = the stacks at which a hit renews and up to which it adds, adds = stacks a hit adds
+		-- (1), above = whether it renews above max too, every = seconds between its hits, late = its stacks
+		-- start later than the hit, report }.
+		-- normal, worst: the lowest and the highest error in seconds (the shown time less the true one); p95:
+		-- of its size, every report delivered.
+		local CASES = {
+			{ "one flamer", "burn", "flamer_assault", { flamer(15) }, normal = { -0.7, 0.9 }, p95 = 0.6, worst = { -5, 4.5 } },
+			{ "a flamer at 8", "burn", "flamer_assault", { flamer(8) }, normal = { -0.7, 0.9 }, p95 = 0.6, worst = { -5, 4.5 } },
+			{ "two flamers", "burn", "flamer_assault", { flamer(15), flamer(8) }, normal = { -5, 4.5 }, p95 = 2.5,
+				worst = { -5, 4.5 } },
+			{ "incendiary shells", "burn", "flamer_assault", { { max = 10, adds = 3, every = 0.7, late = true,
+				report = { "shotgun_assault_burninating", 40, "damaged", "ranged", OTHER } } }, normal = { -0.7, 0.9 }, p95 = 0.6,
+				worst = { -5, 4.5 } },
+			{ "a charged maul", "burn", "flamer_assault", { { max = 12, adds = 2, every = 0.6,
+				report = { "maul_2h_heavy_tank", 40, "damaged", "melee", MAUL } } }, normal = { -0.7, 0.9 }, p95 = 0.6,
+				worst = { -5, 4.5 } },
+			{ "a Zealot's melee hits", "burn", "flamer_assault", { { max = 12, adds = 2, every = 0.6,
+				report = { "light_combatsword", 40, "damaged", "melee", ZEALOT } } }, normal = { -0.7, 0.9 }, p95 = 0.6,
+				worst = { -5, 4.5 } },
+			{ "an Ogryn's explosions", "burn", "flamer_assault", { { max = 8, adds = 4, above = true, every = 1.1,
+				report = { "frag_grenade", 40, "damaged", "explosion", OGRYN } } }, normal = { -0.7, 0.9 }, p95 = 0.6,
+				worst = { -5, 4.5 } },
+			{ "a servo skull's order", "burn", "flamer_assault", { { max = 8, above = true, every = 0.7,
+				report = { "default_companion_servo_skull_lasgun_killshot", 40, "damaged", "ranged", ORDER } } },
+				normal = { -0.7, 0.9 }, p95 = 0.6, worst = { -5, 4.5 } },
+			{ "a servo skull's flamer", "burn", "flamer_assault", { { max = 12, adds = 2, every = 0.375, late = true,
+				report = { "companion_servo_skull_flamer", 40, "damaged", "ranged", OTHER } } }, normal = { -0.7, 0.9 }, p95 = 0.6,
+				worst = { -5, 4.5 } },
+			{ "one Purgatus", "warpfire", "warp_fire", { staff(12) }, normal = { -0.9, 1.1 }, p95 = 0.8, worst = { -9.3, 8.8 } },
+			{ "two Purgatus", "warpfire", "warp_fire", { staff(16), staff(8) }, normal = { -9.3, 8.8 }, p95 = 4.4,
+				worst = { -9.3, 8.8 } },
+			{ "the Chordclaw", "chordclaw_bleed", "bleed_long", { { max = 18, adds = 6, every = 0.8,
+				report = { "chordclaw_stab_bleed", 40, "damaged", "melee", OTHER } } }, silent = 18, normal = { -0.6, 0.7 },
+				p95 = 0.5, worst = { -9.5, 0.7 } },
+			-- The spread that no hit tells of comes with the losses (`unseen`).
+			{ "a toxin", "toxin", "neurotoxin_interval_buff3", { { max = 30, adds = 2, every = 0.6,
+				report = { "light_combatsword", 40, "damaged", "melee", OTHER } } }, unseen = 2, silent = 2, normal = { -0.6, 0.7 },
+				p95 = 0.5, worst = { -3, 0.7 } },
+			{ "a Psyker's staff", "empyric_shock", "psyker_force_staff_quick_attack_debuff", { { max = 5, every = 0.6,
+				report = { "force_staff_ball", 40, "damaged", "ranged", PSYKER } } }, silent = 5, normal = { -0.3, 0.3 }, p95 = 0.2,
+				worst = { -10, 0.3 } },
+			{ "the saw", "brittleness", "saw_rending_debuff", { { max = 15, adds = 3, every = 0.5,
+				report = { "saw_heavy_sticky_ap", 0, "damaged", "melee", OTHER } } }, silent = 15, normal = { -0.3, 0.3 }, p95 = 0.2,
+				worst = { -5, 5 } },
+			{ "the combat sword's special", "brittleness", "rending_debuff_medium", { { max = 1, every = 0.8,
+				report = { "light_combatsword_p2_special", 0, "shield_blocked", "melee", OTHER } } }, silent = 1,
+				normal = { -0.3, 0.3 }, p95 = 0.2, worst = { -5, 5 } },
+			{ "special shells", "brittleness", "shotgun_special_rending_debuff", { { max = 1, every = 0.9, late = true,
+				report = { "shotgun_p4_m2", 0, "shield_blocked", "ranged", SHELL } } }, silent = 1, normal = { -0.4, 0.3 },
+				p95 = 0.3, worst = { -8, 0.3 } },
+		}
+		local spread, joins = {}, 0
+
+		for c, case in ipairs(CASES) do
+			local label, id, name, appliers = case[1], case[2], case[3], case[4]
+
+			for _, lossy in ipairs({ false, true }) do
+				local rnd = Scenarios.lcg(9900 + 2 * c + (lossy and 1 or 0))
+				local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t) })
+				local model, entry = timer_model(t, engine), engine.index[id]
+				local pair = engine.Fake.pair({ templates = engine.fixture.templates, latency = 0.02 + rnd(81) / 1000,
+					jitter = 0.03, report_jitter = 0.1, report_loss = lossy and 0.3 or 0, seed = c })
+				local st = engine:state()
+				local now, next_poll, fight_ends, next_fight = 0, 0.1, 0, 0.5
+				local cap = engine.fixture.templates[name].max_stacks_cap or engine.fixture.templates[name].max_stacks
+				local next_hit, stops, kept, errors, join_until = {}, {}, {}, {}, false
+				local lasts = engine.fixture.templates[name].duration + (model.facts[name].interval or 0) * appliers[1].max
+				local where = label .. (lossy and ", 30 % of the reports lost" or "")
+
+				pair.on_report = function(report, t_)
+					engine:note(st, report, t_)
+					model.note(st, report, t_)
+				end
+
+				local function hit(applier)
+					local report, buff = applier.report, pair.server:instance(name)
+					local stacks = buff and buff.__d.stacks or 0
+					local max = math.min(applier.max, cap)
+					-- A flamer's and a shell's stacks start up to 0.3 s after the hit.
+					local offset = applier.late and rnd(301) / 1000 or 0
+
+					if stacks < max then
+						pair:add(name, now, math.min(applier.adds or 1, max - stacks), nil, false, offset)
+						kept = {}
+					elseif stacks == max or applier.above then
+						pair:refresh(name, now + offset)
+						pair.now = now
+						kept = {}
+					end
+
+					pair:report(report[1], now, report[2], report[3], false, report[4], report[5])
+				end
+
+				for _ = 1, 9000 do
+					local dt = 1 / 100 + rnd(1000) / 1000 * (1 / 30 - 1 / 100)
+
+					now = now + dt
+
+					if now >= next_fight then
+						fight_ends = now
+
+						for k = 1, #appliers do
+							next_hit[k], stops[k] = now + rnd(1000) / 1000, now + 2 + rnd(6000) / 1000
+							fight_ends = math.max(fight_ends, stops[k])
+						end
+
+						-- Most pauses outlast the effect.
+						next_fight = fight_ends + lasts - 3 + rnd(8000) / 1000
+					end
+
+					for k = 1, #appliers do
+						if next_hit[k] and now >= next_hit[k] and now < stops[k] then
+							next_hit[k] = next_hit[k] + appliers[k].every
+							hit(appliers[k])
+						end
+					end
+
+					if rnd(12) == 0 then
+						local other = OTHERS[1 + rnd(#OTHERS)]
+
+						pair:report(other[1], now, other[2], other[3], false, other[4], other[5])
+					end
+
+					-- With the losses, a client that joins in a fight now and then.
+					if lossy and now < fight_ends and rnd(500) == 0 then
+						pair:hot_join(now)
+						st, kept, joins = engine:state(), {}, joins + 1
+						join_until = now + 0.2 + model.Ref.JOIN_GRACE
+						engine.Status.set_join_anchor(now + 0.2)
+					end
+
+					local buff = pair.server:instance(name)
+
+					if case.unseen and lossy and buff and buff.__d.stacks >= case.unseen and
+						now < fight_ends + 2 and rnd(60) == 0 then
+						pair:refresh(name, now)
+						kept = {}
+					end
+
+					engine.env.t = now
+					pair:update(now, dt)
+
+					if #kept > 0 and not pair.client:instance(name) then
+						for k = 1, #kept do
+							errors[#errors + 1] = kept[k][2] - (now - kept[k][1])
+						end
+
+						kept = {}
+					end
+
+					if now >= next_poll then
+						next_poll = next_poll + 0.1
+						engine:poll(st, pair.client)
+
+						for id_, time in pairs(model.poll(st, pair.client, "client", now, join_until)) do
+							t.eq(st.time[engine.index[id_]], time, string.format("%s, %s at %.4f: the reference model", where, id_,
+								now))
+						end
+
+						local copy, value = pair.client:instance(name), st.time[entry]
+
+						if copy then
+							local text = engine:present(st, id).text
+
+							t.ok(text == "?" or text:match("^~?[1-9]%d*$"), where .. ": " .. text)
+
+							if copy.__d.stacks >= (case.silent or 1) then
+								t.ok(value == true or value < 0, where .. ": a plain number at " .. copy.__d.stacks .. " stacks")
+							end
+
+							-- Never unknown while the effect lasts, but for a window whose last renewal was not heard
+							-- and a copy from a join.
+							-- (Between the removals of its stacks, each a message of its own, it can be for a poll.)
+							t.ok(value ~= true or not pair.server:instance(name) or
+								lossy and (not model.facts[name].drain or join_until and copy._start_time <= join_until),
+								where .. ": ? at " .. now)
+
+							-- A renewal's report and its stacks need up to 0.2 s to reach the client.
+							if type(value) == "number" and pair.server:instance(name) and pair:pending() == 0 and
+								#pair.reports == 0 then
+								kept[#kept + 1] = { now, math.abs(value) }
+							end
+						end
+					end
+				end
+
+				table.sort(errors)
+				t.ok(#errors > 150, where .. ": numbers held to the end: " .. #errors)
+
+				local sizes, range = {}, lossy and case.worst or case.normal
+
+				for k = 1, #errors do
+					sizes[k] = math.abs(errors[k])
+				end
+
+				table.sort(sizes)
+
+				local p95 = sizes[math.ceil(0.95 * #sizes)]
+
+				spread[#spread + 1] = string.format("%s: %.2f to %.2f, p95 %.2f, %d", where, errors[1], errors[#errors], p95, #errors)
+				t.ok(errors[1] >= range[1] and errors[#errors] <= range[2], spread[#spread])
+				t.ok(lossy or p95 <= case.p95, spread[#spread])
+			end
+		end
+
+		t.ok(joins > 30, "joins: " .. joins)
 	end },
 
 	{ "Time (s) on a client after a hot join: copies that came with it are unknown until a stack add after the mark moves their start; a host keeps its numbers (UT-12, D8)",
@@ -5276,15 +5557,22 @@ return {
 		t.ok(st.time[engine.index.phosphor_burn] < 0, "Phosphor Burn's estimate")
 
 		-- A client's rules (Status.set_peer): Skullcrusher below and at its silent point, Brittleness's
-		-- minimum with rending_debuff_medium's floor, the drains' estimates, and their tails, where the
-		-- stall counter turns Chordclaw Bleed's and Phosphor Burn's times to "?" and back.
+		-- minimum with rending_debuff_medium's estimate, the drains' estimates, and their tails, where the
+		-- stall counter turns Phosphor Burn's time to "?" and back. Chordclaw Bleed loses and gains stacks
+		-- with a hit in between, so a removal ends its hits and a stack its wait.
 		local classes = { exact = 0, estimate = 0, unknown = 0 }
 
 		fake:add("rending_debuff_medium", 0)
 
 		local medium = fake:instance("rending_debuff_medium")
 		local cycled = { long, skull, fake:instance("phosphor_burn") }
+		local stab = { damage_profile = engine.damage_profiles.chordclaw_stab_bleed, damage = 50,
+			attack_result = "damaged", attack_type = "melee" }
+		local removals = 0
 
+		Status.set_clock(function()
+			return engine.env.t
+		end)
 		Status.set_peer("client")
 
 		local function run_client(polls)
@@ -5304,13 +5592,17 @@ return {
 				end
 
 				medium.__d.progress, medium._duration_progress = progress * 0.5, progress * 0.5
+				engine.env.t = k / 10
+				set_stacks(long, 16 + k % 3)
+				engine.Renewals.note(st, stab, k / 10 - 0.05)
 				engine:poll(st, fake)
+				removals = removals + (st.hit_wait[engine.Renewals.SLOT.bleed_long] and 1 or 0)
 
-				local long_time = st.time[engine.index.chordclaw_bleed]
-
-				if long_time == true then
+				if st.time[engine.index.phosphor_burn] == true then
 					classes.unknown = classes.unknown + 1
-				elseif long_time < 0 then
+				end
+
+				if st.time[engine.index.chordclaw_bleed] < 0 then
 					classes.estimate = classes.estimate + 1
 				end
 
@@ -5335,7 +5627,9 @@ return {
 			run_client(1000)
 		end), 0, "KB allocated by 1,000 polls of a client")
 		t.ok(classes.exact > 100 and classes.estimate > 100 and classes.unknown > 100, string.format("Skullcrusher " ..
-			"exact %d times; Chordclaw Bleed estimated %d, unknown %d", classes.exact, classes.estimate, classes.unknown))
+			"exact %d times; Chordclaw Bleed estimated %d, Phosphor Burn unknown %d", classes.exact, classes.estimate,
+			classes.unknown))
+		t.ok(removals > 300, "polls in a removal's wait: " .. removals)
 
 		-- The same polls with a hot-join mark at 0 s (copies started up to 2 s count as the join's):
 		-- Chordclaw Bleed's copy started after it, the others with it, so every read compares its start.
@@ -5671,13 +5965,15 @@ return {
 		t.eq(drain_changes, 19, "visibility changes: one a stack and the removal, none for the time alone")
 		t.eq(writes("stacks", true, 18, 1080), 19, "writes in Stacks: one a stack and the removal")
 
-		-- On a client: Chordclaw Bleed at its cap in its copy's window, "?", then in the copy's tail its
-		-- estimate, "~7", until the stall counter's "?": a write for each flip, and no visibility window,
-		-- as its stacks stay.
+		-- On a client without hits: Chordclaw Bleed at its cap in its copy's window, "?", then in the copy's
+		-- tail its estimate, "~7", until the stall counter's "?": a write for each flip, and no visibility
+		-- window, as its stacks stay.
+		engine = new_engine(t, { renewals = no_hits(t), settings = { chordclaw_bleed_display = "time" } })
+		Status = engine.Status
+
 		local client, flips = engine:fake({ expire = false, is_server = false }), engine:state()
 		local texts, visible = {}, 0
 
-		engine:set("chordclaw_bleed_display", "time")
 		client:add("bleed_long", 0, 18)
 		client:set_progress("bleed_long", 0.5, 0)
 		t.eq(engine:poll(flips, client), true, "it appears")

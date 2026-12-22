@@ -4,10 +4,12 @@
 -- Values worked out by hand.
 --   Checks.engine   the rules, the countdown from a hit and a client's window entries, on the engine
 --                   alone (support/status_engine.lua)
+--   Checks.rules    which hit renews which source, at which stacks, by whose attack
+--   Checks.drains   each source's texts from a hit, and what a removal does to a drain's hits
 --   Checks.records  the ring poll: which reports go where, dated when (support/records_world.lua)
 --   Checks.boss     the boss bars' states in the core file (support/boss_world.lua; game source)
--- Checks.MUTANTS: { name, check, path, edits } as support/status_mutants.lua's; test_renewals.lua runs
--- them.
+-- Checks.MUTANTS: { name, check, path, edits, raises } as support/status_mutants.lua's (raises: the
+-- defect is an error); test_renewals.lua runs them.
 
 local Checks = {}
 
@@ -142,14 +144,14 @@ function Checks.engine(t, sources)
 		times(86.5, false, 3.5, "3.5 s before a least of 3.5 s, renewed")
 		fake:add("rending_debuff", 87, 1)
 		times(88, false, -4, "4 s, a least of 2 s")
-		fake:add("rending_debuff_medium", 86, 1)
+		fake:add("rending_burn_debuff", 86, 20)
 		times(88, false, true, "4 s, an unknown one of at least 3 s")
 		fake:add("rending_debuff", 83.5, 1)
 		times(88, false, 0.5, "0.5 s, before the least of both")
 		fake:clear()
 		engine:poll(st, fake)
 		fake:add("phosphor_rending_debuff", 100)
-		fake:add("rending_debuff_medium", 119, 1)
+		fake:add("rending_burn_debuff", 119, 20)
 		times(119.5, false, -0.5, "an estimate that ends before an unknown one's least")
 
 		-- The most ordinary end: one shot and no renewal, so the hits held (at 86 s) are older than the
@@ -193,12 +195,28 @@ function Checks.engine(t, sources)
 		Status.set_peer("host")
 		expect("a client by a host's rules", Status.report_time(false), nil)
 		Status.set_peer(nil)
-		engine:set("phosphor_burn_display", "icon_only")
+
+		-- Skullcrusher, Thunderstrike and the short DoTs, which have no hits, stay in Time (s).
+		for _, setting in ipairs({ "phosphor_burn_display", "burn_display", "warpfire_display", "chordclaw_bleed_display",
+			"toxin_display", "empyric_shock_display" }) do
+			engine:set(setting, "icon_only")
+		end
+
 		engine:refresh()
-		expect("Brittleness alone in Time (s)", Status.report_time(false), 200)
+		expect("Brittleness alone with hits in Time (s)", Status.report_time(false), 200)
 		engine:set("brittleness_indicator_display", "icon_text")
 		engine:refresh()
 		expect("no timer with hits shown", Status.report_time(false), nil)
+
+		-- Each of the others alone; no hit tells of a Toxin's renewal, so its Time (s) needs none.
+		for _, case in ipairs({ { "burn_display", 200 }, { "warpfire_display", 200 }, { "chordclaw_bleed_display", 200 },
+			{ "empyric_shock_display", 200 }, { "toxin_display", nil } }) do
+			engine:set(case[1], "time")
+			engine:refresh()
+			expect(case[1] .. " alone in Time (s)", Status.report_time(false), case[2])
+			engine:set(case[1], "icon_only")
+		end
+
 		engine:set("phosphor_burn_display", "time")
 		engine:set("phosphor_burn", false)
 		engine:refresh()
@@ -264,6 +282,399 @@ function Checks.engine(t, sources)
 		engine:at(52.5, fake)
 		engine:poll(st, fake)
 		expect("4.5 s, leasts of 2.5 and 17.5 s", time_of(st, engine.index.brittleness), -4.5)
+	end)
+end
+
+-- Attackers (support/status_engine.lua): a player with one talent, one with a weapon in hand, nobody's
+-- unit any more.
+local function talented(name)
+	return { talents = { [name] = 1 }, components = {} }
+end
+
+local ZEALOT, OGRYN = talented("dauntless_passive_burn_on_melee_hit"), talented("ogryn_explosions_burn")
+local PSYKER = talented("psyker_force_staff_quick_attack_bonus")
+local ENEMY, GONE = { enemy = true }, {}
+
+local function armed(charges, shell)
+	return { talents = {}, components = { slot_primary = { num_special_charges = charges },
+		weapon_action = { special_active_at_start = shell } } }
+end
+
+-- A player with two companions, the first gone, the second with `buffs`.
+local function led(buffs)
+	return { talents = {}, components = {}, companions = { {}, { buffs = buffs } } }
+end
+
+-- A hit: its profile, attack type, damage, result and attacker.
+local function report(profile, attack_type, damage, result, attacker)
+	return { profile = profile, type = attack_type, damage = damage or 60, result = result or "damaged",
+		attacker = attacker }
+end
+
+local SKULL = "default_companion_servo_skull_lasgun_killshot"
+
+-- Which hits renew which source: { template, hit, from, to, also }, at `from` to `to` of its stacks and at
+-- one less and one more not (from = 1 or to = false: no such bound; from = false: never, tried at 1 to
+-- 20). No hit counts for another source, but for `also`.
+local RULES = {
+	{ "phosphor_burn", report(SHOT, "ranged"), 1, false, "phosphor_rending_debuff" },
+	{ "phosphor_burn", report(SHOT, "ranged", 60, "shield_absorbed"), false },
+	{ "phosphor_burn", report(SHOT, "ranged", 0), false },
+	{ "phosphor_burn", report(BLAST, "explosion", 0, "shield_blocked"), 1, false },
+	{ "phosphor_burn", report(SHOT, "buff"), false },
+	{ "phosphor_rending_debuff", report(SHOT, "ranged"), 1, false, "phosphor_burn" },
+	{ "phosphor_rending_debuff", report(BLAST, "explosion", 0), false, nil, "phosphor_burn" },
+
+	{ "flamer_assault", report("default_flamer_assault", "ranged", 0, "shield_blocked"), 8, 16 },
+	{ "flamer_assault", report("default_flamer_assault_burst", "ranged"), 8, 16 },
+	{ "flamer_assault", report("default_flamer_pistol_assault", "ranged"), 8, 16 },
+	{ "flamer_assault", report("default_flamer_pistol_assault_double", "ranged"), 8, 16 },
+	{ "flamer_assault", report("default_flamer_pistol_assault_burst", "ranged"), 8, 16 },
+	{ "flamer_assault", report("default_flamer_pistol_assault_burst_double", "ranged"), 8, 16 },
+	{ "flamer_assault", report("companion_servo_skull_flamer", "ranged"), 12, 12 },
+	{ "flamer_assault", report(SKULL, "ranged", 60, nil, talented("cryptic_servo_skull_order")), 8, false },
+	{ "flamer_assault", report(SKULL, "ranged", 0, "shield_blocked", led({ cryptic_servo_skull_temporary_buff = 1 })), 8,
+		false },
+	{ "flamer_assault", report("improved_companion_servo_skull_lasgun_killshot", "ranged", 60, nil,
+		led({ cryptic_servo_skull_temporary_buff = 1 })), 8, false },
+	{ "flamer_assault", report(SKULL, "ranged", 60, nil, led({ cryptic_servo_skull_tagging_buff = 1 })), false },
+	{ "flamer_assault", report(SKULL, "ranged", 60, nil, talented("dauntless_passive_burn_on_melee_hit")), false },
+	{ "flamer_assault", report(SKULL, "ranged", 60, nil, ENEMY), false },
+	{ "flamer_assault", report(SKULL, "ranged", 60, nil, GONE), false },
+	{ "flamer_assault", report(SKULL, "ranged"), false },
+	{ "flamer_assault", report("default_flamer_assault", "buff"), false },
+	{ "flamer_assault", report("shotgun_assault_burninating", "ranged", 0), 10, 10 },
+	{ "flamer_assault", report("maul_2h_light_tank", "melee", 60, nil, armed(40)), 12, 12 },
+	{ "flamer_assault", report("maul_2h_light_pushfollow", "melee", 60, nil, armed(120)), 12, 12 },
+	{ "flamer_assault", report("maul_2h_heavy_tank", "melee", 60, nil, armed(120)), 12, 12 },
+	{ "flamer_assault", report("maul_2h_light_smiter", "melee", 60, nil, armed(120)), 12, 12 },
+	{ "flamer_assault", report("maul_2h_heavy_smiter", "melee", 60, nil, armed(120)), 12, 12 },
+	{ "flamer_assault", report("maul_2h_light_tank", "melee", 60, nil, armed(39)), false },
+	{ "flamer_assault", report("maul_2h_light_tank", "melee", 60, "shield_absorbed", armed(120)), false },
+	{ "flamer_assault", report("maul_2h_light_tank", "melee", 0, nil, armed(120)), false },
+	{ "flamer_assault", report("maul_2h_light_tank", "melee", 60, nil, ENEMY), false },
+	{ "flamer_assault", report("maul_2h_light_tank", "melee", 60, nil, GONE), false },
+	{ "flamer_assault", report("maul_2h_light_tank", "melee", 60, nil, { talents = {}, components = {} }), false },
+	{ "flamer_assault", report("maul_2h_light_tank", "melee"), false },
+	{ "flamer_assault", report("maul_2h_p1_m1_special_shout", nil, 0), 12, 12 },
+	{ "flamer_assault", report("light_combatsword", "melee", 60, "shield_absorbed", ZEALOT), 12, 12 },
+	{ "flamer_assault", report("light_combatsword_p2_special", "melee", 60, nil, ZEALOT), 12, 12 },
+	{ "flamer_assault", report("saw_light_linesman_ap", "melee", 60, nil, ZEALOT), 12, 12, "saw_rending_debuff" },
+	{ "flamer_assault", report("maul_2h_light_tank", "melee", 60, nil, { talents = ZEALOT.talents, components = {
+		slot_primary = { num_special_charges = 39 } } }), 12, 12 },
+	{ "flamer_assault", report("light_combatsword", "push", 60, nil, ZEALOT), false },
+	{ "flamer_assault", report("light_combatsword", "melee", 0, nil, ZEALOT), false },
+	{ "flamer_assault", report("light_combatsword", "ranged", 60, nil, ZEALOT), false },
+	{ "flamer_assault", report("light_combatsword", nil, 60, nil, ZEALOT), false },
+	{ "flamer_assault", report("light_combatsword", "melee", 60, nil, OGRYN), false },
+	{ "flamer_assault", report("light_combatsword", "melee", 60, nil, ENEMY), false },
+	{ "flamer_assault", report("light_combatsword", "melee", 60, nil, GONE), false },
+	{ "flamer_assault", report("light_combatsword", "melee"), false },
+	{ "flamer_assault", report("saw_heavy_sticky_ap_rip", "melee", 60, nil, ZEALOT), false, nil, "saw_rending_debuff" },
+	{ "flamer_assault", report("frag_grenade", "explosion", 60, nil, OGRYN), 8, false },
+	{ "flamer_assault", report("frag_grenade", "explosion", 60, "shield_absorbed", OGRYN), 8, false },
+	{ "flamer_assault", report("frag_grenade", "explosion", 0, nil, OGRYN), false },
+	{ "flamer_assault", report("powermaul_explosion", "explosion", 60, nil, OGRYN), false },
+	{ "flamer_assault", report("frag_grenade", "explosion", 60, nil, ZEALOT), false },
+
+	{ "warp_fire", report("default_warpfire_assault", "ranged", 0, "shield_blocked"), 8, 16 },
+	{ "warp_fire", report("default_warpfire_assault_burst", "ranged", 0), 8, 16 },
+	{ "warp_fire", report("default_flamer_assault", "ranged"), false },
+
+	{ "bleed_long", report("chordclaw_stab_bleed", "melee", 60, "shield_absorbed"), 1, false },
+	{ "bleed_long", report("chordclaw_stab_bleed", "melee", 0), false },
+
+	{ "psyker_force_staff_quick_attack_debuff", report("force_staff_ball", "ranged", 0, "shield_blocked", PSYKER), 1, false },
+	{ "psyker_force_staff_quick_attack_debuff", report("default_warpfire_assault_burst", "ranged", 60, nil, PSYKER), 1,
+		false },
+	{ "psyker_force_staff_quick_attack_debuff", report("default_warpfire_assault", "ranged", 60, nil, PSYKER), false },
+	{ "psyker_force_staff_quick_attack_debuff", report("force_staff_ball", "ranged", 60, nil, ZEALOT), false },
+	{ "psyker_force_staff_quick_attack_debuff", report("force_staff_ball", "ranged", 60, nil, ENEMY), false },
+	{ "psyker_force_staff_quick_attack_debuff", report("force_staff_ball", "ranged"), false },
+
+	{ "saw_rending_debuff", report("saw_light_linesman_ap", "melee", 0), 1, false },
+	{ "saw_rending_debuff", report("saw_light_smiter_ap", "melee"), 1, false },
+	{ "saw_rending_debuff", report("saw_heavy_linesman_ap", "melee"), 1, false },
+	{ "saw_rending_debuff", report("saw_heavy_sticky_ap", "melee"), 1, false },
+	{ "saw_rending_debuff", report("saw_light_linesman_ap", "melee", 0, "shield_blocked"), false },
+	{ "saw_rending_debuff", report("saw_light_linesman_ap", "melee", 60, "shield_absorbed"), false },
+	{ "saw_rending_debuff", report("saw_heavy_sticky_ap_rip", "melee", 60, "shield_absorbed"), 1, false },
+	{ "saw_rending_debuff", report("saw_heavy_sticky_ap_rip", "melee", 0), false },
+
+	{ "rending_debuff_medium", report("light_combatsword_p2_special", "melee", 0, "shield_blocked"), 1, 1 },
+	{ "shotgun_special_rending_debuff", report("shotgun_p4_m2", "ranged", 0, "shield_blocked", armed(0, true)), 1, false },
+	{ "shotgun_special_rending_debuff", report("shotgun_p4_m2", "ranged", 60, nil, armed(0, false)), false },
+	{ "shotgun_special_rending_debuff", report("shotgun_p4_m2", "ranged", 60, nil, ENEMY), false },
+	{ "shotgun_special_rending_debuff", report("shotgun_p4_m2", "ranged", 60, nil, GONE), false },
+	{ "shotgun_special_rending_debuff", report("shotgun_p4_m2", "ranged", 60, nil, { talents = {}, components = {} }), false },
+	{ "shotgun_special_rending_debuff", report("shotgun_p4_m2", "ranged"), false },
+}
+
+-- Each rule of RULES, in the engine's own states.
+function Checks.rules(t, sources)
+	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+	local SETTINGS = dofile(t.root .. "tests/Healthbars/support/timed_registry.lua").SETTINGS
+
+	return checked(function(expect)
+		local engine = Engine.new(t, { sources = sources, settings = SETTINGS })
+		local SLOT = engine.Renewals.SLOT
+
+		for i, rule in ipairs(RULES) do
+			local template, hit, from, to = rule[1], rule[2], rule[3], rule[4]
+			local cap = engine.fixture.templates[template].max_stacks_cap or engine.fixture.templates[template].max_stacks
+
+			for _, n in ipairs(from and { from - 1, from, from + 1, to or cap, to and to + 1 or cap } or
+				{ 1, 2, 5, 8, 10, 12, 16, 20 }) do
+				if n >= 1 and n <= cap then
+					local fake, st = engine:fake({ expire = false, is_server = false }), engine:state()
+
+					fake:add(template, 10, n)
+					engine:at(11, fake)
+					engine:poll(st, fake)
+					engine:note(st, hit, 11.5)
+
+					local where = string.format("rule %d, %s at %d, %s, %s, %s, %s", i, template, n, hit.profile,
+						tostring(hit.type), hit.damage, hit.result)
+
+					for other, slot in pairs(SLOT) do
+						if other ~= template then
+							expect(where .. ": " .. other, st.hits[slot], other == rule[5] and 11.5)
+						end
+					end
+
+					expect(where, st.hits[SLOT[template]], from ~= false and n >= from and n <= (to or n) and 11.5)
+				end
+			end
+		end
+
+		-- Before the first poll of an enemy, and of another one in its state: no stacks known.
+		local fake, st = engine:fake({ expire = false, is_server = false }), engine:state()
+
+		engine:note(st, report("default_flamer_assault"), 11)
+		expect("before the first poll", st.hits[SLOT.flamer_assault], false)
+		fake:add("flamer_assault", 10, 12)
+		engine:at(11, fake)
+		engine:poll(st, fake)
+		engine.Status.reset_state(st, engine.BREEDS.executor, 0)
+		engine:note(st, report("default_flamer_assault"), 11)
+		expect("a reused state before its first poll", st.hits[SLOT.flamer_assault], false)
+	end)
+end
+
+-- What a client shows for the sources of several stacks: their texts at chosen times, and what a
+-- removal does to the hits.
+function Checks.drains(t, sources)
+	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+	local SETTINGS = dofile(t.root .. "tests/Healthbars/support/timed_registry.lua").SETTINGS
+
+	return checked(function(expect)
+		local engine = Engine.new(t, { sources = sources, settings = SETTINGS })
+		local Status, index = engine.Status, engine.index
+		local fake, st = engine:fake({ expire = false, is_server = false }), engine:state()
+		local FLAME = report("default_flamer_assault", "ranged")
+
+		local function poll(now)
+			engine:at(now, fake)
+			engine:poll(st, fake)
+		end
+
+		local function time_at(now, id, expected, what)
+			poll(now)
+			expect(string.format("%s at %.1f: %s", what, now, id), st.time[index[id]], expected)
+		end
+
+		local function text_at(now, id, expected, what)
+			poll(now)
+			expect(string.format("%s at %.1f: %s's text", what, now, id), engine:present(st, id).text, expected)
+		end
+
+		-- One removal by the server: the copy's start stays.
+		local function lose(name)
+			local d = fake:instance(name).__d
+
+			d.stacks = d.stacks - 1
+			fake:instance(name)._template_context.stack_count = d.stacks
+		end
+
+		local function again()
+			fake:clear()
+			engine:poll(st, fake)
+			Status.reset_state(st, engine.BREEDS.executor, 0)
+		end
+
+		-- Each effect at its silent point, from its copy's start and from a hit: the window that is left
+		-- and an interval a stack.
+		for _, case in ipairs({ { "burn", "flamer_assault", 12, FLAME, "~9", "~10" },
+			{ "warpfire", "warp_fire", 16, report("default_warpfire_assault", "ranged"), "~19", "~20" },
+			{ "chordclaw_bleed", "bleed_long", 18, report("chordclaw_stab_bleed", "melee"), "~16", "~17" },
+			{ "toxin", "neurotoxin_interval_buff3", 10, report("light_combatsword", "melee"), "~5", "~4" },
+			{ "empyric_shock", "psyker_force_staff_quick_attack_debuff", 5, report("force_staff_ball", "ranged", 60, nil, PSYKER),
+				"~9", "~10" },
+			{ "brittleness", "saw_rending_debuff", 15, report("saw_light_linesman_ap", "melee"), "~4", "~5" },
+			{ "brittleness", "rending_debuff_medium", 1, report("light_combatsword_p2_special", "melee"), "~4", "~5" },
+			{ "brittleness", "shotgun_special_rending_debuff", 1, report("shotgun_p4_m2", "ranged", 60, nil, armed(0, true)),
+				"~7", "~8" } }) do
+			local id, name = case[1], case[2]
+
+			fake:add(name, 10, case[3])
+			text_at(11.1, id, case[5], name)
+			engine:note(st, case[4], 12.8)
+			text_at(12.9, id, case[6], name .. ", hit at 12.8")
+			again()
+		end
+
+		-- Burn at 12 whose last renewal was not seen: the copy's 4 s are over at 24 s, the server's at 27.
+		-- The 12 stacks still need their 6 s until the first is gone; then on from there.
+		fake:add("flamer_assault", 20, 12)
+		time_at(21, "burn", -9, "the last renewal unseen")
+
+		for k = 0, 29 do
+			time_at(24 + k / 10, "burn", -6, "the last renewal unseen, held")
+		end
+
+		expect("its text", engine:present(st, "burn").text, "~6")
+		lose("flamer_assault")
+		time_at(27, "burn", -5.5, "the last renewal unseen, the first removal")
+		time_at(27.4, "burn", -5.5, "the last renewal unseen, 0.4 s on")
+		lose("flamer_assault")
+		time_at(27.5, "burn", -5, "the last renewal unseen, the next one")
+		again()
+
+		-- Two flamers with maxima of 15 and 8. The first stops at 33 s, the second goes on, so the hits count
+		-- until the server's first removal, at 37 s; from there on only down, although the second hits on,
+		-- to 8 stacks at 40 s, where it renews: counted once the next removal is overdue, 0.9 s later.
+		fake:add("flamer_assault", 30, 15)
+		poll(30)
+
+		local last
+
+		for k = 1, 130 do
+			local now = 30 + k / 10
+
+			if k >= 70 and k <= 100 and k % 5 == 0 then
+				lose("flamer_assault")
+			end
+
+			engine:note(st, FLAME, now - 0.05)
+			poll(now)
+
+			local time = -st.time[index.burn]
+
+			if k == 69 then
+				expect("two flamers before the first removal", time, 3.95 + 7.5)
+			elseif k >= 70 and k <= 108 then
+				expect("two flamers at " .. now .. ": no longer than before", time <= last, true)
+				expect("two flamers at " .. now, time, (15 - math.floor(math.min(k, 100) / 5 - 13)) * 0.5)
+			elseif k >= 110 then
+				expect("two flamers at " .. now .. ", renewed at 8", time, 3.95 + 4)
+			end
+
+			last = time
+		end
+
+		again()
+
+		-- A stack gained ends the wait: the applier is below its maximum, so its window is new.
+		fake:add("flamer_assault", 50, 12)
+		poll(50.1)
+		engine:note(st, FLAME, 51)
+		time_at(51.1, "burn", -(3.9 + 6), "hit at 51")
+		lose("flamer_assault")
+		time_at(55, "burn", -5.5, "a removal at 55")
+		engine:note(st, FLAME, 55.1)
+		time_at(55.2, "burn", -5.5, "a hit in the wait")
+		fake:add("flamer_assault", 55.3, 1)
+		time_at(55.4, "burn", -(3.9 + 6), "a stack gained")
+		engine:note(st, FLAME, 55.5)
+		time_at(55.6, "burn", -(3.9 + 6), "a hit after it")
+
+		-- An effect that ends in the wait and comes again, with fewer stacks than it once had, several polls
+		-- later: its hits count at once.
+		lose("flamer_assault")
+		time_at(59.5, "burn", -5.5, "a removal at 59.5")
+		fake:clear()
+
+		for k = 1, 3 do
+			poll(59.5 + k / 10)
+		end
+
+		fake:add("flamer_assault", 60, 9)
+		engine:note(st, FLAME, 60.05)
+		time_at(60.1, "burn", -(3.95 + 4.5), "again, hit before the first poll")
+		engine:note(st, FLAME, 60.1)
+		time_at(60.2, "burn", -(3.9 + 4.5), "again")
+		lose("flamer_assault")
+		poll(64.2)
+
+		-- Another enemy in the same state in the wait, its copy as old: its hits count at once.
+		Status.reset_state(st, engine.BREEDS.executor, 0)
+		poll(64.3)
+		engine:note(st, FLAME, 64.35)
+		time_at(64.4, "burn", -(3.95 + 4), "a reused state")
+		again()
+
+		-- One source's removal is its own: Warpfire's hits go on, and so does the longest Toxin.
+		fake:add("flamer_assault", 70, 12)
+		fake:add("warp_fire", 70, 12)
+		fake:add("neurotoxin_interval_buff", 70, 10)
+		fake:add("neurotoxin_interval_buff3", 70, 10)
+		poll(70.1)
+		engine:note(st, report("default_warpfire_assault", "ranged"), 77)
+		lose("flamer_assault")
+		time_at(77.1, "warpfire", -(7.9 + 9), "beside a removal of Burn")
+		time_at(77.1, "burn", -5.5, "beside Warpfire")
+		lose("neurotoxin_interval_buff")
+		time_at(77.2, "toxin", -4.5, "9 and 10 stacks")
+		lose("neurotoxin_interval_buff3")
+		time_at(77.3, "toxin", -4.5, "9 and 9 stacks")
+		again()
+
+		-- A hot join: unknown until a hit, a removal alone tells nothing; with a hit heard, a removal ends
+		-- its window and the stacks still need theirs, until a hit counts again.
+		Status.set_join_anchor(79.5)
+		fake:add("flamer_assault", 80, 12)
+		time_at(82, "burn", true, "from a join")
+		lose("flamer_assault")
+		time_at(82.5, "burn", true, "from a join, a removal")
+		engine:note(st, FLAME, 83)
+		time_at(83.2, "burn", -5.5, "from a join, a hit in the wait")
+		time_at(83.5, "burn", -(3.5 + 5.5), "from a join, the hit counts")
+		engine:note(st, FLAME, 86.9)
+		lose("flamer_assault")
+		time_at(87, "burn", -5, "from a join, a removal after the hits")
+		time_at(88.5, "burn", -5, "from a join, no removal since: the hit before it did not renew")
+		engine:note(st, FLAME, 88.6)
+		time_at(88.7, "burn", -(3.9 + 5), "from a join, hit again")
+		Status.set_join_anchor(false)
+		again()
+
+		-- A window holds its hits over a stack less: it loses its stacks at its end alone.
+		fake:add("psyker_force_staff_quick_attack_debuff", 90, 5)
+		poll(90.1)
+		engine:note(st, report("force_staff_ball", "ranged", 60, nil, PSYKER), 95)
+		poll(95.1)
+		lose("psyker_force_staff_quick_attack_debuff")
+		poll(95.2)
+		expect("a window's hits after a stack less", st.hits[engine.Renewals.SLOT.psyker_force_staff_quick_attack_debuff], 95)
+		again()
+
+		-- One hit in the wait and none after it: held until the next removal is overdue, then counted from
+		-- that hit. The wait is the source's own interval and 0.4 s: 0.9 s for Burn, 1.15 s for Warpfire.
+		fake:add("flamer_assault", 100, 12)
+		poll(100.1)
+		lose("flamer_assault")
+		time_at(104, "burn", -5.5, "a removal at 104")
+		engine:note(st, FLAME, 104.2)
+		time_at(104.8, "burn", -5.5, "one hit in the wait")
+		time_at(105, "burn", -(3.2 + 5.5), "one hit in the wait, now over")
+		again()
+		fake:add("warp_fire", 110, 12)
+		poll(110.1)
+		lose("warp_fire")
+		time_at(118, "warpfire", -8.25, "a removal at 118")
+		engine:note(st, report("default_warpfire_assault", "ranged"), 118.1)
+		time_at(119, "warpfire", -8.25, "a hit in Warpfire's wait")
+		time_at(119.2, "warpfire", -(6.9 + 8.25), "a hit in Warpfire's wait, now over")
 	end)
 end
 
@@ -432,17 +843,17 @@ function Checks.boss(t, sources)
 
 	return checked(function(expect)
 		local world = BossWorld.new(t, { sources = sources, settings = { phosphor_burn = true,
-			phosphor_burn_display = "time" } })
+			phosphor_burn_display = "time", burn = true, burn_display = "time" } })
 		local _, _, Renewals = world:status()
 		local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
 		local entry = { damage_profile = world.G.require("scripts/settings/damage/damage_profile_templates")[BLAST],
 			damage = 0, attack_result = "damaged" }
 
-		local function text()
+		local function text(id)
 			local content = world:indicator(world:mapping()[1].group).content
 
 			for slot = 1, 16 do
-				if content["boss_status_icon_" .. slot] == world.mod.textures.phosphor_burn then
+				if content["boss_status_icon_" .. slot] == world.mod.textures[id or "phosphor_burn"] then
 					return content["boss_status_stacks_" .. slot]
 				end
 			end
@@ -477,6 +888,24 @@ function Checks.boss(t, sources)
 		Renewals.note(Renewals.BOSS_STATES[unit], entry, world.now)
 		world:frames(12)
 		expect("a hit on another target", text(), "~21")
+
+		-- The attacker's talent, asked of the game's own extension.
+		local asked = {}
+
+		world.env.units.zealot = { talent_system = { buff_template_tier = function(_, name)
+			asked[#asked + 1] = name
+
+			return 1
+		end } }
+		fake:add("flamer_assault", world.now, 12)
+		world:frames(150)
+		expect("Burn from its start", text("burn"), "~8")
+		Renewals.note(Renewals.BOSS_STATES[unit], { damage_profile =
+			world.G.require("scripts/settings/damage/damage_profile_templates").light_combatsword, damage = 60,
+			attack_result = "damaged", attack_type = "melee", attacking_unit = "zealot" }, world.now)
+		world:frames(12)
+		expect("the talent asked for", table.concat(asked, " "), "dauntless_passive_burn_on_melee_hit")
+		expect("a hit with the talent", text("burn"), "~10")
 	end)
 end
 
@@ -487,25 +916,26 @@ local RECORDS, CORE = MOD_DIR .. "HealthbarsRecords.lua", MOD_DIR .. "Healthbars
 
 Checks.MUTANTS = {
 	{ name = "the backblast needs damage", check = Checks.engine, path = RENEWALS,
-		edits = { { "phosphor_pistol_backblast_explosion = ANY_HIT", "phosphor_pistol_backblast_explosion = DAMAGING_HIT" } } },
+		edits = { { "phosphor_pistol_backblast_explosion = { ANY_HIT }",
+			"phosphor_pistol_backblast_explosion = { DAMAGING_HIT }" } } },
 	{ name = "a shot on a shield renews", check = Checks.engine, path = RENEWALS,
-		edits = { { "entry.attack_result == \"damaged\" and (entry.damage or 0) > 0", "(entry.damage or 0) > 0" } } },
+		edits = { { "(when == DAMAGE or result == \"damaged\") and", "true and" } } },
 	{ name = "a shot without damage renews", check = Checks.engine, path = RENEWALS,
-		edits = { { "entry.attack_result == \"damaged\" and (entry.damage or 0) > 0", "entry.attack_result == \"damaged\"" } } },
+		edits = { { "renews = damage > 0 and (when", "renews = (when" } } },
 	{ name = "the backblast renews the pistol's Brittleness", check = Checks.engine, path = RENEWALS,
-		edits = { { "{ \"phosphor_rending_debuff\", { phosphor_pistol_m1_m1_dmg = DAMAGING_HIT } }",
-			"{ \"phosphor_rending_debuff\", { phosphor_pistol_m1_m1_dmg = DAMAGING_HIT, " ..
-				"phosphor_pistol_backblast_explosion = ANY_HIT } }" } } },
+		edits = { { "{ \"phosphor_rending_debuff\", { phosphor_pistol_m1_m1_dmg = { DAMAGING_HIT } } }",
+			"{ \"phosphor_rending_debuff\", { phosphor_pistol_m1_m1_dmg = { DAMAGING_HIT }, " ..
+				"phosphor_pistol_backblast_explosion = { ANY_HIT } } }" } } },
 	{ name = "a burn's tick renews it", check = Checks.engine, path = RENEWALS,
-		edits = { { "\t\tphosphor_pistol_backblast_explosion = ANY_HIT,\n",
-			"\t\tphosphor_pistol_backblast_explosion = ANY_HIT,\n\t\tphosphor_burning = ANY_HIT,\n" } } },
+		edits = { { "\t\tphosphor_pistol_backblast_explosion = { ANY_HIT },\n",
+			"\t\tphosphor_pistol_backblast_explosion = { ANY_HIT },\n\t\tphosphor_burning = { ANY_HIT },\n" } } },
 	{ name = "reset keeps the units", check = Checks.records, path = RENEWALS,
 		edits = { { "\ttable_clear(BOSS_STATES)\n", "" } } },
 
 	{ name = "a hit is not read", check = Checks.engine, path = STATUS,
 		edits = { { "\t\t\t\thit = st.hits[slot]\n", "\t\t\t\thit = false\n" } } },
 	{ name = "a hit counts although the copy started later", check = Checks.engine, path = STATUS,
-		edits = { { "if now and (joined or start and hit > start) then", "if now then" } } },
+		edits = { { "if not now or not (joined or start and hit > start) then", "if not now then" } } },
 	{ name = "a hit counts below the silent point", check = Checks.engine, path = STATUS,
 		edits = { { "\t\t\tif slot and (silent or joined) then\n", "\t\t\tif slot then\n" } } },
 	{ name = "the template's duration instead of the copy's own", check = Checks.engine, path = STATUS,
@@ -547,13 +977,20 @@ Checks.MUTANTS = {
 	{ name = "the reports are noted without a timer", check = Checks.engine, path = STATUS,
 		edits = { { "\t\tHITS_WANTED = false\n", "\t\tHITS_WANTED = true\n" } } },
 	{ name = "the reports are noted for an indicator that is off", check = Checks.engine, path = STATUS,
-		edits = { { "if want and S_SLOT[s] and ENABLED[i] then", "if want and S_SLOT[s] then" } } },
+		edits = { { "if want and TIMER.heard[S_SLOT[s]] and ENABLED[i] then", "if want and TIMER.heard[S_SLOT[s]] then" } } },
+	{ name = "only the phosphor sources ask for the reports", check = Checks.engine, path = STATUS,
+		edits = { { "if want and TIMER.heard[S_SLOT[s]] and",
+			"if want and TIMER.heard[S_SLOT[s]] and S_SLOT[s] <= 2 and" } } },
+	{ name = "a source no hit renews asks for the reports", check = Checks.engine, path = STATUS,
+		edits = { { "if want and TIMER.heard[S_SLOT[s]] and", "if want and S_SLOT[s] and" } } },
+	{ name = "a source with a flag's rule alone does not ask for the reports", check = Checks.engine, path = RENEWALS,
+		edits = { { "next(source[2]) ~= nil or source.flags ~= nil or", "next(source[2]) ~= nil or" } } },
 	{ name = "a hit counts for a copy without a start", check = Checks.engine, path = STATUS,
-		edits = { { "if now and (joined or start and hit > start) then",
-			"if now and (joined or not start or hit > start) then" } } },
+		edits = { { "if not now or not (joined or start and hit > start) then",
+			"if not now or not (joined or not start or hit > start) then" } } },
 	{ name = "a hit before a joined copy came is left out", check = Checks.engine, path = STATUS,
-		edits = { { "if now and (joined or start and hit > start) then",
-			"if now and start and hit > start then" } } },
+		edits = { { "if not now or not (joined or start and hit > start) then",
+			"if not now or not (start and hit > start) then" } } },
 	{ name = "a joined copy's hit is read only at its silent point", check = Checks.engine, path = STATUS,
 		edits = { { "if slot and (silent or joined) then",
 			"if slot and silent then" } } },
@@ -569,6 +1006,153 @@ Checks.MUTANTS = {
 	{ name = "the last estimated source's least instead of the smallest", check = Checks.engine, path = STATUS,
 		edits = { { "if own < least then",
 			"if true then" } } },
+
+	-- The other sources' rules.
+	{ name = "a DoT's tick counts as a hit", check = Checks.rules, path = RENEWALS,
+		edits = { { "\tif attack_type == \"buff\" then\n", "\tif false then\n" } } },
+	{ name = "the stacks are not asked", check = Checks.rules, path = RENEWALS,
+		edits = { { "if n >= rule.from and n <= rule.to then", "if true then" } } },
+	{ name = "a flamer renews from 7", check = Checks.rules, path = RENEWALS,
+		edits = { { "local FLAME = { ANY_HIT, from = 8,", "local FLAME = { ANY_HIT, from = 7," } } },
+	{ name = "a flamer renews from 9", check = Checks.rules, path = RENEWALS,
+		edits = { { "local FLAME = { ANY_HIT, from = 8,", "local FLAME = { ANY_HIT, from = 9," } } },
+	{ name = "a flamer and Purgatus renew at 17", check = Checks.rules, path = RENEWALS,
+		edits = { { "local FLAME = { ANY_HIT, from = 8, to = 16 }", "local FLAME = { ANY_HIT, from = 8, to = 17 }" } } },
+	{ name = "the servo skull's flamer renews like a player's", check = Checks.rules, path = RENEWALS,
+		edits = { { "companion_servo_skull_flamer = { ANY_HIT, from = 12, to = 12 }", "companion_servo_skull_flamer = FLAME" } } },
+	{ name = "the servo skull's shots renew outside its order", check = Checks.rules, path = RENEWALS,
+		edits = { { "local SKULL_SHOT = { ANY_HIT, from = 8, talent = \"cryptic_servo_skull_order\",\n" ..
+			"\tcompanion = \"cryptic_servo_skull_temporary_buff\" }", "local SKULL_SHOT = { ANY_HIT, from = 8 }" } } },
+	{ name = "the servo skull's order is not seen", check = Checks.rules, path = RENEWALS,
+		edits = { { "return companion and companion_has(unit, companion)", "return false" } } },
+	{ name = "the servo skull's talent is not seen", check = Checks.rules, path = RENEWALS,
+		edits = { { "if tier_of and tier_of(extension, talent) ~= nil then", "if false then" } } },
+	{ name = "any companion will do", check = Checks.rules, path = RENEWALS,
+		edits = { { "if buffs and buffs:current_stacks(name) > 0 then", "if buffs then" } } },
+	{ name = "a companion that is gone is asked", check = Checks.rules, path = RENEWALS, raises = true,
+		edits = { { "if buffs and buffs:current_stacks(name) > 0 then", "if buffs:current_stacks(name) > 0 then" } } },
+	{ name = "an attacker without companions is asked for them", check = Checks.rules, path = RENEWALS, raises = true,
+		edits = { { "\tif spawner then\n", "\tif true then\n" } } },
+	{ name = "a profile's rules hide the talents", check = Checks.rules, path = RENEWALS,
+		edits = { { "\trules = attack_type and BY_TYPE[attack_type]\n",
+			"\trules = not rules and attack_type and BY_TYPE[attack_type]\n" } } },
+	{ name = "a shell renews another source too", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\tphosphor_pistol_backblast_explosion = { ANY_HIT },\n",
+			"\t\tphosphor_pistol_backblast_explosion = { ANY_HIT },\n\t\tshotgun_p4_m2 = { ANY_HIT },\n" } } },
+	{ name = "the maul's swing renews a toxin", check = Checks.rules, path = RENEWALS,
+		edits = { { "{ \"neurotoxin_interval_buff3\", {} }",
+			"{ \"neurotoxin_interval_buff3\", { maul_2h_heavy_tank = { ANY_HIT } } }" } } },
+	{ name = "the Zealot's talent counts a push", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t}, types = {\n", "\t}, types = {\n\t\tpush = { DAMAGE, from = 12, to = 12, " ..
+			"talent = \"dauntless_passive_burn_on_melee_hit\" },\n" } } },
+	{ name = "the Ogryn's talent does not count on a shield", check = Checks.rules, path = RENEWALS,
+		edits = { { "explosion = { DAMAGE,", "explosion = { DAMAGING_HIT," } } },
+	{ name = "the lower bound off by one", check = Checks.rules, path = RENEWALS,
+		edits = { { "if n >= rule.from and", "if n > rule.from and" } } },
+	{ name = "the upper bound off by one", check = Checks.rules, path = RENEWALS,
+		edits = { { "and n <= rule.to then", "and n < rule.to then" } } },
+	{ name = "incendiary shells renew above 10", check = Checks.rules, path = RENEWALS,
+		edits = { { "{ ANY_HIT, from = 10, to = 10 }", "{ ANY_HIT, from = 10 }" } } },
+	{ name = "the maul's hits need no charges", check = Checks.rules, path = RENEWALS,
+		edits = { { "{ DAMAGING_HIT, from = 12, to = 12, charges = 40 }", "{ DAMAGING_HIT, from = 12, to = 12 }" } } },
+	{ name = "39 charges are enough", check = Checks.rules, path = RENEWALS,
+		edits = { { "(weapon.num_special_charges or 0) >= charges", "(weapon.num_special_charges or 0) >= charges - 1" } } },
+	{ name = "41 charges are asked", check = Checks.rules, path = RENEWALS,
+		edits = { { "(weapon.num_special_charges or 0) >= charges", "(weapon.num_special_charges or 0) > charges" } } },
+	{ name = "the maul's hit on a shield renews", check = Checks.rules, path = RENEWALS,
+		edits = { { "local MAUL_HIT = { DAMAGING_HIT,", "local MAUL_HIT = { DAMAGE," } } },
+	{ name = "the maul's shout needs damage", check = Checks.rules, path = RENEWALS,
+		edits = { { "maul_2h_p1_m1_special_shout = { ANY_HIT,", "maul_2h_p1_m1_special_shout = { DAMAGE," } } },
+	{ name = "the Zealot's talent renews above 12", check = Checks.rules, path = RENEWALS,
+		edits = { { "melee = { DAMAGE, from = 12, to = 12, talent", "melee = { DAMAGE, from = 12, talent" } } },
+	{ name = "the Zealot's talent needs no damage", check = Checks.rules, path = RENEWALS,
+		edits = { { "melee = { DAMAGE,", "melee = { ANY_HIT," } } },
+	{ name = "the Zealot's talent is every player's", check = Checks.rules, path = RENEWALS,
+		edits = { { "to = 12, talent = \"dauntless_passive_burn_on_melee_hit\" }", "to = 12 }" } } },
+	{ name = "the Ogryn's talent renews at 8 alone", check = Checks.rules, path = RENEWALS,
+		edits = { { "explosion = { DAMAGE, from = 8, talent", "explosion = { DAMAGE, from = 8, to = 8, talent" } } },
+	{ name = "the power maul's explosion counts for the Ogryn's talent", check = Checks.rules, path = RENEWALS,
+		edits = { { ", except = \"powermaul_explosion\" }", " }" } } },
+	{ name = "a profile without on_hit procs fires the talents", check = Checks.rules, path = RENEWALS,
+		edits = { { "if rules and not NO_PROC[profile] then", "if rules then" } } },
+	{ name = "any talent will do", check = Checks.rules, path = RENEWALS,
+		edits = { { "if tier_of and tier_of(extension, talent) ~= nil then", "if tier_of then" } } },
+	{ name = "a talent is asked of whoever left", check = Checks.rules, path = RENEWALS, raises = true,
+		edits = { { "local tier_of = extension and extension.buff_template_tier", "local tier_of = extension.buff_template_tier" } } },
+	{ name = "an enemy is asked for components", check = Checks.rules, path = RENEWALS, raises = true,
+		edits = { { "\tif not read_component then\n", "\tif not extension then\n" } } },
+	{ name = "a weapon the attacker does not have is read", check = Checks.rules, path = RENEWALS, raises = true,
+		edits = { { "return weapon ~= nil and (", "return (" } } },
+	{ name = "an action the attacker does not have is read", check = Checks.rules, path = RENEWALS, raises = true,
+		edits = { { "return action ~= nil and action", "return action" } } },
+	{ name = "the attacker is not asked", check = Checks.rules, path = RENEWALS,
+		edits = { { "if renews and (not rule.attacker or attacker_has(rule, entry.attacking_unit)) then", "if renews then" } } },
+	{ name = "the Chordclaw's stab needs no damage", check = Checks.rules, path = RENEWALS,
+		edits = { { "chordclaw_stab_bleed = { DAMAGE }", "chordclaw_stab_bleed = { ANY_HIT }" } } },
+	{ name = "the Chordclaw's stab does not count on a shield", check = Checks.rules, path = RENEWALS,
+		edits = { { "chordclaw_stab_bleed = { DAMAGE }", "chordclaw_stab_bleed = { DAMAGING_HIT }" } } },
+	{ name = "Empyric Shock for a Psyker without the talent", check = Checks.rules, path = RENEWALS,
+		edits = { { "force_staff_primary = { ANY_HIT, talent = \"psyker_force_staff_quick_attack_bonus\" }",
+			"force_staff_primary = { ANY_HIT }" } } },
+	{ name = "a flag's rule reaches one profile only", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\t\t\t\tif profile[flag] then\n", "\t\t\t\t\tif profile[flag] and not found then\n" } } },
+	{ name = "the saw's hit on a shield renews", check = Checks.rules, path = RENEWALS,
+		edits = { { "local SAW_HIT = { UNSHIELDED_HIT }", "local SAW_HIT = { ANY_HIT }" } } },
+	{ name = "the saw's hit needs damage", check = Checks.rules, path = RENEWALS,
+		edits = { { "local SAW_HIT = { UNSHIELDED_HIT }", "local SAW_HIT = { DAMAGING_HIT }" } } },
+	{ name = "the saw's hit counts when its shield took it in", check = Checks.rules, path = RENEWALS,
+		edits = { { "result ~= \"shield_blocked\" and result ~= \"shield_absorbed\"", "result ~= \"shield_blocked\"" } } },
+	{ name = "the rip needs no damage", check = Checks.rules, path = RENEWALS,
+		edits = { { "saw_heavy_sticky_ap_rip = { DAMAGE }", "saw_heavy_sticky_ap_rip = SAW_HIT" } } },
+	{ name = "the combat sword renews at 2", check = Checks.rules, path = RENEWALS,
+		edits = { { "{ ANY_HIT, from = 1, to = 1 }", "{ ANY_HIT, from = 1, to = 2 }" } } },
+	{ name = "every shell is a special one", check = Checks.rules, path = RENEWALS,
+		edits = { { "action.special_active_at_start == true", "action.special_active_at_start ~= nil" } } },
+	{ name = "a new state starts with stacks", check = Checks.rules, path = STATUS,
+		edits = { { "hit_n = filled(TIMER.slots, 0)", "hit_n = filled(TIMER.slots, 10)" } } },
+	{ name = "a reused state keeps its stacks", check = Checks.rules, path = STATUS,
+		edits = { { "hits[slot], hit_n[slot], hit_start[slot], hit_wait[slot] = false, 0, false, false",
+			"hits[slot], hit_start[slot], hit_wait[slot] = false, false, false" } } },
+
+	-- A removal.
+	{ name = "a removal keeps the hits", check = Checks.drains, path = STATUS,
+		edits = { { "hits[slot] = hits[slot] and now and now - duration or false\n", "" } } },
+	{ name = "a hit after a removal counts at once", check = Checks.drains, path = STATUS,
+		edits = { { "hit_wait[slot] = now and now + S_INTERVAL[s] + STALL_SLACK or false", "hit_wait[slot] = false" } } },
+	{ name = "the wait is as short as an interval", check = Checks.drains, path = STATUS,
+		edits = { { "now + S_INTERVAL[s] + STALL_SLACK or false", "now + S_INTERVAL[s] - 0.05 or false" } } },
+	{ name = "every source waits for Burn's interval", check = Checks.drains, path = STATUS,
+		edits = { { "now + S_INTERVAL[s] + STALL_SLACK or false", "now + 0.5 + STALL_SLACK or false" } } },
+	{ name = "a hit in the wait is forgotten", check = Checks.drains, path = STATUS,
+		edits = { { "\t\t\t\t\t\twindow = 0\n\t\t\t\t\telse\n\t\t\t\t\t\thit = false\n",
+			"\t\t\t\t\t\twindow = 0\n\t\t\t\t\telse\n\t\t\t\t\t\thit, st.hits[slot] = false, false\n" } } },
+	{ name = "the wait never ends", check = Checks.drains, path = STATUS,
+		edits = { { "elseif not wait or now >= wait then", "elseif not wait then" } } },
+	{ name = "a stack gained leaves the wait", check = Checks.drains, path = STATUS,
+		edits = { { "hit_start[slot], hit_wait[slot] = start or false, false\n", "hit_start[slot] = start or false\n" } } },
+	{ name = "a new copy with fewer stacks is a removal", check = Checks.drains, path = STATUS,
+		edits = { { "\t\t\t\tif start ~= hit_start[slot] then\n",
+			"\t\t\t\tif start ~= hit_start[slot] and stacks >= hit_n[slot] then\n" } } },
+	{ name = "a reused state keeps its wait", check = Checks.drains, path = STATUS,
+		edits = { { "hits[slot], hit_n[slot], hit_start[slot], hit_wait[slot] = false, 0, false, false",
+			"hits[slot], hit_n[slot] = false, 0" } } },
+	{ name = "the removals are not counted from poll to poll", check = Checks.drains, path = STATUS,
+		edits = { { "hit_n[slot], wait = stacks, hit_wait[slot]", "hit_n[slot], wait = math.max(stacks, hit_n[slot]), hit_wait[slot]" } } },
+	{ name = "a window's stack less is a removal", check = Checks.drains, path = STATUS,
+		edits = { { "elseif stacks < hit_n[slot] and S_KIND[s] == 2 then", "elseif stacks < hit_n[slot] then" },
+			{ "now + S_INTERVAL[s] + STALL_SLACK or false", "now + (S_INTERVAL[s] or 0) + STALL_SLACK or false" } } },
+	{ name = "a removal makes a joined copy known", check = Checks.drains, path = STATUS,
+		edits = { { "hits[slot] = hits[slot] and now and now - duration or false", "hits[slot] = now and now - duration or false" } } },
+	{ name = "a removal makes a joined copy unknown again", check = Checks.drains, path = STATUS,
+		edits = { { "hits[slot] = hits[slot] and now and now - duration or false", "hits[slot] = false" } } },
+	{ name = "a joined copy in the wait is unknown", check = Checks.drains, path = STATUS,
+		edits = { { "\t\t\t\t\telseif joined then\n\t\t\t\t\t\twindow = 0\n", "" } } },
+	{ name = "a joined copy in the wait counts from its arrival", check = Checks.drains, path = STATUS,
+		edits = { { "\t\t\t\t\telseif joined then\n\t\t\t\t\t\twindow = 0\n", "\t\t\t\t\telseif joined then\n" } } },
+	{ name = "a held drain turns to ?", check = Checks.drains, path = STATUS,
+		edits = { { "S_STALLS[s] = not S_SLOT[s] or cap == 1", "S_STALLS[s] = true" } } },
+	{ name = "the toxins have no slot", check = Checks.drains, path = RENEWALS,
+		edits = { { "\t{ \"neurotoxin_interval_buff3\", {} },\n", "" } } },
 
 	{ name = "a hit is dated on the main clock", check = Checks.records, path = RECORDS,
 		edits = { { "\t\t\thit_t = hit_t - (t - last_t) * 0.5\n", "\t\t\thit_t = t - (t - last_t) * 0.5\n" } } },
@@ -593,6 +1177,9 @@ Checks.MUTANTS = {
 	{ name = "a unit keeps its first target's state", check = Checks.boss, path = CORE,
 		edits = { { "BOSS_STATES[unit] = state\n",
 			"BOSS_STATES[unit] = BOSS_STATES[unit] or state\n" } } },
+	{ name = "the attacker's extensions are not found", check = Checks.boss, path = CORE,
+		edits = { { "\thas_extension = ScriptUnit_has_extension,\n",
+			"\thas_extension = function()\n\t\treturn nil\n\tend,\n" } } },
 	{ name = "a boss bar's state is entered once", check = Checks.boss, path = CORE,
 		edits = { { "\t\t\tBOSS_STATES[unit] = state\n", "\t\t\tBOSS_STATES[unit] = state.polls == 1 and state or nil\n" } } },
 }

@@ -516,6 +516,7 @@ local function log_warning(message)
 end
 
 Renewals.init({
+	has_extension = ScriptUnit_has_extension,
 	-- Loaded with BuffTemplates (buff_utils.lua:5), so nothing new loads.
 	damage_profiles = function()
 		return require("scripts/settings/damage/damage_profile_templates")

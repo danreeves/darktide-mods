@@ -548,8 +548,9 @@ Mutants.ENGINE = {
 -- Warpfire and Toxin timed (support/timed_registry.lua): windows below and at their silent points,
 -- a copy run out, silent_at, Brittleness's floors, short and long drains, Toxin's maximum, the stall
 -- counter (per state, set at the first tail poll, its budgets, the long windows' stacks), the texts,
--- the hot-join mark, the peer read per poll. Values worked out by hand. Returns nil or the first problem; an error is a
--- problem too.
+-- the hot-join mark, the peer read per poll. All of it without hits (Engine.NO_HITS), the rules of a
+-- source whose renewals a client never sees; those with hits are support/renewal_checks.lua's. Values
+-- worked out by hand. Returns nil or the first problem; an error is a problem too.
 function Mutants.client_check(t, sources)
 	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
 	local Timed = dofile(t.root .. "tests/Healthbars/support/timed_registry.lua")
@@ -557,7 +558,8 @@ function Mutants.client_check(t, sources)
 
 	local function run()
 		local default = Engine.new(t, { sources = sources }).Status.DEFAULT_REGISTRY
-		local engine = Engine.new(t, { sources = sources, registry = Timed.registry(default), settings = Timed.SETTINGS })
+		local engine = Engine.new(t, { sources = sources, registry = Timed.registry(default), settings = Timed.SETTINGS,
+			renewals = Engine.NO_HITS })
 		local fake = engine:fake({ expire = false, is_server = false })
 		local st = engine:state()
 

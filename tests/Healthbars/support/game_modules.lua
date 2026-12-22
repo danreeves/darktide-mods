@@ -40,16 +40,30 @@ return {
 		return dofile(env.root .. "tests/Healthbars/fixtures/buff_templates.lua").templates
 	end,
 
-	-- DamageProfileTemplates: the Phosphor Blast Pistol's two profiles, its burn's tick and a melee one,
-	-- each with its name (damage_profile_templates.lua:85-87); test_audit.lua holds the first two
-	-- against the game's.
+	-- DamageProfileTemplates: the profiles of the hits that renew a timed source (HealthbarsRenewals.lua),
+	-- the burn's tick, a melee one and an explosion without rules, each with its name
+	-- (damage_profile_templates.lua:85-87) and the two flags the mod reads; test_audit.lua holds the names
+	-- and the flags against the game's.
 	["scripts/settings/damage/damage_profile_templates"] = function()
-		local templates = { phosphor_pistol_m1_m1_dmg = {}, phosphor_pistol_backblast_explosion = {},
-			phosphor_burning = {}, light_combatsword = {} }
+		local templates = {}
 
-		for name, template in pairs(templates) do
-			template.name = name
+		for name in ([[phosphor_pistol_m1_m1_dmg phosphor_pistol_backblast_explosion phosphor_burning
+			default_flamer_assault default_flamer_assault_burst default_flamer_pistol_assault
+			default_flamer_pistol_assault_double default_flamer_pistol_assault_burst
+			default_flamer_pistol_assault_burst_double companion_servo_skull_flamer
+			default_companion_servo_skull_lasgun_killshot improved_companion_servo_skull_lasgun_killshot
+			shotgun_assault_burninating maul_2h_light_tank maul_2h_light_pushfollow maul_2h_heavy_tank
+			maul_2h_light_smiter maul_2h_heavy_smiter maul_2h_p1_m1_special_shout default_warpfire_assault
+			default_warpfire_assault_burst chordclaw_stab_bleed force_staff_ball saw_light_linesman_ap
+			saw_light_smiter_ap saw_heavy_linesman_ap saw_heavy_sticky_ap saw_heavy_sticky_ap_rip
+			light_combatsword_p2_special shotgun_p4_m2 light_combatsword frag_grenade
+			powermaul_explosion]]):gmatch("%S+") do
+			templates[name] = { name = name }
 		end
+
+		templates.force_staff_ball.force_staff_primary = true
+		templates.default_warpfire_assault_burst.force_staff_primary = true
+		templates.saw_heavy_sticky_ap_rip.skip_on_hit_proc = true
 
 		return templates
 	end,

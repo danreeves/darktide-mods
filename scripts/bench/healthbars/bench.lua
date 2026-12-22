@@ -379,12 +379,24 @@ package.preload["scripts/settings/buff/buff_templates"] = function() return BUFF
 -- The game's DamageProfileTemplates, for the reports of the fight's hits and what a client's Time (s)
 -- looks up of them (HealthbarsRenewals.lua): the fight's shot, a rifle's, which renews nothing, and
 -- the profiles of the mod's rules that no hit here has.
-local DAMAGE_PROFILES = { default_lasgun_killshot = {}, phosphor_pistol_m1_m1_dmg = {},
-	phosphor_pistol_backblast_explosion = {} }
+local DAMAGE_PROFILES = {}
 
-for name, profile in pairs(DAMAGE_PROFILES) do
-	profile.name = name
+for name in ([[default_lasgun_killshot phosphor_pistol_m1_m1_dmg phosphor_pistol_backblast_explosion
+	default_flamer_assault default_flamer_assault_burst default_flamer_pistol_assault
+	default_flamer_pistol_assault_double default_flamer_pistol_assault_burst
+	default_flamer_pistol_assault_burst_double companion_servo_skull_flamer
+	default_companion_servo_skull_lasgun_killshot improved_companion_servo_skull_lasgun_killshot
+	shotgun_assault_burninating maul_2h_light_tank maul_2h_light_pushfollow maul_2h_heavy_tank
+	maul_2h_light_smiter maul_2h_heavy_smiter maul_2h_p1_m1_special_shout default_warpfire_assault
+	default_warpfire_assault_burst chordclaw_stab_bleed force_staff_ball saw_light_linesman_ap
+	saw_light_smiter_ap saw_heavy_linesman_ap saw_heavy_sticky_ap saw_heavy_sticky_ap_rip
+	light_combatsword_p2_special shotgun_p4_m2 powermaul_explosion]]):gmatch("%S+") do
+	DAMAGE_PROFILES[name] = { name = name }
 end
+
+DAMAGE_PROFILES.force_staff_ball.force_staff_primary = true
+DAMAGE_PROFILES.default_warpfire_assault_burst.force_staff_primary = true
+DAMAGE_PROFILES.saw_heavy_sticky_ap_rip.skip_on_hit_proc = true
 
 package.preload["scripts/settings/damage/damage_profile_templates"] = function() return DAMAGE_PROFILES end
 
