@@ -35,15 +35,13 @@
 --   NONE      no time: no duration, a host window at progress 0 (only the frame with t = S + D)
 --   EXACT     a time the reader can know: a host's window p x D and drain (below); a client's window
 --             below its silent point K while p > 0
---   ESTIMATE  a client's drain: the window plus one interval per stack; a client's window at or above K
---             of a source with hits (Ref.RENEWS), counted from the later of its copy's start and its
---             last hit, and one that ran out at most RUN_OUT ago; a host drain without the fields or the
---             clock it needs
---   TAIL      (source only) a client's long-window drain after its window: an estimate while the
---             entry's stacks keep changing (the stall counter, Ref.stall). Not for a source of
---             Ref.RENEWS with room for several stacks: they still need their intervals, so that one holds
---   UNKNOWN   paused; a client's window, or its long-window drain during its window, at or above K
---             without hits; a client's window that ran out longer ago; a hot-join copy without a hit; a
+--   ESTIMATE  a client's drain: the window plus one interval per stack; a client's window at or above K,
+--             counted from the later of its copy's start and its last hit (Ref.RENEWS), and one that ran
+--             out at most RUN_OUT ago; a host drain without the fields or the clock it needs
+--   TAIL      (source only) a client's drain of one stack at most and a long window, that window over:
+--             an estimate until the stall counter (Ref.stall) runs out. Several stacks still need their
+--             intervals, so their estimate holds
+--   UNKNOWN   paused; a client's window that ran out longer ago; a hot-join copy without a hit; a
 --             stalled tail
 -- The host drain: W = S + D; T1 = N if N >= W, else N + ceil((W - N) / I) x I (the first tick at or
 -- after W if none drifts); left = max(T1 - t, MIN_LEFT) + (n - 1) x I.
@@ -80,7 +78,8 @@ Ref.REMOVAL_SLACK = 0.4
 
 -- Which hits renew a source, by its template: a function of one report and the source's stacks at the
 -- last poll. A report: { profile = its damage profile's name, damage, result, type = its attack type or
--- nil, attacker = support/status_engine.lua's attacker or nil }. Written from the appliers:
+-- nil, crit, weakspot, attacker = support/status_engine.lua's attacker or nil, enemy = the one hit, likewise }.
+-- Written from the appliers:
 -- * Phosphor: weapon_buff_templates.lua:2440-2471; phosphor_pistol_explosion_templates.lua:12-22;
 --   weapon_system.lua:335-339; check_proc_functions.lua:469-471.
 -- * Burn: the flamers at maxima of 8 to 16 (action_shoot_flamer_gas.lua:396-404,
@@ -92,9 +91,15 @@ Ref.REMOVAL_SLACK = 0.4
 --   ogryn_buff_templates.lua:2412-2446), whose procs a profile with skip_on_hit_proc does not fire
 --   (attack.lua:602).
 -- * Warpfire: Purgatus at 8 to 16. Chordclaw Bleed: the stab's damage
---   (cryptic_damage_profile_templates.lua:340-344). Toxins: none.
+--   (cryptic_damage_profile_templates.lua:340-344). Toxins, and two
+--   talents of Hive Scum in no talent tree: none.
 -- * Empyric Shock: psyker_buff_templates.lua:3548-3565. The saw: weapon_buff_templates.lua:1909-1993; the
 --   combat sword's special at 1: :860-875; the shotgun's special shell: action_shoot_pellets.lua:700-767.
+-- * Blessings (Ref.BLESSINGS), and three talents' Brittleness from its cap: the arc grenade
+--   (arc_grenade_chain_lightning_source.lua:66-84), the Dauntless's drone on elites
+--   (proximity_dauntless_area_buff_drone.lua:377-392), the Arbitrator's dog
+--   (adamant_buff_templates.lua:2735-2759). A weapon that applies it with every hit and makes the enemy
+--   bleed (the chainaxe) also with the bleed's ticks, whose item it is (weapon_buff_templates.lua:273-276).
 local FLAMERS = { default_flamer_assault = true, default_flamer_assault_burst = true,
 	default_flamer_pistol_assault = true, default_flamer_pistol_assault_double = true,
 	default_flamer_pistol_assault_burst = true, default_flamer_pistol_assault_burst_double = true }
@@ -136,8 +141,138 @@ local function component(report, name, field)
 	return components and components[name] and components[name][field]
 end
 
-local function never()
+local function set_of(names)
+	local set = {}
+
+	for name in names:gmatch("%S+") do
+		set[name] = true
+	end
+
+	return set
+end
+
+-- Which hits are made with the weapon in hand: a melee attack, a push or a shot that is none of these (the
+-- body's, an ability's, a companion's, something thrown), or one of the weapons' own blasts and waves.
+local NOT_THE_WEAPON = set_of([[zealot_dash_impact ogryn_charge_impact ogryn_charge_impact_damage
+	adamant_charge_impact slide_knockdown ogryn_dodge_impact push_test psyker_shield_stagger dauntless_whip
+	dauntless_whip_flay hordes_buff_damage_reflection_hit hordes_buff_high_damage_reflection_hit
+	default_companion_servo_skull_lasgun_killshot improved_companion_servo_skull_lasgun_killshot
+	companion_servo_skull_flamer zealot_throwing_knives psyker_throwing_knives krak_grenade_impact]])
+local SHOT_BLASTS = set_of([[close_gauntlet_demolitions close_special_gauntlet_demolitions
+	default_gauntlet_demolitions ogryn_thumper_p1_m2_close ogryn_thumper_p1_m2_close_instant
+	ogryn_thumper_p1_m2_default ogryn_thumper_p1_m2_default_instant]])
+local BLASTS = set_of([[powermaul_explosion powermaul_explosion_outer powermaul_explosion_m2
+	powermaul_explosion_outer_m2 ogryn_powermaul_explosion ogryn_powermaul_explosion_outer
+	powermaul_shield_block_special powermaul_p3_pushfollow_special powermaul_p3_arc_chain_lightning_link_damage
+	close_force_staff_demolition default_force_staff_demolition close_force_staff_p4_demolition
+	force_staff_p4_demolition]])
+-- The profiles of a weapon's special attack (weapon_special) and those without an on_hit proc that the
+-- tests use.
+local SPECIALS = set_of("heavy_powersword_active light_combatsword_p2_special maul_2h_p1_m1_special_shout")
+local NO_PROCS = set_of("saw_heavy_sticky_ap_rip powermaul_weapon_special")
+
+local function by_weapon(report)
+	local kind, profile = report.type, report.profile
+
+	return (kind == "melee" or kind == "push" or kind == "ranged") and not NOT_THE_WEAPON[profile] and
+		not NO_PROCS[profile] or BLASTS[profile] == true or SHOT_BLASTS[profile] == true
+end
+
+local function by_shot(report)
+	return report.type == "ranged" or SHOT_BLASTS[report.profile] == true
+end
+
+-- The blessings support/status_engine.lua's items carry (Engine.BLESSINGS), by its names: the source, the
+-- stacks at which a hit renews it by tier (its own maximum, or the source's stack cap when that is lower) and
+-- what the hit must be beyond one by the weapon.
+-- No weapon with Skullcrusher or Thunderstrike shoots.
+local function no_shot(report)
+	return report.type ~= "ranged"
+end
+
+Ref.BLESSINGS = {
+	skull = { "increase_damage_received_while_staggered", 8, no_shot },
+	thunder = { "increase_impact_received_while_staggered", 8, no_shot },
+	rend = { "rending_debuff", 16 },
+	rend_ranged = { "rending_debuff", 16, by_shot },
+	rend_charged = { "rending_debuff", 16, by_shot },
+	rend_weakspot = { "rending_debuff", 16, function(report)
+		return report.weakspot == true
+	end },
+	rend_special = { "rending_debuff", 16, function(report)
+		return SPECIALS[report.profile] == true
+	end },
+	rend_bash = { "rending_debuff", 16, function(report)
+		return report.type == "melee"
+	end },
+	-- The push follow-up is blunt.
+	rend_crowbar = { "rending_debuff", 16, function(report)
+		return report.type == "melee" and report.profile ~= "light_crowbar_tank" and component(report, "slot_primary", "special_active") == true
+	end },
+	rend_blast = { "rending_debuff", 16, function(report)
+		return report.type == "explosion"
+	end },
+	rend_flame = { "rending_burn_debuff", 20, function(report)
+		return FLAMERS[report.profile] == true or report.profile:find("^default_warpfire_assault") ~= nil
+	end },
+	rend_maul = { "rending_burn_debuff", 20, function(report)
+		return report.type == "melee"
+	end },
+	burn_crit = { "flamer_assault", { 3, 6, 9, 12 }, function(report)
+		return report.crit == true and report.damage > 0 and by_shot(report)
+	end },
+	burn_pistol = { "flamer_assault", { 4, 9, 12, 15 }, function(report)
+		return report.crit == true and report.damage > 0 and by_shot(report)
+	end },
+	warp_staff = { "warp_fire", 6, function(report)
+		return report.crit == true and (report.type == "explosion" or by_shot(report))
+	end },
+	warp_sword = { "warp_fire", { 3, 6, 9, 12 }, function(report)
+		return report.crit == true and report.damage > 0 and
+			(report.type == "melee" or report.profile:find("^forcesword_force_slash_") ~= nil)
+	end },
+}
+
+-- The blessings of the weapon in the attacker's hand.
+local function in_hand(report)
+	local slot = component(report, "inventory", "wielded_slot")
+	local item = slot and report.attacker.items and report.attacker.items[slot]
+
+	return item and item.traits or {}
+end
+
+-- Whether that weapon has the blessing `name` of support/status_engine.lua's.
+local function carries(report, name)
+	for _, trait in ipairs(in_hand(report)) do
+		if trait.id:match("[^/]+$") == name then
+			return true
+		end
+	end
+
 	return false
+end
+
+-- Whether it has a blessing that renews `source` at `stacks` with this hit.
+local function blessed(report, source, stacks)
+	for _, trait in ipairs(in_hand(report)) do
+		local blessing = Ref.BLESSINGS[trait.id:match("[^/]+$")]
+
+		if blessing and blessing[1] == source and by_weapon(report) then
+			local at = blessing[2]
+
+			if stacks == (type(at) == "table" and at[trait.rarity] or at) and (not blessing[3] or blessing[3](report)) then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function has_rule(report, name)
+	local attacker = report.attacker
+
+	return attacker ~= nil and attacker.talents ~= nil and attacker.rules ~= nil and attacker.rules[name] == true
 end
 
 Ref.RENEWS = {
@@ -166,19 +301,16 @@ Ref.RENEWS = {
 			stacks >= 8 and stacks <= 16 and FLAMERS[profile] == true or
 			stacks >= 8 and SKULL_SHOTS[profile] == true and skull_burns(report) or
 			stacks >= 8 and report.type == "explosion" and report.damage > 0 and profile ~= "powermaul_explosion" and
-				has_talent(report, "ogryn_explosions_burn")
+				has_talent(report, "ogryn_explosions_burn") or blessed(report, "flamer_assault", stacks)
 	end,
 	warp_fire = function(report, stacks)
 		return stacks >= 8 and stacks <= 16 and
-			(report.profile == "default_warpfire_assault" or report.profile == "default_warpfire_assault_burst")
+			(report.profile == "default_warpfire_assault" or report.profile == "default_warpfire_assault_burst") or
+			blessed(report, "warp_fire", stacks)
 	end,
 	bleed_long = function(report)
 		return report.profile == "chordclaw_stab_bleed" and report.damage > 0
 	end,
-	neurotoxin_interval_buff = never,
-	neurotoxin_interval_buff2 = never,
-	neurotoxin_interval_buff3 = never,
-	exploding_toxin_interval_buff = never,
 	psyker_force_staff_quick_attack_debuff = function(report)
 		return PRIMARY_STAFF_ATTACKS[report.profile] == true and
 			has_talent(report, "psyker_force_staff_quick_attack_bonus")
@@ -195,6 +327,25 @@ Ref.RENEWS = {
 	end,
 	shotgun_special_rending_debuff = function(report)
 		return report.profile == "shotgun_p4_m2" and component(report, "weapon_action", "special_active_at_start") == true
+	end,
+	increase_damage_received_while_staggered = function(report, stacks)
+		return blessed(report, "increase_damage_received_while_staggered", stacks)
+	end,
+	increase_impact_received_while_staggered = function(report, stacks)
+		return blessed(report, "increase_impact_received_while_staggered", stacks)
+	end,
+	rending_debuff = function(report, stacks)
+		local profile = report.profile
+
+		return stacks == 16 and (profile == "arc_grenade_chain_jump_damage" and
+			has_rule(report, "cryptic_arc_grenade_gives_brittleness") or profile == "dauntless_buff_drone" and
+			has_rule(report, "dauntless_buff_drone_brittleness") and report.enemy ~= nil and report.enemy.elite == true or
+			profile == "adamant_companion_initial_pounce" and has_talent(report, "adamant_dog_applies_brittleness") or
+			profile == "bleeding" and carries(report, "rend") and carries(report, "other")) or
+			blessed(report, "rending_debuff", stacks)
+	end,
+	rending_burn_debuff = function(report, stacks)
+		return blessed(report, "rending_burn_debuff", stacks)
 	end,
 }
 -- The largest start offset an applier gives a template (seconds the server's copy starts after the
@@ -274,9 +425,10 @@ local function remembered(memory, name)
 	return own
 end
 
--- One attack report (above) on the enemy that a client read at `t`. A DoT's tick is no hit.
+-- One attack report (above) on the enemy that a client read at `t`. A DoT's tick is no hit but a bleed's, and
+-- the drone's pulse comes as one.
 function Ref.note(memory, report, t)
-	if report.type == "buff" then
+	if report.type == "buff" and report.profile ~= "dauntless_buff_drone" and report.profile ~= "bleeding" then
 		return
 	end
 
@@ -386,7 +538,7 @@ end
 -- One source at one poll: facts `f` (Ref.facts), reading `r` (Ref.read) with stacks > 0, `peer`
 -- "host" or "client", `join_until` the hot-join mark (false or a time; client only), r.hit the last
 -- renewing hit a client saw (nil: none). Returns class, seconds (EXACT, ESTIMATE, TAIL) and, for a
--- client's UNKNOWN or ESTIMATE window, its floor: how long the source lasts at least, which a minimum's
+-- client's ESTIMATE window, its floor: how long the source lasts at least, which a minimum's
 -- combine needs (a client's copy runs at most as long as the server's).
 function Ref.source(f, r, peer, join_until)
 	if not f.timed then
@@ -394,7 +546,7 @@ function Ref.source(f, r, peer, join_until)
 	end
 
 	if f.pause and r.paused then
-		return UNKNOWN, nil, 0
+		return UNKNOWN
 	end
 
 	local p, D, n = r.progress, r.duration, r.stacks
@@ -424,26 +576,23 @@ function Ref.source(f, r, peer, join_until)
 	local t = r.now
 	local joined = join_until and type(r.start) == "number" and r.start <= join_until
 	local copy_left = not joined and p * D or 0
-	-- What a hit adds: below K a renewal is a stack gained, which moves the copy's own start. Without a
-	-- start nobody knows whether the hit is this copy's.
-	local hit = f.hits and (n >= f.silent or joined) and t and r.hit or nil
+	-- What a hit adds: below K a renewal is a stack gained, which moves the copy's own start; but the stacks of
+	-- a window that ended at K go one by one. Without a start nobody knows whether the hit is this copy's.
+	local hit = f.hits and (n >= f.silent or joined or not f.drain and copy_left <= 0) and t and r.hit or nil
 
 	if hit and not joined and not (r.start and hit > r.start) then
 		hit = nil
 	end
 
 	if joined and not hit then
-		return UNKNOWN, nil, 0
+		return UNKNOWN
 	end
 
 	local left = hit and math.max(hit + D - t, 0) or copy_left
-	local known = f.hits or n < f.silent
 
 	if not f.drain then
 		if left > 0 then
-			if not known then
-				return UNKNOWN, nil, left
-			elseif n < f.silent and not hit then
+			if n < f.silent and not hit then
 				return EXACT, left
 			end
 
@@ -452,82 +601,56 @@ function Ref.source(f, r, peer, join_until)
 
 		local ended = hit and hit + D or r.start and r.start + D
 
-		if known and ended and t and t - ended <= Ref.RUN_OUT then
+		if ended and t and t - ended <= Ref.RUN_OUT then
 			return ESTIMATE, Ref.MIN_LEFT, 0
 		end
 
-		return UNKNOWN, nil, 0
+		return UNKNOWN
 	end
 
-	local estimate = left + n * f.interval
-
-	if f.short or left > 0 and known then
-		return ESTIMATE, estimate
-	elseif left > 0 then
-		return UNKNOWN, nil, 0
-	elseif f.hits and not f.single then
-		return ESTIMATE, estimate
-	end
-
-	return TAIL, estimate
+	-- One stack alone, its window over, needs nothing for certain.
+	return left <= 0 and f.single and not f.short and TAIL or ESTIMATE, left + n * f.interval
 end
 
--- The stall counter's budget for an entry: the smallest whole number of polls covering the largest
--- interval of its long-window drains (the longest a client waits for the next replicated removal),
--- plus their largest start offset, plus STALL_SLACK; false without a long-window drain. `facts` is an
--- array of Ref.facts. A sum a hair above a whole number of polls does not add one.
+-- The stall counter's budget for an entry: the smallest whole number of polls covering the interval of its
+-- drain that holds one stack at most, plus STALL_SLACK; false without one. `facts` is an array of Ref.facts.
+-- A sum a hair above a whole number of polls does not add one.
 function Ref.stall_budget(facts)
-	local interval, offset = false, 0
+	local interval = false
 
 	for i = 1, #facts do
 		local f = facts[i]
 
-		if f.drain and not f.short then
+		if f.drain and f.single and not f.short then
 			interval = math.max(interval or 0, f.interval)
-			offset = math.max(offset, f.offset)
 		end
 	end
 
-	if not interval then
-		return false
-	end
-
-	return math.ceil((interval + offset + Ref.STALL_SLACK) / Ref.POLL - 1e-9)
+	return interval and math.ceil((interval + Ref.STALL_SLACK) / Ref.POLL - 1e-9)
 end
 
 -- A new stall counter for one entry on one enemy.
 function Ref.new_stall()
-	return { counter = false, sum = 0, active = false }
+	return { counter = false, active = false }
 end
 
--- One poll of an entry's stall counter, for a client: in a long-window drain's tail its copy's window
--- is over and only replicated removals move it, so while they keep coming the estimate holds, and a
--- stop longer than the budget means the server renewed it unseen. `tail`: every long-window drain of
--- the entry with stacks is in its tail (and one has stacks); `sum`: the stacks of its long-window
--- drains (a short drain's own removals would hide a long one's renewal);
--- `budget`: Ref.stall_budget. The counter starts again at the budget when it was false, when the
--- entry was not active at the last poll, or when the sum changed; otherwise it counts down to 0,
--- where the time is unknown until the sum changes. Outside the tail it is false. Returns whether the
--- time is unknown. Call Ref.stall_inactive for a poll where the entry is not active.
-function Ref.stall(state, tail, sum, budget)
-	local stalled = false
-
-	if tail then
-		if state.counter == false or not state.active or sum ~= state.sum then
-			state.counter = budget
-		elseif state.counter > 0 then
-			state.counter = state.counter - 1
-		end
-
-		stalled = state.counter == 0
-	else
+-- One poll of an entry's stall counter, for a client: `tail`: a single stack's window is over, so its
+-- removal comes within an interval and the jitter, unless the server renewed it unseen; `budget`:
+-- Ref.stall_budget. The counter starts at the budget when it was false or the entry was not active at the
+-- last poll; otherwise it counts down to 0, where the time is unknown. Outside the tail it is false. Returns
+-- whether the time is unknown. Call Ref.stall_inactive for a poll where the entry is not active.
+function Ref.stall(state, tail, budget)
+	if not tail then
 		state.counter = false
+	elseif state.counter == false or not state.active then
+		state.counter = budget
+	elseif state.counter > 0 then
+		state.counter = state.counter - 1
 	end
 
-	state.sum = sum
 	state.active = true
 
-	return stalled
+	return state.counter == 0
 end
 
 function Ref.stall_inactive(state)
@@ -569,9 +692,8 @@ function Ref.combine(kind, results, stalled)
 		return class, best
 	end
 
-	-- The soonest number, exact or not; the least an unknown source lasts, and the least an estimated one.
-	local best_exact, best = math.huge, math.huge
-	local unknown_floor, estimate_floor, unknown = math.huge, math.huge, false
+	-- The soonest number, exact or not; the least an estimated source lasts. An unknown one may end first.
+	local best_exact, best, estimate_floor = math.huge, math.huge, math.huge
 
 	for i = 1, #results do
 		local r = results[i]
@@ -583,19 +705,16 @@ function Ref.combine(kind, results, stalled)
 			best = math.min(best, r[2])
 			estimate_floor = math.min(estimate_floor, r[3] or 0)
 		elseif c == UNKNOWN then
-			unknown = true
-			unknown_floor = math.min(unknown_floor, r[3] or 0)
+			return UNKNOWN
 		elseif c ~= NONE then
 			error("timer_reference: a " .. c .. " source in a minimum's entry")
 		end
 	end
 
-	if best_exact ~= math.huge and best_exact <= math.min(unknown_floor, estimate_floor) then
+	if best_exact ~= math.huge and best_exact <= estimate_floor then
 		return EXACT, best_exact
-	elseif best ~= math.huge and best <= unknown_floor then
+	elseif best ~= math.huge then
 		return ESTIMATE, best
-	elseif unknown then
-		return UNKNOWN
 	end
 
 	return NONE
@@ -603,31 +722,22 @@ end
 
 -- An entry at one poll: `kind` "min" or "max", `sources` an array of { facts, reading } for its
 -- sources with stacks, `peer` and `join_until` as Ref.source; for a client's "max" entry `stall` its
--- stall state (Ref.new_stall) and `budget` (Ref.stall_budget): the counter runs while every
--- long-window drain with stacks is in its tail, over the sum of their stacks. Returns class and
--- seconds, as Ref.combine.
+-- stall state (Ref.new_stall) and `budget` (Ref.stall_budget): the counter runs while a source is in its
+-- TAIL. Returns class and seconds, as Ref.combine.
 function Ref.entry(kind, sources, peer, join_until, stall, budget)
-	local results, long, tail, sum = {}, false, true, 0
+	local results, tail = {}, false
 
 	for k = 1, #sources do
 		local f, r = sources[k][1], sources[k][2]
 		local class, seconds, floor = Ref.source(f, r, peer, join_until)
 
-		results[k] = { class, seconds, floor }
-
-		if f.drain and not f.short then
-			long, sum = true, sum + r.stacks
-
-			if class ~= TAIL then
-				tail = false
-			end
-		end
+		results[k], tail = { class, seconds, floor }, tail or class == TAIL
 	end
 
 	local stalled = false
 
 	if kind == "max" and peer == "client" and stall then
-		stalled = Ref.stall(stall, long and tail, sum, budget)
+		stalled = Ref.stall(stall, tail, budget)
 	end
 
 	return Ref.combine(kind, results, stalled)
@@ -685,8 +795,7 @@ end
 -- counts the first removal a full interval after the copy's window, and the server's first tick
 -- after its window comes within I + f, every later one within I + f of the one before
 -- (interval_buff.lua:30-48); removals arrive a delay after the server's. These hold while the copy is
--- in step with the server's buff: a long window renewed without a message is the stall counter's
--- (Ref.stall). Returns the open interval (low, high).
+-- in step with the server's buff. Returns the open interval (low, high).
 function Ref.client_bounds(kind, n, f, I, o, L, unseen)
 	if kind == "window" then
 		return -((o or 0) + f + L), 1 + Ref.POLL + f + L

@@ -7394,9 +7394,9 @@ return {
 		t.eq(fake:instance("flamer_assault"), nil, "Burn drained")
 	end },
 
-	{ "Time (s) on a client's boss bar: ? at a silent point, a number below it, a drain's estimate and its stalled tail, a write per changed text, never 0",
+	{ "Time (s) on a client's boss bar: a number below a silent point, an estimate at it, ? for a copy run out and a stalled tail, a write per changed text, never 0",
 		function(t)
-		local world = world_of(t, { settings = { skullcrusher_display = "time", chordclaw_bleed_display = "time" } })
+		local world = world_of(t, { settings = { skullcrusher_display = "time", phosphor_burn_display = "time" } })
 		local _, Layout = world:status()
 		local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
 		local seen, last, changes, writes = {}, nil, 0, 0
@@ -7405,17 +7405,17 @@ return {
 		-- out, until the server's removal arrives.
 		fake._is_server = false
 		fake:add("increase_damage_received_while_staggered", world.now, 7)
-		fake:add("bleed_long", world.now, 4)
+		fake:add("phosphor_burn", world.now)
 		world:start(unit)
 
-		for frame = 1, 60 * 5 do
-			-- Skullcrusher reaches its cap, 8, at 1.5 s, where a renewal is not sent: "?". Chordclaw
-			-- Bleed's copy ends its window at 2.5 s: its tail's estimate, 4 x 0.375 s, until its stall
-			-- counter, 8 polls without a removal, calls it unknown.
+		for frame = 1, 60 * 8 do
+			-- Skullcrusher reaches its cap, 8, at 1.5 s, where a renewal is not sent: an estimate, unknown
+			-- 0.6 s after its end at 6.5 s. Phosphor Burn's copy ends its window at 2.5 s: its tail's
+			-- estimate, until its stall counter, 10 polls without a removal, calls it unknown.
 			if frame == 90 then
 				fake:add("increase_damage_received_while_staggered", world.now)
 			elseif frame == 150 then
-				fake:set_progress("bleed_long", 0, world.now)
+				fake:set_progress("phosphor_burn", 0, world.now)
 			end
 
 			local before = Layout.counters.boss_writes
@@ -7446,7 +7446,7 @@ return {
 		end
 
 		t.eq(writes, changes + 1, "writes: one per changed text, after the first")
-		t.ok(seen["?"] and seen["~2"] and seen["~11"] and seen["5"], "the texts: a number, estimates and ?")
+		t.ok(seen["5"] and seen["~5"] and seen["~21"] and seen["?"], "the texts: a number, estimates and ?")
 		t.ok(seen["?"] > 200, "frames with ?: " .. tostring(seen["?"]))
 	end },
 }

@@ -365,19 +365,15 @@ return {
 		local profiles, others = Sites.names(engine.Renewals)
 		local pinned = dofile(t.root .. "tests/Healthbars/fixtures/hit_sites.lua")
 
-		t.same(profiles, { "chordclaw_stab_bleed", "companion_servo_skull_flamer",
-			"default_companion_servo_skull_lasgun_killshot", "default_flamer_assault", "default_flamer_assault_burst",
-			"default_flamer_pistol_assault", "default_flamer_pistol_assault_burst",
-			"default_flamer_pistol_assault_burst_double", "default_flamer_pistol_assault_double", "default_warpfire_assault",
-			"default_warpfire_assault_burst", "improved_companion_servo_skull_lasgun_killshot",
-			"light_combatsword_p2_special", "maul_2h_heavy_smiter", "maul_2h_heavy_tank", "maul_2h_light_pushfollow",
-			"maul_2h_light_smiter", "maul_2h_light_tank", "maul_2h_p1_m1_special_shout", "phosphor_pistol_backblast_explosion",
-			"phosphor_pistol_m1_m1_dmg", "powermaul_explosion", "saw_heavy_linesman_ap", "saw_heavy_sticky_ap",
-			"saw_heavy_sticky_ap_rip", "saw_light_linesman_ap", "saw_light_smiter_ap", "shotgun_assault_burninating",
-			"shotgun_p4_m2" })
-		t.same(others, { "cryptic_servo_skull_order", "cryptic_servo_skull_temporary_buff", "dauntless_passive_burn_on_melee_hit", "dauntless_passive_first_target_hit_gets_burn",
-			"force_staff_primary", "ogryn_explosions_burn", "psyker_force_staff_quick_attack_bonus", "saw_heavy_smiter_ap",
-			"shotgun_p3_m1_ads_special", "shotgun_p3_m1_hip_special", "veteran_crits_apply_rending" })
+		-- The fixture names each profile where the game defines it.
+		t.same(others, { "adamant_dog_applies_brittleness", "broker_passive_melee_apply_brittleness_stack",
+			"broker_passive_ranged_apply_brittleness_stack", "cryptic_arc_grenade_gives_brittleness",
+			"cryptic_servo_skull_order", "cryptic_servo_skull_temporary_buff", "dauntless_ability_whip_brittleness",
+			"dauntless_buff_drone_brittleness", "dauntless_passive_burn_on_melee_hit",
+			"dauntless_passive_first_target_hit_gets_burn", "force_staff_primary", "initial_pounce", "ogryn_explosions_burn",
+			"psyker_force_staff_quick_attack_bonus", "saw_heavy_smiter_ap", "saw_p1_coating_poison_bleed_plus_brittleness",
+			"saw_p1_coating_poison_burn_plus_brittleness", "shotgun_p3_m1_ads_special", "shotgun_p3_m1_hip_special",
+			"veteran_crits_apply_rending" })
 		t.eq(table.concat(Sites.scan_texts(files, profiles, others), "\n"), table.concat(pinned, "\n"),
 			"the game's appliers changed; check the rules of HealthbarsRenewals.lua, then write " ..
 			"fixtures/hit_sites.lua again")
@@ -400,7 +396,8 @@ return {
 		local definitions = "\n" .. table.concat(sources, "\n")
 
 		local function definition(name)
-			local clone_of = definitions:match("\ndamage_templates%." .. name .. " = table%.clone%(damage_templates%.([%w_]+)%)")
+			local clone_of = definitions:match("\ndamage_templates%." .. name .. " = table%.clone%(damage_templates%.([%w_]+)%)") or
+				definitions:match("\nlocal " .. name .. " = table%.clone%(damage_templates%.([%w_]+)%)")
 
 			return definitions:match("\ndamage_templates%." .. (clone_of or name) .. " = (%b{})") or
 				definitions:match("\noverrides%." .. name .. " = (%b{})")
@@ -411,14 +408,16 @@ return {
 		end
 
 		-- What the rules read of a profile and an attacker, in the game's code; the tests' stand-ins have
-		-- the same flags.
+		-- the same flags, and a profile of the rules without a stand-in has none.
 		for _, name in ipairs(profiles) do
-			local block, profile = definition(name), engine.damage_profiles[name]
+			local block, profile = definition(name), engine.damage_profiles[name] or {}
 
-			for _, flag in ipairs({ "force_staff_primary", "skip_on_hit_proc" }) do
-				-- As a field, or as an override of a parent's.
+			for _, flag in ipairs({ "force_staff_primary", "skip_on_hit_proc", "weapon_special", "warp_slice",
+				"count_as_ranged_attack", "initial_pounce" }) do
+				-- As a field, as an override of a parent's, or set afterwards.
 				t.eq(profile[flag] == true, (block:find("\n\t" .. flag .. " = true", 1, true) or
-					block:find("{%s+\"" .. flag .. "\",%s+true,%s+}")) ~= nil, name .. "'s " .. flag)
+					block:find("{%s+\"" .. flag .. "\",%s+true,%s+}") or
+					definitions:find("\n" .. name .. "." .. flag .. " = true", 1, true)) ~= nil, name .. "'s " .. flag)
 			end
 		end
 
@@ -427,7 +426,16 @@ return {
 		t.ok(config:match("\n\tweapon_action = (%b{})"):find("\"special_active_at_start\"", 1, true), "the special shell")
 		t.ok(config:match("\n\tslot_primary = (%b{})"):find("\"num_special_charges\"", 1, true), "the special charges")
 
+		t.ok(config:match("\n\tinventory = (%b{})"):find("\"wielded_slot\"", 1, true), "the weapon in hand")
+		t.ok(config:match("\n\tslot_primary = (%b{})"):find("\"special_active\"", 1, true), "an active special")
+
 		for _, role in ipairs({ "husk", "unit" }) do
+			t.ok(sources["scripts/extension_systems/visual_loadout/player_" .. role .. "_visual_loadout_extension.lua"]
+				:find("%.item_from_slot = function %(self, slot_name%)\n\tlocal slot = self%._equipment%[slot_name%]\n" ..
+					"\tlocal item = slot and slot%.item\n\n\treturn item\n"), role .. "'s weapon")
+			t.ok(sources["scripts/extension_systems/talent/player_" .. role .. "_talent_extension.lua"]
+				:find("%.has_special_rule = function %(self, special_rule_name%)\n\tlocal active_special_rules = " ..
+					"self%._active_special_rules\n\n\treturn active_special_rules%[special_rule_name%]\n"), role .. "'s special rules")
 			t.ok(sources["scripts/extension_systems/talent/player_" .. role .. "_talent_extension.lua"]
 				:find("%.buff_template_tier = function %(self, buff_template_name%)\n\treturn self%._buff_template_tiers%[" ..
 					"buff_template_name%]\n"), role .. "'s talents")
@@ -486,6 +494,54 @@ return {
 		t.eq(#engine.logs, 0)
 	end },
 
+	-- Every blessing that applies a source, its stacks by tier and its hits, by the game's own trait, buff
+	-- templates and functions (tools/blessings.lua, a process of its own).
+	{ "the blessings that renew a source are the pinned ones, and their rules take the hits the game takes (game source)",
+		function(t)
+		t.need_game_source()
+
+		local command = table.concat({ quote(t.interpreter), quote(t.root .. "tests/Healthbars/tools/blessings.lua"),
+			quote(t.Env.game_source()) }, " ") .. " 2>&1"
+
+		-- cmd.exe drops the outer quotes of a command line that starts with one.
+		if package.config:sub(1, 1) == "\\" then
+			command = '"' .. command .. '"'
+		end
+
+		local pipe = assert(io.popen(command, "r"))
+		local output = pipe:read("*a")
+
+		pipe:close()
+
+		local chunk = loadstring(output, "=blessings")
+
+		t.ok(chunk, output)
+
+		local pinned = dofile(t.root .. "tests/Healthbars/fixtures/blessings.lua")
+
+		t.eq(table.concat(chunk(), "\n"), table.concat(pinned, "\n"), "the game's blessings or the mod's rules for them " ..
+			"changed; check BLESSING_HITS in HealthbarsRenewals.lua, then write fixtures/blessings.lua again")
+
+		-- The list is of blessings alone: no hit on which the game and the mod differ, no file that did not load.
+		local engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua").new(t)
+		local sources, seen = {}, {}
+
+		for _, line in ipairs(pinned) do
+			local source, blessing = line:match("^([%w_]+) (weapon_trait_[%w_]+) at %d+/%d+/%d+/%d+$")
+
+			t.ok(source, line)
+			sources[source] = (sources[source] or 0) + 1
+			seen[blessing] = true
+		end
+
+		t.same(sources, { flamer_assault = 6, warp_fire = 4, increase_damage_received_while_staggered = 11,
+			increase_impact_received_while_staggered = 10, rending_debuff = 25, rending_burn_debuff = 4 })
+
+		for blessing in pairs(engine.Renewals.BLESSING_HITS) do
+			t.ok(seen[blessing], blessing .. " applies no source")
+		end
+	end },
+
 	{ "the scan of the hits' appliers on texts of its own", function(t)
 		local Sites = dofile(t.root .. "tests/Healthbars/tools/hit_sites.lua")
 		local files = {
@@ -542,9 +598,8 @@ return {
 		t.eq(#differences, 0, "the game's renewal sites changed; check their maxima against silent_at and the " ..
 			"caps (HealthbarsStatus.lua), then write fixtures/renewal_sites.lua again:\n" .. table.concat(differences, "\n"))
 
-		-- The sites behind the registry's silent points and the stall counters' start offsets (increment
-		-- 14's design, 3.1): the combat sword p2's special at 1, the flamers' renewals and their burns'
-		-- start up to 0.3 s and 0.5 s ahead, the Hive Scum spread from 2.
+		-- The sites behind the registry's silent points: the combat sword p2's special at 1, the flamers'
+		-- renewals and their burns' start up to 0.3 s and 0.5 s ahead, the Hive Scum spread from 2.
 		for _, site in ipairs({
 			"scripts/settings/buff/weapon_buff_templates.lua max rending_debuff_medium 1",
 			"scripts/extension_systems/weapon/actions/action_shoot_flamer_gas.lua local local max_stacks = self._dot_max_stacks",

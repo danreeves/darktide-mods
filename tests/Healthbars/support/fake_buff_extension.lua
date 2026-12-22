@@ -1077,13 +1077,14 @@ end
 -- the client's own player (`own`); another player's husk has no stats
 -- (player_husk_buff_extension.lua:88-90).
 --
--- report(profile, t, damage, result, lost, type, attacker): the server reports a hit on the minion,
--- which every client gets (attack.lua:391-396; attack_report_manager.lua:69-99, 211-242). The reports are a stream of their
--- own, in order among themselves: they wait while a player's connection is congested and the buff
--- messages do not, so either may arrive first. Each is due `latency` plus its own draw in [0,
+-- report(profile, t, damage, result, lost, type, attacker, more): the server reports a hit on the
+-- minion, which every client gets (attack.lua:391-396; attack_report_manager.lua:69-99, 211-242); more:
+-- { crit, weakspot, enemy } or nil. The reports are a stream of their own, in order among themselves:
+-- they wait while a player's connection is congested and the buff messages do not, so either may arrive
+-- first. Each is due `latency` plus its own draw in [0,
 -- report_jitter] seconds after it is sent, and one in `report_loss` (a share) never arrives, a stand-in
 -- for one the mod skips. update hands each to pair.on_report(report, t), report = { profile, damage,
--- result, sent, type, attacker }, after the frame's buff messages; a hot join loses those in flight.
+-- result, sent, type, attacker, crit, weakspot, enemy }, after the frame's buff messages; a hot join loses those in flight.
 --
 -- Options: templates (required), latency (0), jitter (0), report_jitter (jitter's), report_loss (0),
 -- seed (1: the jitter's generator, and each extension's own for its draws), and any Fake.new option
@@ -1198,7 +1199,7 @@ function Pair:remove(name, count, t)
 end
 
 -- A hit's report (see above). `lost`: this one never arrives.
-function Pair:report(profile, t, damage, result, lost, attack_type, attacker)
+function Pair:report(profile, t, damage, result, lost, attack_type, attacker, more)
 	local due = math.max(t + self.latency + self._report_random() * self.report_jitter, self.last_report_due)
 	local dropped = self._report_random() < self.report_loss
 
@@ -1206,7 +1207,8 @@ function Pair:report(profile, t, damage, result, lost, attack_type, attacker)
 
 	if not dropped and not lost then
 		self.reports[#self.reports + 1] = { profile = profile, damage = damage, result = result, sent = t, due = due,
-			type = attack_type, attacker = attacker }
+			type = attack_type, attacker = attacker, crit = more and more.crit, weakspot = more and more.weakspot,
+			enemy = more and more.enemy }
 	end
 end
 

@@ -390,13 +390,21 @@ for name in ([[default_lasgun_killshot phosphor_pistol_m1_m1_dmg phosphor_pistol
 	maul_2h_light_smiter maul_2h_heavy_smiter maul_2h_p1_m1_special_shout default_warpfire_assault
 	default_warpfire_assault_burst chordclaw_stab_bleed force_staff_ball saw_light_linesman_ap
 	saw_light_smiter_ap saw_heavy_linesman_ap saw_heavy_sticky_ap saw_heavy_sticky_ap_rip
-	light_combatsword_p2_special shotgun_p4_m2 powermaul_explosion]]):gmatch("%S+") do
+	light_combatsword_p2_special shotgun_p4_m2 powermaul_explosion powermaul_explosion_outer powermaul_explosion_m2
+	powermaul_explosion_outer_m2 ogryn_powermaul_explosion ogryn_powermaul_explosion_outer
+	powermaul_shield_block_special powermaul_p3_pushfollow_special
+	powermaul_p3_arc_chain_lightning_link_damage close_gauntlet_demolitions close_special_gauntlet_demolitions
+	default_gauntlet_demolitions ogryn_thumper_p1_m2_close ogryn_thumper_p1_m2_close_instant
+	ogryn_thumper_p1_m2_default ogryn_thumper_p1_m2_default_instant close_force_staff_demolition
+	default_force_staff_demolition close_force_staff_p4_demolition force_staff_p4_demolition
+	arc_grenade_chain_jump_damage dauntless_buff_drone adamant_companion_initial_pounce bleeding]]):gmatch("%S+") do
 	DAMAGE_PROFILES[name] = { name = name }
 end
 
 DAMAGE_PROFILES.force_staff_ball.force_staff_primary = true
 DAMAGE_PROFILES.default_warpfire_assault_burst.force_staff_primary = true
 DAMAGE_PROFILES.saw_heavy_sticky_ap_rip.skip_on_hit_proc = true
+DAMAGE_PROFILES.adamant_companion_initial_pounce.initial_pounce = true
 
 package.preload["scripts/settings/damage/damage_profile_templates"] = function() return DAMAGE_PROFILES end
 

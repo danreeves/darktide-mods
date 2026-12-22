@@ -5462,8 +5462,8 @@ return {
 			return set_peer(name)
 		end
 
-		-- Chordclaw Bleed at its cap (18, a client's silent point), Bleed at 4 and Skullcrusher at its cap
-		-- (8), whose renewals no client sees, on u1, held.
+		-- Chordclaw Bleed and Skullcrusher at their caps (18 and 8, a client's silent points) and Bleed at 4
+		-- on u1, held.
 		game.exec({ op = "hold", unit = 1, name = "bleed_long", count = 18 })
 		game.exec({ op = "hold", unit = 1, name = "bleed", count = 4 })
 		game.exec({ op = "hold", unit = 1, name = "increase_damage_received_while_staggered", count = 8 })
@@ -5478,7 +5478,8 @@ return {
 		t.ok(st.shown_text[skullcrusher]:match("^%d+$"), "a host's number")
 		t.eq(game.exec({ op = "peer", peer = "client" }).peer, "client")
 		game.timer_frames(12)
-		t.eq(st.shown_text[skullcrusher], "?", "a client's window at its silent point")
+		t.ok(st.shown_text[skullcrusher]:match("^~%d+$"), "a client's window at its silent point: " ..
+			st.shown_text[skullcrusher])
 		t.ok(st.shown_text[chordclaw]:match("^~%d+$"), "a client's estimate: " .. st.shown_text[chordclaw])
 		t.ok(st.shown_text[bleed]:match("^~%d+$"), "a client's estimate: " .. st.shown_text[bleed])
 		t.eq(game.exec({ op = "status" }).timer.peer, "client")

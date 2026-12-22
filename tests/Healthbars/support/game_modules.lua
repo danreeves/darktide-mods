@@ -41,9 +41,9 @@ return {
 	end,
 
 	-- DamageProfileTemplates: the profiles of the hits that renew a timed source (HealthbarsRenewals.lua),
-	-- the burn's tick, a melee one and an explosion without rules, each with its name
-	-- (damage_profile_templates.lua:85-87) and the two flags the mod reads; test_audit.lua holds the names
-	-- and the flags against the game's.
+	-- the burn's tick, melee ones and an explosion without rules, each with its name
+	-- (damage_profile_templates.lua:85-87) and the flags the mod reads; test_audit.lua holds the names
+	-- and the flags of the rules' profiles against the game's.
 	["scripts/settings/damage/damage_profile_templates"] = function()
 		local templates = {}
 
@@ -56,16 +56,63 @@ return {
 			maul_2h_light_smiter maul_2h_heavy_smiter maul_2h_p1_m1_special_shout default_warpfire_assault
 			default_warpfire_assault_burst chordclaw_stab_bleed force_staff_ball saw_light_linesman_ap
 			saw_light_smiter_ap saw_heavy_linesman_ap saw_heavy_sticky_ap saw_heavy_sticky_ap_rip
-			light_combatsword_p2_special shotgun_p4_m2 light_combatsword frag_grenade
-			powermaul_explosion]]):gmatch("%S+") do
+			light_combatsword_p2_special shotgun_p4_m2 light_combatsword frag_grenade bleeding light_crowbar_tank
+			powermaul_explosion powermaul_explosion_outer powermaul_explosion_m2
+			powermaul_explosion_outer_m2 ogryn_powermaul_explosion ogryn_powermaul_explosion_outer
+			powermaul_shield_block_special powermaul_p3_pushfollow_special
+			powermaul_p3_arc_chain_lightning_link_damage close_gauntlet_demolitions close_special_gauntlet_demolitions
+			default_gauntlet_demolitions ogryn_thumper_p1_m2_close ogryn_thumper_p1_m2_close_instant
+			ogryn_thumper_p1_m2_default ogryn_thumper_p1_m2_default_instant close_force_staff_demolition
+			default_force_staff_demolition close_force_staff_p4_demolition force_staff_p4_demolition
+			arc_grenade_chain_jump_damage dauntless_buff_drone adamant_companion_initial_pounce
+			zealot_dash_impact ogryn_charge_impact ogryn_charge_impact_damage adamant_charge_impact slide_knockdown
+			ogryn_dodge_impact push_test psyker_shield_stagger dauntless_whip dauntless_whip_flay
+			hordes_buff_damage_reflection_hit hordes_buff_high_damage_reflection_hit zealot_throwing_knives
+			psyker_throwing_knives psyker_throwing_knives_pierce psyker_throwing_knives_aimed
+			psyker_throwing_knives_aimed_pierce psyker_throwing_knives_psychic_fortress frag_grenade_impact
+			krak_grenade_impact fire_grenade_impact adamant_grenade_impact ogryn_grenade_impact ogryn_grenade_box_impact
+			ogryn_grenade_box_cluster_impact ogryn_friendly_rock_impact broker_flash_grenade_impact
+			broker_missile_launcher_impact
+			default_lasgun_killshot heavy_powersword_active forcesword_force_slash_middle powermaul_weapon_special]]
+			):gmatch("%S+") do
 			templates[name] = { name = name }
 		end
 
 		templates.force_staff_ball.force_staff_primary = true
 		templates.default_warpfire_assault_burst.force_staff_primary = true
 		templates.saw_heavy_sticky_ap_rip.skip_on_hit_proc = true
+		templates.powermaul_weapon_special.skip_on_hit_proc = true
+		templates.powermaul_weapon_special.weapon_special = true
+		templates.heavy_powersword_active.weapon_special = true
+		templates.light_combatsword_p2_special.weapon_special = true
+		templates.maul_2h_p1_m1_special_shout.weapon_special = true
+		templates.powermaul_p3_pushfollow_special.weapon_special = true
+		templates.forcesword_force_slash_middle.warp_slice = true
+		templates.adamant_companion_initial_pounce.initial_pounce = true
+
+		for name in ([[close_gauntlet_demolitions close_special_gauntlet_demolitions default_gauntlet_demolitions
+			ogryn_thumper_p1_m2_close ogryn_thumper_p1_m2_close_instant ogryn_thumper_p1_m2_default
+			ogryn_thumper_p1_m2_default_instant]]):gmatch("%S+") do
+			templates[name].count_as_ranged_attack = true
+		end
 
 		return templates
+	end,
+
+	-- WeaponTraitTemplates and MasterItems: one blessing, Skullcrusher, as the trait "skullcrusher". Its tiers
+	-- name what the game's buff template does.
+	["scripts/settings/equipment/weapon_traits/weapon_trait_templates"] = function()
+		local tier = { target_buff_data = { internal_buff_name = "increase_damage_received_while_staggered", max_stacks = 31 } }
+
+		return { skullcrusher_template = { buffs = { skullcrusher_buff = { tier } } } }
+	end,
+
+	["scripts/backend/master_items"] = function()
+		local items = { skullcrusher = { trait = "skullcrusher_template" } }
+
+		return { get_cached = function()
+			return items
+		end }
 	end,
 
 	["scripts/extension_systems/health/health_extension_base"] = function()

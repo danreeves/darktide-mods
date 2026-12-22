@@ -24,12 +24,16 @@ local PHOSPHOR_PISTOL = "scripts/settings/equipment/weapon_templates/phosphor_pi
 local TALENT_BUFFS = "scripts/settings/buff/archetype_buff_templates/"
 local ACTIONS = "scripts/extension_systems/weapon/actions/"
 local SHELLS = "scripts/settings/equipment/weapon_templates/shotguns/settings_templates/shotgun_shotshell_templates.lua"
+local DRONE = "scripts/extension_systems/proximity/side_relation_gameplay_logic/proximity_dauntless_area_buff_drone.lua"
 local FLAMER_GAS = "scripts/settings/projectile/flamer_gas_templates.lua"
 
 -- Names that no weapon or talent of the game uses, but that would need a rule if one did: the saw's
--- profile, the shells and the talents' buffs that apply a source.
-Sites.UNUSED = { "saw_heavy_smiter_ap", "shotgun_p3_m1_hip_special", "shotgun_p3_m1_ads_special",
-	"veteran_crits_apply_rending", "dauntless_passive_first_target_hit_gets_burn" }
+-- profile and coatings, the shells, the talents that apply a source or their buffs, the two Hive Scum
+-- talents' Brittleness among them.
+Sites.UNUSED = { "saw_heavy_smiter_ap", "saw_p1_coating_poison_burn_plus_brittleness",
+	"saw_p1_coating_poison_bleed_plus_brittleness", "shotgun_p3_m1_hip_special", "shotgun_p3_m1_ads_special",
+	"veteran_crits_apply_rending", "dauntless_passive_first_target_hit_gets_burn", "dauntless_ability_whip_brittleness",
+	"broker_passive_melee_apply_brittleness_stack", "broker_passive_ranged_apply_brittleness_stack" }
 
 -- The definitions the rules follow from: { file, the definition's first line, plain text; all = true for
 -- each of its lines instead of the telling ones }.
@@ -99,12 +103,24 @@ Sites.APPLIERS = {
 	{ TALENT_BUFFS .. "psyker_buff_templates.lua", "templates.psyker_force_staff_quick_attack_bonus = {" },
 	{ WEAPON_BUFFS, "templates.saw_p1_coating_poison_brittleness = {" },
 	{ WEAPON_BUFFS, "templates.combatsword_p2_weapon_special_debuff = {" },
+	-- Brittleness by a bleed's ticks and by talents (the blessings: tools/blessings.lua).
+	{ WEAPON_BUFFS, "templates.bleed = {" },
+	{ "scripts/settings/fx/effect_templates/arc_chain_lightning_source/arc_grenade_chain_lightning_source.lua",
+		"local arc_chain_damage_settings = {" },
+	{ "scripts/settings/fx/effect_templates/arc_chain_lightning_source/arc_grenade_chain_lightning_source.lua",
+		"local function _on_chain_node_add_func(node, context)" },
+	{ DRONE, "ProximityDauntlessAreaBuffDrone._trigger_pulse = function (self, t, progress)" },
+	{ DRONE, "ProximityDauntlessAreaBuffDrone._add_buff_to_unit = function (self, t, unit)" },
+	{ TALENT_BUFFS .. "adamant_buff_templates.lua", "templates.adamant_dog_applies_brittleness = {" },
+	-- How a weapon's blessings become buffs.
+	{ "scripts/extension_systems/weapon/utilities/weapon_tweak_templates.lua", "WeaponTweakTemplates.extract_trait_buffs " ..
+		"= function (weapon_template, buffs, traits)", all = true },
 }
 
 -- What such a line contains, plain text; the rest is effects, sounds, ranges and brackets.
 local TELLING = { "buff_name", "buff_template_name", "damage_profile", "proc", "stacks", "explosion_template", "explode_",
 	"return", "buff_to_add", "buff_extension:", "special_active", "special_charges", "modifier_per_charge", "weapon_special",
-	"_debuff\",", "== \"shield\"", "sticky_attack" }
+	"_debuff\",", "== \"shield\"", "sticky_attack", "initial_pounce", "special_rule", "attack_type" }
 
 local function telling(line)
 	for i = 1, #TELLING do
@@ -150,7 +166,8 @@ function Sites.scan_texts(files, profiles, names, appliers)
 
 	for _, applier in ipairs(appliers or Sites.APPLIERS) do
 		local path, first = applier[1], applier[2]
-		local name = first:match("^function ([%w_]+)") or first:match("^local ([%w_]+)") or first:match("^(%S+)")
+		local name = first:match("^function ([%w_]+)") or first:match("^local function ([%w_]+)") or
+			first:match("^local ([%w_]+)") or first:match("^(%S+)")
 		local inside, seen = false, {}
 
 		for line in ((text_of[path] or "") .. "\n"):gmatch("([^\n]*)\n") do
@@ -181,8 +198,9 @@ function Sites.scan_texts(files, profiles, names, appliers)
 	return sites
 end
 
--- What the mod's rules (Renewals.SOURCES) name, each once, sorted: the damage profiles, the exceptions
--- among them, and the profile flags and the talents' and companions' buffs with Sites.UNUSED.
+-- What the mod's rules (Renewals.SOURCES, OWN_HITS, OTHER_HITS) name, each once, sorted: the damage
+-- profiles, the exceptions among them, and the profile flags, the talents' and companions' buffs and the
+-- special rules with Sites.UNUSED.
 function Sites.names(Renewals)
 	local lists, seen = { profiles = {}, others = {} }, {}
 
@@ -198,6 +216,7 @@ function Sites.names(Renewals)
 			add(lists.profiles, name)
 			add(lists.others, rule.talent)
 			add(lists.others, rule.companion)
+			add(lists.others, rule.special_rule)
 		end
 
 		for flag, rule in pairs(source.flags or {}) do
@@ -208,6 +227,12 @@ function Sites.names(Renewals)
 		for _, rule in pairs(source.types or {}) do
 			add(lists.profiles, rule.except)
 			add(lists.others, rule.talent)
+		end
+	end
+
+	for _, list in ipairs({ Renewals.OWN_HITS, Renewals.OTHER_HITS }) do
+		for _, name in ipairs(list) do
+			add(lists.profiles, name)
 		end
 	end
 

@@ -521,6 +521,11 @@ Renewals.init({
 	damage_profiles = function()
 		return require("scripts/settings/damage/damage_profile_templates")
 	end,
+	-- Loaded with the weapons (weapon_tweak_templates.lua:3-20).
+	blessing_data = function()
+		return require("scripts/settings/equipment/weapon_traits/weapon_trait_templates"),
+			require("scripts/backend/master_items"), BuffTemplates
+	end,
 	log = log_warning,
 })
 

@@ -27,9 +27,14 @@ return {
 		t.eq(support(t, "renewal_checks").engine(t), nil)
 	end },
 
-	{ "each source's hits: profile, flag, attack type, damage, shield, stacks, and the attacker's talent, charges or shell",
+	{ "each source's hits: profile, flag, attack type, damage, shield, stacks, and the attacker's talent, charges, shell or blessing",
 		function(t)
 		t.eq(support(t, "renewal_checks").rules(t), nil)
+	end },
+
+	{ "a blessing's weapon is read once and only for a hit that fits, by the slot in hand, its maximum by tier, a missing part applies nothing",
+		function(t)
+		t.eq(support(t, "renewal_checks").blessings(t), nil)
 	end },
 
 	{ "each effect's text from a hit, the hold, two flamers, the wait after a removal, the effect again, a reused state, the hot join",
@@ -154,27 +159,40 @@ return {
 		-- A profile the mod has no rule for, and none at all.
 		note(st, { damage = 10, attack_result = "damaged" }, 2)
 
-		-- Hits whose attacker is asked for a talent, charges and a shell, at 12 stacks of Burn.
-		local BURN, SPECIAL = engine.Renewals.SLOT.flamer_assault, engine.Renewals.SLOT.shotgun_special_rending_debuff
+		-- Hits whose attacker is asked for a talent, charges and a shell, at 12 stacks of Burn; then a special
+		-- rule, an elite and the weapon in hand: with two matching blessings, with one, with none.
+		local SLOT = engine.Renewals.SLOT
+		local BURN, SPECIAL = SLOT.flamer_assault, SLOT.shotgun_special_rending_debuff
+		local two, one = Engine.wielding(Engine.item("skull", "rend", "other")), Engine.wielding(Engine.item("warp_sword"))
+		local none, elite = Engine.wielding(Engine.item("listed")), { enemy = true, elite = true }
+
+		two.rules = { cryptic_arc_grenade_gives_brittleness = true, dauntless_buff_drone_brittleness = true }
+
 		local ASKED = { { "light_combatsword", "melee" }, { "maul_2h_light_tank", "melee" }, { "shotgun_p4_m2", "ranged" },
 			{ "frag_grenade", "explosion" }, { "force_staff_ball", "ranged" }, { "default_flamer_assault", "ranged" },
-			{ "default_companion_servo_skull_lasgun_killshot", "ranged" } }
+			{ "default_companion_servo_skull_lasgun_killshot", "ranged" }, { "light_combatsword", "melee", two },
+			{ "light_combatsword", "melee", one }, { "light_combatsword", "melee", none }, { "bleeding", "buff", two },
+			{ "bleeding", "buff", none }, { "arc_grenade_chain_jump_damage", "explosion", two },
+			{ "dauntless_buff_drone", "buff", two } }
 		local attacker = { talents = { dauntless_passive_burn_on_melee_hit = 1, ogryn_explosions_burn = 1,
 			psyker_force_staff_quick_attack_bonus = 1 }, components = { slot_primary = { num_special_charges = 40 },
 			weapon_action = { special_active_at_start = true } },
 			companions = { { buffs = { cryptic_servo_skull_temporary_buff = 1 } } } }
 
 		st.hit_n[BURN] = 12
+		st.hit_n[SLOT.increase_damage_received_while_staggered], st.hit_n[SLOT.rending_debuff] = 8, 16
+		st.hit_n[SLOT.warp_fire] = 12
 
 		for i, hit in ipairs(ASKED) do
 			entries[4 + i] = { damage_profile = engine.damage_profiles[hit[1]], damage = 10, attack_result = "damaged",
-				attack_type = hit[2], attacking_unit = attacker }
+				attack_type = hit[2], attacking_unit = hit[3] or attacker, attacked_unit = elite, is_critical_strike = true }
 			note(st, entries[4 + i], 1)
 		end
 
 		for slot = 1, engine.Renewals.SLOTS do
 			t.eq(st.hits[slot], (slot <= 2 or slot == BURN or slot == SPECIAL or
-				slot == engine.Renewals.SLOT.psyker_force_staff_quick_attack_debuff) and 1 or false, "slot " .. slot)
+				slot == SLOT.psyker_force_staff_quick_attack_debuff or slot == SLOT.warp_fire or slot == SLOT.rending_debuff or
+				slot == SLOT.increase_damage_received_while_staggered) and 1 or false, "slot " .. slot)
 		end
 
 		collectgarbage("collect")
@@ -185,7 +203,7 @@ return {
 
 		for i = 1, 1000 do
 			engine.Status.report_time(false)
-			note(st, entries[i % 11 + 1], 2)
+			note(st, entries[i % #entries + 1], 2)
 		end
 
 		local after = collectgarbage("count")

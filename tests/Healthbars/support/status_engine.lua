@@ -18,27 +18,112 @@
 --                Env:set_gameplay_clock gave it one, as HealthbarsCore.lua gives the mod's engine
 --                the game's); false: none (a host's drain is then an estimate). engine.env.t is the
 --                time a test's polls run at: set it with the buff extension's (Engine:at)
---   renewals   = other sources with hits for the engine, { SLOT = { [template] = slot }, SLOTS = n,
---                HEARD = { [slot] = true where hits renew it } }
---                (Status.init's renewals; default: HealthbarsRenewals.lua's). Engine.NO_HITS: none, so
---                every source follows the rules for one whose renewals a client never sees
+--   renewals   = other sources with hits for the engine, { SLOT = { [template] = slot }, SLOTS = n }
+--                (Status.init's renewals; default: HealthbarsRenewals.lua's)
 --   damage_profiles = another DamageProfileTemplates for the renewing hits (default: the game module
 --                stand-in's)
+--   blessing_data = another Renewals.init blessing_data (default: Engine.BLESSINGS as the game's three
+--                tables, counted in engine.blessing_loads)
 --
 -- An attacker (a report's, Engine:note) is a table that stands for its unit: { talents = { [buff template]
 -- = tier }, components = { slot_primary = { num_special_charges = n }, weapon_action = {
 -- special_active_at_start = flag } } }. It has a talent extension when it has `talents` and a unit data
 -- extension when it has `components`, a player's; with `enemy` = true a minion's, which knows no
--- components (minion_unit_data_extension.lua). `companions` = { { buffs = { [buff template] = stacks } } }
--- are its companions' units (one without `buffs` is gone); without it the player has none.
+-- components (minion_unit_data_extension.lua) but its breed, with `elite` = true an elite's. `rules` =
+-- { [special rule] = true } are its talents'. `items` = { [slot name] = item } is its loadout, the
+-- inventory component's wielded_slot the one in hand (Engine.wielding, Engine.item). `companions` =
+-- { { buffs = { [buff template] = stacks } } } are its companions' units (one without `buffs` is gone);
+-- without it the player has none.
 
 local Engine = {}
 
 Engine.__index = Engine
 
-Engine.NO_HITS = { SLOT = {}, SLOTS = 0 }
 Engine.STATUS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
 Engine.RENEWALS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsRenewals.lua"
+
+-- Blessings by a short name: { the trait's template, which its buff template is named after but for a
+-- parent's suffix, the source it applies, its maximum by tier or for all, the buff template's own }. The
+-- game's (test_audit.lua holds every one of the game against the rules).
+Engine.BLESSINGS = {
+	skull = { "combataxe_p3_staggered_targets_receive_increased_damage_debuff",
+		"increase_damage_received_while_staggered", 31 },
+	thunder = { "crowbar_p1_staggered_targets_receive_increased_stagger_debuff",
+		"increase_impact_received_while_staggered", 31 },
+	rend = { "combataxe_p1_targets_receive_rending_debuff", "rending_debuff", 31 },
+	rend_ranged = { "bolter_p1_targets_receive_rending_debuff", "rending_debuff", 31 },
+	rend_charged = { "lasgun_p2_targets_receive_rending_debuff_on_charged_shots", "rending_debuff", 31 },
+	rend_weakspot = { "combatknife_p1_stacking_rending_on_weakspot", "rending_debuff", 31, parent = true },
+	rend_special = { "powersword_p1_targets_receive_rending_debuff_on_weapon_special_attacks", "rending_debuff", 31 },
+	rend_bash = { "ogryn_rippergun_p1_targets_receive_rending_debuff_on_weapon_special", "rending_debuff", 31 },
+	rend_crowbar = { "crowbar_p1_targets_receive_rending_debuff_on_weapon_special", "rending_debuff", 31 },
+	rend_blast = { "forcestaff_p1_rend_armor_on_aoe_charge", "rending_debuff", 31 },
+	rend_flame = { "flamer_p1_burned_targets_receive_rending_debuff", "rending_burn_debuff", 31 },
+	rend_maul = { "maul_2h_p1_burned_melee_targets_receive_rending_debuff", "rending_burn_debuff", 20 },
+	burn_crit = { "lasgun_p1_burninating_on_crit", "flamer_assault", 10, { 3, 6, 9, 12 } },
+	burn_pistol = { "phosphor_pistol_p1_burninating_on_crit", "flamer_assault", 10, { 4, 9, 12, 15 } },
+	warp_staff = { "forcestaff_p1_warp_burninating_on_crits", "warp_fire", 6 },
+	warp_sword = { "forcesword_p1_warp_burninating_on_crit", "warp_fire", 6, { 3, 6, 9, 12 } },
+	-- The combat sword p4's names its buffs by a list, so it applies none of the sources.
+	listed = { "combatsword_p4_bless", { "holy", "rending_debuff" }, 31 },
+	-- A blessing of something else, which makes the enemy bleed.
+	other = { "bolter_p1_bleed_on_ranged", "bleed", 31 },
+}
+
+-- A weapon with the blessings `...` (names of Engine.BLESSINGS, or { name, tier }; tier 4), as a player's
+-- loadout holds it.
+function Engine.item(...)
+	local traits = {}
+
+	for i = 1, select("#", ...) do
+		local blessing = select(i, ...)
+
+		if type(blessing) == "string" then
+			blessing = { blessing, 4 }
+		end
+
+		traits[i] = { id = "content/items/traits/" .. blessing[1], rarity = blessing[2] }
+	end
+
+	return { name = "weapon", traits = traits }
+end
+
+-- A player with the weapon `item` in hand in `slot_name` (default the melee one) and `other` in the other
+-- slot; `active`: the melee weapon's special is on.
+function Engine.wielding(item, slot_name, other, active)
+	slot_name = slot_name or "slot_primary"
+
+	return { talents = {}, components = { inventory = { wielded_slot = slot_name },
+		slot_primary = { num_special_charges = 0, special_active = active == true } },
+		items = { [slot_name] = item, [slot_name == "slot_primary" and "slot_secondary" or "slot_primary"] = other } }
+end
+
+-- Engine.BLESSINGS as WeaponTraitTemplates and MasterItems, beside `buff_templates`.
+local function blessing_data(buff_templates)
+	local traits, items, buffs = {}, {}, {}
+
+	for name, template in pairs(buff_templates) do
+		buffs[name] = template
+	end
+
+	for name, blessing in pairs(Engine.BLESSINGS) do
+		local trait = "weapon_trait_bespoke_" .. blessing[1]
+		local buff = trait .. (blessing.parent and "_parent" or "")
+		local tiers = {}
+
+		for tier = 1, 4 do
+			tiers[tier] = blessing[4] and { target_buff_data = { max_stacks = blessing[4][tier] } } or {}
+		end
+
+		traits[trait] = { buffs = { [buff] = tiers } }
+		buffs[buff] = { target_buff_data = { internal_buff_name = blessing[2], max_stacks = blessing[3] } }
+		items["content/items/traits/" .. name] = { trait = trait }
+	end
+
+	return traits, { get_cached = function()
+		return items
+	end }, buffs
+end
 
 local function merge(base, over)
 	local result = {}
@@ -54,9 +139,11 @@ local function merge(base, over)
 	return result
 end
 
--- An attacker's extension as the game's answer: PlayerHuskTalentExtension.buff_template_tier
--- (player_husk_talent_extension.lua:74-76) and PlayerHuskDataExtension.read_component, whose
--- components raise for a field they do not have (player_husk_data_extension.lua:207-211, 247-250);
+-- An attacker's extension as the game's answer: PlayerHuskTalentExtension.buff_template_tier and
+-- has_special_rule (player_husk_talent_extension.lua:74-76, 99-103), PlayerHuskVisualLoadoutExtension.
+-- item_from_slot (player_husk_visual_loadout_extension.lua:310-315) and
+-- PlayerHuskDataExtension.read_component, whose components raise for a field they do not have
+-- (player_husk_data_extension.lua:207-211, 247-250);
 -- CompanionSpawnerExtension.companion_units (companion_spawner_extension.lua:295-297) and
 -- BuffExtensionBase.current_stacks (buff_extension_base.lua:659-663).
 local COMPONENT_FIELDS = { __index = function(_, field)
@@ -69,11 +156,22 @@ local function attacker_extension(attacker, system)
 			buff_template_tier = function(_, name)
 				return attacker.talents[name]
 			end,
+			has_special_rule = function(_, name)
+				return attacker.rules and attacker.rules[name]
+			end,
+		}
+	elseif system == "visual_loadout_system" and attacker.items then
+		return {
+			item_from_slot = function(_, slot_name)
+				return attacker.items[slot_name]
+			end,
 		}
 	elseif system == "unit_data_system" and attacker.enemy then
+		local breed = { tags = { elite = attacker.elite } }
+
 		return {
 			breed = function()
-				return {}
+				return breed
 			end,
 		}
 	elseif system == "unit_data_system" and attacker.components then
@@ -132,6 +230,7 @@ function Engine.new(t, options)
 		stagger_active = false,
 		stagger_left = nil,
 		stagger_calls = 0,
+		blessing_loads = 0,
 	}, Engine)
 
 	env.mod.textures = colors.textures
@@ -156,8 +255,6 @@ function Engine.new(t, options)
 	end
 
 	engine.Status, engine.Renewals = Status, Renewals
-	-- The slots of options.renewals (nil: the mod's own), for the reference model.
-	engine.own_slots = options.renewals and options.renewals.SLOT
 
 	-- Each attacker's extensions are made once, as the game's.
 	local extensions = setmetatable({}, { __mode = "k" })
@@ -186,6 +283,11 @@ function Engine.new(t, options)
 	Renewals.init({
 		damage_profiles = function()
 			return engine.damage_profiles
+		end,
+		blessing_data = options.blessing_data or function()
+			engine.blessing_loads = engine.blessing_loads + 1
+
+			return blessing_data(buff_templates or {})
 		end,
 		has_extension = engine.has_extension,
 		log = function(message)
@@ -266,10 +368,12 @@ end
 
 -- One attack report on the enemy of state `st` at gameplay time `t` (default: now), as the ring poll
 -- notes it (HealthbarsRecords.lua): `report` = { profile = a damage profile's name, damage, result,
--- type = its attack type or nil, attacker = its attacker (above) or nil }.
+-- type = its attack type or nil, attacker = its attacker (above) or nil, crit, weakspot, enemy = the unit
+-- hit (a table as an attacker's) }.
 function Engine:note(st, report, t)
 	self.Renewals.note(st, { damage_profile = self.damage_profiles[report.profile], damage = report.damage,
-		attack_result = report.result or "damaged", attack_type = report.type, attacking_unit = report.attacker },
+		attack_result = report.result or "damaged", attack_type = report.type, attacking_unit = report.attacker,
+		attacked_unit = report.enemy, is_critical_strike = report.crit == true, hit_weakspot = report.weakspot == true },
 		t or self.env.t)
 end
 

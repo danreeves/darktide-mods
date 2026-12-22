@@ -5,6 +5,7 @@
 --   Checks.engine   the rules, the countdown from a hit and a client's window entries, on the engine
 --                   alone (support/status_engine.lua)
 --   Checks.rules    which hit renews which source, at which stacks, by whose attack
+--   Checks.blessings  the weapon in the attacker's hand: read once, late, and let go
 --   Checks.drains   each source's texts from a hit, and what a removal does to a drain's hits
 --   Checks.records  the ring poll: which reports go where, dated when (support/records_world.lua)
 --   Checks.boss     the boss bars' states in the core file (support/boss_world.lua; game source)
@@ -144,15 +145,6 @@ function Checks.engine(t, sources)
 		times(86.5, false, 3.5, "3.5 s before a least of 3.5 s, renewed")
 		fake:add("rending_debuff", 87, 1)
 		times(88, false, -4, "4 s, a least of 2 s")
-		fake:add("rending_burn_debuff", 86, 20)
-		times(88, false, true, "4 s, an unknown one of at least 3 s")
-		fake:add("rending_debuff", 83.5, 1)
-		times(88, false, 0.5, "0.5 s, before the least of both")
-		fake:clear()
-		engine:poll(st, fake)
-		fake:add("phosphor_rending_debuff", 100)
-		fake:add("rending_burn_debuff", 119, 20)
-		times(119.5, false, -0.5, "an estimate that ends before an unknown one's least")
 
 		-- The most ordinary end: one shot and no renewal, so the hits held (at 86 s) are older than the
 		-- copy, and its window counts from its own start. About to end for 0.6 s, then unknown.
@@ -196,9 +188,9 @@ function Checks.engine(t, sources)
 		expect("a client by a host's rules", Status.report_time(false), nil)
 		Status.set_peer(nil)
 
-		-- Skullcrusher, Thunderstrike and the short DoTs, which have no hits, stay in Time (s).
+		-- The short DoTs, which need no hits, stay in Time (s).
 		for _, setting in ipairs({ "phosphor_burn_display", "burn_display", "warpfire_display", "chordclaw_bleed_display",
-			"toxin_display", "empyric_shock_display" }) do
+			"toxin_display", "empyric_shock_display", "skullcrusher_display", "thunderstrike_display" }) do
 			engine:set(setting, "icon_only")
 		end
 
@@ -210,7 +202,8 @@ function Checks.engine(t, sources)
 
 		-- Each of the others alone; no hit tells of a Toxin's renewal, so its Time (s) needs none.
 		for _, case in ipairs({ { "burn_display", 200 }, { "warpfire_display", 200 }, { "chordclaw_bleed_display", 200 },
-			{ "empyric_shock_display", 200 }, { "toxin_display", nil } }) do
+			{ "empyric_shock_display", 200 }, { "skullcrusher_display", 200 }, { "thunderstrike_display", 200 },
+			{ "toxin_display", nil } }) do
 			engine:set(case[1], "time")
 			engine:refresh()
 			expect(case[1] .. " alone in Time (s)", Status.report_time(false), case[2])
@@ -282,6 +275,32 @@ function Checks.engine(t, sources)
 		engine:at(52.5, fake)
 		engine:poll(st, fake)
 		expect("4.5 s, leasts of 2.5 and 17.5 s", time_of(st, engine.index.brittleness), -4.5)
+
+		local function stacks_of(now, name, n, value, what)
+			local buff = fake:instance(name)
+
+			buff.__d.stacks, buff._template_context.stack_count = n, n
+			engine:at(now, fake)
+			engine:poll(st, fake)
+			expect(what .. " at " .. now, time_of(st, engine.index.brittleness), value)
+		end
+
+		-- A window's removals that come in two polls: with 14 of its 16 stacks left it is as over as with all.
+		-- A hit of the last fight says nothing about a new copy that ran out.
+		fake:clear()
+		engine:poll(st, fake)
+		fake:add("rending_debuff", 60, 16)
+		stacks_of(62, "rending_debuff", 16, -3, "16 stacks")
+		st.hits[1] = 63
+		stacks_of(67.9, "rending_debuff", 16, -0.1, "16 stacks, hit")
+		stacks_of(68.1, "rending_debuff", 14, -0.001, "14 stacks left")
+		stacks_of(68.5, "rending_debuff", 3, -0.001, "3 stacks left")
+		stacks_of(68.7, "rending_debuff", 3, true, "3 stacks left for 0.7 s")
+		fake:clear()
+		engine:poll(st, fake)
+		fake:add("rending_debuff", 70, 3)
+		stacks_of(72, "rending_debuff", 3, 3, "3 stacks, a hit before them")
+		stacks_of(75.7, "rending_debuff", 3, true, "3 stacks run out, a hit before them")
 	end)
 end
 
@@ -305,10 +324,16 @@ local function led(buffs)
 	return { talents = {}, components = {}, companions = { {}, { buffs = buffs } } }
 end
 
--- A hit: its profile, attack type, damage, result and attacker.
-local function report(profile, attack_type, damage, result, attacker)
-	return { profile = profile, type = attack_type, damage = damage or 60, result = result or "damaged",
+-- A hit: its profile, attack type, damage, result and attacker, and what `more` adds (crit, weakspot, enemy).
+local function report(profile, attack_type, damage, result, attacker, more)
+	local hit = { profile = profile, type = attack_type, damage = damage or 60, result = result or "damaged",
 		attacker = attacker }
+
+	for key, value in pairs(more or {}) do
+		hit[key] = value
+	end
+
+	return hit
 end
 
 local SKULL = "default_companion_servo_skull_lasgun_killshot"
@@ -410,7 +435,223 @@ local RULES = {
 	{ "shotgun_special_rending_debuff", report("shotgun_p4_m2", "ranged"), false },
 }
 
--- Each rule of RULES, in the engine's own states.
+-- The blessings' rows of RULES, and the three talents' Brittleness; E: support/status_engine.lua.
+local function blessing_rules(E)
+	local SKULL_BUFF, THUNDER_BUFF = "increase_damage_received_while_staggered", "increase_impact_received_while_staggered"
+	local REND, REND_BURN, BURN, WARP = "rending_debuff", "rending_burn_debuff", "flamer_assault", "warp_fire"
+	local rows = {}
+
+	local function add(...)
+		rows[#rows + 1] = { ... }
+	end
+
+	-- A player with a weapon of these blessings in hand.
+	local function with(...)
+		return E.wielding(E.item(...))
+	end
+
+	-- A hit with the weapon in hand, or not, renews `source` from `from` stacks on.
+	local function counts(source, from, attacker, profile, attack_type, damage, more, also)
+		add(source, report(profile, attack_type, damage, nil, attacker, more), from, false, also)
+	end
+
+	local function never(source, attacker, profile, attack_type, damage, more, also)
+		add(source, report(profile, attack_type, damage, nil, attacker, more), false, nil, also)
+	end
+
+	-- Skullcrusher and Thunderstrike: every melee hit, push and wave of the weapon, whatever the damage.
+	for _, case in ipairs({ { "skull", SKULL_BUFF, THUNDER_BUFF }, { "thunder", THUNDER_BUFF, SKULL_BUFF } }) do
+		local name, source, other = case[1], case[2], case[3]
+		local player = with(name)
+
+		counts(source, 8, player, "light_combatsword", "melee")
+		add(source, report("light_combatsword", "melee", 0, "shield_blocked", player), 8, false)
+		counts(source, 8, player, "light_combatsword", "push", 0)
+		counts(source, 8, player, "powermaul_explosion", "explosion", 0)
+		counts(source, 8, player, "powermaul_shield_block_special", nil, 0)
+		counts(source, 8, player, "powermaul_p3_pushfollow_special", "shout", 0)
+		counts(source, 8, with("other", name), "light_combatsword", "melee")
+		counts(source, 8, with({ name, 1 }), "light_combatsword", "melee")
+		counts(source, 8, E.wielding(E.item(name), "slot_secondary", E.item()), "light_combatsword", "melee")
+		never(other, player, "light_combatsword", "melee")
+		never(source, player, "light_combatsword", "ranged")
+		never(source, player, "light_combatsword", "buff")
+		never(source, player, "light_combatsword", nil)
+		never(source, player, "frag_grenade", "explosion")
+		-- No on_hit proc.
+		never(source, player, "saw_heavy_sticky_ap_rip", "melee", 60, nil, "saw_rending_debuff")
+		never(source, player, "powermaul_weapon_special", "melee")
+
+		-- Hits of the body and of abilities.
+		for _, profile in ipairs({ "zealot_dash_impact", "push_test", "psyker_shield_stagger", "dauntless_whip" }) do
+			never(source, player, profile, "melee")
+			never(source, player, profile, "push")
+		end
+
+		-- The weapon in hand is another one, or none, or has no such blessing; whoever is no player, or gone.
+		never(source, E.wielding(E.item(), nil, E.item(name)), "light_combatsword", "melee")
+		never(source, E.wielding(E.item("rend", "other"), nil, E.item(name)), "light_combatsword", "melee")
+		never(source, E.wielding(nil, nil, E.item(name)), "light_combatsword", "melee")
+		never(source, E.wielding(E.item(name), "none"), "light_combatsword", "ranged")
+		never(source, E.wielding({ name = "no traits" }), "light_combatsword", "melee")
+		never(source, E.wielding({ traits = { { id = "a trait the game no longer has", rarity = 4 }, {} } }),
+			"light_combatsword", "melee")
+		never(source, with("listed"), "light_combatsword", "melee")
+		never(source, ENEMY, "light_combatsword", "melee")
+		never(source, GONE, "light_combatsword", "melee")
+		never(source, nil, "light_combatsword", "melee")
+		never(source, { talents = {}, items = player.items }, "light_combatsword", "melee")
+		never(source, { talents = {}, components = player.components }, "light_combatsword", "melee")
+		never(source, { talents = {}, components = {}, items = player.items }, "light_combatsword", "melee")
+	end
+
+	-- The weapons' own explosions, shout, arcs and special, each by its name; and what is made without the
+	-- weapon in hand.
+	for name in ([[powermaul_explosion powermaul_explosion_outer powermaul_explosion_m2
+		powermaul_explosion_outer_m2 ogryn_powermaul_explosion ogryn_powermaul_explosion_outer
+		powermaul_shield_block_special powermaul_p3_pushfollow_special powermaul_p3_arc_chain_lightning_link_damage
+		close_gauntlet_demolitions close_special_gauntlet_demolitions default_gauntlet_demolitions
+		ogryn_thumper_p1_m2_close ogryn_thumper_p1_m2_close_instant ogryn_thumper_p1_m2_default
+		ogryn_thumper_p1_m2_default_instant close_force_staff_demolition default_force_staff_demolition
+		close_force_staff_p4_demolition force_staff_p4_demolition]]):gmatch("%S+") do
+		counts(REND, 16, with("rend"), name, "explosion")
+	end
+
+	for name in ([[zealot_dash_impact ogryn_charge_impact ogryn_charge_impact_damage adamant_charge_impact
+		slide_knockdown ogryn_dodge_impact push_test psyker_shield_stagger dauntless_whip dauntless_whip_flay
+		hordes_buff_damage_reflection_hit hordes_buff_high_damage_reflection_hit
+		default_companion_servo_skull_lasgun_killshot improved_companion_servo_skull_lasgun_killshot
+		companion_servo_skull_flamer zealot_throwing_knives psyker_throwing_knives psyker_throwing_knives_pierce
+		psyker_throwing_knives_aimed psyker_throwing_knives_aimed_pierce psyker_throwing_knives_psychic_fortress
+		frag_grenade_impact krak_grenade_impact fire_grenade_impact adamant_grenade_impact ogryn_grenade_impact
+		ogryn_grenade_box_impact ogryn_grenade_box_cluster_impact ogryn_friendly_rock_impact
+		broker_flash_grenade_impact broker_missile_launcher_impact]]):gmatch("%S+") do
+		never(REND, with("rend"), name, "ranged")
+	end
+
+	-- Brittleness: any hit of the weapon, or what the blessing asks.
+	for _, case in ipairs({
+		{ "rend", "light_combatsword", "melee" }, { "rend", "light_combatsword", "push" },
+		{ "rend", "default_lasgun_killshot", "ranged" }, { "rend", "powermaul_p3_arc_chain_lightning_link_damage", nil },
+		{ "rend_ranged", "default_lasgun_killshot", "ranged" }, { "rend_ranged", "close_gauntlet_demolitions", "explosion" },
+		{ "rend_ranged", "ogryn_thumper_p1_m2_default", "explosion" },
+		{ "rend_charged", "default_lasgun_killshot", "ranged" },
+		{ "rend_weakspot", "light_combatsword", "melee", { weakspot = true } },
+		{ "rend_special", "heavy_powersword_active", "melee" }, { "rend_bash", "light_combatsword", "melee" },
+		{ "rend_blast", "default_force_staff_demolition", "explosion" } }) do
+		counts(REND, 16, with(case[1]), case[2], case[3], 0, case[4])
+	end
+
+	for _, case in ipairs({
+		{ "rend", "frag_grenade", "explosion" }, { "rend", "dauntless_whip", "melee" },
+		{ "rend", "zealot_throwing_knives", "ranged" }, { "rend", "krak_grenade_impact", "ranged" },
+		{ "rend", SKULL, "ranged" }, { "rend", "companion_servo_skull_flamer", "ranged" },
+		{ "rend_ranged", "light_combatsword", "melee" }, { "rend_ranged", "light_combatsword", "push" },
+		{ "rend_charged", "light_combatsword", "melee" }, { "rend_ranged", "powermaul_explosion", "explosion" },
+		{ "rend_weakspot", "light_combatsword", "melee" }, { "rend_special", "light_combatsword", "melee" },
+		{ "rend_special", "powermaul_weapon_special", "melee" }, { "rend_bash", "default_lasgun_killshot", "ranged" },
+		{ "rend_blast", "default_lasgun_killshot", "ranged" }, { "rend_blast", "frag_grenade", "explosion" },
+		{ "rend_flame", "default_flamer_assault", "ranged" }, { "skull", "light_combatsword", "melee" } }) do
+		never(REND, with(case[1]), case[2], case[3])
+	end
+
+	counts(REND, 16, E.wielding(E.item("rend_crowbar"), nil, nil, true), "light_combatsword", "melee")
+	never(REND, E.wielding(E.item("rend_crowbar")), "light_combatsword", "melee")
+	never(REND, E.wielding(E.item("rend_crowbar"), nil, nil, true), "light_combatsword", "push")
+	-- Its push follow-up, which the special does not change.
+	never(REND, E.wielding(E.item("rend_crowbar"), nil, nil, true), "light_crowbar_tank", "melee")
+
+	-- A bleed's ticks, for a weapon that takes every hit and makes the enemy bleed.
+	counts(REND, 16, with("rend", "other"), "bleeding", "buff")
+	counts(REND, 16, with("other", "rend"), "bleeding", "buff", 0)
+	counts(REND, 16, with("other", "rend"), "light_combatsword", "melee")
+	never(REND, with("rend"), "bleeding", "buff")
+	never(REND, with("other"), "bleeding", "buff")
+	never(REND, with("other", "skull"), "bleeding", "buff")
+	never(REND, with("rend", "other"), "phosphor_burning", "buff")
+	never(REND, E.wielding(E.item("rend"), nil, E.item("other")), "bleeding", "buff")
+	never(REND, ENEMY, "bleeding", "buff")
+	never(REND, nil, "bleeding", "buff")
+
+	for _, name in ipairs({ "rend_ranged", "rend_weakspot", "rend_special", "rend_bash", "rend_blast" }) do
+		never(REND, with(name, "other"), "bleeding", "buff")
+	end
+
+	-- The three talents, each with its own hit alone.
+	local ELITE = { enemy = { enemy = true, elite = true } }
+
+	local function ruled(name)
+		return { talents = {}, rules = { [name] = true } }
+	end
+
+	for _, case in ipairs({
+		{ "arc_grenade_chain_jump_damage", "explosion", ruled("cryptic_arc_grenade_gives_brittleness") },
+		{ "dauntless_buff_drone", "buff", ruled("dauntless_buff_drone_brittleness"), ELITE },
+		{ "adamant_companion_initial_pounce", "companion_dog", talented("adamant_dog_applies_brittleness") } }) do
+		counts(REND, 16, case[3], case[1], case[2], 0, case[4])
+		never(REND, ruled("another"), case[1], case[2], 60, case[4])
+		never(REND, talented("another"), case[1], case[2], 60, case[4])
+		never(REND, ENEMY, case[1], case[2], 60, case[4])
+		never(REND, GONE, case[1], case[2], 60, case[4])
+		never(REND, nil, case[1], case[2], 60, case[4])
+		never(REND, case[3], "frag_grenade", case[2], 60, case[4])
+	end
+
+	for _, enemy in ipairs({ { enemy = true }, {} }) do
+		never(REND, ruled("dauntless_buff_drone_brittleness"), "dauntless_buff_drone", "buff", 0, { enemy = enemy })
+	end
+
+	never(REND, ruled("dauntless_buff_drone_brittleness"), "dauntless_buff_drone", "buff", 0)
+
+	-- The flamers' and Purgatus's Brittleness, and the 2h maul's.
+	for _, profile in ipairs({ "default_flamer_assault", "default_flamer_assault_burst", "default_flamer_pistol_assault",
+		"default_flamer_pistol_assault_double", "default_flamer_pistol_assault_burst",
+		"default_flamer_pistol_assault_burst_double", "default_warpfire_assault", "default_warpfire_assault_burst" }) do
+		counts(REND_BURN, 20, with("rend_flame"), profile, "ranged", 0)
+	end
+
+	never(REND_BURN, with("rend"), "default_flamer_assault", "ranged")
+	never(REND_BURN, ENEMY, "default_flamer_assault", "ranged")
+	never(REND_BURN, with("rend_flame"), "light_combatsword", "melee")
+	counts(REND_BURN, 20, with("rend_maul"), "maul_2h_light_tank", "melee", 0)
+	never(REND_BURN, with("rend_maul"), "maul_2h_light_tank", "push")
+	never(REND_BURN, with("rend"), "maul_2h_light_tank", "melee")
+
+	-- Burn and Warpfire at a critical hit, at the blessing's own maximum for its tier.
+	local CRIT, ORDINARY = { crit = true }, { crit = false }
+
+	for tier, n in ipairs({ 3, 6, 9, 12 }) do
+		add(BURN, report("default_lasgun_killshot", "ranged", 60, "shield_absorbed", with({ "burn_crit", tier }), CRIT), n, n)
+		add(WARP, report("light_combatsword", "melee", 60, nil, with({ "warp_sword", tier }), CRIT), n, n)
+		add(WARP, report("forcesword_force_slash_middle", "ranged", 60, nil, with({ "warp_sword", tier }), CRIT), n, n)
+		n = ({ 4, 9, 12, 15 })[tier]
+		add(BURN, report("default_lasgun_killshot", "ranged", 60, nil, with({ "burn_pistol", tier }), CRIT), n, n)
+	end
+
+	add(WARP, report("default_lasgun_killshot", "ranged", 0, nil, with("warp_staff"), CRIT), 6, 6)
+	add(WARP, report("default_force_staff_demolition", "explosion", 0, nil, with("warp_staff"), CRIT), 6, 6)
+
+	for _, case in ipairs({ { BURN, "burn_crit", "default_lasgun_killshot", "ranged", 60, ORDINARY },
+		{ BURN, "burn_crit", "default_lasgun_killshot", "ranged", 0, CRIT },
+		{ BURN, "burn_crit", "light_combatsword", "melee", 60, CRIT },
+		{ BURN, "burn_crit", "frag_grenade", "explosion", 60, CRIT },
+		{ BURN, "burn_crit", "krak_grenade_impact", "ranged", 60, CRIT },
+		{ BURN, "warp_staff", "default_lasgun_killshot", "ranged", 60, CRIT },
+		{ WARP, "warp_staff", "default_lasgun_killshot", "ranged", 60, ORDINARY },
+		{ WARP, "warp_staff", "light_combatsword", "melee", 60, CRIT },
+		{ WARP, "warp_staff", "frag_grenade", "explosion", 60, CRIT },
+		{ WARP, "warp_sword", "light_combatsword", "melee", 60, ORDINARY },
+		{ WARP, "warp_sword", "light_combatsword", "melee", 0, CRIT },
+		{ WARP, "warp_sword", "default_lasgun_killshot", "ranged", 60, CRIT },
+		{ WARP, "warp_sword", "light_combatsword", "push", 60, CRIT },
+		{ WARP, "burn_crit", "light_combatsword", "melee", 60, CRIT } }) do
+		never(case[1], with(case[2]), case[3], case[4], case[5], case[6])
+	end
+
+	return rows
+end
+
+-- Each rule of RULES, and the blessings', in the engine's own states.
 function Checks.rules(t, sources)
 	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
 	local SETTINGS = dofile(t.root .. "tests/Healthbars/support/timed_registry.lua").SETTINGS
@@ -418,13 +659,18 @@ function Checks.rules(t, sources)
 	return checked(function(expect)
 		local engine = Engine.new(t, { sources = sources, settings = SETTINGS })
 		local SLOT = engine.Renewals.SLOT
+		local rules = blessing_rules(Engine)
 
-		for i, rule in ipairs(RULES) do
+		for i = #RULES, 1, -1 do
+			table.insert(rules, 1, RULES[i])
+		end
+
+		for i, rule in ipairs(rules) do
 			local template, hit, from, to = rule[1], rule[2], rule[3], rule[4]
 			local cap = engine.fixture.templates[template].max_stacks_cap or engine.fixture.templates[template].max_stacks
 
 			for _, n in ipairs(from and { from - 1, from, from + 1, to or cap, to and to + 1 or cap } or
-				{ 1, 2, 5, 8, 10, 12, 16, 20 }) do
+				{ 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 16, 20, 31 }) do
 				if n >= 1 and n <= cap then
 					local fake, st = engine:fake({ expire = false, is_server = false }), engine:state()
 
@@ -458,6 +704,153 @@ function Checks.rules(t, sources)
 		engine.Status.reset_state(st, engine.BREEDS.executor, 0)
 		engine:note(st, report("default_flamer_assault"), 11)
 		expect("a reused state before its first poll", st.hits[SLOT.flamer_assault], false)
+	end)
+end
+
+-- The weapon in an attacker's hand: looked at after the stacks and the hit fit, read from the game's data
+-- once, and let go with the game session.
+function Checks.blessings(t, sources)
+	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+	local SETTINGS = dofile(t.root .. "tests/Healthbars/support/timed_registry.lua").SETTINGS
+
+	return checked(function(expect)
+		-- A trait table whose reads count.
+		local reads = 0
+
+		local function counted(item)
+			local traits = item.traits
+
+			item.traits = nil
+
+			return setmetatable(item, { __index = function(_, key)
+				if key == "traits" then
+					reads = reads + 1
+
+					return traits
+				end
+			end })
+		end
+
+		local engine = Engine.new(t, { sources = sources, settings = SETTINGS })
+		local st, SLOT = engine:state(), engine.Renewals.SLOT
+		local SKULL_SLOT, REND_SLOT, WARP_SLOT = SLOT.increase_damage_received_while_staggered, SLOT.rending_debuff,
+			SLOT.warp_fire
+		local axe, sword = counted(Engine.item("skull")), counted(Engine.item("rend_weakspot", { "warp_sword", 2 }))
+		local player = Engine.wielding(axe, nil, sword)
+
+		local function hit(now, attacker, more, profile, attack_type)
+			engine:note(st, report(profile or "light_combatsword", attack_type or "melee", 60, nil, attacker or player, more), now)
+		end
+
+		local function hits(what, skull, rend, warp)
+			expect(what .. ": Skullcrusher", st.hits[SKULL_SLOT], skull)
+			expect(what .. ": Brittleness", st.hits[REND_SLOT], rend)
+			expect(what .. ": Warpfire", st.hits[WARP_SLOT], warp)
+		end
+
+		-- Nothing is loaded or read for a hit that does not fit.
+		st.hit_n[SKULL_SLOT] = 7
+		hit(1)
+		st.hit_n[SKULL_SLOT], st.hit_n[WARP_SLOT] = 8, 6
+		hit(1, nil, nil, "frag_grenade", "explosion")
+		hit(1, nil, nil, "zealot_dash_impact")
+		hit(1, nil, nil, "light_combatsword", "buff")
+		hit(1, ENEMY)
+		expect("loads before a fitting hit", engine.blessing_loads, 0)
+		expect("items read before a fitting hit", reads, 0)
+		hits("no fitting hit", false, false, false)
+
+		-- Once per item, however many hits and sources ask.
+		st.hit_n[REND_SLOT] = 16
+
+		for k = 1, 5 do
+			hit(1 + k, nil, { weakspot = true, crit = true })
+		end
+
+		hits("the axe", 6, false, false)
+		expect("loads", engine.blessing_loads, 1)
+		expect("items read", reads, 1)
+
+		-- Another item in the slot, and the other slot in hand.
+		player.items.slot_primary = sword
+		hit(7, nil, { weakspot = true, crit = true })
+		hits("the sword", 6, 7, 7)
+		player.items.slot_primary, player.items.slot_secondary = axe, sword
+		hit(8, nil, { weakspot = true, crit = true })
+		hits("the axe again", 8, 7, 7)
+		player.components.inventory.wielded_slot = "slot_secondary"
+		hit(9, nil, { weakspot = true, crit = true })
+		hits("the other slot", 8, 9, 9)
+		expect("two items read", reads, 2)
+		expect("loaded once", engine.blessing_loads, 1)
+
+		-- One without a matching blessing, the most common, likewise.
+		reads = 0
+		player.items.slot_secondary = counted(Engine.item("listed"))
+
+		for k = 1, 5 do
+			hit(9, nil, { weakspot = true, crit = true })
+		end
+
+		expect("a weapon without a matching blessing read", reads, 1)
+		player.items.slot_secondary = sword
+
+		-- Let go with the session.
+		engine.Renewals.reset()
+		hit(10, nil, { weakspot = true })
+		expect("read again after a reset", reads, 2)
+		expect("not loaded again", engine.blessing_loads, 1)
+		hits("after a reset", 8, 10, 9)
+
+		-- An item without traits applies nothing, and is no fault: a bot's weapon, a grenade, bare hands.
+		player.items.slot_secondary = { name = "a bot's weapon" }
+		hit(11, nil, { weakspot = true, crit = true })
+		expect("log lines", #engine.logs, 0)
+		hits("weapons without traits", 8, 10, 9)
+
+		-- What a tier changes: the trait's own, or the highest below it; the buff template's without one; at
+		-- most the source's stack cap. An unknown trait, item or buff applies nothing.
+		local buffs = { warp_fire = { max_stacks = 31 }, rending_debuff = { max_stacks = 16 },
+			rending_debuff_medium = { max_stacks = 5, max_stacks_cap = 2 },
+			crit = { target_buff_data = { internal_buff_name = "warp_fire", max_stacks = 5 } },
+			named = {}, none = { target_buff_data = {} } }
+		local items = { crit = { trait = "crit" }, partly = { trait = "partly" }, named = { trait = "named" },
+			none = { trait = "none" }, plain = { trait = "plain" }, gone = { trait = "a trait nobody has" }, odd = {} }
+		local traits = { crit = { buffs = { crit = { { target_buff_data = { max_stacks = 3 } },
+			{ target_buff_data = { max_stacks = 4 } }, { target_buff_data = { max_stacks = 7 } },
+			{ target_buff_data = { max_stacks = 8 } } } } },
+			partly = { buffs = { crit = { {}, { target_buff_data = { max_stacks = 4 } } } } },
+			named = { buffs = { named = { { target_buff_data = { internal_buff_name = "warp_fire", max_stacks = 6 } } } } },
+			none = { buffs = { none = { {} }, a_buff_nobody_has = { {} } } }, plain = {} }
+
+		for _, case in ipairs({ { "crit", 1, 3 }, { "crit", 2, 4 }, { "crit", 3, 7 }, { "crit", 4, 8 }, { "crit", nil, 3 },
+			{ "partly", 1, 5 }, { "partly", 2, 4 }, { "partly", 4, 4 }, { "named", 3, 6 }, { "none", 4 }, { "plain", 4 },
+			{ "gone", 4 }, { "odd", 4 }, { "an item nobody has", 4 } }) do
+			engine = Engine.new(t, { sources = sources, settings = SETTINGS, blessing_data = function()
+				return traits, { get_cached = function()
+					return items
+				end }, buffs
+			end })
+
+			for n = 1, 12 do
+				st = engine:state()
+				st.hit_n[WARP_SLOT] = n
+				hit(20, Engine.wielding({ traits = { { id = case[1], rarity = case[2] } } }), { crit = true })
+				expect(string.format("%s, tier %s, at %d", case[1], tostring(case[2]), n), st.hits[WARP_SLOT],
+					n == case[3] and 20)
+			end
+		end
+
+		-- The master items not there yet.
+		engine = Engine.new(t, { sources = sources, settings = SETTINGS, blessing_data = function()
+			return traits, { get_cached = function()
+				return nil
+			end }, buffs
+		end })
+		st = engine:state()
+		st.hit_n[WARP_SLOT] = 3
+		hit(20, Engine.wielding({ traits = { { id = "crit", rarity = 1 } } }), { crit = true })
+		expect("no master items", st.hits[WARP_SLOT], false)
 	end)
 end
 
@@ -511,6 +904,14 @@ function Checks.drains(t, sources)
 			{ "empyric_shock", "psyker_force_staff_quick_attack_debuff", 5, report("force_staff_ball", "ranged", 60, nil, PSYKER),
 				"~9", "~10" },
 			{ "brittleness", "saw_rending_debuff", 15, report("saw_light_linesman_ap", "melee"), "~4", "~5" },
+			{ "skullcrusher", "increase_damage_received_while_staggered", 8, report("light_combatsword", "melee", 0, nil,
+				Engine.wielding(Engine.item("skull"))), "~4", "~5" },
+			{ "thunderstrike", "increase_impact_received_while_staggered", 8, report("light_combatsword", "push", 0, nil,
+				Engine.wielding(Engine.item("thunder"))), "~4", "~5" },
+			{ "brittleness", "rending_debuff", 16, report("default_lasgun_killshot", "ranged", 60, nil,
+				Engine.wielding(Engine.item("rend_ranged"), "slot_secondary")), "~4", "~5" },
+			{ "brittleness", "rending_burn_debuff", 20, report("default_flamer_assault", "ranged", 0, nil,
+				Engine.wielding(Engine.item("rend_flame"), "slot_secondary")), "~4", "~5" },
 			{ "brittleness", "rending_debuff_medium", 1, report("light_combatsword_p2_special", "melee"), "~4", "~5" },
 			{ "brittleness", "shotgun_special_rending_debuff", 1, report("shotgun_p4_m2", "ranged", 60, nil, armed(0, true)),
 				"~7", "~8" } }) do
@@ -685,7 +1086,7 @@ function Checks.records(t, sources)
 	local function world(is_server, settings)
 		local w = World.new(t, { logic = "stand_in", is_server = is_server, buffs = true, polls_status = true,
 			sources = sources, features = { show_dots = true, show_debuffs = true }, settings = settings or
-				{ phosphor_burn = true, phosphor_burn_display = "time" } })
+				{ phosphor_burn = true, phosphor_burn_display = "time", skullcrusher = true, skullcrusher_display = "time" } })
 
 		-- The gameplay clock is not the main one the HUD updates with.
 		w.env:set_gameplay_clock({ offset = 1000 })
@@ -772,6 +1173,26 @@ function Checks.records(t, sources)
 		w:frame()
 		expect("a boss with an entry: its bar", beside.hits[2], 1000 + w.t - DT / 2)
 		expect("a boss with an entry: its entry", st.hits[2], 1000 + w.t - DT / 2)
+
+		-- The game's traits, items and buffs reach the rules: a player's hit with Skullcrusher on the weapon.
+		local skull = Renewals.SLOT.increase_damage_received_while_staggered
+
+		w:buff_ext(unit):add("increase_damage_received_while_staggered", 1000 + w.t, 8)
+		w.env.units.player = {
+			unit_data_system = { read_component = function()
+				return { wielded_slot = "slot_primary" }
+			end },
+			visual_loadout_system = { item_from_slot = function(_, slot_name)
+				return { traits = { { id = slot_name == "slot_primary" and "skullcrusher", rarity = 4 } } }
+			end },
+		}
+		w:run(0.2)
+		w:report(unit, { profile = "light_combatsword" })
+		w:frame()
+		expect("a hit without the blessing", st.hits[skull], false)
+		w:report(unit, { profile = "light_combatsword", attacker = "player" })
+		w:frame()
+		expect("a hit with the blessing", st.hits[skull], 1000 + w.t - DT / 2)
 
 		-- The enemy tracked anew: its state, reused or new, has no hit of the last one.
 		w.Records.drop(w.st, unit)
@@ -937,35 +1358,33 @@ Checks.MUTANTS = {
 	{ name = "a hit counts although the copy started later", check = Checks.engine, path = STATUS,
 		edits = { { "if not now or not (joined or start and hit > start) then", "if not now then" } } },
 	{ name = "a hit counts below the silent point", check = Checks.engine, path = STATUS,
-		edits = { { "\t\t\tif slot and (silent or joined) then\n", "\t\t\tif slot then\n" } } },
+		edits = { { "\t\t\tif slot and (silent or joined or window <= 0 and S_KIND[s] == 1) then\n", "\t\t\tif slot then\n" } } },
 	{ name = "the template's duration instead of the copy's own", check = Checks.engine, path = STATUS,
 		edits = { { "window = hit + duration - now", "window = hit + S_DURATION[s] - now" } } },
 	{ name = "a joined copy stays unknown after a hit", check = Checks.engine, path = STATUS,
-		edits = { { "\t\t\t\tif not hit then\n\t\t\t\t\tS_Q[s], S_FLOOR[s] = 3, 0\n",
-			"\t\t\t\tif true then\n\t\t\t\t\tS_Q[s], S_FLOOR[s] = 3, 0\n" } } },
+		edits = { { "\t\t\t\tif not hit then\n\t\t\t\t\tS_Q[s] = 3\n",
+			"\t\t\t\tif true then\n\t\t\t\t\tS_Q[s] = 3\n" } } },
 	{ name = "a joined copy is counted from its arrival", check = Checks.engine, path = STATUS,
-		edits = { { "\t\t\t\tif not hit then\n\t\t\t\t\tS_Q[s], S_FLOOR[s] = 3, 0\n",
-			"\t\t\t\tif false then\n\t\t\t\t\tS_Q[s], S_FLOOR[s] = 3, 0\n" } } },
+		edits = { { "\t\t\t\tif not hit then\n\t\t\t\t\tS_Q[s] = 3\n",
+			"\t\t\t\tif false then\n\t\t\t\t\tS_Q[s] = 3\n" } } },
 	{ name = "a joined copy is said to last its own window", check = Checks.engine, path = STATUS,
 		edits = { { "\t\t\t\tleast = 0\n", "" } } },
 	{ name = "a window at its silent point stays unknown", check = Checks.engine, path = STATUS,
-		edits = { { "\t\t\t\t\telseif slot then\n", "\t\t\t\t\telseif false then\n" } } },
+		edits = { { "S_Q[s], S_LEFT[s], S_FLOOR[s] = 2, window, least", "S_Q[s], S_LEFT[s], S_FLOOR[s] = 3, window, least" } } },
 	{ name = "an estimated window without its ~", check = Checks.engine, path = STATUS,
 		edits = { { "S_Q[s], S_LEFT[s], S_FLOOR[s] = 2, window, least", "S_Q[s], S_LEFT[s], S_FLOOR[s] = 1, window, least" } } },
-	{ name = "a drain at its silent point stays unknown", check = Checks.engine, path = STATUS,
-		edits = { { "\t\t\telseif silent and not slot then\n", "\t\t\telseif silent then\n" } } },
 	{ name = "one stack run out holds its last tick", check = Checks.engine, path = STATUS,
-		edits = { { "S_STALLS[s] = not S_SLOT[s] or cap == 1", "S_STALLS[s] = not S_SLOT[s]" } } },
+		edits = { { "S_STALLS[s] = kind == 2 and cap == 1 and not S_SHORT[s]", "S_STALLS[s] = false" } } },
 	{ name = "several stacks stall instead of holding", check = Checks.engine, path = STATUS,
-		edits = { { "S_STALLS[s] = not S_SLOT[s] or cap == 1", "S_STALLS[s] = true" } } },
+		edits = { { "S_STALLS[s] = kind == 2 and cap == 1 and not S_SHORT[s]", "S_STALLS[s] = kind == 2 and not S_SHORT[s]" } } },
 	{ name = "a hit's window run out is about to end for good", check = Checks.engine, path = STATUS,
 		edits = { { "\t\t\t\t\tago = -window\n", "\t\t\t\t\tago = 0\n" } } },
 	{ name = "a hit's window run out is unknown at once", check = Checks.engine, path = STATUS,
 		edits = { { "\t\t\t\t\tago = -window\n", "" } } },
 	{ name = "an exact source hides that an estimated one may end first", check = Checks.engine, path = STATUS,
-		edits = { { "best <= floor and best <= least then", "best <= floor then" } } },
+		edits = { { "best ~= math_huge and best <= least then", "best ~= math_huge then" } } },
 	{ name = "an estimate hides that an unknown source may end first", check = Checks.engine, path = STATUS,
-		edits = { { "\t\tif soonest ~= math_huge and soonest <= floor then\n", "\t\tif soonest ~= math_huge then\n" } } },
+		edits = { { "\t\t\t\telseif q == 3 then\n\t\t\t\t\treturn true\n", "" } } },
 	{ name = "the soonest estimate leaves out the exact sources", check = Checks.engine, path = STATUS,
 		edits = { { "\t\tif best < soonest then\n", "\t\tif false then\n" } } },
 	{ name = "a reused state keeps its hits", check = Checks.engine, path = STATUS,
@@ -977,14 +1396,11 @@ Checks.MUTANTS = {
 	{ name = "the reports are noted without a timer", check = Checks.engine, path = STATUS,
 		edits = { { "\t\tHITS_WANTED = false\n", "\t\tHITS_WANTED = true\n" } } },
 	{ name = "the reports are noted for an indicator that is off", check = Checks.engine, path = STATUS,
-		edits = { { "if want and TIMER.heard[S_SLOT[s]] and ENABLED[i] then", "if want and TIMER.heard[S_SLOT[s]] then" } } },
+		edits = { { "if want and S_SLOT[s] and ENABLED[i] then", "if want and S_SLOT[s] then" } } },
 	{ name = "only the phosphor sources ask for the reports", check = Checks.engine, path = STATUS,
-		edits = { { "if want and TIMER.heard[S_SLOT[s]] and",
-			"if want and TIMER.heard[S_SLOT[s]] and S_SLOT[s] <= 2 and" } } },
+		edits = { { "if want and S_SLOT[s] and", "if want and S_SLOT[s] and S_SLOT[s] <= 2 and" } } },
 	{ name = "a source no hit renews asks for the reports", check = Checks.engine, path = STATUS,
-		edits = { { "if want and TIMER.heard[S_SLOT[s]] and", "if want and S_SLOT[s] and" } } },
-	{ name = "a source with a flag's rule alone does not ask for the reports", check = Checks.engine, path = RENEWALS,
-		edits = { { "next(source[2]) ~= nil or source.flags ~= nil or", "next(source[2]) ~= nil or" } } },
+		edits = { { "if want and S_SLOT[s] and", "if want and" } } },
 	{ name = "a hit counts for a copy without a start", check = Checks.engine, path = STATUS,
 		edits = { { "if not now or not (joined or start and hit > start) then",
 			"if not now or not (joined or not start or hit > start) then" } } },
@@ -992,8 +1408,9 @@ Checks.MUTANTS = {
 		edits = { { "if not now or not (joined or start and hit > start) then",
 			"if not now or not (start and hit > start) then" } } },
 	{ name = "a joined copy's hit is read only at its silent point", check = Checks.engine, path = STATUS,
-		edits = { { "if slot and (silent or joined) then",
-			"if slot and silent then" } } },
+		edits = { { "if slot and (silent or joined or", "if slot and (silent or" } } },
+	{ name = "a window whose removals come one by one forgets its hit", check = Checks.engine, path = STATUS,
+		edits = { { "(silent or joined or window <= 0 and S_KIND[s] == 1)", "(silent or joined)" } } },
 	{ name = "a joined copy hit below its silent point is exact", check = Checks.engine, path = STATUS,
 		edits = { { "if not silent and not hit then",
 			"if not silent then" } } },
@@ -1001,17 +1418,17 @@ Checks.MUTANTS = {
 		edits = { { "\t\t\t\tif hit then\n\t\t\t\t\tago = -window\n",
 			"\t\t\t\tif hit and not joined then\n\t\t\t\t\tago = -window\n" } } },
 	{ name = "a window without a hit run out is unknown at once", check = Checks.engine, path = STATUS,
-		edits = { { "elseif start and (slot or not silent) then",
-			"elseif start and not silent then" } } },
+		edits = { { "\t\t\t\telseif start then\n",
+			"\t\t\t\telseif start and not silent then\n" } } },
 	{ name = "the last estimated source's least instead of the smallest", check = Checks.engine, path = STATUS,
 		edits = { { "if own < least then",
 			"if true then" } } },
 
 	-- The other sources' rules.
 	{ name = "a DoT's tick counts as a hit", check = Checks.rules, path = RENEWALS,
-		edits = { { "\tif attack_type == \"buff\" then\n", "\tif false then\n" } } },
+		edits = { { "\tif attack_type == \"buff\" and not BUFF_HITS[profile] then\n", "\tif false then\n" } } },
 	{ name = "the stacks are not asked", check = Checks.rules, path = RENEWALS,
-		edits = { { "if n >= rule.from and n <= rule.to then", "if true then" } } },
+		edits = { { "if n >= rule.from and n <= rule.to and (", "if (" } } },
 	{ name = "a flamer renews from 7", check = Checks.rules, path = RENEWALS,
 		edits = { { "local FLAME = { ANY_HIT, from = 8,", "local FLAME = { ANY_HIT, from = 7," } } },
 	{ name = "a flamer renews from 9", check = Checks.rules, path = RENEWALS,
@@ -1039,9 +1456,8 @@ Checks.MUTANTS = {
 	{ name = "a shell renews another source too", check = Checks.rules, path = RENEWALS,
 		edits = { { "\t\tphosphor_pistol_backblast_explosion = { ANY_HIT },\n",
 			"\t\tphosphor_pistol_backblast_explosion = { ANY_HIT },\n\t\tshotgun_p4_m2 = { ANY_HIT },\n" } } },
-	{ name = "the maul's swing renews a toxin", check = Checks.rules, path = RENEWALS,
-		edits = { { "{ \"neurotoxin_interval_buff3\", {} }",
-			"{ \"neurotoxin_interval_buff3\", { maul_2h_heavy_tank = { ANY_HIT } } }" } } },
+	{ name = "the maul's swing renews Chordclaw Bleed", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t{ \"bleed_long\", {", "\t{ \"bleed_long\", { maul_2h_heavy_tank = { ANY_HIT }," } } },
 	{ name = "the Zealot's talent counts a push", check = Checks.rules, path = RENEWALS,
 		edits = { { "\t}, types = {\n", "\t}, types = {\n\t\tpush = { DAMAGE, from = 12, to = 12, " ..
 			"talent = \"dauntless_passive_burn_on_melee_hit\" },\n" } } },
@@ -1050,7 +1466,7 @@ Checks.MUTANTS = {
 	{ name = "the lower bound off by one", check = Checks.rules, path = RENEWALS,
 		edits = { { "if n >= rule.from and", "if n > rule.from and" } } },
 	{ name = "the upper bound off by one", check = Checks.rules, path = RENEWALS,
-		edits = { { "and n <= rule.to then", "and n < rule.to then" } } },
+		edits = { { "and n <= rule.to and", "and n < rule.to and" } } },
 	{ name = "incendiary shells renew above 10", check = Checks.rules, path = RENEWALS,
 		edits = { { "{ ANY_HIT, from = 10, to = 10 }", "{ ANY_HIT, from = 10 }" } } },
 	{ name = "the maul's hits need no charges", check = Checks.rules, path = RENEWALS,
@@ -1086,7 +1502,7 @@ Checks.MUTANTS = {
 	{ name = "an action the attacker does not have is read", check = Checks.rules, path = RENEWALS, raises = true,
 		edits = { { "return action ~= nil and action", "return action" } } },
 	{ name = "the attacker is not asked", check = Checks.rules, path = RENEWALS,
-		edits = { { "if renews and (not rule.attacker or attacker_has(rule, entry.attacking_unit)) then", "if renews then" } } },
+		edits = { { "if renews and rule.attacker then", "if false then" } } },
 	{ name = "the Chordclaw's stab needs no damage", check = Checks.rules, path = RENEWALS,
 		edits = { { "chordclaw_stab_bleed = { DAMAGE }", "chordclaw_stab_bleed = { ANY_HIT }" } } },
 	{ name = "the Chordclaw's stab does not count on a shield", check = Checks.rules, path = RENEWALS,
@@ -1113,6 +1529,117 @@ Checks.MUTANTS = {
 	{ name = "a reused state keeps its stacks", check = Checks.rules, path = STATUS,
 		edits = { { "hits[slot], hit_n[slot], hit_start[slot], hit_wait[slot] = false, 0, false, false",
 			"hits[slot], hit_start[slot], hit_wait[slot] = false, false, false" } } },
+
+	-- The blessings.
+	{ name = "a blessing renews one below its maximum", check = Checks.rules, path = RENEWALS,
+		edits = { { "if not blessing or blessing.n ~= n then", "if not blessing or blessing.n ~= n + 1 then" } } },
+	{ name = "Skullcrusher needs damage", check = Checks.rules, path = RENEWALS,
+		edits = { { "local STAGGERED = { ANY_HIT,", "local STAGGERED = { DAMAGE," } } },
+	{ name = "Skullcrusher and Thunderstrike change places", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t{ \"increase_damage_received_while_staggered\", {},", "\t{ \"a_swap\", {}," },
+			{ "\t{ \"increase_impact_received_while_staggered\", {},", "\t{ \"increase_damage_received_while_staggered\", {}," },
+			{ "\t{ \"a_swap\", {},", "\t{ \"increase_impact_received_while_staggered\", {}," },
+			{ "local slot = source and SLOT[source]\n", "local slot = source and SLOT[source]\n\n" ..
+				"\t\t\tslot = slot == 10 and 11 or slot == 11 and 10 or slot\n" } } },
+	{ name = "a push is no hit of the weapon", check = Checks.rules, path = RENEWALS,
+		edits = { { "types = { melee = REND, push = REND, ranged = REND }", "types = { melee = REND, ranged = REND }" } } },
+	{ name = "the weapon's waves are no hits of it", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\tif source.own then\n", "\t\tif false then\n" } } },
+	{ name = "a dash's impact is a hit of the weapon", check = Checks.rules, path = RENEWALS,
+		edits = { { "\tif OTHER[entry.damage_profile] then\n", "\tif false then\n" } } },
+	{ name = "every explosion is a hit of the weapon", check = Checks.rules, path = RENEWALS,
+		edits = { { "types = { melee = REND, push = REND, ranged = REND }",
+			"types = { melee = REND, push = REND, ranged = REND, explosion = REND }" } } },
+	{ name = "every weapon carries every blessing", check = Checks.rules, path = RENEWALS,
+		edits = { { "if not blessing or blessing.n ~= n then", "if not blessing then\n\t\treturn true\n\telseif blessing.n ~= n then" } } },
+	{ name = "the blessing's own maximum is not asked", check = Checks.rules, path = RENEWALS,
+		edits = { { "if not blessing or blessing.n ~= n then", "if not blessing then" } } },
+	{ name = "a blessing renews from its maximum on", check = Checks.rules, path = RENEWALS,
+		edits = { { "if not blessing or blessing.n ~= n then", "if not blessing or blessing.n > n then" } } },
+	{ name = "the source's stack cap is not asked", check = Checks.rules, path = RENEWALS,
+		edits = { { "target.max_stacks_cap or target.max_stacks or math_huge", "math_huge" } } },
+	{ name = "what a tier changes is not read", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\t\town = own or NOTHING\n", "\t\t\town = NOTHING\n" } } },
+	{ name = "the lowest tier's maximum", check = Checks.rules, path = RENEWALS,
+		edits = { { "for tier = trait.rarity or 1, 1, -1 do", "for tier = 1, trait.rarity or 1 do" } } },
+	{ name = "the melee weapon instead of the one in hand", check = Checks.rules, path = RENEWALS,
+		edits = { { "local slot_name = inventory and inventory.wielded_slot\n",
+			"local slot_name = inventory and \"slot_primary\"\n" } } },
+	{ name = "an enemy is asked for its weapon", check = Checks.rules, path = RENEWALS, raises = true,
+		edits = { { "unit_data and unit_data.read_component and HAS_EXTENSION(unit, \"visual_loadout_system\")",
+			"{ item_from_slot = true }" } } },
+	{ name = "a player without a loadout is asked for it", check = Checks.rules, path = RENEWALS, raises = true,
+		edits = { { "\tif not loadout then\n", "\tif not unit_data or not unit_data.read_component then\n" } } },
+	{ name = "an empty hand is read", check = Checks.rules, path = RENEWALS, raises = true,
+		edits = { { "\tif not item then\n\t\treturn false\n\tend\n", "" } } },
+	{ name = "a critical hit is not asked for", check = Checks.rules, path = RENEWALS,
+		edits = { { "(not rule.crit or entry.is_critical_strike)", "true" } } },
+	{ name = "a critical shot needs no damage", check = Checks.rules, path = RENEWALS,
+		edits = { { "ranged = { DAMAGE, from = 3,", "ranged = { ANY_HIT, from = 3," } } },
+	{ name = "the lowest tier of the critical shots is left out", check = Checks.rules, path = RENEWALS,
+		edits = { { "ranged = { DAMAGE, from = 3,", "ranged = { DAMAGE, from = 4," } } },
+	{ name = "a force sword's critical hit needs no damage", check = Checks.rules, path = RENEWALS,
+		edits = { { ".warp_slice == true) and (entry.damage or 0) > 0", ".warp_slice == true)" } } },
+	{ name = "a force sword's slash does not count", check = Checks.rules, path = RENEWALS,
+		edits = { { "(entry.attack_type == \"melee\" or entry.damage_profile.warp_slice == true) and",
+			"entry.attack_type == \"melee\" and" } } },
+	{ name = "a staff's bash counts for its shots' blessing", check = Checks.rules, path = RENEWALS,
+		edits = { { "weapon_trait_bespoke_forcestaff_p1_warp_burninating_on_crits = ranged_or_explosion_hit,", "" } } },
+	{ name = "the bolter's bash counts for its shots' blessing", check = Checks.rules, path = RENEWALS,
+		edits = { { "\tweapon_trait_bespoke_bolter_p1_targets_receive_rending_debuff = ranged_hit,\n", "" } } },
+	{ name = "a flamer's bash counts for its flames' blessing", check = Checks.rules, path = RENEWALS,
+		edits = { { "\tweapon_trait_bespoke_flamer_p1_burned_targets_receive_rending_debuff = ranged_hit,\n", "" } } },
+	{ name = "the gauntlet's explosion is no shot", check = Checks.rules, path = RENEWALS,
+		edits = { { "return entry.attack_type == \"ranged\" or entry.damage_profile.count_as_ranged_attack == true",
+			"return entry.attack_type == \"ranged\"" } } },
+	{ name = "a hit off the weakspot counts", check = Checks.rules, path = RENEWALS,
+		edits = { { "return entry.hit_weakspot == true", "return true" } } },
+	{ name = "a hit without the special counts", check = Checks.rules, path = RENEWALS,
+		edits = { { "return entry.damage_profile.weapon_special == true", "return true" } } },
+	{ name = "the crowbar's hits with its special off count", check = Checks.rules, path = RENEWALS,
+		edits = { { "unit_data:read_component(slot_name).special_active == true", "true" } } },
+	{ name = "a flamer's Brittleness renews at 19", check = Checks.rules, path = RENEWALS,
+		edits = { { "local REND_BURN = { ANY_HIT, from = 20, blessing = true }", "local REND_BURN = { ANY_HIT, from = 19 }" } } },
+	{ name = "Brittleness renews below its cap", check = Checks.rules, path = RENEWALS,
+		edits = { { "arc_grenade_chain_jump_damage = { ANY_HIT, from = 16,", "arc_grenade_chain_jump_damage = { ANY_HIT, from = 15," } } },
+	{ name = "every arc grenade makes brittle", check = Checks.rules, path = RENEWALS,
+		edits = { { "from = 16, special_rule = \"cryptic_arc_grenade_gives_brittleness\" }", "from = 16 }" } } },
+	{ name = "a talent's special rule is not read", check = Checks.rules, path = RENEWALS,
+		edits = { { "return has_special_rule and has_special_rule(extension, special_rule) == true", "return false" } } },
+	{ name = "the drone's pulse is a DoT's tick", check = Checks.rules, path = RENEWALS,
+		edits = { { "elite = true,\n\t\t\tbuff = true },", "elite = true }," } } },
+	{ name = "a bleed's ticks are never the weapon's", check = Checks.rules, path = RENEWALS,
+		edits = { { "bleeding = { ANY_HIT, from = 16, blessing = true, buff = true }", "bleeding = REND" } } },
+	{ name = "every bleed is the weapon's", check = Checks.rules, path = RENEWALS,
+		edits = { { "if entry.attack_type == \"buff\" and not blessings.bleeds then", "if false then" } } },
+	{ name = "the crowbar's push follow-up counts", check = Checks.rules, path = RENEWALS,
+		edits = { { "entry.damage_profile.name ~= \"light_crowbar_tank\" and\n", "\n" } } },
+	{ name = "the drone makes everyone brittle", check = Checks.rules, path = RENEWALS,
+		edits = { { "\t\t\t\t\t\t(not rule.elite or is_elite(entry.attacked_unit))\n", "\t\t\t\t\t\ttrue\n" } } },
+	{ name = "every dog's pounce makes brittle", check = Checks.rules, path = RENEWALS,
+		edits = { { "from = 16, talent = \"adamant_dog_applies_brittleness\" }", "from = 16 }" } } },
+	{ name = "an item is read at every hit", check = Checks.blessings, path = RENEWALS,
+		edits = { { "\tITEMS[item] = blessings\n", "" } } },
+	{ name = "a player's first weapon is kept", check = Checks.blessings, path = RENEWALS,
+		edits = { { "\tlocal blessings = ITEMS[item] or read_item(item)\n",
+			"\tlocal blessings = ITEMS[unit] or read_item(item)\n\n\tITEMS[unit] = blessings\n" } } },
+	{ name = "an item without a matching blessing is read at every hit", check = Checks.blessings, path = RENEWALS,
+		edits = { { "\tITEMS[item] = blessings\n", "\tITEMS[item] = blessings ~= NOTHING and blessings or nil\n" } } },
+	{ name = "the items outlive the session", check = Checks.blessings, path = RENEWALS,
+		edits = { { "\ttable_clear(BOSS_STATES)\n\ttable_clear(ITEMS)\n", "\ttable_clear(BOSS_STATES)\n" } } },
+	{ name = "the game's data is loaded for every item", check = Checks.blessings, path = RENEWALS,
+		edits = { { "\tif not TRAIT_TEMPLATES then\n", "\tif true then\n" } } },
+	{ name = "a weapon is read for a hit that is none of it", check = Checks.blessings, path = RENEWALS,
+		edits = { { "\tif OTHER[entry.damage_profile] then\n\t\treturn false\n\tend\n", "" },
+			{ "\tlocal takes = blessing.takes\n", "\tlocal takes = blessing.takes\n\n\tif OTHER[entry.damage_profile] then\n\t\treturn false\n\tend\n" } } },
+	{ name = "an item without traits is an error", check = Checks.blessings, path = RENEWALS, raises = true,
+		edits = { { "local traits = item.traits or NOTHING", "local traits = item.traits" } } },
+	{ name = "a tier the trait does not have falls back to the template", check = Checks.blessings, path = RENEWALS,
+		edits = { { "for tier = trait.rarity or 1, 1, -1 do", "for tier = trait.rarity or 1, trait.rarity or 1, -1 do" } } },
+	{ name = "master items that are not there are read", check = Checks.blessings, path = RENEWALS, raises = true,
+		edits = { { "MASTER_ITEMS.get_cached() or NOTHING", "MASTER_ITEMS.get_cached()" } } },
+	{ name = "a trait the game no longer has is read", check = Checks.rules, path = RENEWALS, raises = true,
+		edits = { { "trait_item and rawget(TRAIT_TEMPLATES, trait_item.trait)", "rawget(TRAIT_TEMPLATES, trait_item.trait)" } } },
 
 	-- A removal.
 	{ name = "a removal keeps the hits", check = Checks.drains, path = STATUS,
@@ -1150,9 +1677,7 @@ Checks.MUTANTS = {
 	{ name = "a joined copy in the wait counts from its arrival", check = Checks.drains, path = STATUS,
 		edits = { { "\t\t\t\t\telseif joined then\n\t\t\t\t\t\twindow = 0\n", "\t\t\t\t\telseif joined then\n" } } },
 	{ name = "a held drain turns to ?", check = Checks.drains, path = STATUS,
-		edits = { { "S_STALLS[s] = not S_SLOT[s] or cap == 1", "S_STALLS[s] = true" } } },
-	{ name = "the toxins have no slot", check = Checks.drains, path = RENEWALS,
-		edits = { { "\t{ \"neurotoxin_interval_buff3\", {} },\n", "" } } },
+		edits = { { "S_STALLS[s] = kind == 2 and cap == 1 and not S_SHORT[s]", "S_STALLS[s] = kind == 2 and not S_SHORT[s]" } } },
 
 	{ name = "a hit is dated on the main clock", check = Checks.records, path = RECORDS,
 		edits = { { "\t\t\thit_t = hit_t - (t - last_t) * 0.5\n", "\t\t\thit_t = t - (t - last_t) * 0.5\n" } } },
@@ -1169,6 +1694,9 @@ Checks.MUTANTS = {
 		edits = { { "\t\t\tif boss then\n", "\t\t\tif boss and not status then\n" } } },
 	{ name = "a bind keeps an earlier HUD's boss bars", check = Checks.records, path = RECORDS,
 		edits = { { "\tst.Renewals.reset()\n\tbind_ring", "\tbind_ring" } } },
+	{ name = "the game's traits and items do not reach the rules", check = Checks.records, path = CORE, raises = true,
+		edits = { { "\t\t\trequire(\"scripts/backend/master_items\"), BuffTemplates\n",
+			"\t\t\trequire(\"scripts/backend/master_items\")\n" } } },
 	{ name = "a wipe keeps the session's boss bars", check = Checks.records, path = RECORDS,
 		edits = { { "\tst.Renewals.reset()\n\n\tst.bound = false\n", "\n\tst.bound = false\n" } } },
 
