@@ -5,10 +5,11 @@
 -- writers run through the files that load the layout: the boss bars' through the mod's core
 -- (HealthbarsCore.lua), the marker's slots through 998ccc2's marker file, frozen
 -- (fixtures/legacy/), the last with the world-marker template. Path R's slot cache
--- (Layout.write_overhead) is checked against the widget writer, and its texts-only rewrite against
--- its own full write.
+-- (Layout.write_overhead) is checked against the widget writer, its texts-only rewrite against its
+-- own full write, and the shown baseline a write leaves against Status.mark_shown's.
 
 local LAYOUT_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
+local STATUS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
 local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
 local CORE_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsCore.lua"
 local FROZEN_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
@@ -752,11 +753,11 @@ local function same_definition(t, a, b, path)
 end
 
 -- Layout.write_overhead's texts-only rewrite against its full write. A status engine
--- (support/status_engine.lua) with `settings`, and the layout over it, from `layout_text` when given
--- (a planted defect).
-local function write_side(t, layout_text, settings)
+-- (support/status_engine.lua) with `settings`, and the layout over it; `sources` (path -> text), when
+-- given, runs instead of the layout's or the engine's file (a planted defect).
+local function write_side(t, sources, settings)
 	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
-	local engine = Engine.new(t, { settings = settings, sources = layout_text and { [LAYOUT_PATH] = layout_text } })
+	local engine = Engine.new(t, { settings = settings, sources = sources })
 	local Layout = engine.env:load(LAYOUT_PATH)
 
 	Layout.init({ status = engine.Status })
@@ -865,9 +866,11 @@ end
 
 -- Layout.write_overhead's paths, one change at a time on one enemy (twin states on the same buffs,
 -- written by write_twins): per case its name, the path it must take, the path it took, and the
--- first difference from the full write (nil for none).
-local function write_cases(t, layout_text)
-	local engine, Status, Layout = write_side(t, layout_text, { phosphor_burn_display = "time", stagger = true })
+-- first difference from the full write (nil for none). A case changes the buffs or the states, then
+-- both states are polled, then `after_poll` runs (another writer marking the polled states), then
+-- they are written under the writer's condition.
+local function write_cases(t, sources)
+	local engine, Status, Layout = write_side(t, sources, { phosphor_burn_display = "time", stagger = true })
 	local fake = engine:fake({ expire = false })
 	local grids = { Layout.overhead_grid(120, 6), Layout.overhead_grid(200, 10) }
 	local w = { st = engine:state(), ref = engine:state(), cache = false, ref_cache = false, grid = grids[1], row = false,
@@ -875,7 +878,21 @@ local function write_cases(t, layout_text)
 	local results = {}
 	local now = 0
 
-	local function case(name, expected, change)
+	-- A poll of both states.
+	local function poll()
+		engine:refresh()
+		fake:update(now)
+		Status.step(w.st, fake, "unit", 3)
+		Status.step(w.ref, fake, "unit", 3)
+	end
+
+	-- Another writer (a widget writer sharing the states, a test) marks both as shown.
+	local function marked_elsewhere()
+		Status.mark_shown(w.st)
+		Status.mark_shown(w.ref)
+	end
+
+	local function case(name, expected, change, after_poll)
 		now = now + 0.05
 		engine.env.t = now
 
@@ -883,10 +900,11 @@ local function write_cases(t, layout_text)
 			change()
 		end
 
-		engine:refresh()
-		fake:update(now)
-		Status.step(w.st, fake, "unit", 3)
-		Status.step(w.ref, fake, "unit", 3)
+		poll()
+
+		if after_poll then
+			after_poll()
+		end
 
 		local rev = engine.revision
 		local st = w.st
@@ -997,8 +1015,180 @@ local function write_cases(t, layout_text)
 	case("a text after it", "texts", function()
 		fake:add("bleed", now, 1)
 	end)
+	-- Another writer marked the states while other entries were active, then the cache's entries are
+	-- back: the shown baseline is not what the cache's last full write left, so Status.remark_shown
+	-- declines. Marked with an entry more (the shown count differs)...
+	case("another writer marked an entry more, then the cache's entries", "full", function()
+		fake:add("flamer_assault", now, 2)
+		poll()
+		marked_elsewhere()
+		fake:remove("flamer_assault", 2)
+	end)
+	-- ... and with as many entries, one of them another (an active entry is not shown).
+	case("another writer marked as many entries, one of them another, then the cache's entries", "full", function()
+		local left = engine.stagger_left
+
+		engine.stagger_active = false
+		fake:add("flamer_assault", now, 2)
+		poll()
+		marked_elsewhere()
+		fake:remove("flamer_assault", 2)
+		stagger(left)
+	end)
+	-- Another writer wrote the states on another revision, or with the other label row, and a text
+	-- changed: the cache's key still holds, so the text alone is rewritten, and the write records its
+	-- revision and row.
+	case("another writer wrote the state on another revision, a text", "texts", function()
+		marked_elsewhere()
+		w.st.applied_revision, w.ref.applied_revision = engine.revision - 1, engine.revision - 1
+		fake:add("bleed", now, 1)
+	end)
+	case("another writer wrote the state with the other label row, a text", "texts", function()
+		marked_elsewhere()
+		w.st.applied_label_row, w.ref.applied_label_row = not w.row, not w.row
+		fake:add("bleed", now, 1)
+	end)
+	-- Stagger alone without its seconds: an icon without a text, so no record has a text to check it
+	-- by. The post-kill hide, and a write with nothing active, empty the cache, and its key with it,
+	-- although another writer then marks the same entries shown.
+	case("an icon alone", "full", function()
+		fake:clear()
+		stagger(nil)
+	end)
+	case("the post-kill hide of an icon alone, then another writer marked it", "full", function()
+		Status.clear(w.st)
+		Layout.clear_overhead_cache(w.cache, w.st)
+		Status.clear(w.ref)
+		Layout.clear_overhead_cache(w.ref_cache, w.ref)
+	end, function()
+		marked_elsewhere()
+		w.st.dirty, w.ref.dirty = true, true
+	end)
+	case("nothing active", "none", function()
+		engine.stagger_active = false
+	end)
+	case("an icon alone again, then another writer marked it", "full", function()
+		stagger(nil)
+	end, function()
+		marked_elsewhere()
+		w.st.dirty, w.ref.dirty = true, true
+	end)
 
 	return results
+end
+
+-- A malfunction breed's ninth debuff, which gets no slot (Layout.pack_overhead places at most 8
+-- debuffs): a gunner with every entry active, 9 debuffs among them, of which the last in the list
+-- (Weapon Malfunction) is left out. Besides the twin states written by write_twins, a third state
+-- polled alike whose baseline only Status.mark_shown sets, under the writer's condition and with
+-- its revision and row, as the writer's own marking did before it presented and marked in one pass:
+-- the baseline a write must leave. Each step changes the buffs, polls the three states (the dirty
+-- flags compared after the poll) and writes them under the writer's condition. The steps: every
+-- entry at once (the ninth debuff was never presented), 200 polls with nothing changed, Stagger off
+-- (the ninth debuff gets a slot) and back (its record goes to another entry), then Stagger's
+-- seconds (texts only, past the record the ninth debuff no longer holds). Returns { steps = { name,
+-- expected, path, problem }, active, drawn: the first step's active entries and drawn slots,
+-- writes, marks, quiet: the tested state's writes, the marked state's markings and the first
+-- difference over the 200 polls, stale: whether the ninth debuff's last record holds another entry
+-- before the last step }.
+local function ninth_debuff(t, sources)
+	local engine, Status, Layout = write_side(t, sources, { stagger = true })
+	local fake = engine:fake({ expire = false })
+	local gunner = engine.BREEDS.gunner
+	local w = { st = Status.new_state(gunner, 0), ref = Status.new_state(gunner, 0), cache = false, ref_cache = false,
+		grid = Layout.overhead_grid(120, 6), row = false, fulls = count_full_writes(Status) }
+	local marked = Status.new_state(gunner, 0)
+	local result = { steps = {}, active = 0, drawn = 0, writes = 0, marks = 0, stale = false }
+	local writes, marks = 0, 0
+	local now = 0
+
+	local function step(change)
+		now = now + 0.1
+		engine.env.t = now
+
+		if change then
+			change()
+		end
+
+		engine:refresh()
+		fake:update(now)
+		Status.step(w.st, fake, "unit", 3)
+		Status.step(w.ref, fake, "unit", 3)
+		Status.step(marked, fake, "unit", 3)
+
+		local rev, row = engine.revision, w.row
+		local path, problem = "none", nil
+
+		if w.st.dirty ~= marked.dirty then
+			problem = string.format("dirty after the poll: %s vs %s", tostring(w.st.dirty), tostring(marked.dirty))
+		end
+
+		if w.st.dirty or w.st.applied_revision ~= rev or w.st.applied_label_row ~= row then
+			local twin_problem
+
+			path, twin_problem = write_twins(Layout, Status, w, rev)
+			problem = problem or twin_problem
+			writes = writes + 1
+		end
+
+		if marked.dirty or marked.applied_revision ~= rev or marked.applied_label_row ~= row then
+			marked.applied_revision, marked.applied_label_row = rev, row
+			Status.mark_shown(marked)
+			marks = marks + 1
+		end
+
+		return path, problem or baselines_differ(w.st, marked, Status.COUNT)
+	end
+
+	local function case(name, expected, change)
+		local path, problem = step(change)
+
+		result.steps[#result.steps + 1] = { name = name, expected = expected, path = path, problem = problem }
+	end
+
+	case("every entry at once, the ninth debuff without a slot", "full", function()
+		for _, name in ipairs(engine.fixture.names) do
+			fake:add(name, now, 2)
+		end
+
+		engine.stagger_active, engine.stagger_left = true, 2.5
+	end)
+	result.active, result.drawn = w.st.n, w.cache and w.cache.n or 0
+	writes, marks = 0, 0
+
+	for _ = 1, 200 do
+		local _, problem = step()
+
+		result.quiet = result.quiet or problem
+	end
+
+	result.writes, result.marks = writes, marks
+
+	case("Stagger off: the ninth debuff gets a slot", "full", function()
+		engine.stagger_active = false
+	end)
+	case("Stagger back: the ninth debuff without a slot again", "full", function()
+		engine.stagger_active = true
+	end)
+
+	local weapon_malfunction = 0
+
+	for i = 1, Status.COUNT do
+		if Status.IDS[i] == "weapon_malfunction" then
+			weapon_malfunction = i
+		end
+	end
+
+	local j = w.cache.at[weapon_malfunction]
+	local holder = j and j > 0 and j <= w.cache.n and w.cache.slots[j]
+
+	result.stale = holder and holder.e ~= weapon_malfunction or false
+
+	case("Stagger's seconds, past the ninth debuff's last record, now another entry's", "texts", function()
+		engine.stagger_left = 1.3
+	end)
+
+	return result
 end
 
 -- Random sequences on four enemies, each with twin states polled from the same buffs and written by
@@ -1008,10 +1198,10 @@ end
 -- row, the grid and the categories shown; post-kill hides, releases and reuse; mod colours replaced
 -- without a revision. Returns the first difference (nil for none), then the counts of the tested
 -- caches' texts-only and full writes, and of their texts-only writes in which a text changed length.
-local function write_fuzz(t, layout_text, seed, steps)
+local function write_fuzz(t, sources, seed, steps)
 	local Settings = dofile(t.root .. "tests/Healthbars/support/settings.lua")
 	local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
-	local engine, Status, Layout = write_side(t, layout_text, { phosphor_burn_display = "time" })
+	local engine, Status, Layout = write_side(t, sources, { phosphor_burn_display = "time" })
 	local rnd = lcg(seed)
 	local names = engine.fixture.names
 	local fulls = count_full_writes(Status)
@@ -1172,10 +1362,10 @@ local function write_fuzz(t, layout_text, seed, steps)
 	return nil, texts, full, lengths
 end
 
--- The texts-only rewrite with a planted defect: Layout.write_overhead's text with `find` (once in
--- it) replaced.
-local function planted_layout(t, find, replace)
-	local file = assert(io.open(t.root .. LAYOUT_PATH, "rb"))
+-- A planted defect for write_side: the file at `path` (the layout or the status engine) with `find`
+-- (once in it) replaced. Returns the sources.
+local function planted(t, path, find, replace)
+	local file = assert(io.open(t.root .. path, "rb"))
 	local text = file:read("*a"):gsub("\r\n", "\n")
 
 	file:close()
@@ -1184,13 +1374,39 @@ local function planted_layout(t, find, replace)
 
 	t.ok(first and not text:find(find, last + 1, true), "the planted defect's text occurs once: " .. find)
 
-	return text:sub(1, first - 1) .. replace .. text:sub(last + 1)
+	return { [path] = text:sub(1, first - 1) .. replace .. text:sub(last + 1) }
 end
 
 -- The planted defects of the texts-only rewrite the write tests must catch.
 local WRITE_DEFECTS = {
 	{ "no colour check", "if shown_color[i] ~= s.col then\n\t\t\t\t\t\tbreak\n\t\t\t\t\telseif old then", "if old then" },
 	{ "no font size update", "s.fs = status.present(state, i).font_size\n", "" },
+}
+
+-- The planted defects of the texts-only rewrite's guards and of the full write's marking that only
+-- the cases which need them catch (write_cases' and ninth_debuff's): each guard is planted alone.
+local GUARD_DEFECTS = {
+	{ "the record lookup without its entry check", LAYOUT_PATH, "if s and j <= m and s.e == i then",
+		"if s and j <= m then" },
+	{ "clear_overhead_cache keeping the key", LAYOUT_PATH,
+		"cache.n, cache.ni, cache.nt, cache.gl = 0, 0, 0, 0\n\t\tcache.cn = 0\n\tend\n\n\tif state then",
+		"cache.n, cache.ni, cache.nt, cache.gl = 0, 0, 0, 0\n\tend\n\n\tif state then" },
+	{ "a write with nothing active keeping the key", LAYOUT_PATH,
+		"cache.n, cache.ni, cache.nt, cache.gl = 0, 0, 0, 0\n\t\t\tcache.cn = 0\n",
+		"cache.n, cache.ni, cache.nt, cache.gl = 0, 0, 0, 0\n" },
+	{ "the texts-only rewrite not recording its revision and row", LAYOUT_PATH,
+		"cache.gl = gl\n\t\t\t\t\tstate.applied_revision, state.applied_label_row = revision, label_row\n",
+		"cache.gl = gl\n" },
+	{ "Status.remark_shown without its count check", STATUS_PATH,
+		"\tif n ~= st.shown_n then\n\t\treturn false\n\tend\n\n\tlocal shown_on, shown_text, shown_color, list",
+		"\tlocal shown_on, shown_text, shown_color, list" },
+	{ "Status.remark_shown without its shown check", STATUS_PATH,
+		"\t\tif not shown_on[i] then\n\t\t\treturn false\n\t\tend\n\n\t\tshown_text[i] = text_of(st, i)",
+		"\t\tshown_text[i] = text_of(st, i)" },
+	{ "Status.mark_unplaced marking no unplaced entry", STATUS_PATH,
+		"\t\tif not shown_on[i] then\n\t\t\tshown_on[i] = true\n", "\t\tif false then\n\t\t\tshown_on[i] = true\n" },
+	{ "Status.mark_unplaced without the unplaced entries' texts", STATUS_PATH,
+		"\t\t\tshown_on[i] = true\n\t\t\tst.shown_text[i] = text_of(st, i)\n", "\t\t\tshown_on[i] = true\n" },
 }
 
 return {
@@ -2325,7 +2541,7 @@ return {
 		local results = write_cases(t)
 		local by_name = {}
 
-		t.eq(#results, 20, "cases")
+		t.eq(#results, 28, "cases")
 
 		for _, r in ipairs(results) do
 			by_name[r.name] = r
@@ -2360,20 +2576,65 @@ return {
 			"texts-only writes %d (a text of another length in %d), full writes %d", texts, lengths, full))
 	end },
 
+	{ "Layout.write_overhead leaves a ninth debuff, which gets no slot, shown as Status.mark_shown does", function(t)
+		local r = ninth_debuff(t)
+
+		t.eq(#r.steps, 4, "steps")
+
+		for _, s in ipairs(r.steps) do
+			t.eq(s.problem, nil, s.name .. ": against a full write and the marked state")
+			t.eq(s.path, s.expected, s.name .. ": the path")
+		end
+
+		t.eq(r.active, 16, "active entries")
+		t.eq(r.drawn, 15, "drawn slots: every entry but the ninth debuff")
+		t.eq(r.quiet, nil, "200 polls with nothing changed: against the marked state")
+		t.eq(r.writes, 0, "200 polls with nothing changed: writes")
+		t.eq(r.marks, 0, "200 polls with nothing changed: the marked state's")
+		t.ok(r.stale, "the ninth debuff's last record holds another entry")
+	end },
+
 	{ "the write tests catch a texts-only rewrite without its colour check or without its font size update",
 		function(t)
 		for _, defect in ipairs(WRITE_DEFECTS) do
-			local text = planted_layout(t, defect[2], defect[3])
+			local sources = planted(t, LAYOUT_PATH, defect[2], defect[3])
 			local caught = false
 
-			for _, r in ipairs(write_cases(t, text)) do
+			for _, r in ipairs(write_cases(t, sources)) do
 				if r.problem or r.path ~= r.expected then
 					caught = true
 				end
 			end
 
 			t.ok(caught, "the step-by-step cases catch " .. defect[1])
-			t.ok(write_fuzz(t, text, 977, 2000) ~= nil, "the random sequences catch " .. defect[1])
+			t.ok(write_fuzz(t, sources, 977, 2000) ~= nil, "the random sequences catch " .. defect[1])
+		end
+	end },
+
+	{ "the write tests catch each texts-only guard removed alone, and a ninth debuff left unmarked", function(t)
+		for _, defect in ipairs(GUARD_DEFECTS) do
+			local sources = planted(t, defect[2], defect[3], defect[4])
+			local caught = {}
+
+			for _, r in ipairs(write_cases(t, sources)) do
+				if r.problem or r.path ~= r.expected then
+					caught[#caught + 1] = r.name
+				end
+			end
+
+			local ninth = ninth_debuff(t, sources)
+
+			for _, s in ipairs(ninth.steps) do
+				if s.problem or s.path ~= s.expected then
+					caught[#caught + 1] = s.name
+				end
+			end
+
+			if ninth.quiet or ninth.writes > 0 then
+				caught[#caught + 1] = "200 polls with nothing changed"
+			end
+
+			t.ok(#caught > 0, "caught: " .. defect[1])
 		end
 	end },
 
