@@ -6373,7 +6373,7 @@ return {
 		t.ok(polls > seeds * 50, "polls: " .. polls)
 	end },
 
-	{ "a host's entry with one timed source gives what combine_time's loops give, for every class, time, floor, stack count and stamp",
+	{ "an entry with one timed source gives what combine_time's loops give, a drain on a host and a window on either peer, for every class, time, floor, stack count and stamp",
 		function(t)
 		local settings = {}
 
@@ -6391,7 +6391,7 @@ return {
 			upvalue(combine_time, "S_FLOOR")
 		local nan, huge = 0 / 0, math.huge
 
-		-- The poll's stamp and the host's rules, as read_time leaves them (T_GEN, T_SERVER).
+		-- The poll's stamp and the peer's rules, as read_time leaves them (T_GEN, T_SERVER).
 		local function set_upvalue(name, value)
 			for k = 1, debug.getinfo(combine_time, "u").nups do
 				if debug.getupvalue(combine_time, k) == name then
@@ -6407,41 +6407,34 @@ return {
 		local gen = 7
 
 		set_upvalue("T_GEN", gen)
-		set_upvalue("T_SERVER", true)
 
-		-- Every combination of the source's stamp, stacks, class, seconds and floor, through the short
-		-- path and through the loops (E_SOLO false), which must agree; NaN equals NaN.
-		local kinds, compared = {}, 0
+		-- Every combination of the stamp, stacks, class, seconds and floor of entry i's source s, through
+		-- the short path and through the loops (E_SOLO false), which must agree; NaN equals NaN.
+		local compared = 0
 
-		for i = 1, Status.COUNT do
-			local s = E_SOLO[i]
+		local function compare(i, s, peer)
+			for _, stamp in ipairs({ gen, gen - 1 }) do
+				for _, stacks in ipairs({ 1, 3, 0, -1, nan }) do
+					for q = 0, 4 do
+						for _, left in ipairs({ 2.5, 0.001, 0, -1, huge, nan }) do
+							for _, floor in ipairs({ 0, 1, 3, huge }) do
+								S_GEN[s], S_STACKS[s], S_Q[s], S_LEFT[s], S_FLOOR[s] = stamp, stacks, q, left, floor
 
-			if s then
-				kinds[E_TIME_KIND[i]] = (kinds[E_TIME_KIND[i]] or 0) + 1
+								local short = combine_time(i, gen)
 
-				for _, stamp in ipairs({ gen, gen - 1 }) do
-					for _, stacks in ipairs({ 1, 3, 0, -1, nan }) do
-						for q = 0, 4 do
-							for _, left in ipairs({ 2.5, 0.001, 0, -1, huge, nan }) do
-								for _, floor in ipairs({ 0, 1, 3, huge }) do
-									S_GEN[s], S_STACKS[s], S_Q[s], S_LEFT[s], S_FLOOR[s] = stamp, stacks, q, left, floor
+								E_SOLO[i] = false
 
-									local short = combine_time(i, gen)
+								local loops = combine_time(i, gen)
 
-									E_SOLO[i] = false
+								E_SOLO[i] = s
 
-									local loops = combine_time(i, gen)
-
-									E_SOLO[i] = s
-
-									if not (short == loops or short ~= short and loops ~= loops) then
-										t.fail(string.format("%s: stamp %d, stacks %s, class %d, seconds %s, floor %s: %s, the loops %s",
-											Status.IDS[i], stamp, tostring(stacks), q, tostring(left), tostring(floor), tostring(short),
-											tostring(loops)))
-									end
-
-									compared = compared + 1
+								if not (short == loops or short ~= short and loops ~= loops) then
+									t.fail(string.format("%s on a %s: stamp %d, stacks %s, class %d, seconds %s, floor %s: %s, " ..
+										"the loops %s", Status.IDS[i], peer, stamp, tostring(stacks), q, tostring(left),
+										tostring(floor), tostring(short), tostring(loops)))
 								end
+
+								compared = compared + 1
 							end
 						end
 					end
@@ -6449,11 +6442,29 @@ return {
 			end
 		end
 
+		-- A drain on a host (a client's drains take their own loop, which runs the stall counter), a
+		-- window on both peers (its loop has no peer rule).
+		local kinds = { host = {}, client = {} }
+
+		for _, peer in ipairs({ "host", "client" }) do
+			set_upvalue("T_SERVER", peer == "host")
+
+			for i = 1, Status.COUNT do
+				local s, kind = E_SOLO[i], E_TIME_KIND[i]
+
+				if s and (peer == "host" or kind == 1) then
+					kinds[peer][kind] = (kinds[peer][kind] or 0) + 1
+					compare(i, s, peer)
+				end
+			end
+		end
+
 		-- Drains (Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Sanctification, Warpfire) and windows
 		-- (Skullcrusher, Thunderstrike, Empyric Shock); Toxin and Brittleness have more sources.
-		t.ok((kinds[2] or 0) >= 5 and (kinds[1] or 0) >= 3, "drains " .. tostring(kinds[2]) .. ", windows " ..
-			tostring(kinds[1]))
-		t.ok(compared > 10000, "compared: " .. compared)
+		t.ok((kinds.host[2] or 0) >= 5 and (kinds.host[1] or 0) >= 3 and (kinds.client[1] or 0) >= 3, string.format(
+			"a host's drains %s and windows %s, a client's windows %s", tostring(kinds.host[2]), tostring(kinds.host[1]),
+			tostring(kinds.client[1])))
+		t.ok(compared > 14000, "compared: " .. compared)
 	end },
 
 	{ "every planted defect in the engine and the packing is caught", function(t)

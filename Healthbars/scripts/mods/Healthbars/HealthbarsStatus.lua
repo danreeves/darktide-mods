@@ -749,48 +749,37 @@ do
 			return false
 		end
 
-		-- A host's entry with one timed source: the host's loops below, for that source alone, with
-		-- their tests as they are (NaN and infinity alike). A client's rules take the loops.
-		if T_SERVER then
-			local solo = E_SOLO[i]
-
-			if solo then
-				if S_GEN[solo] ~= gen or not (S_STACKS[solo] > 0) then
-					return false
-				end
-
-				local q = S_Q[solo]
-
-				if E_TIME_KIND[i] == 2 then
-					if q == 3 then
-						return true
-					elseif q > 0 then
-						local left = S_LEFT[solo]
-
-						if left > 0 then
-							return q == 2 and -left or left
-						end
-					end
-				elseif q == 1 then
-					local left = S_LEFT[solo]
-
-					if left < math_huge then
-						return left
-					end
-				elseif q == 3 then
-					return true
-				end
-
-				return false
-			end
-		end
-
 		local s_kind, s_gen, s_stacks, s_q, s_left = S_KIND, S_GEN, S_STACKS, S_Q, S_LEFT
 
 		if E_TIME_KIND[i] == 2 then
 			local best = 0
 
 			if T_SERVER then
+				-- An entry with one timed source (E_SOLO): the loop below for that source alone, with its
+				-- tests as they are (NaN and infinity alike). A client's drains take its own loop, which
+				-- runs the stall counter.
+				local solo = E_SOLO[i]
+
+				if solo then
+					if s_gen[solo] ~= gen or not (s_stacks[solo] > 0) then
+						return false
+					end
+
+					local q = s_q[solo]
+
+					if q == 3 then
+						return true
+					elseif q > 0 then
+						local left = s_left[solo]
+
+						if left > 0 then
+							return q == 2 and -left or left
+						end
+					end
+
+					return false
+				end
+
 				local estimate = false
 
 				for s = E_FIRST[i], E_LAST[i] do
@@ -882,6 +871,32 @@ do
 				return true
 			elseif best > 0 then
 				return -best
+			end
+
+			return false
+		end
+
+		-- A window entry with one timed source (E_SOLO), on either peer: the loop below for that source
+		-- alone, with its tests as they are (NaN and infinity alike). The loop has the same rules on
+		-- both peers (a client's silent points and floors are read_time's), and a single source is
+		-- exact or unknown, never both, so no floor needs comparing.
+		local solo = E_SOLO[i]
+
+		if solo then
+			if s_gen[solo] ~= gen or not (s_stacks[solo] > 0) then
+				return false
+			end
+
+			local q = s_q[solo]
+
+			if q == 1 then
+				local left = s_left[solo]
+
+				if left < math_huge then
+					return left
+				end
+			elseif q == 3 then
+				return true
 			end
 
 			return false
