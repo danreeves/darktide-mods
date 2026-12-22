@@ -48,12 +48,34 @@ local function game_text(t, path)
 	return text
 end
 
+-- How often a plain string occurs in a text.
+local function occurrences(text, pattern)
+	local n, at = 0, 1
+
+	while true do
+		local found = text:find(pattern, at, true)
+
+		if not found then
+			return n
+		end
+
+		n, at = n + 1, found + 1
+	end
+end
+
 -- A function's definition in a game file's text (`Class.name = function (...)`), from its first line
--- to its `end` at column 0.
+-- to its `end` at column 0. It must be the file's only one: Lua runs the last assignment, so a later
+-- `Class.name = ...`, `function Class.name(` or `function Class:name(` would replace it unseen.
 local function definition(t, text, name)
 	local first = text:find("\n" .. name .. " = function (", 1, true)
 
 	t.ok(first, name .. " is defined")
+
+	local colon_name = name:gsub("%.([^.]+)$", ":%1")
+
+	t.eq(occurrences(text, "\n" .. name .. " ="), 1, name .. " is assigned once")
+	t.eq(occurrences(text, "\nfunction " .. name .. "("), 0, name .. " has no function statement")
+	t.eq(occurrences(text, "\nfunction " .. colon_name .. "("), 0, colon_name .. " has no function statement")
 
 	local last = text:find("\nend\n", first + 1, true)
 
