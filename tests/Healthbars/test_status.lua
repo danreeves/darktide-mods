@@ -6469,7 +6469,9 @@ return {
 		-- Which path runs, which the comparisons above cannot tell: E_SOLO[i] pointed at another entry's
 		-- source x, which the loops never read (they walk E_FIRST[i] to E_LAST[i]), with other seconds
 		-- than the entry's own source s. Through the short path the entry gives x's seconds, through the
-		-- loops s's. A drain takes the short path on a host only, a window on both peers.
+		-- loops s's (a client's drain as an estimate). A drain takes the short path on a host only, a
+		-- window on both peers. A short path that found its source another way than through E_SOLO
+		-- would fail here and need another probe.
 		local E_FIRST, E_LAST = upvalue(combine_time, "E_FIRST"), upvalue(combine_time, "E_LAST")
 		local solo_sources = {}
 
@@ -6480,6 +6482,13 @@ return {
 		end
 
 		local taken = { host = { short = 0, loops = 0 }, client = { short = 0, loops = 0 } }
+		local solo_kinds = { 0, 0 }
+
+		for i = 1, Status.COUNT do
+			if E_SOLO[i] then
+				solo_kinds[E_TIME_KIND[i]] = solo_kinds[E_TIME_KIND[i]] + 1
+			end
+		end
 
 		set_upvalue("T_ST", engine:state())
 
@@ -6513,18 +6522,29 @@ return {
 
 					local short = kind == 1 or peer == "host"
 					local name = string.format("%s (%s) on a %s", Status.IDS[i], kind == 2 and "a drain" or "a window", peer)
+					local own = kind == 2 and peer == "client" and -2.5 or 2.5
 
-					t.ok(loops ~= 4.25 and loops ~= -4.25, name .. ": the loops read the entry's own source")
-					t.eq(through_x, short and 4.25 or loops, name .. (short and ": the short path" or ": the loops"))
-					taken[peer][short and "short" or "loops"] = taken[peer][short and "short" or "loops"] + 1
+					t.eq(loops, own, name .. ": the loops read the entry's own source")
+					t.eq(through_x, short and 4.25 or own, name .. (short and ": the short path" or ": the loops"))
+
+					-- The path taken, as observed.
+					if through_x == 4.25 then
+						taken[peer].short = taken[peer].short + 1
+					elseif through_x == own then
+						taken[peer].loops = taken[peer].loops + 1
+					end
 				end
 			end
 		end
 
-		-- A host: 6 drains and 3 windows short; a client: 3 windows short, 6 drains through the loops.
-		t.ok(taken.host.short >= 8 and taken.host.loops == 0 and taken.client.short >= 3 and taken.client.loops >= 5,
-			string.format("short path on a host %d (loops %d), on a client %d (loops %d)", taken.host.short,
-			taken.host.loops, taken.client.short, taken.client.loops))
+		-- A host: every single-source entry short (6 drains, 3 windows); a client: the windows short, the
+		-- drains through the loops.
+		t.ok(solo_kinds[2] >= 6 and solo_kinds[1] >= 3, string.format("single-source drains %d, windows %d",
+			solo_kinds[2], solo_kinds[1]))
+		t.eq(taken.host.short, solo_kinds[1] + solo_kinds[2], "the short path on a host")
+		t.eq(taken.host.loops, 0, "the loops on a host")
+		t.eq(taken.client.short, solo_kinds[1], "the short path on a client")
+		t.eq(taken.client.loops, solo_kinds[2], "the loops on a client")
 	end },
 
 	{ "every planted defect in the engine and the packing is caught", function(t)
