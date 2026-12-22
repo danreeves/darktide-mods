@@ -34,8 +34,10 @@
 -- and timer_dump hands the rows out for tests/Healthbars/tools/timer_check.lua, which checks them
 -- offline; hold keeps a buff on an enemy, pause_kw holds an infinite-duration keyword, peer has the
 -- status engine follow a host's or a client's rules (Status.set_peer), glyphs measures the time
--- texts' widths, and census counts the server's silent renewals and the stream of buff RPCs (see the
--- timer session's sections). Host in the Psykhanium only, but for peer and glyphs.
+-- texts' widths, census counts the server's silent renewals and the stream of buff RPCs, and renewals
+-- logs the hits Healthbars counts a client's Time (s) from beside the buffs' real starts, and answers
+-- whether the players' weapons can be read (see the timer session's sections). Host in the Psykhanium
+-- only, but for peer, glyphs and that answer.
 --
 -- HealthbarMarker.lua:n cites 998ccc2's marker file, the last with the world-marker template,
 -- frozen as tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua.
@@ -203,6 +205,14 @@ end
 if not B.census then
 	B.census = { on = false, n_events = 0, counts = {}, longest_dt = 0, last_t = false, header = false }
 end
+
+if not B.renewals then
+	B.renewals = { on = false, n_rows = 0, lost = 0, header = false }
+end
+
+-- The hits HealthbarsRenewals.lua's note wrote, per status state (see hit_noted), and its scratch.
+B.noted = B.noted or setmetatable({}, { __mode = "k" })
+B.before_note = B.before_note or {}
 
 B.holds = B.holds or {}
 B.n_holds = B.n_holds or 0
@@ -1840,7 +1850,13 @@ end
 --   left out, as no earlier reading goes with it): the peer the engine followed (the harness's
 --   peer, else the extension's _is_server), each watched entry's activity and engine value
 --   (st.time), and each present source's stacks, duration progress, duration(), _start_time,
---   _next_interval_t, _finished and _infinite_duration_enabled.
+--   _next_interval_t, _finished, _infinite_duration_enabled and, of a source with hits
+--   (HealthbarsRenewals.lua), the hit noted for it since the last poll (see hit_noted), if any, and until
+--   when a removal keeps its hits from counting (st.hit_wait, HealthbarsStatus.lua). A poll that no
+--   recorded one comes right before is marked `fresh`: its hits are the state's own (st.hits), as the
+--   reference has not seen what led to them. A boss bar's hits are those of the frame before: its state
+--   is polled in the boss element's update, before Healthbars' own element, which DMF appends to the
+--   HUD's elements (scripts/managers/ui/ui_hud.lua:373-375), notes the frame's.
 -- Reads only, into the columns timer_rec made, so nothing is allocated; a full column ends the
 -- section. The in-game summary per watch and entry counts the frames in Time (s) that showed a
 -- text, and those that showed "0", "" or "?": a smoke view; tests/Healthbars/tools/timer_check.lua
@@ -1853,6 +1869,47 @@ local function own_boss_element()
 	local hud = ui_manager and ui_manager:get_hud()
 
 	return hud and hud:element("HudElementBossHealth")
+end
+
+-- The hits noted for state `st` by slot: of its own (st.hits) until the harness sees one noted.
+local function noted_of(st)
+	local noted = B.noted[st]
+
+	if not noted then
+		noted = {}
+
+		for slot = 1, #st.hits do
+			noted[slot] = st.hits[slot]
+		end
+
+		B.noted[st] = noted
+	end
+
+	return noted
+end
+
+-- The swap of HealthbarsRenewals.lua's note, while a section or the renewal log runs: keeps what it
+-- wrote. st.hits alone does not tell: when a drain loses a stack the poll writes the end of its window
+-- into it (HealthbarsStatus.lua's read_time), which is no hit, and can do so in the frame of a hit.
+local function hit_noted(original, st, entry, t)
+	if not (B.timer.on or B.renewals.on) then
+		return original(st, entry, t)
+	end
+
+	local noted, hits, before = noted_of(st), st.hits, B.before_note
+	local n = #hits
+
+	for slot = 1, n do
+		before[slot] = hits[slot]
+	end
+
+	original(st, entry, t)
+
+	for slot = 1, n do
+		if hits[slot] ~= before[slot] then
+			noted[slot] = hits[slot]
+		end
+	end
 end
 
 -- Ends the recording section, keeping its rows.
@@ -1872,14 +1929,19 @@ local function timer_poll(tr, w, k, st, buff_extension, stacking)
 
 	local n_entries = tr.n_entries
 	local row = tr.n_rows
-	local present, src_name = tr.watch[w].present, tr.src_name
+	local watch, src_name, src_slot = tr.watch[w], tr.src_name, tr.src_slot
+	local present, seen = watch.present, watch.seen
+	-- What the poll could count from: a boss bar's, the frame before's.
+	local noted = tr.n_slots > 0 and noted_of(st)
+	local hits = watch.hits or noted
+	local fresh = watch.fresh or st.polls ~= watch.polls + 1
 
-	tr.p_frame[p], tr.p_w[p], tr.p_row[p] = k, w, row + 1
+	tr.p_frame[p], tr.p_w[p], tr.p_row[p], tr.p_fresh[p] = k, w, row + 1, fresh
 	tr.p_peer[p] = B.peer or rawget(buff_extension, "_is_server") == true and "host" or "client"
 
 	for s = 1, tr.n_src do
 		if present[s] then
-			local buff = stacking[src_name[s]]
+			local buff, slot = stacking[src_name[s]], src_slot[s]
 
 			row = row + 1
 
@@ -1893,8 +1955,27 @@ local function timer_poll(tr, w, k, st, buff_extension, stacking)
 			tr.r_next[row] = rawget(buff, "_next_interval_t") or false
 			tr.r_finished[row] = rawget(buff, "_finished") == true
 			tr.r_paused[row] = rawget(buff, "_infinite_duration_enabled") == true
+
+			local hit, wait = false, false
+
+			if slot then
+				if not fresh then
+					hit = hits[slot] ~= seen[slot] and hits[slot]
+				elseif noted[slot] == hits[slot] then
+					hit = st.hits[slot]
+				else
+					-- A boss bar's, over which this frame's was noted already.
+					hit = hits[slot]
+				end
+
+				seen[slot], wait = hits[slot], st.hit_wait[slot]
+			end
+
+			tr.r_hit[row], tr.r_wait[row] = hit, wait
 		end
 	end
+
+	watch.fresh = false
 
 	tr.p_rows[p] = row - tr.n_rows
 	tr.n_rows = row
@@ -1981,6 +2062,10 @@ local function timer_rows(tr, runtime)
 			end
 		end
 
+		if st ~= watch.st then
+			watch.fresh = true
+		end
+
 		if st and st == watch.st and st.polls ~= watch.polls and stacking then
 			local full = timer_poll(tr, w, k, st, buff_extension, stacking)
 
@@ -1990,6 +2075,14 @@ local function timer_rows(tr, runtime)
 		end
 
 		watch.st, watch.polls = st, st and st.polls or -1
+
+		if watch.hits and st and tr.n_slots > 0 then
+			local kept, noted = watch.hits, noted_of(st)
+
+			for slot = 1, tr.n_slots do
+				kept[slot] = noted[slot]
+			end
+		end
 
 		local shown_on, shown_text = st and st.shown_on, st and st.shown_text
 		local texts = watch.text
@@ -2030,9 +2123,159 @@ local function timer_rows(tr, runtime)
 	return nil
 end
 
--- The Path R draw swap's call (see above): the frame's rows while a section records. A full column
--- or an error ends the section.
+-- ---------------------------------------------------------------------------------------------
+-- The renewal log's frames (the renewals command, increment 14b): from the Path R draw swap too, once
+-- a frame while it is on, by when the frame's buffs have updated and Healthbars has read the frame's
+-- attack reports. On a host the real buff's _start_time moves at every renewal, so the log holds what
+-- a client can't see beside what Healthbars takes for it with Status.set_peer("client"): per harness
+-- enemy and source with a slot (HealthbarsRenewals.lua's SLOT; source s is slot s) a row when its stacks,
+-- its _start_time or its last noted hit (hit_noted) changed, or a poll first counted from that hit:
+-- { gameplay time, enemy, source, stacks, start, hit, counted }. counted: whether a poll has counted the
+-- window from the hit: it was still the state's (no removal had ended its window), later than the start
+-- in force, and no removal's wait (st.hit_wait) ran. Whether the stacks were at the source's silent
+-- point, below which a running window counts from no hit, is the judge's to say.
+-- The enemy's state is its Path R entry's, or for a boss without one its boss bar's
+-- (Renewals.BOSS_STATES), whose poll comes before the frame's hits are noted. A row with source 0 says
+-- that an enemy is followed from now (1) or no longer (0: dead, gone, or without this state); its rows
+-- of the same frame are what it started with. It judges the hits, not the shown time: that counts from
+-- the later of the hit and the copy's start, and here the copy is the host's buff. Every frame, not
+-- every poll, as two hits between two polls would leave one row; reads only, into the columns the
+-- command made, so nothing is allocated. Rows past the last are counted (lost).
+-- tests/Healthbars/tools/timer_check.lua --renewals judges the dumped rows.
+-- ---------------------------------------------------------------------------------------------
+
+local function renewals_stop(rn, reason)
+	rn.on = false
+	rn.stop_reason = reason
+	-- What the log saw last, not the clock at the stop: that may be a later game session's, which starts
+	-- at 0 again (gameplay_init_step_timer.lua:32).
+	rn.ended_t = rn.full_t or rn.last_t
+end
+
+local function renewals_row(rn, now, u, s, stacks, start, hit, counted)
+	local r = rn.n_rows + 1
+
+	if r > rn.cap_rows then
+		rn.lost, rn.full_t = rn.lost + 1, rn.full_t or now
+
+		return
+	end
+
+	rn.r_t[r], rn.r_unit[r], rn.r_s[r] = now, rn.index[u], s
+	rn.r_stacks[r], rn.r_start[r], rn.r_hit[r] = stacks, start, hit
+	rn.r_counted[r] = counted
+	rn.n_rows = r
+end
+
+-- One frame's rows (see above). Returns why the log ends before this frame, or nil.
+local function renewals_rows(rn, runtime)
+	-- The clock the hits are dated by; nil as soon as Healthbars reads no report for them.
+	local now = rn.report_time(true)
+
+	if not now then
+		return "no hit is noted any more (the peer or a display mode changed, or the game session ended)"
+	elseif rn.last_t and now < rn.last_t then
+		return "another game session began"
+	end
+
+	rn.last_t = now
+
+	local records = rawget(runtime, "records")
+	local by_unit, boss_states = records and records.by_unit, rn.boss_states
+	local units, followed, n_src, src_name = rn.units, rn.followed, rn.n_src, rn.src_name
+	local last_stacks, last_start, last_hit = rn.last_stacks, rn.last_start, rn.last_hit
+	local last_counted, last_polls = rn.last_counted, rn.last_polls
+
+	for u = 1, rn.n_units do
+		local unit = units[u]
+		local entry = by_unit and by_unit[unit]
+		local own = entry and entry.status
+		local st = own or boss_states[unit]
+		local buff_extension = st and HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, "buff_system")
+		local stacking = buff_extension and rawget(buff_extension, "_stacking_buffs")
+		local base = (u - 1) * n_src
+		local first = false
+
+		st = stacking and st or false
+
+		if st ~= followed[u] then
+			if followed[u] then
+				renewals_row(rn, now, u, 0, 0, false, false, false)
+			end
+
+			if st then
+				renewals_row(rn, now, u, 0, 1, false, false, false)
+				first, last_polls[u] = true, st.polls
+			end
+
+			followed[u] = st
+
+			for q = base + 1, base + n_src do
+				last_stacks[q], last_start[q], last_hit[q], last_counted[q] = 0, false, false, false
+			end
+		end
+
+		if st then
+			local hits, hit_wait, noted = st.hits, st.hit_wait, noted_of(st)
+			local polled = st.polls ~= last_polls[u]
+
+			last_polls[u] = st.polls
+
+			for s = 1, n_src do
+				local buff, q = stacking[src_name[s]], base + s
+				local stacks = buff and buff:stack_count() or 0
+				local start = stacks > 0 and rawget(buff, "_start_time") or false
+				-- A state used anew has no hits.
+				local hit = hits[s] and noted[s] or false
+				local new, before, counted = hit ~= last_hit[q], last_stacks[q], last_counted[q]
+				local wait = hit_wait[s]
+
+				if new then
+					counted = false
+				end
+
+				if polled and hit and not counted and hits[s] == hit and start and hit > start and
+					(own or not new) and (not wait or now >= wait) then
+					counted = true
+				end
+
+				if stacks ~= before or start ~= last_start[q] or new or counted ~= last_counted[q] then
+					renewals_row(rn, now, u, s, stacks, start, hit, counted)
+
+					if not first then
+						if start ~= last_start[q] and stacks > 0 and stacks <= before then
+							rn.n_silent[s] = rn.n_silent[s] + 1
+						end
+
+						if hit and new then
+							rn.n_hits[s] = rn.n_hits[s] + 1
+						end
+					end
+
+					last_stacks[q], last_start[q], last_hit[q], last_counted[q] = stacks, start, hit, counted
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+-- The Path R draw swap's call (see above): the renewal log's rows while it is on, and the frame's rows
+-- while a section records. A full column or an error ends the section.
 local function timer_frame(runtime)
+	local rn = B.renewals
+
+	if rn.on then
+		local ok, problem = pcall(renewals_rows, rn, runtime)
+
+		if not ok then
+			renewals_stop(rn, "error: " .. tostring(problem))
+		elseif problem then
+			renewals_stop(rn, problem)
+		end
+	end
+
 	local tr = B.timer
 
 	if not tr.on then
@@ -2120,6 +2363,7 @@ B.impl = {
 	sample_marker_slots = sample_marker_slots,
 	force_boss_writes = force_boss_writes,
 	timer_frame = timer_frame,
+	hit_noted = hit_noted,
 	census_event = census_event,
 }
 
@@ -2569,8 +2813,8 @@ local function remove()
 	B.pending_condition, B.pending_block = nil, nil
 
 	-- The timer session: the section stops (its rows stay for timer_dump), every hold and keyword
-	-- pause ends, the census stops (its swaps go with the others below) and the engine follows the
-	-- buff extensions' own peer again.
+	-- pause ends, the census stops (its swaps go with the others below), the renewal log stops (its rows
+	-- stay too) and the engine follows the buff extensions' own peer again.
 	local tr = B.timer
 
 	if tr.on then
@@ -2591,6 +2835,11 @@ local function remove()
 	if B.census.on then
 		B.census.on = false
 		report[#report + 1] = "census: off"
+	end
+
+	if B.renewals.on then
+		renewals_stop(B.renewals, "remove")
+		report[#report + 1] = "renewals: off"
 	end
 
 	if B.peer ~= nil then
@@ -4124,7 +4373,8 @@ end
 -- ---------------------------------------------------------------------------------------------
 
 -- The commands, made in a block whose locals end with it (the main chunk is close to Lua's 200
--- locals): timer_rec, timer_dump, hold, pause_kw, peer, glyphs, census, and timer_status for status.
+-- locals): timer_rec, timer_dump, hold, pause_kw, peer, glyphs, census, renewals, and timer_status for
+-- status.
 local timer_commands = {}
 
 do
@@ -4156,6 +4406,46 @@ do
 			refresh_duration_on_stacks_increased = template.refresh_duration_on_stacks_increased == true,
 			pause = template.conditional_infinite_duration_func ~= nil,
 		}
+	end
+
+	-- The status engine and HealthbarsRenewals.lua's module (the third value of template.get_status), or
+	-- nil for a Healthbars without them.
+	local function engine_and_renewals()
+		local get_status = marker_get_status()
+
+		if not get_status then
+			return nil, nil
+		end
+
+		local engine, _, rules = get_status()
+
+		return engine, type(rules) == "table" and type(rules.SLOT) == "table" and rules or nil
+	end
+
+	-- The swap behind hit_noted, for timer_rec and renewals: installed when the first of them starts
+	-- (returns why it can't be, or nil), restored when the last is stopped by its command or by remove.
+	-- One that ended by itself leaves it in, where it only passes the calls on.
+	local NOTE_LABEL = "HealthbarsRenewals"
+
+	local function watch_notes(rules)
+		if not (B.timer.on or B.renewals.on) then
+			restore_swaps(NOTE_LABEL, {})
+			B.noted = setmetatable({}, { __mode = "k" })
+		end
+
+		local report = install_swap(rules, NOTE_LABEL, "note", function(original)
+			return function(st, entry, t)
+				return B.impl.hit_noted(original, st, entry, t)
+			end
+		end)
+
+		return rules.note ~= (find_swap(rules, "note") or {}).wrapper and report or nil
+	end
+
+	local function unwatch_notes()
+		if not (B.timer.on or B.renewals.on) then
+			restore_swaps(NOTE_LABEL, {})
+		end
 	end
 
 	-- The status engine's timed indicators: its registry's entries with a `time` (HealthbarsStatus.lua),
@@ -4328,6 +4618,8 @@ do
 				timer_stop(tr, "stop")
 			end
 
+			unwatch_notes()
+
 			return timer_summary()
 		elseif not cmd.start then
 			return timer_summary()
@@ -4351,7 +4643,7 @@ do
 				"if an older harness installed it)" }
 		end
 
-		local engine = status_engine()
+		local engine, rules = engine_and_renewals()
 
 		if not (engine and type(engine.REGISTRY) == "table") then
 			return { error = "timer_rec: no status engine with a registry" }
@@ -4401,20 +4693,27 @@ do
 			return { error = "timer_rec: " .. tostring(entries) }
 		end
 
+		local unwatched = rules and watch_notes(rules)
+
+		if unwatched then
+			return { error = "timer_rec: " .. unwatched }
+		end
+
 		local n_entries, n_src = #entries, #sources
 		local cap_frames = math.max(100, math.min(math.floor(tonumber(cmd.frames) or 12000), 100000))
 		local cap_polls = math.floor(tonumber(cmd.polls) or n_watch * (math.ceil(cap_frames / 6) + 1))
 		local cap_rows = math.floor(tonumber(cmd.rows) or cap_polls * 6)
 		local cap_texts = math.floor(tonumber(cmd.texts) or cap_polls * 2 + n_watch * n_entries)
 		local cap_trans = math.floor(tonumber(cmd.transitions) or 4096)
-		local header_watch, entry_index, time_mode, src_name, ids = {}, {}, {}, {}, {}
-		local sl = B.status_load
+		local header_watch, entry_index, time_mode, src_name, src_slot, ids = {}, {}, {}, {}, {}, {}
+		local sl, n_slots = B.status_load, rules and rules.SLOTS or 0
 
 		for w = 1, n_watch do
 			local entry = watch[w]
 
 			entry.st, entry.polls = false, -1
 			entry.present, entry.text = column(n_src, false), column(n_entries, false)
+			entry.hits, entry.seen, entry.fresh = entry.bar and column(n_slots, false), column(n_slots, false), true
 			entry.breed = breed_name(entry.unit)
 			header_watch[w] = { unit = entry.index, bar = entry.bar, breed = entry.breed }
 			make_unkillable(sl, entry.unit)
@@ -4427,6 +4726,7 @@ do
 
 		for s = 1, n_src do
 			src_name[s] = sources[s].name
+			src_slot[s] = rules and rules.SLOT[src_name[s]] or false
 		end
 
 		local n_q = n_watch * n_entries
@@ -4443,6 +4743,8 @@ do
 			time_mode = time_mode,
 			n_src = n_src,
 			src_name = src_name,
+			src_slot = src_slot,
+			n_slots = n_slots,
 			last_t = false,
 			stop_reason = false,
 			stopped_t = false,
@@ -4462,6 +4764,7 @@ do
 			p_frame = column(cap_polls, 0),
 			p_w = column(cap_polls, 0),
 			p_peer = column(cap_polls, false),
+			p_fresh = column(cap_polls, false),
 			p_row = column(cap_polls, 0),
 			p_rows = column(cap_polls, 0),
 			pe_on = column(cap_polls * n_entries, false),
@@ -4476,6 +4779,8 @@ do
 			r_next = column(cap_rows, 0),
 			r_finished = column(cap_rows, false),
 			r_paused = column(cap_rows, false),
+			r_hit = column(cap_rows, false),
+			r_wait = column(cap_rows, false),
 			cap_trans = cap_trans,
 			n_trans = 0,
 			c_frame = column(cap_trans, 0),
@@ -4566,7 +4871,7 @@ do
 		return reply
 	end
 
-	local CENSUS_PART = "census"
+	local CENSUS_PART, RENEWALS_PART = "census", "renewals"
 
 	-- census's dump: its templates, enemies, longest frame and events `from` to `from + count - 1`.
 	local function census_dump(cmd)
@@ -4597,15 +4902,46 @@ do
 		return lua_reply(chunk, { part = CENSUS_PART, from = from, to = to, more = to < census.n_events })
 	end
 
+	-- renewals' dump: its sources, enemies, end and rows `from` to `from + count - 1`.
+	local function renewals_dump(cmd)
+		local rn = B.renewals
+		local header = rn.header
+
+		if not header then
+			return { error = "timer_dump: no renewals log yet" }
+		end
+
+		if rn.on then
+			return { error = "timer_dump: renewals is on: stop it first ({ op = \"renewals\", on = false })" }
+		end
+
+		local from = math.max(1, math.floor(tonumber(cmd.from) or 1))
+		local to = math.min(rn.n_rows, from + math.max(1, math.floor(tonumber(cmd.count) or 5000)) - 1)
+		local rows = {}
+
+		for r = from, to do
+			rows[#rows + 1] = { rn.r_t[r], rn.r_unit[r], rn.r_s[r], rn.r_stacks[r], rn.r_start[r], rn.r_hit[r],
+				rn.r_counted[r] }
+		end
+
+		local chunk = { harness = "renewals", part = RENEWALS_PART, sources = header.sources, units = header.units,
+			ended_t = rn.ended_t, stop_reason = rn.stop_reason, n_rows = rn.n_rows, lost = rn.lost, from = from, to = to,
+			rows = rows }
+
+		return lua_reply(chunk, { part = RENEWALS_PART, from = from, to = to, more = to < rn.n_rows })
+	end
+
 	-- timer_dump: { part = "header" } the section's header; { from = k, count = n } (2,000 by default)
 	-- the rows of frames k to k + n - 1 (their texts, polls and transitions); { part = "census", from,
-	-- count } the census's. Each reply's `lua` is a chunk returning a table, for timer_check.lua. Only
-	-- while nothing records.
+	-- count } the census's, { part = "renewals", from, count } renewals'. Each reply's `lua` is a chunk
+	-- returning a table, for timer_check.lua. Only while nothing records.
 	local function timer_dump(cmd)
 		local part = cmd.part or "rows"
 
 		if part == CENSUS_PART then
 			return census_dump(cmd)
+		elseif part == RENEWALS_PART then
+			return renewals_dump(cmd)
 		end
 
 		local tr = B.timer
@@ -4626,7 +4962,7 @@ do
 
 			return lua_reply(header, { part = "header", section = tr.section })
 		elseif part ~= "rows" then
-			return { error = "timer_dump: part \"header\", \"rows\" or \"census\"" }
+			return { error = "timer_dump: part \"header\", \"rows\", \"census\" or \"renewals\"" }
 		end
 
 		local from = math.max(1, math.floor(tonumber(cmd.from) or 1))
@@ -4659,10 +4995,11 @@ do
 
 				for r = tr.p_row[p], tr.p_row[p] + tr.p_rows[p] - 1 do
 					rows[#rows + 1] = { tr.r_src[r], tr.r_stacks[r], tr.r_progress[r], tr.r_duration[r], tr.r_start[r],
-						tr.r_next[r], tr.r_finished[r], tr.r_paused[r] }
+						tr.r_next[r], tr.r_finished[r], tr.r_paused[r], tr.r_hit[r], tr.r_wait[r] }
 				end
 
-				polls[#polls + 1] = { frame = k, w = tr.p_w[p], peer = tr.p_peer[p], on = on, time = time, rows = rows }
+				polls[#polls + 1] = { frame = k, w = tr.p_w[p], peer = tr.p_peer[p], fresh = tr.p_fresh[p], on = on,
+					time = time, rows = rows }
 			end
 		end
 
@@ -5094,6 +5431,213 @@ do
 		return { census = "on", swaps = report, templates = #sources, units = live }
 	end
 
+	-- A line per player unit alive, on any peer: whose it is, without a name, the slot in hand, how many
+	-- traits its item has and which sources Healthbars finds in them, each with the stacks at which the
+	-- blessing renews it. HealthbarsRenewals.lua logs nothing of an item without traits, as the game's own
+	-- bots have none, so this shows whether a teammate's blessings can be read. It looks where a hit does
+	-- (blessed) and reads the item with Healthbars' own read_item. (No local of the block, which is at Lua's
+	-- 200.)
+	function timer_commands.player_items()
+		local _, rules = engine_and_renewals()
+
+		if not rules then
+			return nil
+		end
+
+		-- The value of the local `name` that the function `fn` uses, or nil.
+		local function upvalue(fn, name)
+			for i = 1, type(fn) == "function" and debug.getupvalue and debug.getinfo(fn, "u").nups or 0 do
+				local key, value = debug.getupvalue(fn, i)
+
+				if key == name then
+					return value
+				end
+			end
+
+			return nil
+		end
+
+		local blessed = (find_swap(rules, "note") or {}).original or rules.note
+
+		for _, name in ipairs({ "apply", "attacker_fits", "asked", "blessed" }) do
+			blessed = upvalue(blessed, name)
+		end
+
+		local items, read_item = upvalue(blessed, "ITEMS"), upvalue(blessed, "read_item")
+		local own, lines = Managers.player:local_player(1), {}
+
+		for _, player in pairs(Managers.player:players()) do
+			local unit = player.player_unit
+
+			if unit and HEALTH_ALIVE[unit] then
+				local unit_data = ScriptUnit.has_extension(unit, "unit_data_system")
+				local loadout = ScriptUnit.has_extension(unit, "visual_loadout_system")
+				local slot_name = unit_data and unit_data:read_component("inventory").wielded_slot
+				local item = loadout and slot_name and loadout:item_from_slot(slot_name)
+				local whose = player == own and "own" or player:is_human_controlled() and "teammate" or "bot"
+				local line = whose .. ", " .. (slot_name or "no slot") .. ": "
+
+				if not item then
+					line = line .. "no item"
+				elseif not (items and read_item) then
+					line = line .. #(item.traits or {}) .. " traits, but Healthbars' reading was not found"
+				else
+					local blessings, found = items[item], {}
+
+					if not blessings then
+						blessings = read_item(item)
+						-- Healthbars reads it again itself when a hit asks for it.
+						items[item] = nil
+					end
+
+					for slot = 1, rules.SLOTS do
+						if blessings[slot] then
+							found[#found + 1] = rules.SOURCES[slot][1] .. " at " .. blessings[slot].n
+						end
+					end
+
+					found = found[1] and table.concat(found, ", ") or "no source"
+					line = line .. #(item.traits or {}) .. " traits, " .. found
+				end
+
+				lines[#lines + 1] = line
+			end
+		end
+
+		table.sort(lines)
+
+		return lines
+	end
+
+	-- renewals: { on = true, rows = n } logs, on the harness's own enemies alive now, the renewals of every
+	-- source with a slot in Healthbars' hits and the hits it noted (see renewals_rows), up to n rows
+	-- (20,000 by default); { on = false } stops it (remove does too); without `on` it answers a smoke view: per
+	-- source the renewals without a stack gained and the hits so far, and the players' items in hand
+	-- (player_items), these on a client too. The log only as host in the Psykhanium, with { op = "peer", peer =
+	-- "client" } and an indicator of such a source in Time (s), as Healthbars notes no hit otherwise, and with
+	-- the tester's own weapons: a hold renews without a hit, and a paused buff's start moves every frame.
+	local function renewals_answer()
+		local rn, templates = B.renewals, {}
+
+		for s = 1, rn.header and rn.n_src or 0 do
+			templates[rn.src_name[s]] = { silent_renewals = rn.n_silent[s], hits = rn.n_hits[s] }
+		end
+
+		-- An error of the players' items must not cost the log its answer.
+		local ok, players = pcall(timer_commands.player_items)
+
+		return { on = rn.on, rows = rn.n_rows, lost = rn.lost, stop_reason = rn.stop_reason or nil, templates = templates,
+			players = ok and players or not ok and "error: " .. tostring(players) or nil }
+	end
+
+	local function renewals(cmd)
+		local rn = B.renewals
+
+		if cmd.on == false then
+			if rn.on then
+				renewals_stop(rn, "off")
+			end
+
+			unwatch_notes()
+
+			return renewals_answer()
+		elseif cmd.on ~= true then
+			return renewals_answer()
+		end
+
+		if rn.on then
+			return { error = "renewals: on already" }
+		end
+
+		local refusal = host_refusal("renewals")
+
+		if refusal then
+			return { error = refusal }
+		end
+
+		local runtime = path_r_runtime()
+		local swap = runtime and find_swap(runtime, "draw")
+
+		if not (swap and swap.version == SWAP_VERSION) then
+			return { error = "renewals: the rows come from this harness's Path R draw swap: install first (after remove, " ..
+				"if an older harness installed it)" }
+		end
+
+		local engine, rules = engine_and_renewals()
+
+		if not (rules and type(engine.report_time) == "function") then
+			return { error = "renewals: this Healthbars counts no Time (s) from hits" }
+		elseif not engine.report_time(true) then
+			return { error = "renewals: Healthbars notes no hit now: { op = \"peer\", peer = \"client\" } first, and an " ..
+				"indicator with hits (Phosphor Burn) in Time (s)" }
+		end
+
+		local unwatched = watch_notes(rules)
+
+		if unwatched then
+			return { error = "renewals: " .. unwatched }
+		end
+
+		local templates = require("scripts/settings/buff/buff_templates")
+		local sources, src_name, n_src = {}, {}, rules.SLOTS
+
+		for name, slot in pairs(rules.SLOT) do
+			sources[slot], src_name[slot] = timer_template(name, templates[name]), name
+		end
+
+		local units, index, breeds = {}, {}, {}
+
+		for i = 1, #B.units do
+			local unit = B.units[i]
+
+			if is_live_minion(unit) then
+				units[#units + 1], index[#index + 1] = unit, i
+				breeds[i] = breed_name(unit)
+			end
+		end
+
+		local n_units = #units
+
+		local cap = math.max(1, math.floor(tonumber(cmd.rows) or 20000))
+		local n_q = n_units * n_src
+
+		B.renewals = {
+			on = true,
+			report_time = engine.report_time,
+			boss_states = rules.BOSS_STATES,
+			units = units,
+			index = index,
+			n_units = n_units,
+			followed = column(n_units, false),
+			n_src = n_src,
+			src_name = src_name,
+			last_stacks = column(n_q, 0),
+			last_start = column(n_q, false),
+			last_hit = column(n_q, false),
+			last_counted = column(n_q, false),
+			last_polls = column(n_units, 0),
+			n_silent = column(n_src, 0),
+			n_hits = column(n_src, 0),
+			cap_rows = cap,
+			n_rows = 0,
+			lost = 0,
+			full_t = false,
+			last_t = false,
+			ended_t = false,
+			stop_reason = false,
+			r_t = column(cap, 0),
+			r_unit = column(cap, 0),
+			r_s = column(cap, 0),
+			r_stacks = column(cap, 0),
+			r_start = column(cap, false),
+			r_hit = column(cap, false),
+			r_counted = column(cap, false),
+			header = { sources = sources, units = breeds },
+		}
+
+		return { renewals = "on", sources = src_name, units = n_units, rows = cap }
+	end
+
 	-- What status shows of the timer session.
 	local function timer_status()
 		local tr, state = B.timer, B.census
@@ -5109,6 +5653,8 @@ do
 			peer = B.peer,
 			census = state.on,
 			census_events = state.n_events,
+			renewals = B.renewals.on,
+			renewals_rows = B.renewals.n_rows,
 		}
 	end
 
@@ -5119,6 +5665,7 @@ do
 	timer_commands.peer = peer
 	timer_commands.glyphs = glyphs
 	timer_commands.census = census
+	timer_commands.renewals = renewals
 	timer_commands.timer_status = timer_status
 end
 
@@ -5673,6 +6220,9 @@ local handlers = {
 	end,
 	census = function()
 		return timer_commands.census(cmd)
+	end,
+	renewals = function()
+		return timer_commands.renewals(cmd)
 	end,
 }
 

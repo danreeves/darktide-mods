@@ -601,21 +601,6 @@ function Ref.source(f, r, peer, join_until)
 	return ESTIMATE, left > 0 and left or Ref.MIN_LEFT, copy_left
 end
 
--- tools/timer_check.lua still asks for a client's stall counter, which the model no longer has: a class no
--- source gets, and a budget and a state that change nothing. They go when it stops.
-Ref.TAIL = "tail"
-
-function Ref.stall_budget()
-	return false
-end
-
-function Ref.new_stall()
-	return {}
-end
-
-function Ref.stall_inactive()
-end
-
 -- An entry from its sources' results at one poll: `kind` "min" (windows: the soonest to end, as
 -- 26.10.24's Brittleness) or "max" (drains: until the last ends), `results` an array of
 -- { class, seconds, floor } for its sources with stacks. Returns class and seconds.

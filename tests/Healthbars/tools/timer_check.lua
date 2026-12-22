@@ -1,12 +1,16 @@
 -- Increment 14's timer session, offline: the checks of tests/Healthbars/bench/README.md's "Protocol:
 -- increment 14, timers (D1)" on what the in-game harness recorded (bench/hb_bench.lua's timer_rec and
 -- census, handed out by timer_dump), against the reference timer model (support/timer_reference.lua),
--- which the game never loads.
+-- which the game never loads; and increment 14b's: whether the hits Healthbars counts a client's Time
+-- (s) from are the server's renewals (renewals, handed out by timer_dump too).
 --
 -- As a script, from the repository root, with the chunks the dumps' `lua` fields gave, one per file:
 --   luajit tests/Healthbars/tools/timer_check.lua [--offsets] [--latency=L] [--show=N] <file> ...
+--   luajit tests/Healthbars/tools/timer_check.lua --renewals [--expect=missed,false] [--show=N] <file> ...
 -- It prints a summary per watch and indicator, the census's shadow when a census chunk is among the
--- files, and the first N failures (20), and exits with 1 on any failure. --offsets gives a window
+-- files, and the first N failures (20), and exits with 1 on any failure. With --renewals it judges the
+-- renewals chunks alone, a verdict per source first, and --expect names what the scene cannot avoid;
+-- without, they give the census's shadow its hits. --offsets gives a window
 -- its appliers' start offset in the truth bounds (Ref.START_OFFSET: a shotgun special shell's 0.3 s);
 -- leave it out for a recording whose buffs the harness's hold added, at the frame's time. --latency
 -- is a client's message delay L in the client bounds (0: the shadow, and a host forced to client
@@ -16,9 +20,11 @@
 -- recording's longest frame, P the poll interval):
 -- * Model, every frame of a watched indicator in Time (s): the text the state shows (its shown
 --   baseline, what the writer last wrote) equals the reference's text (Ref.entry, Ref.text) on the
---   fields recorded at the state's last poll, run with the peer the engine followed and a client's
---   stall counter per watch and indicator, or the previous poll's within a poll of the change. At
---   each poll the engine's own value (st.time) equals the reference's.
+--   fields recorded at the state's last poll, run with the peer the engine followed, or the previous
+--   poll's within a poll of the change. At each poll the engine's own value (st.time) equals the reference's.
+--   A client's hits go through the reference's own memory (Ref.observe) from poll to poll, so what a
+--   removal does to them is the reference's rule, not the recorded state's; only at a watch's first
+--   poll, or after one that was not recorded, it takes the state's hit and wait as they are.
 -- * Truth, for a number: shown - rest, `rest` the time until the effect the number counts goes,
 --   from the recorded removals: an indicator's last stack for a drain ("max"), the shown source's
 --   removal for a window ("min", the soonest exact window at the poll). It is judged from the first
@@ -36,11 +42,45 @@
 --   entry's sources comes before that removal: a later hit moves the end, which no client can know
 --   (the timer session's census: the tester's next hits renewed Empyric Shock up to 47 s past the
 --   first add's window). A miss after a renewal the stream does not show (at the stack cap, an
---   applier's refresh, add_duration) is listed apart: the stall counter's budget covers that, not
---   the bounds.
+--   applier's refresh, add_duration) is listed apart, as a client can't know of it; the toxins' are
+--   always, as no hit renews them. With the renewals log of the same enemies the client also has the
+--   hits noted there, each from the frame it was noted in and through the same memory, and a miss after
+--   a renewal such a hit stands for is a failure (the bounds then allow the time between the two as a
+--   message's delay).
+--   While a removal's wait keeps that hit from counting, it does not stand for the renewal yet.
+-- * The hits (--renewals), per enemy and source: a silent renewal (the real start moved, no stack
+--   gained) is matched by a hit at most Check.MATCH before or after the new start; an applier that
+--   starts the buff late (Ref.START_OFFSET) may have hit that much earlier (Check.late: 0.55 s for the
+--   flamers). Else it is missed, as it is below the source's silent point K whatever hits there are:
+--   there a running window counts from the copy's start and no hit. A renewal matched only by hits in
+--   a removal's wait (the interval and Ref.REMOVAL_SLACK after it, or until a stack is gained) counts as
+--   matched, and again as `in the wait`: a client's number restarts for it only when the wait is over.
+--   Here it restarts sooner, as the engine reads the host's own start, which has moved.
+--   A hit is false when it moved the shown window although nothing was renewed: a poll counted from it,
+--   at K, and no start, by a renewal or by a stack gained, within the same times of it. One that no
+--   poll counted from moved nothing: it came no later than the start, or a removal or the next hit
+--   replaced it first. Only what Healthbars noted is a hit here; what a removal writes into the state is
+--   none (bench/hb_bench.lua's hit_noted). What an enemy started with is not judged, nor what its end
+--   or the log's leaves open.
+-- * Known limits of the mod's rules, counted but no failures:
+--   - Burn and Warpfire: fewer than Check.MISSED_SHARE of the renewals missed, as the flamers' damage
+--     and burns keep clocks of their own (action_shoot_flamer_gas.lua:275-415);
+--   - Burn and Warpfire: hits with a start at most Check.FLAME_NEAR before or after them (`beside a
+--     start`). By those clocks a flame's hit comes up to that far from the burn of the same flame, so
+--     the number reads too high by no more than that;
+--   - Burn and Warpfire: hits at one stack more than a flamer's maximum (`above the maximum`: the most
+--     stacks a matched renewal came at in this log). A critical hit adds two stacks
+--     (flamer_gas_templates.lua:8-10), so it can step over that maximum, where the flamer then renews
+--     nothing; a client does not know another player's maximum. Without a matched renewal it is the
+--     log's most stacks, from Check.FLAME_ABOVE on, and the source is then `not tested`;
+--   - these two kinds of hits make the number too high, so in the section and the shadow they can fail the
+--     truth and the shadow checks all the same, but never the engine's or the model's;
+--   - with --expect=missed any misses, but not of a source with none matched; with --expect=false any
+--     false hits. Without a renewal the source is then `not tested`: the enemy was never staggered at K.
 --
 -- As a module (dofile): Check.load(chunks) -> recording, Check.run(recording, options) -> report,
--- Check.lines(report, show) -> the printed lines. options: offsets, latency.
+-- Check.lines(report, show) -> the printed lines. options: offsets, latency, renewals, expect_missed,
+-- expect_false.
 
 local Check = {}
 
@@ -48,6 +88,28 @@ local here = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
 local Ref = dofile((here:gsub("tools[/\\]timer_check%.lua$", "support/timer_reference.lua")))
 
 Check.Ref = Ref
+
+-- How far a hit may be from the start it stands for: hits are dated half a frame back, buffs start on
+-- the fixed frame, a proc's a frame after its hit.
+Check.MATCH = 0.15
+
+-- The sources a flamer or Purgatus renews at its own maximum, 8 to 16 stacks (so 9 is the first count
+-- above one), and which share of their renewals may be missed.
+Check.FLAMES = { flamer_assault = true, warp_fire = true }
+Check.FLAME_MAXIMUM = 16
+Check.FLAME_ABOVE = 9
+Check.MISSED_SHARE = 0.05
+-- How far from a flame's hit a start of the same flame may be, with weapon stats of 0.25 and more. After
+-- it: the slowest burn period and the start's offset, 0.525 + 0.3 s (weapon_burninating_templates.lua:
+-- 15-26; action_shoot_flamer_gas.lua:398). Before it: the first hit on an enemy just reached,
+-- 0.35 + 0.4 s at the flame's full range (weapon_handling_templates.lua:305-431;
+-- action_shoot_flamer_gas.lua:280), whose burn can come at once. And a frame or two.
+Check.FLAME_NEAR = 0.85
+
+-- How much later than its hit the source `name`'s start may be.
+function Check.late(name)
+	return math.max((Ref.START_OFFSET[name] or 0) + 0.05, Check.MATCH)
+end
 
 -- The reference's view of a recorded template (the harness's timer_template).
 local function template_of(record)
@@ -71,9 +133,9 @@ end
 -- Loading ---------------------------------------------------------------------------------------------
 
 -- A recording from dumped chunks (tables): the section's header, its rows chunks (frames 1 to the
--- header's count, without gaps), and census chunks. Raises on a mismatch.
+-- header's count, without gaps), census chunks and renewals chunks. Raises on a mismatch.
 function Check.load(chunks)
-	local header, rows, census = nil, {}, nil
+	local header, rows, census, renewals = nil, {}, nil, nil
 
 	for i = 1, #chunks do
 		local chunk = chunks[i]
@@ -91,12 +153,38 @@ function Check.load(chunks)
 			end
 
 			census.chunks[#census.chunks + 1] = chunk
+		elseif chunk.part == "renewals" then
+			renewals = renewals or { sources = chunk.sources, units = chunk.units, ended_t = chunk.ended_t,
+				stop_reason = chunk.stop_reason, n_rows = chunk.n_rows, lost = chunk.lost, rows = {}, chunks = {} }
+			renewals.chunks[#renewals.chunks + 1] = chunk
 		else
 			error("timer_check: a chunk of part " .. tostring(chunk.part))
 		end
 	end
 
-	local recording = { census = census }
+	local recording = { census = census, renewals = renewals }
+
+	if renewals then
+		table.sort(renewals.chunks, function(a, b)
+			return a.from < b.from
+		end)
+
+		local next_from = 1
+
+		for _, chunk in ipairs(renewals.chunks) do
+			assert(chunk.from == next_from, "timer_check: the renewals' rows are not all there (from " .. next_from .. ")")
+
+			for _, row in ipairs(chunk.rows) do
+				renewals.rows[#renewals.rows + 1] = { t = row[1], unit = row[2], s = row[3], stacks = row[4],
+					start = row[5], hit = row[6], counted = row[7] }
+			end
+
+			next_from = chunk.to + 1
+		end
+
+		assert(#renewals.rows == renewals.n_rows, "timer_check: renewals logged " .. renewals.n_rows .. " rows, " ..
+			#renewals.rows .. " dumped")
+	end
 
 	if census then
 		table.sort(census.chunks, function(a, b)
@@ -151,10 +239,11 @@ function Check.load(chunks)
 
 			for _, r in ipairs(p.rows) do
 				rows_by[r[1]] = { stacks = r[2], progress = r[3], duration = r[4], start = r[5], next = r[6],
-					finished = r[7], paused = r[8] }
+					finished = r[7], paused = r[8], hit = r[9], wait = r[10] }
 			end
 
-			polls[#polls + 1] = { frame = p.frame, w = p.w, peer = p.peer, on = p.on, time = p.time, rows = rows_by }
+			polls[#polls + 1] = { frame = p.frame, w = p.w, peer = p.peer, fresh = p.fresh, on = p.on, time = p.time,
+				rows = rows_by }
 		end
 
 		for _, c in ipairs(chunk.transitions) do
@@ -227,7 +316,8 @@ local function number_of(text)
 	return tonumber(digits), estimate == "~"
 end
 
--- A reading for Ref.source from a recorded row at gameplay time `now`.
+-- A reading for Ref.source from a recorded row at gameplay time `now`. Its hit: the one the row holds,
+-- or after hits_counted the one the window counts from.
 local function reading_of(row, now)
 	return {
 		stacks = row.stacks,
@@ -236,8 +326,59 @@ local function reading_of(row, now)
 		start = row.start or nil,
 		next = row.next or nil,
 		paused = row.paused == true,
+		hit = row.hit or nil,
 		now = now,
 	}
+end
+
+-- Puts into each row of a watch's polls (in order) the hit a client's window counts from, by the
+-- reference's memory (Ref.observe) of the hits the rows hold.
+local function hits_counted(polls, facts, t)
+	local memory = Ref.memory()
+
+	for _, poll in ipairs(polls) do
+		if poll.fresh then
+			memory = Ref.memory()
+		end
+
+		for s, row in pairs(poll.rows) do
+			local f = facts[s]
+
+			if poll.peer == "client" and f.hits and row.stacks > 0 then
+				local own = memory[f.name]
+
+				if not own then
+					own = { stacks = row.stacks, start = row.start or nil, quiet_until = row.wait or nil }
+					memory[f.name] = own
+				end
+
+				own.hit = row.hit or own.hit
+
+				local reading = reading_of(row, t[poll.frame])
+
+				Ref.observe(memory, f, reading)
+				row.hit = reading.hit
+			end
+		end
+	end
+end
+
+-- The source an entry's number counts, from its sources' results { s, facts, reading, class, seconds }
+-- and its own class: the last drain to end ("max"), or the soonest window ("min": an exact one, or any
+-- number when the entry's is an estimate). Nil without one.
+local function counted(kind, class, results)
+	local best = nil
+
+	for _, r in ipairs(results) do
+		local c, seconds = r[4], r[5]
+		local counts = c == Ref.EXACT or (kind == "max" or class == Ref.ESTIMATE) and c == Ref.ESTIMATE
+
+		if counts and (not best or kind == "max" and seconds > best[5] or kind == "min" and seconds < best[5]) then
+			best = r
+		end
+	end
+
+	return best
 end
 
 -- Per watch and source, the frames at which it appeared (true) or went (false), in order.
@@ -325,7 +466,7 @@ end
 -- The checks of a section ----------------------------------------------------------------------------
 
 -- What one poll's reference says for entry e of watch w: its value and what the truth check needs.
-local function evaluate(entry, poll, facts, now, stall, budget)
+local function evaluate(entry, poll, facts, now)
 	local sources, results = {}, {}
 	local detail = { present = {}, any_paused = false, timed = false, host_zero = true }
 
@@ -354,21 +495,9 @@ local function evaluate(entry, poll, facts, now, stall, budget)
 		end
 	end
 
-	local value = Ref.encode(Ref.entry(entry.kind, sources, poll.peer, false, stall, budget))
-
-	-- The source a number counts: the soonest exact window ("min"), the last drain to end ("max").
-	local best, best_s = nil, nil
-
-	for _, r in ipairs(results) do
-		local class, seconds = r[4], r[5]
-
-		if (class == Ref.EXACT or class == Ref.ESTIMATE or class == Ref.TAIL) and seconds then
-			if entry.kind == "min" and class == Ref.EXACT and (not best or seconds < best) or
-				entry.kind == "max" and (not best or seconds > best) then
-				best, best_s = seconds, r
-			end
-		end
-	end
+	local class, seconds = Ref.entry(entry.kind, sources, poll.peer, false)
+	local value = Ref.encode(class, seconds)
+	local best_s = counted(entry.kind, class, results)
 
 	if best_s then
 		local f, reading = best_s[2], best_s[3]
@@ -448,7 +577,8 @@ local function event_between(list, after, upto)
 	return false
 end
 
--- Runs the checks of a recording's section (see the header). options: offsets, latency.
+-- Runs the checks of a recording's section and census, or of its renewals log alone (see the header).
+-- options: offsets, latency, renewals.
 function Check.run(recording, options)
 	options = options or {}
 
@@ -458,6 +588,15 @@ function Check.run(recording, options)
 		report.n_failures = report.n_failures + 1
 		report.failures[#report.failures + 1] = record
 	end
+
+	if options.renewals then
+		report.renewals = Check.renewals(assert(recording.renewals, "timer_check: --renewals without a renewals chunk"), fail,
+			options)
+
+		return report
+	end
+
+	assert(recording.header or recording.census, "timer_check: nothing to check; --renewals judges a renewals chunk")
 
 	local header = recording.header
 
@@ -490,6 +629,7 @@ function Check.run(recording, options)
 
 		for _, list in pairs(polls_by_w) do
 			sort_by_frame(list)
+			hits_counted(list, facts, t)
 		end
 
 		local presence = presence_of(recording)
@@ -522,19 +662,11 @@ function Check.run(recording, options)
 				summary.entries[e] = stats
 
 				if entry.time_mode then
-					local entry_facts = {}
-
-					for k, s in ipairs(entry.sources) do
-						entry_facts[k] = facts[s]
-					end
-
-					local budget = Ref.stall_budget(entry_facts)
-					local stall = Ref.new_stall()
 					local expected, details = {}, {}
 
 					for j, poll in ipairs(polls) do
 						if poll.on[e] then
-							expected[j], details[j] = evaluate(entry, poll, facts, t[poll.frame], stall, budget)
+							expected[j], details[j] = evaluate(entry, poll, facts, t[poll.frame])
 
 							if not same_value(poll.time[e], expected[j]) then
 								stats.engine_failed = stats.engine_failed + 1
@@ -542,7 +674,6 @@ function Check.run(recording, options)
 									engine = poll.time[e], reference = expected[j] })
 							end
 						else
-							Ref.stall_inactive(stall)
 							expected[j] = NOT_ACTIVE
 						end
 					end
@@ -667,16 +798,44 @@ function Check.run(recording, options)
 	end
 
 	if recording.census then
-		report.shadow = Check.shadow(recording.census, options, fail)
+		report.shadow = Check.shadow(recording.census, options, fail, recording.renewals)
 	end
 
 	return report
 end
 
+-- The hits of a renewals log per enemy and source name, { t, hit }: noted in the frame of time t (hit
+-- false: the state came or went, and its hits with it).
+local function hits_of(renewals)
+	local by_unit = {}
+
+	for _, row in ipairs(renewals and renewals.rows or {}) do
+		local by_name = by_unit[row.unit] or {}
+
+		by_unit[row.unit] = by_name
+
+		for s, source in ipairs(renewals.sources) do
+			if row.s == s or row.s == 0 then
+				local list = by_name[source.name] or {}
+				local last = list[#list]
+
+				by_name[source.name] = list
+
+				if row.s == 0 or row.hit and not (last and last.hit == row.hit) then
+					list[#list + 1] = { t = row.t, hit = row.hit }
+				end
+			end
+		end
+	end
+
+	return by_unit
+end
+
 -- The census's shadow (see the header): per harness enemy and timed indicator, a client's copies built
--- from the stream of buff RPCs at no latency, the reference client model at every poll interval from
--- the first add to the server's last removal, and its numbers against the server's removals.
-function Check.shadow(census, options, fail)
+-- from the stream of buff RPCs at no latency, the hits of the renewals log if there is one, the
+-- reference client model at every poll interval from the first add to the server's last removal, and
+-- its numbers against the server's removals.
+function Check.shadow(census, options, fail, renewals)
 	local P, f, L = census.poll_interval or Ref.POLL, census.longest_dt or 0, options.latency or 0
 	local facts, templates = {}, {}
 	local shadow = { checked = 0, failed = 0, after_silent = 0, unknown = 0, later = 0, entries = {} }
@@ -687,7 +846,7 @@ function Check.shadow(census, options, fail)
 	end
 
 	-- The events per enemy, in order.
-	local by_unit = {}
+	local by_unit, unit_hits = {}, hits_of(renewals)
 
 	for _, event in ipairs(census.events) do
 		by_unit[event.unit] = by_unit[event.unit] or {}
@@ -727,14 +886,9 @@ function Check.shadow(census, options, fail)
 
 			if #own > 0 then
 				local stats = { id = entry.id, unit = unit, checked = 0, failed = 0, after_silent = 0, unknown = 0, later = 0 }
-				local budget_facts = {}
-
-				for k, s in ipairs(entry.sources) do
-					budget_facts[k] = facts[s]
-				end
-
-				local budget, stall = Ref.stall_budget(budget_facts), Ref.new_stall()
-				local copies, silent_at = {}, {}
+				-- Per source: the client's copy, the server's last renewal without an RPC, its last
+				-- add_duration, and how many of the unit's hits have come; and the client's memory of them.
+				local copies, silent_at, extended_at, n_hits, memory = {}, {}, {}, {}, Ref.memory()
 				local i, tau = 1, own[1].t
 				local last_end = ends[#ends] or own[#own].t
 
@@ -793,6 +947,8 @@ function Check.shadow(census, options, fail)
 							if copies[s] then
 								copies[s].stacks = math.max(copies[s].stacks - 1, 0)
 							end
+						elseif event.kind == 5 then
+							extended_at[s] = event.t
 						else
 							silent_at[s] = event.t
 						end
@@ -801,7 +957,7 @@ function Check.shadow(census, options, fail)
 					end
 
 					local sources, results = {}, {}
-					local unseen = false
+					local unseen, skew = false, 0
 
 					for _, s in ipairs(entry.sources) do
 						local copy = copies[s]
@@ -809,20 +965,47 @@ function Check.shadow(census, options, fail)
 						if copy and copy.stacks > 0 then
 							local duration = (templates[s].duration or 0) * copy.multiplier
 							local progress = duration > 0 and math.max(0, math.min(1, (duration - (tau - copy.start)) / duration)) or 0
+							local name = templates[s].name
+							local list, h = unit_hits[unit] and unit_hits[unit][name], n_hits[s] or 0
+
+							memory[name] = memory[name] or { stacks = 0 }
+
+							while list and list[h + 1] and list[h + 1].t <= tau + 1e-9 do
+								h = h + 1
+								memory[name].hit = list[h].hit or nil
+							end
+
+							n_hits[s] = h
+
 							local reading = { stacks = copy.stacks, progress = progress, duration = duration, paused = false,
-								now = tau }
+								start = copy.start, now = tau }
+
+							Ref.observe(memory, facts[s], reading)
+
+							local hit = reading.hit
 
 							sources[#sources + 1] = { facts[s], reading }
-							results[#results + 1] = { s, Ref.source(facts[s], reading, "client", false) }
+							results[#results + 1] = { s, facts[s], reading, Ref.source(facts[s], reading, "client", false) }
 
-							if silent_at[s] and silent_at[s] >= copy.start then
+							-- A renewal without an RPC that no hit since stands for.
+							local silent = silent_at[s]
+
+							if silent and silent >= copy.start then
+								if not hit or hit < silent - Check.late(name) then
+									unseen = true
+								elseif hit <= silent + Check.MATCH then
+									skew = math.max(skew, math.abs(hit - silent))
+								end
+							end
+
+							if extended_at[s] and extended_at[s] >= copy.start then
 								unseen = true
 							end
 						end
 					end
 
 					if #sources > 0 then
-						local class, seconds = Ref.entry(entry.kind, sources, "client", false, stall, budget)
+						local class, seconds = Ref.entry(entry.kind, sources, "client", false)
 
 						if class == Ref.UNKNOWN then
 							stats.unknown = stats.unknown + 1
@@ -833,15 +1016,9 @@ function Check.shadow(census, options, fail)
 							if entry.kind == "max" then
 								removal = entry_end(tau)
 							else
-								local soonest, soonest_s = nil, nil
+								local best = counted("min", class, results)
 
-								for _, r in ipairs(results) do
-									if r[2] == Ref.EXACT and (not soonest or r[3] < soonest) then
-										soonest, soonest_s = r[3], r[1]
-									end
-								end
-
-								removal = soonest_s and source_end(soonest_s, tau)
+								removal = best and source_end(best[1], tau)
 							end
 
 							if removal and renewed_between(tau, removal) then
@@ -859,7 +1036,7 @@ function Check.shadow(census, options, fail)
 								end
 
 								local low, high = Ref.client_bounds(class == Ref.EXACT and "window" or "drain", total, f,
-									longest, offset, L, 0)
+									longest, offset, L + skew, 0)
 								local d = shown - (removal - tau)
 
 								stats.checked = stats.checked + 1
@@ -875,8 +1052,6 @@ function Check.shadow(census, options, fail)
 								end
 							end
 						end
-					else
-						Ref.stall_inactive(stall)
 					end
 
 					tau = tau + P
@@ -899,7 +1074,275 @@ function Check.shadow(census, options, fail)
 	return shadow
 end
 
--- The printed report: a line per watch and indicator, the shadow's, and the first `show` failures.
+-- What a source's counts say, for the coordinator to read at once: the verdict and whether it failed.
+-- `K` its silent point, `problems` what the judge could not excuse.
+local function verdict_of(total, K, problems)
+	local parts = {}
+
+	local function part(n, of, text)
+		if n > 0 then
+			parts[#parts + 1] = string.format("%d of %d %s (%.1f %%)", n, of, text, 100 * n / of)
+		end
+	end
+
+	part(total.missed, total.renewals, "renewals missed")
+	part(total.wrong, total.hits, "hits false")
+	part(total.near, total.hits, "hits beside a start")
+	part(total.above, total.hits, "hits above the maximum")
+
+	local list = table.concat(parts, ", ")
+
+	if problems > 0 then
+		return "FAILED: " .. list, true
+	elseif total.matched > 0 then
+		return #parts > 0 and string.format("ok, with expected misses: %s; %d matched", list, total.matched) or
+			string.format("ok: %d renewals matched, no false hit", total.matched), false
+	elseif total.hits > 0 and total.below_hits == total.hits then
+		return string.format("not tested: all %d hits below K (%d stacks)", total.hits, K), false
+	end
+
+	if total.above > 0 then
+		return "not tested: a critical hit stepped over the flamer's maximum, repeat the scene; " .. list, false
+	end
+
+	return "not tested: no renewal at K (" .. K .. (K == 1 and " stack)" or " stacks)") ..
+		(#parts > 0 and "; " .. list or ""), false
+end
+
+-- The judge of the renewals log (see the header). Returns { result, entries, sources, unseen, expected }:
+-- the counts per enemy and source with a row, and per source over all enemies, with its verdict; the
+-- sources without a row; and what counted but is no failure. A failure per missed renewal ("missed": t
+-- the frame it was seen in, start the new start, hit the nearest hit, if any) and per false hit
+-- ("false": t the frame it was noted in, hit its time, start the one in force) that the source's known
+-- limits and options.expect_missed or expect_false do not cover, and one when rows were lost.
+function Check.renewals(log, fail, options)
+	local out = { rows = log.n_rows, lost = log.lost, stop_reason = log.stop_reason or nil, entries = {}, sources = {},
+		unseen = {}, expected = {} }
+	local spans, open, by_key, failed, tested = {}, {}, {}, {}, false
+	local eps = 1e-9
+
+	-- What was seen of an enemy without a gap: { unit, from, to, [source] = its rows }.
+	for _, row in ipairs(log.rows) do
+		local span = open[row.unit]
+
+		if row.s == 0 then
+			if span then
+				span.to = row.t
+			end
+
+			span = row.stacks == 1 and { unit = row.unit, from = row.t } or nil
+			open[row.unit] = span
+			spans[#spans + 1] = span
+		else
+			span[row.s] = span[row.s] or {}
+			span[row.s][#span[row.s] + 1] = row
+		end
+	end
+
+	local function new_stats(id, unit)
+		return { id = id, unit = unit, renewals = 0, matched = 0, waited = 0, missed = 0, below = 0, hits = 0,
+			wrong = 0, near = 0, above = 0, below_hits = 0, idle = 0, open = 0 }
+	end
+
+	for s, record in ipairs(log.sources) do
+		local name, K = record.name, Ref.facts(template_of(record)).silent
+		local late, total, seen = Check.late(name), new_stats(record.name), false
+		local flame = Check.FLAMES[name]
+		-- How far a start may be from a hit that is not false.
+		local near = flame and Check.FLAME_NEAR or late
+		-- Missed renewals, false hits, the most stacks a matched renewal came at, and the most of all.
+		local missed, wrong, maximum, highest = {}, {}, 0, 0
+
+		out.sources[s] = total
+
+		-- Whether the hit at `hit` can be the one behind the start `start`.
+		local function matches(start, hit)
+			return start - hit <= late + eps and hit - start <= Check.MATCH + eps
+		end
+
+		local function count(stats, key)
+			stats[key], total[key] = stats[key] + 1, total[key] + 1
+		end
+
+		for _, span in ipairs(spans) do
+			local rows = span[s] or {}
+			local to = span.to or log.ended_t or log.rows[#log.rows].t
+			local key = span.unit .. ":" .. s
+			local stats = by_key[key]
+			-- The hits, in order: { row = the row that noted it, last = the index of its last row }.
+			local hits = {}
+
+			if not stats and #rows > 0 then
+				stats, seen = new_stats(name, span.unit), true
+				by_key[key] = stats
+				out.entries[#out.entries + 1] = stats
+			end
+
+			for i, row in ipairs(rows) do
+				local current = hits[#hits]
+
+				if row.hit and current and current.last == i - 1 and current.row.hit == row.hit then
+					current.last = i
+				elseif row.hit then
+					hits[#hits + 1] = { row = row, first = i, last = i }
+				end
+			end
+
+			local stacks, start = 0, false
+			-- Until when the last removal keeps a client's hits from counting.
+			local quiet = -math.huge
+
+			for _, row in ipairs(rows) do
+				highest = math.max(highest, row.stacks)
+
+				if row.stacks < stacks then
+					quiet = row.t + (record.interval or 0) + Ref.REMOVAL_SLACK
+				elseif row.stacks > stacks then
+					quiet = -math.huge
+				end
+
+				-- What the enemy started with is a stack gained here.
+				if row.start and row.start ~= start and row.stacks <= stacks then
+					local nearest, matched, waited = nil, false, true
+
+					for _, hit in ipairs(hits) do
+						local noted = hit.row
+
+						if matches(row.start, noted.hit) then
+							matched = true
+							waited = waited and noted.t < quiet
+						end
+
+						if not nearest or math.abs(noted.hit - row.start) < math.abs(nearest - row.start) then
+							nearest = noted.hit
+						end
+					end
+
+					count(stats, "renewals")
+
+					if row.stacks >= K and matched then
+						count(stats, "matched")
+						maximum = math.max(maximum, row.stacks)
+
+						if waited then
+							count(stats, "waited")
+						end
+					elseif row.stacks >= K and to < row.t + Check.MATCH then
+						count(stats, "open")
+					else
+						count(stats, "missed")
+
+						if row.stacks < K then
+							count(stats, "below")
+						end
+
+						missed[#missed + 1] = { kind = "missed", unit = span.unit, id = name, t = row.t, start = row.start,
+							hit = nearest, stacks = row.stacks, K = K }
+					end
+				end
+
+				stacks, start = row.stacks, row.start
+			end
+
+			for _, hit in ipairs(hits) do
+				local row, counted, at_K = hit.row, nil, false
+
+				-- The first row whose window a poll had counted from it.
+				for i = hit.first, hit.last do
+					local other = rows[i]
+
+					at_K = at_K or other.stacks >= K
+
+					if not counted and other.counted and other.stacks >= K and other.start and row.hit > other.start then
+						counted = other
+					end
+				end
+
+				if row.t > span.from then
+					local renewed, beside = false, false
+
+					-- By a renewal or a stack gained.
+					for _, other in ipairs(rows) do
+						if other.start then
+							renewed = renewed or matches(other.start, row.hit)
+							beside = beside or flame and math.abs(other.start - row.hit) <= near + eps
+						end
+					end
+
+					count(stats, "hits")
+
+					if row.stacks < K and not counted then
+						-- Not read: the model counts from the copy's start.
+						count(stats, "below_hits")
+					elseif not renewed and not beside and to < row.hit + near then
+						count(stats, "open")
+					elseif not renewed and counted then
+						wrong[#wrong + 1] = { stats = stats, beside = beside, kind = "false", unit = span.unit, id = name,
+							t = row.t, hit = row.hit, start = counted.start, stacks = counted.stacks, K = K }
+					elseif not renewed then
+						count(stats, "idle")
+					end
+				end
+			end
+		end
+
+		-- What the rules can't avoid (see the header).
+		local problems = 0
+		local missed_ok = options.expect_missed or flame and total.missed < Check.MISSED_SHARE * total.renewals
+
+		local function judge(record, excused)
+			record.stats, record.beside = nil, nil
+
+			if excused then
+				out.expected[#out.expected + 1] = record
+			else
+				problems = problems + 1
+				fail(record)
+			end
+		end
+
+		for _, record in ipairs(missed) do
+			judge(record, missed_ok and total.matched > 0 and record.stacks >= K)
+		end
+
+		for _, record in ipairs(wrong) do
+			local above = flame and record.stacks <= Check.FLAME_MAXIMUM and
+				(maximum > 0 and record.stacks == maximum + 1 or
+				maximum == 0 and record.stacks == highest and highest >= Check.FLAME_ABOVE)
+			local excused = record.beside and "near" or above and "above"
+
+			count(record.stats, excused or "wrong")
+			judge(record, excused or options.expect_false)
+		end
+
+		if seen then
+			local bad
+
+			total.verdict, bad = verdict_of(total, K, problems)
+			failed[#failed + 1] = bad and name or nil
+			tested = tested or total.matched > 0
+		else
+			out.unseen[#out.unseen + 1] = name
+		end
+	end
+
+	table.sort(out.entries, function(a, b)
+		return a.unit < b.unit or a.unit == b.unit and a.id < b.id
+	end)
+
+	if (log.lost or 0) > 0 then
+		fail({ kind = "rows", message = log.lost .. " rows more than the log holds: nothing after them is judged",
+			t = log.ended_t or nil })
+		failed[#failed + 1] = "rows lost"
+	end
+
+	out.result = #failed > 0 and "FAILED (" .. table.concat(failed, ", ") .. ")" or tested and "ok" or "nothing tested"
+
+	return out
+end
+
+-- The printed report: a line per watch and indicator, the shadow's, the renewals log's per source and
+-- enemy, and the first `show` failures.
 function Check.lines(report, show)
 	local lines = {}
 
@@ -939,22 +1382,69 @@ function Check.lines(report, show)
 		end
 	end
 
-	add("failures: %d", report.n_failures)
+	local renewals = report.renewals
 
-	for i = 1, math.min(show or 20, #report.failures) do
-		local failure = report.failures[i]
-		local parts = {}
+	if renewals then
+		add("result: %s", renewals.result)
 
-		for _, key in ipairs({ "kind", "message", "w", "unit", "id", "frame", "t", "shown", "reference", "engine", "rest",
-			"low", "high" }) do
-			local value = failure[key]
-
-			if value ~= nil then
-				parts[#parts + 1] = key .. "=" .. (type(value) == "number" and string.format("%.6g", value) or tostring(value))
+		for _, total in ipairs(renewals.sources) do
+			if total.verdict then
+				add("  %s: %s", total.id, total.verdict)
 			end
 		end
 
-		add("  %s", table.concat(parts, " "))
+		if #renewals.unseen > 0 then
+			add("  not seen: %s", table.concat(renewals.unseen, ", "))
+		end
+
+		add("renewals: %d rows, %d lost%s", renewals.rows, renewals.lost,
+			renewals.stop_reason and ", stopped: " .. tostring(renewals.stop_reason) or "")
+
+		local function counts(s)
+			return string.format("silent renewals %d: matched %d, missed %d (%d below K); hits %d: false %d, below K %d, " ..
+				"beside a start %d, above the maximum %d, moved nothing %d; matched in the wait %d, left open %d", s.renewals,
+				s.matched, s.missed, s.below, s.hits, s.wrong, s.below_hits, s.near, s.above, s.idle, s.waited, s.open)
+		end
+
+		for _, total in ipairs(renewals.sources) do
+			if total.verdict then
+				add("source %s: %s", total.id, counts(total))
+			end
+
+			for _, s in ipairs(renewals.entries) do
+				if s.id == total.id then
+					add("  enemy %d: %s", s.unit, counts(s))
+				end
+			end
+		end
+	end
+
+	local function list(title, records)
+		add("%s: %d", title, #records)
+
+		for i = 1, math.min(show or 20, #records) do
+			local failure = records[i]
+			local parts = {}
+
+			for _, key in ipairs({ "kind", "message", "w", "unit", "id", "frame", "t", "shown", "reference", "engine",
+				"rest", "low", "high", "hit", "start", "stacks", "K" }) do
+				local value = failure[key]
+				-- Gameplay times keep their milliseconds however long the session.
+				local form = (key == "t" or key == "hit" or key == "start") and "%.3f" or "%.6g"
+
+				if value ~= nil then
+					parts[#parts + 1] = key .. "=" .. (type(value) == "number" and string.format(form, value) or tostring(value))
+				end
+			end
+
+			add("  %s", table.concat(parts, " "))
+		end
+	end
+
+	list("failures", report.failures)
+
+	if renewals and #renewals.expected > 0 then
+		list("expected, no failures", renewals.expected)
 	end
 
 	return lines
@@ -966,17 +1456,26 @@ if arg and arg[0] and arg[0]:match("timer_check%.lua$") then
 	for _, a in ipairs(arg) do
 		if a == "--offsets" then
 			options.offsets = true
+		elseif a == "--renewals" then
+			options.renewals = true
+		elseif a == "--expect=missed" or a == "--expect=false" or a == "--expect=missed,false" then
+			options.expect_missed = a:find("missed", 1, true) ~= nil
+			options.expect_false = a:find("false", 1, true) ~= nil
 		elseif a:match("^%-%-latency=") then
 			options.latency = tonumber(a:match("=(.*)$"))
 		elseif a:match("^%-%-show=") then
 			show = tonumber(a:match("=(.*)$"))
+		elseif a:match("^%-%-") then
+			io.stderr:write("timer_check: unknown option " .. a .. "\n")
+			os.exit(2)
 		else
 			paths[#paths + 1] = a
 		end
 	end
 
 	if #paths == 0 then
-		io.stderr:write("usage: luajit tests/Healthbars/tools/timer_check.lua [--offsets] [--latency=L] [--show=N] <file> ...\n")
+		io.stderr:write("usage: luajit tests/Healthbars/tools/timer_check.lua [--offsets] [--latency=L] " ..
+			"[--renewals [--expect=missed,false]] [--show=N] <file> ...\n")
 		os.exit(2)
 	end
 

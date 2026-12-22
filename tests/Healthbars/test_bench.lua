@@ -515,7 +515,9 @@ local function new_game(t, options)
 	G._G = G
 	game.globals = G
 
-	local chunk = assert(loadfile(t.root .. "tests/Healthbars/bench/hb_bench.lua"))
+	-- options.bench: text that runs instead of the harness's file (planted defects).
+	local chunk = assert(options.bench and loadstring(options.bench, "@hb_bench.lua") or
+		loadfile(t.root .. "tests/Healthbars/bench/hb_bench.lua"))
 
 	setfenv(chunk, G)
 
@@ -563,7 +565,8 @@ local function new_game(t, options)
 
 	if options.boss then
 		game.boss = new_boss_element(game, Boss)
-		elements_array[#elements_array + 1] = game.boss
+		-- A vanilla element: before Path R's, which DMF appended.
+		table.insert(elements_array, 2, game.boss)
 		healthbars._boss_health_element = game.boss
 		G.ALIVE = { boss_1 = 1, boss_2 = 1, boss_3 = 1 }
 		game.ui_renderer = { scale = 1, gui = "hud gui" }
@@ -1396,7 +1399,8 @@ local TIMER_DTS = { 1 / 60, 1 / 144, 1 / 30, 1 / 60, 1 / 90 }
 -- sends (_add_rpc_synced_buff: a stack, the start with a refresh flag, an index per stack); its
 -- update drains a finished drain template one stack per interval after its window, every tick at an
 -- interval from its start, each removal through _remove_rpc_synced_buff, and removes a finished
--- window whole. Each instance has the game's _unit, _stacking_buffs and _buffs_by_index fields.
+-- window whole. An extension has the game's _unit, _stacking_buffs and _buffs_by_index fields, a buff
+-- its _start_time.
 local function census_class(templates)
 	local Class = {}
 
@@ -1429,7 +1433,7 @@ local function census_class(templates)
 
 		if instance and instance.stacks == (template.max_stacks_cap or template.max_stacks) then
 			if template.refresh_duration_on_stack then
-				instance.start = t
+				instance._start_time = t
 			end
 
 			return false
@@ -1445,10 +1449,10 @@ local function census_class(templates)
 			instance.stacks = instance.stacks + 1
 
 			if template.refresh_duration_on_stack then
-				instance.start = t
+				instance._start_time = t
 			end
 		else
-			instance = setmetatable({ template = template, stacks = 1, start = t, extra = 0, indexes = {},
+			instance = setmetatable({ template = template, stacks = 1, _start_time = t, extra = 0, indexes = {},
 				next_tick = t + (template.interval or 0) }, Instance)
 			self._stacking_buffs[template.name] = instance
 		end
@@ -1469,7 +1473,7 @@ local function census_class(templates)
 	end
 
 	function Class:refresh_duration_of_stacking_buff(name, t)
-		self._stacking_buffs[name].start = t
+		self._stacking_buffs[name]._start_time = t
 	end
 
 	function Class:add_duration_of_stacking_buff(name, amount)
@@ -1493,7 +1497,7 @@ local function census_class(templates)
 		for name, instance in pairs(self._stacking_buffs) do
 			local template = instance.template
 			-- Without a duration it stays.
-			local window_end = template.duration and instance.start + template.duration + instance.extra
+			local window_end = template.duration and instance._start_time + template.duration + instance.extra
 
 			if window_end and template.interval_stack_removal then
 				while instance.next_tick < t and self._stacking_buffs[name] do
@@ -1526,8 +1530,15 @@ end
 -- HealthbarsRecords.lua's poll_due and write_grid do (game.state[unit]); with options.boss, boss bar
 -- 1 shows u4 with a state of its own, which the boss element's update polls (game.boss_state).
 -- options.census: the buff extensions are instances of census_class, CLASS.MinionBuffExtension,
--- and nothing polls. Every enemy under a DoT writes a death into the attack reports in every frame,
--- as an unkillable unit under a DoT does, and dies (game.killed) unless it is unkillable.
+-- and nothing polls the states; options.sources: text that runs instead of a file of the mod (planted
+-- defects). game.reports takes attack reports, { unit, profile, damage, result, type, attacker, crit },
+-- which the runtime's next update notes in their enemies' states (u4's in its boss bar's too), dated half a frame
+-- back, while the engine asks for them (HealthbarsRecords.lua's poll_ring); game.fire(unit, profile,
+-- names) adds one with 60 damage and renews `names` on the unit as the game does at the stack cap. Every
+-- enemy under a DoT writes a death into the attack reports in every frame, as an unkillable unit under a
+-- DoT does, and dies (game.killed) unless it is unkillable.
+-- game.players (none unless a test puts them there) are the game's, the tester's own first, each
+-- player_unit an attacker of support/status_engine.lua's.
 -- game.burning_duration[unit] is an owner's stat for a hold's owner. game.timer_frames(n, dts) runs n
 -- frames: the buffs' update at the frame's gameplay time (the lengths of dts in turn, TIMER_DTS unless
 -- given; main time goes on by 0.016 s a frame), then the frame (UIManager.update, the HUD's update and
@@ -1543,7 +1554,7 @@ local function add_timer_world(game, options)
 
 	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
 	local timed = dofile(t.root .. "tests/Healthbars/support/timed_registry.lua")
-	local engine = Engine.new(t, { settings = options.settings or timed.SETTINGS, clock = function()
+	local engine = Engine.new(t, { settings = options.settings or timed.SETTINGS, sources = options.sources, clock = function()
 		return game.gt
 	end })
 	local Status = engine.Status
@@ -1592,12 +1603,23 @@ local function add_timer_world(game, options)
 	end
 
 	game.extensions = extensions
+	game.players = {}
+	G.Managers.player = {
+		local_player = function()
+			return game.players[1] or { player_unit = "player" }
+		end,
+		players = function()
+			return game.players
+		end,
+	}
 
 	local inner = G.ScriptUnit.has_extension
 
 	G.ScriptUnit.has_extension = function(unit, system)
 		if system == "buff_system" then
 			return extensions[unit]
+		elseif type(unit) == "table" then
+			return engine.has_extension(unit, system)
 		end
 
 		local extension = inner(unit, system)
@@ -1656,7 +1678,18 @@ local function add_timer_world(game, options)
 	game.state = {}
 	runtime.records = { by_unit = by_unit }
 	runtime.get_status = function()
-		return Status, {}
+		return Status, {}, engine.Renewals
+	end
+	game.reports = {}
+
+	function game.fire(unit, profile, names)
+		if profile then
+			game.reports[#game.reports + 1] = { unit = unit, profile = profile, damage = 60, result = "damaged" }
+		end
+
+		for _, name in ipairs(names or {}) do
+			extensions[unit]:add_internally_controlled_buff(name, game.gt)
+		end
 	end
 
 	local function poll(st, unit)
@@ -1668,13 +1701,11 @@ local function add_timer_world(game, options)
 		end
 	end
 
-	if not Census then
-		for i, unit in ipairs(units) do
-			local st = engine:state(nil, 0)
+	for i, unit in ipairs(units) do
+		local st = engine:state(nil, 0)
 
-			by_unit[unit] = { status = st, due = (i - 1) * 0.025 }
-			game.state[unit] = st
-		end
+		by_unit[unit] = { status = st, due = Census and math.huge or (i - 1) * 0.025 }
+		game.state[unit] = st
 	end
 
 	function runtime.update(r_element, dt)
@@ -1684,6 +1715,20 @@ local function add_timer_world(game, options)
 
 		game.spend(0.004)
 		engine:refresh()
+
+		local now = Status.report_time(true)
+
+		for k, report in ipairs(game.reports) do
+			if now then
+				engine:note(game.state[report.unit], report, now - dt * 0.5)
+
+				if options.boss and report.unit == "u4" then
+					engine:note(game.boss_state, report, now - dt * 0.5)
+				end
+			end
+
+			game.reports[k] = nil
+		end
 
 		for _, unit in ipairs(units) do
 			local entry = by_unit[unit]
@@ -1854,6 +1899,1168 @@ local function dumped_chunks(game, count)
 	until not reply.more
 
 	return chunks
+end
+
+-- The renewals log (increment 14b) ------------------------------------------------------------------
+
+local SHOT, BLAST = "phosphor_pistol_m1_m1_dmg", "phosphor_pistol_backblast_explosion"
+local PHOSPHOR = { "phosphor_burn", "phosphor_rending_debuff" }
+
+-- A timer world under a client's rules with the harness installed.
+local function renewals_world(t, options)
+	options = options or {}
+
+	local game = new_game(t, { path_r = true, no_switch = true, bench = options.bench, boss = options.boss })
+
+	add_timer_world(game, options)
+	game.exec({ op = "install" })
+	game.exec({ op = "peer", peer = "client" })
+
+	return game
+end
+
+-- The chunks timer_dump hands out for `part` ("census" or "renewals"), `count` a chunk.
+local function dumped_part(game, part, count)
+	local chunks, from = {}, 1
+
+	repeat
+		local reply = game.exec({ op = "timer_dump", part = part, from = from, count = count })
+		local fn = assert(loadstring(assert(reply.lua, reply.error)))
+
+		setfenv(fn, { math = math })
+		chunks[#chunks + 1] = fn()
+		from = reply.to + 1
+	until not reply.more
+
+	return chunks
+end
+
+-- The renewals command on scripted fire, frames of 0.02 s from gameplay time 100 s; `Check` judges its
+-- dump. Raises on the first problem. `bench`: the harness's text (nil: its file).
+local function check_renewals_op(t, Check, bench)
+	local game = renewals_world(t, { bench = bench })
+	local G = game.globals
+	local by_unit, boss_states = game.runtime.records.by_unit, game.engine.Renewals.BOSS_STATES
+
+	local function run(n)
+		game.timer_frames(n, { 0.02 })
+	end
+
+	-- u1 burns before the log starts; u4 has no healthbar entry, only a boss bar's state.
+	by_unit.u4, boss_states.u4 = nil, game.state.u4
+	game.fire("u1", SHOT, PHOSPHOR)
+	run(10)
+	t.eq(game.exec({ op = "renewals", on = true }).error, nil)
+	run(1)
+	-- At 100.22 s a shot renews u1's; at 100.24 s one gives u2 its first; at 100.26 s a backblast alone
+	-- reaches u4, whose bar goes 0.2 s later.
+	game.fire("u1", SHOT, PHOSPHOR)
+	run(1)
+	game.fire("u2", SHOT, PHOSPHOR)
+	run(1)
+	game.fire("u4", BLAST, { "phosphor_burn" })
+	run(10)
+	boss_states.u4 = nil
+	run(10)
+	-- At 100.66 s u2's burn is renewed without a report, and u1 is reported hit without a renewal.
+	game.fire("u2", nil, { "phosphor_burn" })
+	game.fire("u1", SHOT)
+	run(11)
+	-- At 100.88 s u2 dies.
+	G.HEALTH_ALIVE.u2 = nil
+	run(30)
+
+	local answer = game.exec({ op = "renewals", on = false })
+
+	t.same(answer.templates.phosphor_burn, { silent_renewals = 2, hits = 4 })
+	t.same(answer.templates.phosphor_rending_debuff, { silent_renewals = 1, hits = 3 })
+	t.eq(answer.stop_reason, "off")
+
+	local chunks = dumped_part(game, "renewals", 5)
+	local log = Check.load(chunks).renewals
+	-- u1's and u2's states are polled every 0.1 s of main time, so the last field turns true a frame or more
+	-- after its hit; u4's bar is never polled here.
+	local expected = {
+		{ 100.22, 1, 0, 1, false, false, false },
+		{ 100.22, 1, 1, 1, 100, 100.012, false }, { 100.22, 1, 2, 1, 100, 100.012, false },
+		{ 100.22, 2, 0, 1, false, false, false }, { 100.22, 3, 0, 1, false, false, false },
+		{ 100.22, 4, 0, 1, false, false, false },
+		{ 100.24, 1, 1, 1, 100.22, 100.232, false }, { 100.24, 1, 2, 1, 100.22, 100.232, false },
+		{ 100.26, 1, 1, 1, 100.22, 100.232, true }, { 100.26, 1, 2, 1, 100.22, 100.232, true },
+		{ 100.26, 2, 1, 1, 100.24, 100.252, false }, { 100.26, 2, 2, 1, 100.24, 100.252, false },
+		{ 100.28, 4, 1, 1, 100.26, 100.272, false },
+		{ 100.3, 2, 1, 1, 100.24, 100.252, true }, { 100.3, 2, 2, 1, 100.24, 100.252, true },
+		{ 100.48, 4, 0, 0, false, false, false },
+		{ 100.68, 1, 1, 1, 100.22, 100.672, false }, { 100.68, 1, 2, 1, 100.22, 100.672, false },
+		{ 100.68, 2, 1, 1, 100.66, 100.252, true },
+		{ 100.76, 1, 1, 1, 100.22, 100.672, true }, { 100.76, 1, 2, 1, 100.22, 100.672, true },
+		{ 100.9, 2, 0, 0, false, false, false },
+	}
+
+	t.ok(#chunks > 1, "in chunks")
+	t.eq(#log.rows, #expected, "rows")
+	t.eq(log.lost, 0)
+	t.near(log.ended_t, 101.48)
+	t.eq(log.sources[1].name, "phosphor_burn")
+	t.eq(log.sources[2].name, "phosphor_rending_debuff")
+
+	for r, row in ipairs(expected) do
+		for k, key in ipairs({ "t", "unit", "s", "stacks", "start", "hit", "counted" }) do
+			if type(row[k]) == "number" then
+				t.near(log.rows[r][key], row[k], 1e-6, "row " .. r .. " " .. key)
+			else
+				t.eq(log.rows[r][key], row[k], "row " .. r .. " " .. key)
+			end
+		end
+	end
+
+	-- Judged: u1's renewal matched and its last hit false for both sources, u2's silent one missed.
+	local report = Check.run(Check.load(chunks), { renewals = true })
+	local burn, debuff = report.renewals.sources[1], report.renewals.sources[2]
+
+	t.eq(burn.renewals .. " " .. burn.matched .. " " .. burn.missed .. " " .. burn.hits .. " " .. burn.wrong, "2 1 1 4 1")
+	t.eq(debuff.renewals .. " " .. debuff.matched .. " " .. debuff.missed .. " " .. debuff.hits .. " " .. debuff.wrong,
+		"1 1 0 3 1")
+	t.eq(burn.open + debuff.open, 0)
+	t.eq(report.n_failures, 3)
+
+	-- A frame allocates nothing, with rows or without; past the last row it only counts.
+	by_unit.u4 = { status = game.state.u4, due = math.huge }
+	t.eq(game.exec({ op = "renewals", on = true, rows = 1010 }).error, nil)
+	run(2)
+
+	local state = game.persistent.healthbars_bench.state
+	local note, st = game.engine.Renewals.note, game.state.u1
+	local blast = { damage_profile = game.engine.damage_profiles[BLAST], damage = 0, attack_result = "damaged",
+		attack_type = "explosion" }
+
+	collectgarbage("stop")
+
+	local kb = collectgarbage("count")
+
+	for k = 1, 2000 do
+		note(st, blast, 200 + k)
+		state.impl.timer_frame(game.runtime)
+	end
+
+	kb = collectgarbage("count") - kb
+	collectgarbage("restart")
+	t.eq(kb, 0, "no allocation")
+	answer = game.exec({ op = "renewals" })
+	t.eq(answer.on, true, "still on")
+	t.eq(answer.rows, 1010)
+	t.ok(answer.lost >= 990 and answer.lost < 1010, "lost " .. answer.lost)
+	t.ok(game.exec({ op = "renewals", on = true }).error:find("on already", 1, true))
+	t.ok(game.exec({ op = "timer_dump", part = "renewals" }).error:find("stop it first", 1, true))
+
+	local full_t = game.gt
+
+	run(1)
+
+	-- A display mode without Time (s) ends it: Healthbars notes no hit then.
+	for id in pairs(dofile(t.root .. "tests/Healthbars/support/timed_registry.lua").SETTINGS) do
+		game.engine:set(id, "stacks")
+	end
+
+	run(1)
+	answer = game.exec({ op = "renewals" })
+	t.eq(answer.on, false)
+	t.ok(answer.stop_reason:find("no hit is noted any more", 1, true), answer.stop_reason)
+
+	report = Check.run(Check.load(dumped_part(game, "renewals")), { renewals = true })
+	t.eq(report.failures[#report.failures].kind, "rows", "lost rows are a failure")
+	t.near(report.failures[#report.failures].t, full_t, 1e-6, "dated by the first lost row, not by the stop")
+end
+
+-- Five renewals without a report on u1, 1 s apart, then a new game session, whose gameplay clock starts
+-- at 0: `frames` of it run before the stop. Every renewal stays a miss, as the log ends with the last
+-- frame it saw of its own session. Raises on the first problem.
+local function check_renewals_session(t, Check, bench, frames)
+	local game = renewals_world(t, { bench = bench })
+
+	game.fire("u1", SHOT, PHOSPHOR)
+	game.timer_frames(10, { 0.02 })
+	t.eq(game.exec({ op = "renewals", on = true }).error, nil)
+
+	for _ = 1, 5 do
+		game.timer_frames(50, { 0.02 })
+		game.fire("u1", nil, PHOSPHOR)
+	end
+
+	game.timer_frames(50, { 0.02 })
+
+	local last_t, rows = game.gt, game.exec({ op = "renewals" }).rows
+
+	game.gt = 1
+	game.timer_frames(frames, { 0.02 })
+
+	local answer = game.exec({ op = "renewals", on = false })
+	local recording = Check.load(dumped_part(game, "renewals"))
+	local report = Check.run(recording, { renewals = true })
+
+	t.eq(answer.stop_reason, frames > 0 and "another game session began" or "off")
+	t.eq(answer.rows, rows, "no row of the new session")
+	t.near(recording.renewals.ended_t, last_t, 1e-6, "ended")
+	t.eq(report.renewals.sources[1].missed .. " " .. report.renewals.sources[1].open, "5 0")
+	t.eq(report.renewals.sources[2].missed .. " " .. report.renewals.sources[2].open, "5 0")
+	t.eq(report.n_failures, 10)
+end
+
+-- The players' lines in renewals' answer: on a client without install, then on the host with the log on,
+-- whose swap of note is in the way. Raises on the first problem.
+local function check_player_items(t, bench)
+	local game = new_game(t, { path_r = true, no_switch = true, bench = bench })
+
+	add_timer_world(game)
+
+	local G, E = game.globals, game.engine
+
+	local function player(unit, bot)
+		G.HEALTH_ALIVE[unit] = true
+
+		local entry = { player_unit = unit }
+
+		function entry.is_human_controlled()
+			return not bot
+		end
+
+		function entry.name()
+			return "NAME"
+		end
+
+		game.players[#game.players + 1] = entry
+
+		return unit
+	end
+
+	player(E.wielding(E.item("skull", "thunder"), nil, E.item("rend")))
+	player(E.wielding(E.item("other", { "burn_crit", 3 }, "rend_ranged"), "slot_secondary"))
+	player(E.wielding(E.item("other")))
+	player(E.wielding(nil))
+	player({ talents = {} })
+	player(E.wielding({ name = "a bot's weapon" }, "slot_secondary"), true)
+	G.HEALTH_ALIVE[player(E.wielding(E.item("skull")))] = nil
+	game.players[#game.players + 1] = { name = "not spawned" }
+
+	local expected = {
+		"bot, slot_secondary: 0 traits, no source",
+		"own, slot_primary: 2 traits, increase_damage_received_while_staggered at 8, " ..
+			"increase_impact_received_while_staggered at 8",
+		"teammate, no slot: no item",
+		"teammate, slot_primary: 1 traits, no source",
+		"teammate, slot_primary: no item",
+		"teammate, slot_secondary: 3 traits, flamer_assault at 9, rending_debuff at 16",
+	}
+	local game_session = G.Managers.state.game_session
+	local is_server = game_session.is_server
+
+	game_session.is_server = function()
+		return false
+	end
+	t.same(game.exec({ op = "renewals" }).players, expected, "on a client")
+	game_session.is_server = is_server
+	game.exec({ op = "install" })
+	game.exec({ op = "peer", peer = "client" })
+	game.timer_frames(1)
+	t.eq(game.exec({ op = "renewals", on = true }).error, nil)
+	t.same(game.exec({ op = "renewals" }).players, expected, "while the log is on")
+
+	-- Another Healthbars, whose reading the harness does not know.
+	game.exec({ op = "renewals", on = false })
+	E.Renewals.note = function() end
+	t.eq(game.exec({ op = "renewals" }).players[2], "own, slot_primary: 2 traits, but Healthbars' reading was not found")
+	G.Managers.player.players = nil
+
+	local reply = game.exec({ op = "renewals" })
+
+	t.eq(reply.on, false, "an error costs only the players' lines")
+	t.ok(tostring(reply.players):find("^error: "), tostring(reply.players))
+end
+
+-- A section under a client's rules on u4 and on the boss bar that shows it, a shot every 7 frames: many
+-- arrive in a frame that polls the boss bar's state, before Path R notes them. Raises on the first
+-- problem.
+local function check_boss_hits(t, Check, bench)
+	local game = renewals_world(t, { bench = bench, boss = true })
+
+	t.eq(game.elements_array[2], game.boss)
+	t.eq(game.elements_array[3], game.r_element, "the boss element updates before Path R's")
+	t.eq(game.exec({ op = "timer_rec", start = true, units = { 4 }, boss = 1, entries = { "phosphor_burn" } }).error, nil)
+
+	for _ = 1, 40 do
+		game.fire("u4", SHOT, PHOSPHOR)
+		game.timer_frames(7)
+	end
+
+	game.timer_frames(1500)
+	game.exec({ op = "timer_rec", stop = true })
+
+	local report = Check.run(Check.load(dumped_chunks(game, 700)))
+
+	t.eq(report.n_failures, 0, table.concat(Check.lines(report, 10), "\n"))
+	t.ok(report.watches[2].entries[1].truth > 1000, "judged on the boss bar")
+end
+
+-- A renewals chunk by hand: `rows` of { t, unit, source, stacks, start, hit, counted } on enemy 1,
+-- followed from 0 s (without the last: a hit later than the start counted at once);
+-- sources: phosphor_burn (K 1), flamer_assault (K 1, started up to 0.5 s late), bleed_long (K 18).
+local function renewals_chunk(rows, ended_t)
+	local all = { { 0, 1, 0, 1, false, false, false } }
+
+	for _, row in ipairs(rows) do
+		if row[7] == nil then
+			row[7] = row[5] and row[6] and row[6] > row[5] or false
+		end
+
+		all[#all + 1] = row
+	end
+
+	return { harness = "renewals", part = "renewals", from = 1, to = #all, n_rows = #all, lost = 0, stop_reason = "off",
+		ended_t = ended_t or 100, units = { "chaos_ogryn_executor" }, rows = all, sources = {
+			{ name = "phosphor_burn", duration = 20, interval = 0.55, interval_stack_removal = true, max_stacks = 1 },
+			{ name = "flamer_assault", duration = 4, interval = 0.5, interval_stack_removal = true, max_stacks = 31 },
+			{ name = "bleed_long", duration = 9.5, interval = 0.375, interval_stack_removal = true, max_stacks = 18 } } }
+end
+
+-- The judge on logs by hand: what each case gives for the enemy's one source, "matched missed (below K)
+-- false (hits below K) open". Raises on the first difference.
+local function check_renewals_judge(t, Check)
+	local cases = {
+		{ "matched, the hit 0.15 s after the start", "1 0 (0) 0 (0) 0", {
+			{ 1, 1, 1, 1, 1, false }, { 10, 1, 1, 1, 10, 10.15 } } },
+		{ "missed and false, the hit 0.16 s after", "0 1 (0) 1 (0) 0", {
+			{ 1, 1, 1, 1, 1, false }, { 10, 1, 1, 1, 10, 10.16 } } },
+		{ "matched, the hit 0.15 s before", "1 0 (0) 0 (0) 0", {
+			{ 1, 1, 1, 1, 1, false }, { 9.85, 1, 1, 1, 1, 9.85 }, { 10, 1, 1, 1, 10, 9.85 } } },
+		{ "missed and false, 0.16 s before", "0 1 (0) 1 (0) 0", {
+			{ 1, 1, 1, 1, 1, false }, { 9.84, 1, 1, 1, 1, 9.84 }, { 10, 1, 1, 1, 10, 9.84 } } },
+		{ "a flamer's, 0.55 s before its late start", "1 0 (0) 0 (0) 0", {
+			{ 1, 1, 2, 5, 1, false }, { 10, 1, 2, 5, 10.55, 10 } } },
+		{ "a flamer's, 0.56 s before: missed, but the hit is no later than the start", "0 1 (0) 0 (0) 0", {
+			{ 1, 1, 2, 5, 1, false }, { 10, 1, 2, 5, 10.56, 10 } } },
+		{ "a flamer's hit 0.85 s after the start: beside it, but not its hit", "0 1 (0) 0 (0) 0", {
+			{ 1, 1, 2, 5, 1, false }, { 10.8, 1, 2, 5, 10, 10.85 } } },
+		{ "0.86 s after it", "0 1 (0) 1 (0) 0", {
+			{ 1, 1, 2, 5, 1, false }, { 10.8, 1, 2, 5, 10, 10.86 } } },
+		{ "a flamer's hit 0.85 s before a stack's start", "0 0 (0) 0 (0) 0", {
+			{ 1, 1, 2, 5, 1, false }, { 10, 1, 2, 5, 1, 10 }, { 10.6, 1, 2, 6, 10.85, 10 } } },
+		{ "0.86 s before it", "0 0 (0) 1 (0) 0", {
+			{ 1, 1, 2, 5, 1, false }, { 10, 1, 2, 5, 1, 10 }, { 10.6, 1, 2, 6, 10.86, 10 } } },
+		{ "one hit for two renewals, two hits for one", "3 0 (0) 0 (0) 0", {
+			{ 1, 1, 1, 1, 1, false }, { 10, 1, 1, 1, 10, 10 }, { 10.1, 1, 1, 1, 10.1, 10 },
+			{ 20, 1, 1, 1, 20, 20 }, { 20.1, 1, 1, 1, 20, 20.1 } } },
+		{ "a false hit on a running window", "0 0 (0) 1 (0) 0", {
+			{ 1, 1, 1, 1, 1, false }, { 10, 1, 1, 1, 1, 10 } } },
+		{ "a hit whose stack comes with the next frame", "0 0 (0) 0 (0) 0", {
+			{ 1, 1, 2, 3, 1, false }, { 10, 1, 2, 3, 1, 10 }, { 10.02, 1, 2, 4, 10.02, 10 } } },
+		{ "a stack gained is no silent renewal, one lost with a new start is", "1 0 (0) 0 (0) 0", {
+			{ 1, 1, 2, 3, 1, false }, { 5, 1, 2, 4, 5, false }, { 9, 1, 2, 3, 5, false }, { 10, 1, 2, 2, 10, 10 } } },
+		{ "gone and applied again", "0 0 (0) 0 (0) 0", {
+			{ 1, 1, 1, 1, 1, false }, { 21, 1, 1, 0, false, false }, { 30, 1, 1, 1, 30, 30 } } },
+		{ "below K a renewal is missed with a hit too, and no hit is false", "0 1 (1) 0 (2) 0", {
+			{ 1, 1, 3, 17, 1, false }, { 10, 1, 3, 17, 10, 10 }, { 15, 1, 3, 17, 10, 15 } } },
+		{ "at K", "1 0 (0) 1 (0) 0", {
+			{ 1, 1, 3, 18, 1, false }, { 10, 1, 3, 18, 10, 10 }, { 15, 1, 3, 18, 10, 15 } } },
+		{ "a hit without the buff", "0 0 (0) 0 (1) 0", { { 10, 1, 1, 0, false, 10 } } },
+		{ "what the enemy started with", "0 0 (0) 0 (0) 0", { { 0, 1, 1, 1, -5, -2 } } },
+		{ "a hit from before the log", "1 0 (0) 0 (0) 0", { { 0, 1, 1, 1, -5, -0.1 }, { 0.02, 1, 1, 1, 0, -0.1 } } },
+		{ "left open by the enemy's end", "0 0 (0) 0 (0) 2", {
+			{ 1, 1, 1, 1, 1, false }, { 5, 1, 1, 1, 5, false }, { 5.1, 1, 1, 1, 5, 5.2 }, { 5.12, 1, 0, 0, false, false } } },
+		{ "left open by the log's end", "0 0 (0) 0 (0) 1", { { 1, 1, 1, 1, 1, false }, { 9.9, 1, 1, 1, 1, 9.9 } }, 10 },
+		{ "a flamer's, 0.84 s before it", "0 0 (0) 0 (0) 1", { { 1, 1, 2, 5, 1, false }, { 9.16, 1, 2, 5, 1, 9.16 } }, 10 },
+	}
+
+	for _, case in ipairs(cases) do
+		local report = Check.run(Check.load({ renewals_chunk(case[3], case[4]) }), { renewals = true })
+		local s = report.renewals.entries[1]
+		local got = string.format("%d %d (%d) %d (%d) %d", s.matched, s.missed, s.below, s.wrong, s.below_hits, s.open)
+
+		t.eq(got, case[2], case[1])
+		t.eq(report.n_failures, s.missed + s.wrong, case[1] .. ": failures")
+	end
+
+	-- What a removal and the polls make of a hit: { false, moved nothing, matched in the wait, above the
+	-- maximum } and the verdict.
+	local STEPPED = "not tested: a critical hit stepped over the flamer's maximum, repeat the scene; "
+	local more = {
+		{ "a hit in the wait, ended by the next removal", "0 1 0 0", "not tested: no renewal at K (1 stack)", {
+			{ 1, 1, 2, 10, 1, false }, { 5.1, 1, 2, 9, 1, false }, { 5.3, 1, 2, 9, 1, 5.3, false },
+			{ 5.6, 1, 2, 8, 1, 5.3, false } } },
+		{ "a hit in the wait that counts when it is over", "1 0 0 0", "FAILED: 1 of 1 hits false (100.0 %)", {
+			{ 1, 1, 2, 10, 1, false }, { 5.1, 1, 2, 9, 1, false }, { 5.3, 1, 2, 9, 1, 5.3, false },
+			{ 6, 1, 2, 9, 1, 5.3, true } } },
+		{ "of two in the wait only the one that counts", "1 1 0 0", "FAILED: 1 of 2 hits false (50.0 %)", {
+			{ 1, 1, 2, 10, 1, false }, { 5.1, 1, 2, 9, 1, false }, { 5.3, 1, 2, 9, 1, 5.3, false },
+			{ 5.7, 1, 2, 9, 1, 5.7, false }, { 6, 1, 2, 9, 1, 5.7, true } } },
+		{ "a renewal in the wait", "0 0 1 0", "ok: 1 renewals matched, no false hit", {
+			{ 1, 1, 2, 9, 1, false }, { 5.1, 1, 2, 8, 1, false }, { 5.3, 1, 2, 8, 5.5, 5.3, false } } },
+		{ "a renewal after a removal and a stack gained", "0 0 0 0", "ok: 1 renewals matched, no false hit", {
+			{ 1, 1, 2, 9, 1, false }, { 5.1, 1, 2, 8, 1, false }, { 5.2, 1, 2, 9, 5.2, false },
+			{ 5.3, 1, 2, 9, 5.5, 5.3, false } } },
+		{ "one more hit for it after the wait", "0 0 0 0", "ok: 1 renewals matched, no false hit", {
+			{ 1, 1, 2, 9, 1, false }, { 4.5, 1, 2, 8, 1, false }, { 5.3, 1, 2, 8, 5.5, 5.3, false },
+			{ 5.5, 1, 2, 8, 5.5, 5.5, false } } },
+		{ "a hit no poll counted from", "0 1 0 0", "not tested: no renewal at K (1 stack)", {
+			{ 1, 1, 1, 1, 1, false }, { 10, 1, 1, 1, 1, 10, false } } },
+		{ "a hit below K whose stack comes later", "0 0 0 0", "not tested: all 1 hits below K (18 stacks)", {
+			{ 1, 1, 3, 17, 1, false }, { 10, 1, 3, 17, 1, 10, true }, { 12, 1, 3, 18, 12, 10, true } } },
+		{ "one stack above the flamer's maximum", "0 0 0 1",
+			"ok, with expected misses: 1 of 2 hits above the maximum (50.0 %); 1 matched", {
+			{ 1, 1, 2, 12, 1, false }, { 2, 1, 2, 12, 2.2, 2 }, { 7, 1, 2, 11, 2.2, 2 }, { 8, 1, 2, 13, 8, 2 },
+			{ 9, 1, 2, 13, 8, 9 } } },
+		{ "two above it", "1 0 0 0", "FAILED: 1 of 2 hits false (50.0 %)", {
+			{ 1, 1, 2, 12, 1, false }, { 2, 1, 2, 12, 2.2, 2 }, { 8, 1, 2, 14, 8, 2 }, { 9, 1, 2, 14, 8, 9 } } },
+		{ "one above it, but past every flamer's", "1 0 0 0", "FAILED: 1 of 2 hits false (50.0 %)", {
+			{ 1, 1, 2, 16, 1, false }, { 2, 1, 2, 16, 2.2, 2 }, { 8, 1, 2, 17, 8, 2 }, { 9, 1, 2, 17, 8, 9 } } },
+		{ "a hit beside a start", "0 0 0 0",
+			"ok, with expected misses: 1 of 2 hits beside a start (50.0 %); 1 matched", {
+			{ 1, 1, 2, 12, 1, false }, { 2, 1, 2, 12, 2.2, 2 }, { 2.9, 1, 2, 12, 2.2, 2.9 } } },
+		{ "the maximum stepped over before any renewal", "0 0 0 2", STEPPED .. "2 of 2 hits above the maximum (100.0 %)", {
+			{ 1, 1, 2, 11, 1, false }, { 2, 1, 2, 13, 2, false }, { 3, 1, 2, 13, 2, 3 }, { 4, 1, 2, 13, 2, 4 } } },
+		{ "the lowest maximum stepped over", "0 0 0 1", STEPPED .. "1 of 1 hits above the maximum (100.0 %)", {
+			{ 1, 1, 2, 9, 1, false }, { 3, 1, 2, 9, 1, 3 } } },
+		{ "no flamer's maximum is below that", "1 0 0 0", "FAILED: 1 of 1 hits false (100.0 %)", {
+			{ 1, 1, 2, 8, 1, false }, { 3, 1, 2, 8, 1, 3 } } },
+		{ "without a renewal, but not at the most stacks", "1 0 0 0", "FAILED: 1 of 1 hits false (100.0 %)", {
+			{ 1, 1, 2, 13, 1, false }, { 5, 1, 2, 12, 1, false }, { 6, 1, 2, 12, 1, 6 } } },
+		{ "another source's hits have no such start and no such maximum", "1 0 0 0", "FAILED: 1 of 1 hits false (100.0 %)", {
+			{ 1, 1, 3, 18, 1, false }, { 1.5, 1, 3, 18, 1, 1.5 } } },
+	}
+
+	for _, case in ipairs(more) do
+		local report = Check.run(Check.load({ renewals_chunk(case[4]) }), { renewals = true })
+		local s = report.renewals.entries[1]
+		local total
+
+		for _, source in ipairs(report.renewals.sources) do
+			total = source.verdict and source or total
+		end
+
+		t.eq(string.format("%d %d %d %d", s.wrong, s.idle, s.waited, s.above), case[2], case[1])
+		t.eq(total.verdict, case[3], case[1])
+		t.eq(report.n_failures, s.missed + s.wrong, case[1] .. ": failures")
+	end
+
+	-- Of 100 renewals of a burn, `lost` without a hit: fewer than 5 % pass, for the pistol's burn none. What the
+	-- scene can't avoid passes with its option, but not a source whose renewals were all missed.
+	local function share(s, lost, wrong, options)
+		local rows = { { 1, 1, s, 1, 1, false } }
+
+		for k = 1, 100 do
+			rows[#rows + 1] = { k * 2, 1, s, 1, k * 2, k > lost and k * 2 or false }
+
+			if k > 100 - wrong then
+				rows[#rows + 1] = { k * 2 + 1, 1, s, 1, k * 2, k * 2 + 1 }
+			end
+		end
+
+		options = options or {}
+		options.renewals = true
+
+		local report = Check.run(Check.load({ renewals_chunk(rows, 300) }), options)
+
+		return report.renewals.result .. ", " .. report.n_failures .. ", " .. #report.renewals.expected, report
+	end
+
+	t.eq(share(2, 4, 0), "ok, 0, 4")
+	t.eq(share(2, 5, 0), "FAILED (flamer_assault), 5, 0")
+	t.eq(share(1, 1, 0), "FAILED (phosphor_burn), 1, 0")
+	t.eq(share(1, 40, 0, { expect_missed = true }), "ok, 0, 40")
+	t.eq(share(1, 40, 1, { expect_missed = true }), "FAILED (phosphor_burn), 1, 40")
+	t.eq(share(1, 0, 3, { expect_false = true }), "ok, 0, 3")
+	t.eq(share(1, 1, 3, { expect_false = true }), "FAILED (phosphor_burn), 1, 3")
+	t.eq(share(1, 100, 0, { expect_missed = true }), "FAILED (phosphor_burn), 100, 0")
+	t.eq(share(1, 100, 3, { expect_missed = true, expect_false = true }), "FAILED (phosphor_burn), 100, 3")
+
+	-- False hits and no renewal at all: nothing was tested, if they were expected.
+	for _, allowed in ipairs({ true, false }) do
+		local idle = Check.run(Check.load({ renewals_chunk({ { 1, 1, 1, 1, 1, false }, { 10, 1, 1, 1, 1, 10 },
+			{ 12, 1, 1, 1, 1, 12 } }) }), { renewals = true, expect_false = allowed })
+
+		t.eq(idle.renewals.sources[1].verdict, (allowed and "not tested: no renewal at K (1 stack); " or "FAILED: ") ..
+			"2 of 2 hits false (100.0 %)")
+		t.eq(idle.renewals.result .. ", " .. idle.n_failures, allowed and "nothing tested, 0" or
+			"FAILED (phosphor_burn), 2")
+	end
+
+	-- The lines: the result first, a verdict per source, the sources not seen, what was expected last.
+	local _, shown = share(1, 40, 0, { expect_missed = true })
+	local text = table.concat(Check.lines(shown, 1), "\n")
+
+	t.eq(text:sub(1, 10), "result: ok")
+	t.ok(text:find("\n  phosphor_burn: ok, with expected misses: 40 of 100 renewals missed (40.0 %); 60 matched\n", 1, true),
+		text)
+	t.ok(text:find("\n  not seen: flamer_assault, bleed_long\n", 1, true), text)
+	t.ok(text:find("\nfailures: 0\nexpected, no failures: 40\n  kind=missed unit=1 id=phosphor_burn t=2.000", 1, true), text)
+
+	-- Two enemies apart, and the failures' times.
+	local chunk = renewals_chunk({ { 0, 2, 0, 1, false, false }, { 1, 1, 1, 1, 1, false }, { 1, 2, 1, 1, 1, false },
+		{ 10, 1, 1, 1, 1, 10 }, { 10, 2, 1, 1, 10, false } })
+	local report = Check.run(Check.load({ chunk }), { renewals = true })
+	local lines = table.concat(Check.lines(report), "\n")
+
+	t.eq(report.n_failures, 2)
+	t.ok(lines:find("kind=false unit=1 id=phosphor_burn t=10.000 hit=10.000 start=1.000", 1, true), lines)
+	t.ok(lines:find("kind=missed unit=2 id=phosphor_burn t=10.000 start=10.000", 1, true), lines)
+	t.ok(lines:find("source phosphor_burn: silent renewals 1: matched 0, missed 1", 1, true), lines)
+	t.ok(lines:find("  enemy 1: silent renewals 0: matched 0, missed 0 (0 below K); hits 1: false 1", 1, true), lines)
+end
+
+-- Census and renewals log of one enemy under fire: a burn from a first shot, renewed at 5 s and at 9 s,
+-- then its end. `Check` judges the would-be client. Raises on the first problem.
+local function check_shadow_hits(t, Check)
+	local game = renewals_world(t, { census = true })
+
+	game.timer_frames(1)
+	game.exec({ op = "census", on = true, entries = { "phosphor_burn" } })
+	t.eq(game.exec({ op = "renewals", on = true }).error, nil)
+	game.timer_frames(5)
+
+	for _, n in ipairs({ 300, 240, 1600 }) do
+		game.fire("u1", SHOT, { "phosphor_burn" })
+		game.timer_frames(n)
+	end
+
+	game.exec({ op = "census", on = false })
+	game.exec({ op = "renewals", on = false })
+
+	local chunks, hits = dumped_part(game, "census"), dumped_part(game, "renewals", 3)
+	local without = Check.run(Check.load(chunks)).shadow
+
+	t.eq(without.failed, 0)
+	t.ok(without.after_silent > 80, "without the hits, misses after the renewals: " .. without.after_silent)
+
+	for _, chunk in ipairs(hits) do
+		chunks[#chunks + 1] = chunk
+	end
+
+	local report = Check.run(Check.load(chunks))
+
+	t.eq(report.n_failures, 0, table.concat(Check.lines(report, 10), "\n"))
+	t.eq(report.shadow.after_silent, 0, "with them none")
+	t.ok(report.shadow.checked > 180, "checked " .. report.shadow.checked)
+
+	-- The same with the last hit 3 s late: no renewal, so the client's number is too high.
+	for _, chunk in ipairs(hits) do
+		for _, row in ipairs(chunk.rows) do
+			if row[6] and row[6] > 108 then
+				row[6] = row[6] + 3
+			end
+		end
+	end
+
+	t.ok(Check.run(Check.load(chunks)).shadow.failed > 0, "a false hit")
+
+	-- The last hit never logged: the misses after the last renewal are listed apart again.
+	for _, chunk in ipairs(hits) do
+		for _, row in ipairs(chunk.rows) do
+			if row[6] and row[6] > 108 then
+				row[6] = false
+			end
+		end
+	end
+
+	report = Check.run(Check.load(chunks))
+	t.eq(report.n_failures, 0)
+	t.ok(report.shadow.after_silent > 80, "a missed hit " .. report.shadow.after_silent)
+end
+
+-- A fight of increment 14b's session on enemy `unit` (default u1; with options.boss u4, watched on its
+-- healthbar and on boss bar 1): a client's rules, a timer section over `entries`, the renewals log and
+-- the census's events, all from the first frame on. options.sources: a mod with a planted defect;
+-- options.late: frames to run before the recorders start. fight(game, F) drives it, F with
+--   F.run(n, ...)   n frames, each after the given attackers' steps
+--   F.drain(name)   frames until the enemy's stacks of `name` are gone
+--   F.flamer(name, profile, maximum, options)   an attacker that holds a flamer on the enemy: burns and
+--     damage on clocks of their own, the start up to 0.3 s ahead, a stack a burn (two with
+--     options.crit(k), k the burn's number) below its maximum, a renewal at it, nothing above it
+--     (action_shoot_flamer_gas.lua:235-415); its stop() is the trigger let go, which forces both. Its field
+--     `aim`: whether the flame is on the enemy; off, the damage already begun still comes, a burn only for
+--     what it touched since the last. options.period: the burns' (0.32 s), options.damage: the damage
+--     times in order, the last for good ({ 0.35 }), options.reach: the enemy's distance as a share of the
+--     flame's range (0), options.random: for the starts
+--   F.hit(report, name, n)   an attack report ({ profile, damage, result, type, attacker, crit }), and n
+--     stacks of `name`
+--   F.add(name, n)  n stacks of `name` alone, at the cap a renewal
+--   F.renew(name)   a renewal by an applier at its own maximum
+--   F.stacks(name)  the enemy's stacks
+-- Returns { log = the renewals judge's report, check = the section's and the shadow's, new_hits = per
+-- source, the section's polls with a new hit, answer = what renewals' stop replied }.
+local function fight_scene(t, Check, entries, fight, options)
+	options = options or {}
+
+	local game = renewals_world(t, { sources = options.sources, bench = options.bench, boss = options.boss })
+	local unit = options.boss and "u4" or "u1"
+	local index = options.boss and 4 or 1
+	local extension = game.extensions[unit]
+	local events, longest_dt, seed, source_of = {}, 0, 7, {}
+
+	local function random()
+		seed = (seed * 16807) % 2147483647
+
+		return seed / 2147483647
+	end
+
+	local F = {}
+
+	function F.stacks(name)
+		return extension:current_stacks(name)
+	end
+
+	local function event(name, kind, start)
+		events[#events + 1] = { game.gt, start or false, index, name, kind, F.stacks(name), kind == 1 and 1 or false }
+	end
+
+	-- One application of a stack, at the cap a renewal.
+	local function add(name, start, n)
+		for _ = 1, n do
+			local before = F.stacks(name)
+
+			extension:add(name, start, 1)
+			event(name, F.stacks(name) > before and 1 or 3, start)
+		end
+	end
+
+	function F.run(n, ...)
+		for _ = 1, n do
+			for i = 1, select("#", ...) do
+				select(i, ...).step()
+			end
+
+			local before, was = {}, game.gt
+
+			for _, name in ipairs(options.names) do
+				before[name] = F.stacks(name)
+			end
+
+			game.timer_frames(1)
+			longest_dt = math.max(longest_dt, game.gt - was)
+
+			for _, name in ipairs(options.names) do
+				for left = before[name] - 1, F.stacks(name), -1 do
+					events[#events + 1] = { game.gt, false, index, name, 2, left, false }
+				end
+			end
+		end
+	end
+
+	-- Runs until the enemy's last stack of `name` is gone, and 0.3 s more.
+	function F.drain(name)
+		while F.stacks(name) > 0 do
+			F.run(1)
+		end
+
+		F.run(15)
+	end
+
+	function F.add(name, n)
+		add(name, game.gt, n)
+	end
+
+	function F.renew(name, start)
+		extension:refresh(name, start or game.gt)
+		event(name, 4, start or game.gt)
+	end
+
+	function F.hit(report, name, n)
+		game.reports[#game.reports + 1] = { unit = unit, profile = report.profile, damage = report.damage or 60,
+			result = report.result or "damaged", type = report.type, attacker = report.attacker, crit = report.crit }
+
+		if name then
+			F.add(name, n)
+		end
+	end
+
+	function F.flamer(name, profile, maximum, own)
+		own = own or {}
+
+		local period, times, rand = own.period or 0.32, own.damage or { 0.35 }, own.random or random
+		local burn_in, burns, pending, last = period + 0.1, 0, false, game.gt
+		-- The damage time it is at, what is left of it and for how much of it the flame was on the enemy.
+		local index, damage_in, aimed
+		local flamer = { aim = true }
+
+		local function burn()
+			if pending then
+				local start = game.gt + rand() * 0.3
+				local stacks = F.stacks(name)
+
+				burns, pending = burns + 1, false
+
+				if stacks < maximum then
+					add(name, start, own.crit and own.crit(burns) and 2 or 1)
+				elseif stacks == maximum then
+					F.renew(name, start)
+				end
+			end
+		end
+
+		local function damage()
+			if index then
+				local hit = aimed > 0.33 * times[index]
+
+				if hit then
+					F.hit({ profile = profile, type = "ranged" })
+				end
+
+				index = hit and math.min(index + 1, #times) or index > 1 and index - 1 or nil
+				damage_in, aimed = times[index], 0
+			end
+		end
+
+		function flamer.step()
+			local dt = game.gt - last
+
+			last = game.gt
+
+			if flamer.aim then
+				if index then
+					aimed = aimed + dt
+				else
+					index, damage_in, aimed = 1, times[1] + (own.reach or 0) * 0.4, 0
+				end
+
+				pending = true
+			end
+
+			if index then
+				damage_in = damage_in - dt
+
+				if damage_in <= 0 then
+					damage()
+				end
+			end
+
+			burn_in = burn_in - dt
+
+			if burn_in <= 0 then
+				burn()
+				burn_in = period
+			end
+		end
+
+		function flamer.stop()
+			damage()
+			burn()
+		end
+
+		return flamer
+	end
+
+	-- The engine reads its settings in its first update, before which no hit is wanted.
+	game.timer_frames(1)
+
+	if options.late then
+		options.late(game, F)
+	end
+
+	-- What was applied before the recorders start is not the census's.
+	events = {}
+	t.eq(game.exec({ op = "timer_rec", start = true, units = { index }, boss = options.boss and 1 or nil,
+		entries = entries, frames = 20000 }).error, nil)
+	t.eq(game.exec({ op = "renewals", on = true }).error, nil)
+	-- What an enemy starts with is not judged.
+	F.run(5)
+	fight(game, F)
+	game.exec({ op = "timer_rec", stop = true })
+
+	local answer = game.exec({ op = "renewals", on = false })
+	local rows, chunks = dumped_part(game, "renewals"), dumped_chunks(game, 5000)
+	local header = chunks[1]
+
+	for s, source in ipairs(header.sources) do
+		source_of[source.name] = s
+	end
+
+	-- Per source, how many of the section's polls hold a new hit.
+	local new_hits = {}
+
+	for _, poll in ipairs(Check.load(chunks).polls) do
+		for s, row in pairs(poll.rows) do
+			local name = header.sources[s].name
+
+			new_hits[name] = (new_hits[name] or 0) + (row.hit and 1 or 0)
+		end
+	end
+
+	for _, e in ipairs(events) do
+		e[4] = source_of[e[4]]
+	end
+
+	local log = Check.run(Check.load(rows), { renewals = true, expect_missed = options.expect_missed,
+		expect_false = options.expect_false })
+
+	for _, chunk in ipairs(rows) do
+		chunks[#chunks + 1] = chunk
+	end
+
+	if not options.late then
+		chunks[#chunks + 1] = { part = "census", entries = header.entries, sources = header.sources, units = {},
+			poll_interval = 0.1, longest_dt = longest_dt, full = false, n_events = #events, from = 1, to = #events,
+			events = events }
+	end
+
+	return { log = log, check = Check.run(Check.load(chunks)), new_hits = new_hits, answer = answer }
+end
+
+-- The source `name`'s counts and verdict in a scene's log.
+local function judged(scene, name)
+	for _, s in ipairs(scene.log.renewals.sources) do
+		if s.id == name then
+			return s
+		end
+	end
+end
+
+local FLAMER, PURGATUS = "default_flamer_assault", "default_warpfire_assault"
+local SKULLCRUSHER, THUNDERSTRIKE = "increase_damage_received_while_staggered", "increase_impact_received_while_staggered"
+
+-- The session's scenes: { entries, names, fight, the source or sources they test }. None may blame the mod.
+local SCENES = {
+	-- A flamer held at its maximum of 12, let go until some stacks are gone, held again, let go.
+	burn = { { "burn" }, { "flamer_assault" }, function(_, F)
+		local flamer = F.flamer("flamer_assault", FLAMER, 12)
+
+		F.run(600, flamer)
+		flamer.stop()
+		F.run(420)
+		flamer = F.flamer("flamer_assault", FLAMER, 12)
+		F.run(500, flamer)
+		flamer.stop()
+		F.drain("flamer_assault")
+	end, "flamer_assault" },
+	-- Two flamers with maxima of 15 and 8: the second is held on the enemy once the first one's stacks have
+	-- begun to burn off, so all its hits until they are down to 8 come in a removal's wait.
+	two_maxima = { { "burn" }, { "flamer_assault" }, function(_, F)
+		local first = F.flamer("flamer_assault", FLAMER, 15)
+
+		F.run(700, first)
+		first.stop()
+
+		while F.stacks("flamer_assault") == 15 do
+			F.run(1)
+		end
+
+		-- The poll that sees the removal comes up to 0.1 s after it.
+		F.run(2)
+
+		local second = F.flamer("flamer_assault", FLAMER, 8)
+
+		F.run(500, second)
+		second.stop()
+		F.drain("flamer_assault")
+	end, "flamer_assault" },
+	-- One hit that renews nothing while the stacks burn off, as of someone who only brushes the enemy.
+	stray = { { "burn" }, { "flamer_assault" }, function(_, F)
+		local flamer = F.flamer("flamer_assault", FLAMER, 12)
+
+		F.run(500, flamer)
+		flamer.stop()
+
+		while F.stacks("flamer_assault") > 10 do
+			F.run(1)
+		end
+
+		F.run(10)
+		F.hit({ profile = FLAMER, type = "ranged" })
+		F.drain("flamer_assault")
+	end, "flamer_assault" },
+	warpfire = { { "warpfire" }, { "warp_fire" }, function(_, F)
+		local staff = F.flamer("warp_fire", PURGATUS, 12)
+
+		F.run(700, staff)
+		staff.stop()
+		F.run(700)
+		staff = F.flamer("warp_fire", PURGATUS, 12)
+		F.run(400, staff)
+		staff.stop()
+		F.drain("warp_fire")
+	end, "warp_fire" },
+	-- Stabs of 6 stacks to the cap of 18 and on, one stopped by a shield, a pause into the drain, stabs again.
+	chordclaw = { { "chordclaw_bleed" }, { "bleed_long" }, function(_, F)
+		local STAB = "chordclaw_stab_bleed"
+
+		for _ = 1, 8 do
+			F.hit({ profile = STAB, type = "melee" }, "bleed_long", 6)
+			F.run(40)
+		end
+
+		F.run(60)
+		F.hit({ profile = STAB, type = "melee", damage = 0, result = "shield_blocked" })
+		F.run(640)
+
+		for _ = 1, 4 do
+			F.hit({ profile = STAB, type = "melee" }, "bleed_long", 6)
+			F.run(40)
+		end
+
+		F.drain("bleed_long")
+	end, "bleed_long" },
+	phosphor = { { "phosphor_burn", "brittleness" }, PHOSPHOR, function(_, F)
+		for _, n in ipairs({ 300, 240, 100, 1300 }) do
+			F.hit({ profile = SHOT, type = "ranged" }, "phosphor_burn", 1)
+			F.hit({ profile = SHOT, type = "ranged" }, "phosphor_rending_debuff", 1)
+			F.run(n)
+		end
+	end, "phosphor_burn" },
+	-- The coated saw to 15 stacks and on, a hit on a shield, then nothing.
+	saw = { { "brittleness" }, { "saw_rending_debuff" }, function(_, F)
+		for _ = 1, 12 do
+			F.hit({ profile = "saw_light_linesman_ap", type = "melee" }, "saw_rending_debuff", 3)
+			F.run(35)
+		end
+
+		F.run(60)
+		F.hit({ profile = "saw_light_linesman_ap", type = "melee", damage = 0, result = "shield_blocked" })
+		F.drain("saw_rending_debuff")
+	end, "saw_rending_debuff" },
+	-- A weapon with Skullcrusher and Thunderstrike at tier IV on an enemy that every hit staggers: swings and
+	-- a push to 8 stacks and on, also without damage. Not its hits: a bash with the gun in hand, and those of
+	-- a teammate's weapon without the blessings.
+	staggered = { { "skullcrusher", "thunderstrike" }, { SKULLCRUSHER, THUNDERSTRIKE }, function(game, F)
+		local E = game.engine
+		local axe = E.item("skull", "thunder")
+		local player, gunner, teammate = E.wielding(axe), E.wielding(E.item(), "slot_secondary", axe), E.wielding(E.item())
+
+		for _ = 1, 2 do
+			for k = 1, 8 do
+				F.hit({ profile = "light_combatsword", type = k == 5 and "push" or "melee", damage = k % 2 * 60,
+					attacker = player }, SKULLCRUSHER, 4)
+				F.add(THUNDERSTRIKE, 4)
+				F.run(30)
+			end
+
+			F.run(30)
+			F.hit({ profile = "light_combatsword", type = "melee", attacker = gunner })
+			F.run(30)
+			F.hit({ profile = "light_combatsword", type = "melee", attacker = teammate })
+			F.drain(SKULLCRUSHER)
+		end
+	end, { SKULLCRUSHER, THUNDERSTRIKE } },
+	-- The ripper gun's blessing at tier IV: its stab gives 16 stacks, its shots none.
+	blessed_stab = { { "brittleness" }, { "rending_debuff" }, function(game, F)
+		local player = game.engine.wielding(game.engine.item("rend_bash"), "slot_secondary")
+
+		for _ = 1, 6 do
+			F.hit({ profile = "light_combatsword", type = "melee", attacker = player }, "rending_debuff", 16)
+			F.run(40)
+
+			for _ = 1, 3 do
+				F.hit({ profile = "default_lasgun_killshot", type = "ranged", attacker = player })
+				F.run(12)
+			end
+		end
+
+		F.drain("rending_debuff")
+	end, "rending_debuff" },
+	-- A lasgun's Burn at critical hits, 3 stacks each up to 9 at tier III: every sixth shot is one, 2 s after
+	-- the last, so that most of the others are farther from a start than Check.FLAME_NEAR. Held, let go until
+	-- some stacks are gone, held again.
+	critical_burn = { { "burn" }, { "flamer_assault" }, function(game, F)
+		local BURN = "flamer_assault"
+		local player = game.engine.wielding(game.engine.item({ "burn_crit", 3 }), "slot_secondary")
+
+		for _ = 1, 2 do
+			for k = 1, 42 do
+				local crit, stacks = k % 6 == 0, F.stacks(BURN)
+
+				F.hit({ profile = "default_lasgun_killshot", type = "ranged", attacker = player, crit = crit })
+
+				if crit and stacks < 9 then
+					F.add(BURN, math.min(3, 9 - stacks))
+				elseif crit then
+					F.renew(BURN)
+				end
+
+				F.run(20)
+			end
+
+			F.run(300)
+		end
+
+		F.drain(BURN)
+	end, "flamer_assault" },
+}
+
+-- Runs the scene `name` of SCENES.
+local function run_scene(t, Check, name, options)
+	local scene = SCENES[name]
+	local all = { names = scene[2] }
+
+	for key, value in pairs(options or {}) do
+		all[key] = value
+	end
+
+	return fight_scene(t, Check, scene[1], all.fight or scene[3], all), scene[4]
+end
+
+-- Every scene with the mod as it is: nothing false, nothing missed, and the section and the shadow pass.
+-- Raises on the first problem.
+local function check_scenes(t, Check, options)
+	for _, name in ipairs(options and options.only or { "burn", "two_maxima", "stray", "warpfire", "chordclaw",
+		"phosphor", "saw", "staggered", "blessed_stab", "critical_burn" }) do
+		local scene, sources = run_scene(t, Check, name, options)
+
+		t.eq(scene.log.n_failures, 0, name .. ": " .. table.concat(Check.lines(scene.log, 10), "\n"))
+		t.eq(scene.check.n_failures, 0, name .. ": " .. table.concat(Check.lines(scene.check, 10), "\n"))
+		t.eq(scene.log.renewals.result, "ok", name)
+
+		for _, source in ipairs(type(sources) == "table" and sources or { sources }) do
+			local s = judged(scene, source)
+
+			t.ok(s.matched >= 3, name .. ": matched " .. s.matched)
+			t.eq(s.missed + s.wrong + s.near + s.above, 0, name)
+
+			-- The second flamer's hits renew nothing for a while, and then renew in the wait.
+			if name == "two_maxima" then
+				t.ok(s.idle >= 5 and s.waited > 0, name .. ": moved nothing " .. s.idle .. ", in the wait " .. s.waited)
+			elseif name == "stray" then
+				t.eq(s.idle .. " " .. s.waited, "1 0", name .. ": moved nothing, in the wait")
+			else
+				t.eq(s.idle + s.waited, 0, name .. ": moved nothing or in the wait")
+			end
+
+			t.eq(s.verdict, "ok: " .. s.matched .. " renewals matched, no false hit", name)
+
+			-- The count in the game is the judge's, and each hit is new in one poll of each watch (one poll can
+			-- follow two hits).
+			t.eq(scene.answer.templates[source].hits, s.hits, name .. ": hits in the game")
+
+			local new, hits = scene.new_hits[source], s.hits * #scene.check.watches
+
+			t.ok(new <= hits and new >= hits - 4, name .. ": the section's hits " .. new .. ", " .. hits)
+		end
+
+		t.ok(scene.check.shadow.checked >= 50, name .. ": the shadow checked " .. scene.check.shadow.checked)
+
+		for w, watch in ipairs(scene.check.watches) do
+			for _, entry in ipairs(watch.entries) do
+				t.ok(entry.truth > 250 or not entry.time_mode or name == "phosphor", name .. ": judged on watch " .. w ..
+					", " .. entry.id .. ": " .. entry.truth)
+			end
+		end
+	end
+end
+
+-- The flamers and Purgatus with their own numbers (weapon_burninating_templates.lua:4-46,
+-- weapon_handling_templates.lua:305-431), weapon stats of 0.25 to 0.75 and `crit` critical burns, over the
+-- seeds 1 to `seeds`: held as in the session's scenes, or swept over the enemy at any distance. Held within
+-- half the flame's range: from about 0.8 of it on, a flame's first burn can come before its first hit, a
+-- renewal missed at each trigger pull (action_shoot_flamer_gas.lua:101, 280). None may blame the mod,
+-- but in the section and the shadow for a number counted from a hit beside a start or above the maximum.
+-- Returns the scenes' summed counts and the verdicts. Raises on the first problem.
+local FLAMES = {
+	flamer = { "burn", "flamer_assault", FLAMER, period = { 0.5, 0.25 }, maximum = { 4, 20 }, seconds = 7, off = 2.5 },
+	pistol = { "burn", "flamer_assault", "default_flamer_pistol_assault", period = { 0.6, 0.3 }, maximum = { 4, 18 },
+		seconds = 4.4, off = 2.5 },
+	-- Its charge lasts 1 / (0.25 to 0.35) s; it charges again in 1.6 to 1.9 s (weapon_charge_templates.lua:196-226).
+	purgatus = { "warpfire", "warp_fire", PURGATUS, period = { 0.5, 0.25 }, maximum = { 4, 20 }, seconds = 3.3, off = 2 },
+}
+
+local function check_flames(t, Check, kind, swept, crit, seeds)
+	local K = FLAMES[kind]
+	local sum = { renewals = 0, matched = 0, missed = 0, near = 0, above = 0, verdicts = {} }
+
+	for seed = 1, seeds do
+		local x = seed * 7919 + 13
+
+		local function random()
+			x = (x * 16807) % 2147483647
+
+			return x / 2147483647
+		end
+
+		random()
+
+		local stat, times = 0.25 + 0.5 * random(), {}
+
+		for i, basic in ipairs({ 0.4, 0.4, 0.4, 0.5, 0.5, 0.5, 0.6 }) do
+			times[i] = basic * (1 - stat / 2)
+		end
+
+		local own = { damage = times, reach = random() * (swept and 1 or 0.5), random = random,
+			period = K.period[1] + (K.period[2] - K.period[1]) * stat,
+			crit = function()
+				return random() < crit
+			end }
+		local maximum = math.ceil(K.maximum[1] + (K.maximum[2] - K.maximum[1]) * stat)
+
+		local scene = fight_scene(t, Check, { K[1] }, function(_, F)
+			if swept then
+				local flamer = F.flamer(K[2], K[3], maximum, own)
+
+				for _ = 1, 15 do
+					flamer.aim = true
+					F.run(math.floor(8 + 13 * random()), flamer)
+					flamer.aim = false
+					F.run(math.floor(20 + 25 * random()), flamer)
+				end
+
+				flamer.stop()
+			else
+				-- Twice: a clip or a charge after another until it has renewed for a while, then a pause.
+				for _ = 1, 2 do
+					for _ = 1, kind == "flamer" and 2 or 4 do
+						local flamer = F.flamer(K[2], K[3], maximum, own)
+
+						F.run(math.floor(K.seconds * 50), flamer)
+						flamer.stop()
+						F.run(math.floor(K.off * 50))
+					end
+
+					F.run(250)
+				end
+			end
+
+			F.drain(K[2])
+		end, { names = { K[2] }, expect_missed = swept })
+		local s, what = judged(scene, K[2]), kind .. (swept and " swept" or " held") .. ", seed " .. seed .. ": "
+
+		t.eq(scene.log.n_failures, 0, what .. table.concat(Check.lines(scene.log, 5), "\n"))
+
+		for _, failure in ipairs(scene.check.failures) do
+			t.ok(s.near + s.above > 0 and (failure.kind == "truth" or failure.kind == "shadow"), what .. failure.kind)
+		end
+
+		for key, value in pairs(sum) do
+			sum[key] = key ~= "verdicts" and value + s[key] or value
+		end
+
+		sum.verdicts[seed] = s.verdict
+	end
+
+	return sum
+end
+
+-- A section and a log begun in a removal's wait, after a hit in it that renews nothing: they take the
+-- state's hit and wait as they are. Raises on the first problem.
+local function check_begun_in_wait(t, Check, bench)
+	for _, boss in ipairs({ false, true }) do
+		local scene = run_scene(t, Check, "two_maxima", { boss = boss, bench = bench, late = function(_, F)
+			local first = F.flamer("flamer_assault", FLAMER, 15)
+
+			F.run(700, first)
+			first.stop()
+
+			while F.stacks("flamer_assault") == 15 do
+				F.run(1)
+			end
+
+			-- The removal is seen; a hit that renews nothing comes in its wait.
+			F.run(10)
+			F.hit({ profile = FLAMER, type = "ranged" })
+			F.run(2)
+		end, fight = function(_, F)
+			local second = F.flamer("flamer_assault", FLAMER, 8)
+
+			F.run(300, second)
+			second.stop()
+			F.run(500)
+		end })
+
+		t.eq(scene.log.n_failures, 0, table.concat(Check.lines(scene.log, 10), "\n"))
+		t.eq(scene.check.n_failures, 0, table.concat(Check.lines(scene.check, 10), "\n"))
+	end
 end
 
 return {
@@ -5446,7 +6653,7 @@ return {
 		t.eq(fake._keywords.infinite_holy_debuff, nil)
 	end },
 
-	{ "peer: Status.set_peer through the engine Path R hands out, so the host's buffs show a client's ~N and ?; none goes back to the extensions' own; remove resets it", function(t)
+	{ "peer: Status.set_peer through the engine Path R hands out, so the host's buffs show a client's ~N; none goes back to the extensions' own; remove resets it", function(t)
 		local game = new_game(t, { path_r = true, no_switch = true })
 
 		add_timer_world(game)
@@ -5484,8 +6691,29 @@ return {
 		t.ok(st.shown_text[bleed]:match("^~%d+$"), "a client's estimate: " .. st.shown_text[bleed])
 		t.eq(game.exec({ op = "status" }).timer.peer, "client")
 
+		-- The dots7 load's buffs, each at its count: seven estimates, no "?".
+		for name, count in pairs({ bleed = 8, bleed_long = 8, flamer_assault = 8, phosphor_burn = 1, warp_fire = 8,
+			neurotoxin_interval_buff = 8, holy = 8 }) do
+			game.exec({ op = "hold", unit = 2, name = name, count = count, seconds = 1 })
+		end
+
+		game.timer_frames(40)
+
+		local estimated = 0
+
+		for i = 1, #game.state.u2.shown_text do
+			local text = game.state.u2.shown_on[i] and game.state.u2.shown_text[i]
+
+			if text then
+				t.ok(text:match("^~%d+$"), "u2's " .. Status.IDS[i] .. ": " .. text)
+				estimated = estimated + 1
+			end
+		end
+
+		t.eq(estimated, 7, "dots7's texts")
+
 		-- A section under client rules: released, both drain to their ends; timer_check follows the peer
-		-- the engine followed (a client's model, its stall counter, its bounds at no latency).
+		-- the engine followed (a client's model, its bounds at no latency).
 		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
 
 		game.exec({ op = "timer_rec", start = true, units = { 1 }, entries = { "bleed", "chordclaw_bleed" } })
@@ -5802,7 +7030,7 @@ return {
 
 		t.eq(report.n_failures, 0, table.concat(Check.lines(report, 10), "\n"))
 		t.ok(shadow.checked > 50, "checked " .. shadow.checked)
-		t.ok(shadow.unknown > 0, "Skullcrusher at its silent point: unknown")
+		t.ok(shadow.unknown > 0, "Skullcrusher, its window over by the stream: unknown")
 
 		-- A server whose removals come 0.5 s later than its stream says fails the shadow.
 		for _, chunk in ipairs(chunks) do
@@ -5920,5 +7148,649 @@ return {
 		end
 
 		t.ok(Check.run(Check.load(chunks)).shadow.failed > 0, "late removals")
+	end },
+
+	{ "renewals: a row per change of an enemy's stacks, real start or noted hit in every frame, followed from its first to its last state; past its rows it counts; it ends when no hit is noted", function(t)
+		check_renewals_op(t, dofile(t.root .. "tests/Healthbars/tools/timer_check.lua"))
+	end },
+
+	{ "renewals: a new game session's clock ends the log at the last frame of its own, so that what it missed stays missed", function(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+
+		check_renewals_session(t, Check, nil, 0)
+		check_renewals_session(t, Check, nil, 5)
+	end },
+
+	{ "renewals: its answer has a line per player unit alive, without names, with the traits of the item in hand and the sources Healthbars reads from them, on a client too", function(t)
+		check_player_items(t)
+	end },
+
+	{ "renewals: the protocol's shield and blast scenes show a wrong Brittleness rule as false hits on an enemy that carries the debuff; without it they are only below K", function(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+		local ANY_HIT = 1
+
+		-- Five hits a second apart that renew only the burn: { matched, missed, false, below K } of the debuff
+		-- and the failures. `carries`: a damaging shot first. `wrong`: the profile whose every hit is taken
+		-- for the debuff's renewal.
+		local function scene(shielded, carries, wrong)
+			local game = renewals_world(t)
+
+			if wrong then
+				game.engine.Renewals.SOURCES[2][2][wrong] = { ANY_HIT }
+			end
+
+			game.timer_frames(5)
+			t.eq(game.exec({ op = "renewals", on = true }).error, nil)
+			game.timer_frames(1)
+
+			if carries then
+				game.fire("u1", SHOT, PHOSPHOR)
+				game.timer_frames(60)
+			end
+
+			for _ = 1, 5 do
+				if shielded then
+					game.reports[1] = { unit = "u1", profile = SHOT, damage = 0, result = "shield_blocked" }
+				end
+
+				game.fire("u1", BLAST, { "phosphor_burn" })
+				game.timer_frames(60)
+			end
+
+			game.exec({ op = "renewals", on = false })
+
+			local report = Check.run(Check.load(dumped_part(game, "renewals")), { renewals = true })
+			local burn, s = report.renewals.sources[1], report.renewals.sources[2]
+
+			t.eq(burn.missed + burn.wrong, 0, "the burn")
+
+			return string.format("%d %d %d %d, %d", s.matched, s.missed, s.wrong, s.below_hits, report.n_failures)
+		end
+
+		for _, case in ipairs({ { true, SHOT }, { false, BLAST } }) do
+			local shielded, wrong = case[1], case[2]
+
+			t.eq(scene(shielded, true, nil), "0 0 0 0, 0", "the mod's rules")
+			t.eq(scene(shielded, true, wrong), "0 0 5 0, 5", "a wrong rule")
+			t.eq(scene(shielded, false, wrong), "0 0 0 5, 0", "the enemy lacks the debuff")
+		end
+	end },
+
+	{ "renewals: refused without install, a client's rules, an indicator in Time (s), the renewing hits, or the host; remove stops it, restores every swap and the peer and keeps its rows", function(t)
+		local game = new_game(t, { path_r = true, no_switch = true })
+
+		add_timer_world(game)
+
+		local G = game.globals
+		local before = { WM = G.CLASS.HudElementWorldMarkers.update, UIManager = G.CLASS.UIManager.update,
+			r_update = game.runtime.update, r_draw = game.runtime.draw, note = game.engine.Renewals.note }
+		local rules = game.engine.Renewals
+
+		local function refused(why)
+			local reply = game.exec({ op = "renewals", on = true })
+
+			t.ok(reply.error and reply.error:find(why, 1, true), why .. ": " .. tostring(reply.error))
+			t.eq(game.exec({ op = "status" }).timer.renewals, false)
+		end
+
+		t.ok(game.exec({ op = "timer_dump", part = "renewals" }).error:find("no renewals log yet", 1, true))
+		refused("install first")
+		game.exec({ op = "install" })
+		refused("peer = \"client\"")
+		game.exec({ op = "peer", peer = "client" })
+
+		for id in pairs(dofile(t.root .. "tests/Healthbars/support/timed_registry.lua").SETTINGS) do
+			game.engine:set(id, "stacks")
+		end
+
+		game.timer_frames(1)
+		refused("in Time (s)")
+		game.engine:set("phosphor_burn_display", "time")
+		game.timer_frames(1)
+
+		local get_status = game.runtime.get_status
+
+		game.runtime.get_status = function()
+			return game.engine.Status, {}
+		end
+		refused("counts no Time (s) from hits")
+		game.runtime.get_status = get_status
+
+		local is_server = G.Managers.state.game_session.is_server
+
+		G.Managers.state.game_session.is_server = function()
+			return false
+		end
+		refused("only as host")
+		G.Managers.state.game_session.is_server = is_server
+		t.eq(rules.note, before.note, "a refusal swaps nothing")
+
+		-- The swap of the mod's note goes in with the first of the two recorders and out with the last.
+		local function section(on)
+			local reply = game.exec({ op = "timer_rec", start = on, stop = not on, units = { 1 }, entries = { "phosphor_burn" } })
+
+			t.eq(reply.error, nil)
+		end
+
+		section(true)
+		t.ok(rules.note ~= before.note, "swapped for the section")
+		t.eq(game.exec({ op = "renewals", on = true }).error, nil)
+		section(false)
+		t.ok(rules.note ~= before.note, "kept for the log")
+		game.exec({ op = "renewals", on = false })
+		t.eq(rules.note, before.note, "back after both")
+
+		-- Someone else's swap over it: refused, and theirs stays.
+		section(true)
+
+		local ours = rules.note
+		local function theirs(...)
+			return ours(...)
+		end
+
+		rules.note = theirs
+		refused("replaced by someone else")
+		section(false)
+		t.eq(rules.note, theirs)
+		rules.note = before.note
+
+		t.eq(game.exec({ op = "renewals", on = true }).error, nil)
+		game.fire("u1", SHOT, PHOSPHOR)
+		game.timer_frames(5)
+		t.eq(game.exec({ op = "status" }).timer.renewals, true)
+
+		local rows = game.exec({ op = "status" }).timer.renewals_rows
+		local said = {}
+
+		t.ok(rows >= 6, "rows " .. rows)
+
+		for _, line in ipairs(game.exec({ op = "remove" })) do
+			said[line] = true
+		end
+
+		t.ok(said["renewals: off"], "remove says so")
+		t.ok(said["peer: back to the buff extensions' own"], "peer reset")
+		t.eq(G.CLASS.HudElementWorldMarkers.update, before.WM)
+		t.eq(G.CLASS.UIManager.update, before.UIManager)
+		t.eq(game.runtime.update, before.r_update)
+		t.eq(game.runtime.draw, before.r_draw)
+		t.eq(rules.note, before.note)
+		t.eq(game.engine.Status.report_time(true), nil, "a host's rules again")
+
+		-- Its rows stay, and no frame adds one.
+		game.fire("u1", SHOT, PHOSPHOR)
+		game.timer_frames(5)
+		t.eq(game.exec({ op = "status" }).timer.renewals_rows, rows)
+		t.eq(#dumped_part(game, "renewals")[1].rows, rows)
+	end },
+
+	{ "timer_check --renewals: what is matched, missed and false at the tolerances' ends, below and at K, at an enemy's start and end; rows missing are refused", function(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+
+		check_renewals_judge(t, Check)
+
+		-- Rows missing, no renewals chunk for --renewals, and nothing to check without it.
+		local chunk = renewals_chunk({ { 1, 1, 1, 1, 1, false } })
+
+		t.ok(not pcall(Check.run, Check.load({ chunk })), "nothing to check")
+		t.ok(not pcall(Check.run, Check.load({}), { renewals = true }), "no log")
+		chunk.n_rows = 3
+		t.ok(not pcall(Check.load, { chunk }), "rows missing at the end")
+		chunk.n_rows, chunk.from = 2, 2
+		t.ok(not pcall(Check.load, { chunk }), "rows missing at the start")
+	end },
+
+	{ "timer_check: with the renewals log the census's client counts from the hits, so a renewed burn's numbers hold; a late hit fails, a missing one is listed apart", function(t)
+		check_shadow_hits(t, dofile(t.root .. "tests/Healthbars/tools/timer_check.lua"))
+	end },
+
+	{ "timer_rec: a section under a client's rules on a target of the Phosphor Blast Pistol matches the model, which counts from the hits its rows hold", function(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+		local game = renewals_world(t)
+
+		game.exec({ op = "timer_rec", start = true, units = { 1 }, entries = { "phosphor_burn", "brittleness" } })
+		game.timer_frames(5)
+
+		-- Shots at 0, 5 and 9 s; 17 s after the last another Brittleness source of 5 s, which ends after
+		-- the pistol's, so the number shown (~3) is the pistol's.
+		for _, n in ipairs({ 300, 240, 1010 }) do
+			game.fire("u1", SHOT, PHOSPHOR)
+			game.timer_frames(n)
+		end
+
+		game.extensions.u1:add_internally_controlled_buff("rending_debuff", game.gt)
+		game.timer_frames(450)
+		game.exec({ op = "timer_rec", stop = true })
+
+		local chunks = dumped_chunks(game, 700)
+		local report = Check.run(Check.load(chunks))
+		local entries = report.watches[1].entries
+
+		t.eq(report.n_failures, 0, table.concat(Check.lines(report, 10), "\n"))
+		t.ok(entries[1].truth > 1000 and entries[2].truth > 1000, "judged " .. entries[1].truth .. ", " .. entries[2].truth)
+
+		-- Without the hits the engine's values are not the model's.
+		for c = 2, #chunks do
+			for _, poll in ipairs(chunks[c].polls) do
+				for _, row in ipairs(poll.rows) do
+					row[9] = nil
+				end
+			end
+		end
+
+		t.ok(Check.run(Check.load(chunks)).watches[1].entries[1].engine_failed > 100, "without the hits")
+	end },
+
+	{ "timer_rec: a boss bar's rows hold the hits its poll counted from, not those Path R notes later in the frame", function(t)
+		check_boss_hits(t, dofile(t.root .. "tests/Healthbars/tools/timer_check.lua"))
+	end },
+
+	{ "renewals: Burn held, let go and held again, by one flamer and by two maxima, Warpfire, Chordclaw Bleed, Phosphor Burn, the coated saw and the blessings' Skullcrusher, Thunderstrike, Brittleness and Burn: no hit false, no renewal missed, and the section's reference and the census's client agree", function(t)
+		check_scenes(t, dofile(t.root .. "tests/Healthbars/tools/timer_check.lua"))
+	end },
+
+	{ "renewals: a scene on a boss with a healthbar and a boss bar: both watches' references agree through the removals", function(t)
+		check_scenes(t, dofile(t.root .. "tests/Healthbars/tools/timer_check.lua"), { boss = true,
+			only = { "two_maxima", "chordclaw" } })
+	end },
+
+	{ "renewals: Skullcrusher on an enemy that only every third hit staggers: the other hits move the number and are false, which --expect=false allows; it is then too high by the time since the last that did", function(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+
+		-- 18 swings a second apart by a weapon with Skullcrusher at tier IV: 4 stacks, 8 and then four renewals,
+		-- the last two seconds before the last swing.
+		local function fight(game, F)
+			local player = game.engine.wielding(game.engine.item("skull"))
+
+			for k = 1, 18 do
+				F.hit({ profile = "light_combatsword", type = "melee", attacker = player }, k % 3 == 1 and SKULLCRUSHER, 4)
+				F.run(60)
+			end
+
+			F.drain(SKULLCRUSHER)
+		end
+
+		for _, allowed in ipairs({ true, false }) do
+			local scene = run_scene(t, Check, "staggered", { fight = fight, expect_false = allowed })
+			local s = judged(scene, SKULLCRUSHER)
+
+			t.eq(s.matched .. " " .. s.missed .. " " .. s.wrong, "4 0 10", "matched, missed, false")
+			t.eq(scene.log.n_failures, allowed and 0 or 10, table.concat(Check.lines(scene.log, 10), "\n"))
+			t.eq(#scene.log.renewals.expected, allowed and 10 or 0)
+			t.eq(s.verdict, allowed and "ok, with expected misses: 10 of 14 hits false (71.4 %); 4 matched" or
+				"FAILED: 10 of 14 hits false (71.4 %)")
+
+			-- The engine follows its rules all the same, and rounding up and a poll add 1.2 s at most.
+			local highest = 0
+
+			for _, failure in ipairs(scene.check.failures) do
+				t.ok(failure.kind == "truth" or failure.kind == "shadow", failure.kind)
+				highest = math.max(highest, tonumber(tostring(failure.shown):match("%d+")) - failure.rest)
+			end
+
+			t.ok(highest > 2 and highest < 2.1 + 1.2, "too high by " .. highest)
+		end
+	end },
+
+	{ "renewals: a toxin renewed without a hit is not in the log; the section on it passes, and the census's client counts its misses apart", function(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+		local TOXIN = "neurotoxin_interval_buff3"
+		local scene = fight_scene(t, Check, { "toxin" }, function(_, F)
+			F.hit({ profile = "default_lasgun_killshot", type = "ranged" }, TOXIN, 12)
+
+			for _ = 1, 8 do
+				F.run(60)
+				F.renew(TOXIN)
+			end
+
+			F.drain(TOXIN)
+		end, { names = { TOXIN } })
+
+		t.eq(judged(scene, TOXIN), nil, "no slot")
+		t.eq(scene.answer.templates[TOXIN], nil)
+		t.eq(scene.log.renewals.result, "nothing tested")
+		t.eq(scene.log.n_failures + scene.check.n_failures, 0, table.concat(Check.lines(scene.check, 10), "\n"))
+		t.ok(scene.check.watches[1].entries[1].truth > 250, "judged " .. scene.check.watches[1].entries[1].truth)
+		t.ok(scene.check.shadow.after_silent > 10, "too low without a hit: " .. scene.check.shadow.after_silent)
+	end },
+
+	{ "timer_rec: a section begun in a removal's wait takes the state's hit and wait as they are", function(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+
+		check_begun_in_wait(t, Check)
+	end },
+
+	{ "renewals: a second flamer's hits while the first one's window runs move the number and are false; a critical hit past the one flamer's maximum is counted apart", function(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+		local first_removal
+		local scene = run_scene(t, Check, "two_maxima", { fight = function(game, F)
+			local first = F.flamer("flamer_assault", FLAMER, 15)
+
+			F.run(700, first)
+			first.stop()
+
+			local second = F.flamer("flamer_assault", FLAMER, 8)
+
+			F.run(60)
+
+			while F.stacks("flamer_assault") == 15 do
+				F.run(1, second)
+			end
+
+			first_removal = game.gt
+			F.run(500, second)
+			second.stop()
+			F.run(600)
+		end })
+		local s = judged(scene, "flamer_assault")
+
+		t.ok(s.wrong >= 5, "false " .. s.wrong)
+		t.eq(scene.log.n_failures, s.wrong)
+		t.eq(s.missed, 0)
+		t.ok(scene.log.renewals.result:find("^FAILED %(flamer_assault%)"), scene.log.renewals.result)
+		t.ok(s.idle >= 5, "in the waits " .. s.idle)
+
+		for _, failure in ipairs(scene.log.failures) do
+			t.ok(failure.t <= first_removal, "none of the wait's hits: " .. failure.t .. ", " .. first_removal)
+		end
+
+		-- The engine follows its rules all the same.
+		for _, failure in ipairs(scene.check.failures) do
+			t.ok(failure.kind == "truth" or failure.kind == "shadow", failure.kind)
+		end
+
+		-- A flamer with a maximum of 12 whose twelfth burn is a critical hit's: 11 to 13.
+		scene = run_scene(t, Check, "burn", { fight = function(_, F)
+			local flamer = F.flamer("flamer_assault", FLAMER, 12)
+
+			F.run(500, flamer)
+			flamer.stop()
+			F.run(1200)
+			flamer = F.flamer("flamer_assault", FLAMER, 12, { crit = function(k)
+				return k == 12
+			end })
+			F.run(900, flamer)
+			flamer.stop()
+			F.run(800)
+		end })
+		s = judged(scene, "flamer_assault")
+		t.ok(s.above > 5, "above the maximum " .. s.above)
+		t.eq(s.wrong + s.missed, 0)
+		t.eq(scene.log.n_failures, 0, table.concat(Check.lines(scene.log, 10), "\n"))
+		t.eq(#scene.log.renewals.expected, s.near + s.above)
+
+		-- The same without a renewal before: not tested, and the engine still follows its rules.
+		scene = run_scene(t, Check, "burn", { fight = function(_, F)
+			local flamer = F.flamer("flamer_assault", FLAMER, 12, { crit = function(k)
+				return k == 12
+			end })
+
+			F.run(500, flamer)
+			flamer.stop()
+			F.run(800)
+		end })
+		s = judged(scene, "flamer_assault")
+		t.ok(s.matched == 0 and s.above > 5, "matched " .. s.matched .. ", above the maximum " .. s.above)
+		t.eq(scene.log.n_failures, 0, table.concat(Check.lines(scene.log, 10), "\n"))
+		t.ok(s.verdict:find("^not tested: a critical hit stepped over the flamer's maximum, repeat the scene; "), s.verdict)
+		t.eq(scene.log.renewals.result, "nothing tested")
+		t.ok(#scene.check.failures > 0, "its numbers are too high")
+
+		for _, failure in ipairs(scene.check.failures) do
+			t.ok(failure.kind == "truth" or failure.kind == "shadow", failure.kind)
+		end
+	end },
+
+	{ "renewals: flamer, flamer pistol and Purgatus with their own clocks, held, swept and with critical hits: the unmodified mod is never blamed", function(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+		local seeds = tonumber(os.getenv("HB_FLAME_SEEDS")) or 8
+		local near, above = 0, 0
+
+		for _, kind in ipairs({ "flamer", "pistol", "purgatus" }) do
+			for _, case in ipairs({ { false, 0 }, { false, 0.1 }, { true, 0 }, { true, 0.1 } }) do
+				local swept, crit = case[1], case[2]
+				local sum = check_flames(t, Check, kind, swept, crit, seeds)
+
+				if os.getenv("HB_FLAME_SEEDS") then
+					print(kind, swept, crit, sum.renewals, sum.matched, sum.missed, sum.near, sum.above)
+				end
+
+				near, above = near + sum.near, above + sum.above
+				t.ok(sum.matched > 3 * seeds, kind .. ": matched " .. sum.matched)
+
+				-- The session's held scenes are long enough to test something.
+				for seed = 1, swept and 0 or seeds do
+					t.ok(sum.verdicts[seed]:find("^ok"), kind .. ", seed " .. seed .. ": " .. sum.verdicts[seed])
+				end
+			end
+		end
+
+		t.ok(near > 0 and above > 0, "beside a start " .. near .. ", above the maximum " .. above)
+	end },
+
+	{ "renewals: planted defects in the mod's own files show in the scene that is to test them", function(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+		local MOD = "Healthbars/scripts/mods/Healthbars/"
+		local RULES, STATUS = MOD .. "HealthbarsRenewals.lua", MOD .. "HealthbarsStatus.lua"
+
+		-- { what, file, scene, what fails there: missed, false or the section's engine value, from, to }.
+		for _, defect in ipairs({
+			{ "the flamer's hits renew nothing", RULES, "burn", "missed", "\t\tdefault_flamer_assault = FLAME,\n", "" },
+			{ "flames from 13 stacks on", RULES, "burn", "missed", "local FLAME = { ANY_HIT, from = 8", "local FLAME = { ANY_HIT, from = 13" },
+			{ "flames to 11 stacks only", RULES, "warpfire", "missed", "from = 8, to = 16 }", "from = 8, to = 11 }" },
+			{ "Purgatus's hits renew nothing", RULES, "warpfire", "missed", "default_warpfire_assault = FLAME, ", "" },
+			{ "a stab without damage renews", RULES, "chordclaw", "false", "chordclaw_stab_bleed = { DAMAGE }",
+				"chordclaw_stab_bleed = { ANY_HIT }" },
+			{ "the stab renews nothing", RULES, "chordclaw", "missed", "{ chordclaw_stab_bleed = { DAMAGE } }", "{}" },
+			{ "a saw's hit on a shield renews", RULES, "saw", "false", "local SAW_HIT = { UNSHIELDED_HIT }",
+				"local SAW_HIT = { ANY_HIT }" },
+			{ "the pistol's shot renews nothing", RULES, "phosphor", "missed",
+				"\t\tphosphor_pistol_m1_m1_dmg = { DAMAGING_HIT },\n", "" },
+			{ "the hits dated a second late", RULES, "phosphor", "missed", "\t\t\t\thits[slot] = t\n", "\t\t\t\thits[slot] = t + 1\n" },
+			{ "Skullcrusher from 9 stacks on", RULES, "staggered", "missed", "local STAGGERED = { ANY_HIT, from = 8",
+				"local STAGGERED = { ANY_HIT, from = 9" },
+			{ "a push does not renew Thunderstrike", RULES, "staggered", "missed",
+				"{ \"increase_impact_received_while_staggered\", {}, own = STAGGERED,\n\t\ttypes = { melee = STAGGERED, push",
+				"{ \"increase_impact_received_while_staggered\", {}, own = STAGGERED,\n\t\ttypes = { melee = STAGGERED, shout" },
+			{ "every weapon has every blessing", RULES, "staggered", "false", "if not blessing or blessing.n ~= n then",
+				"if not blessing then\n\t\treturn true\n\telseif blessing.n ~= n then" },
+			{ "the melee weapon instead of the one in hand", RULES, "staggered", "false", "loadout:item_from_slot(slot_name)",
+				"loadout:item_from_slot(\"slot_primary\")" },
+			{ "a blessing renews one below its maximum", RULES, "blessed_stab", "missed",
+				"if not blessing or blessing.n ~= n then", "if not blessing or blessing.n ~= n + 1 then" },
+			{ "the ripper gun's shots count for its stab's blessing", RULES, "blessed_stab", "false",
+				"\tweapon_trait_bespoke_ogryn_rippergun_p1_targets_receive_rending_debuff_on_weapon_special = melee_hit,\n", "" },
+			{ "every shot is a critical one", RULES, "critical_burn", "false", "(not rule.crit or entry.is_critical_strike)",
+				"true" },
+			{ "every blessing at tier IV", RULES, "critical_burn", "missed", "for tier = trait.rarity or 1, 1, -1 do",
+				"for tier = 4, 1, -1 do" },
+			{ "no wait after a removal", STATUS, "two_maxima", "false",
+				"hit_wait[slot] = now and now + S_INTERVAL[s] + REMOVAL_SLACK or false", "hit_wait[slot] = false" },
+			{ "a shorter wait", STATUS, "two_maxima", "false",
+				"hit_wait[slot] = now and now + S_INTERVAL[s] + REMOVAL_SLACK or false", "hit_wait[slot] = now + 0.05" },
+			{ "the wait not kept to", STATUS, "two_maxima", "engine", "elseif not wait or now >= wait then", "elseif true then" },
+			{ "a hit not read", STATUS, "warpfire", "engine", "\t\t\t\thit = st.hits[slot]\n", "\t\t\t\thit = false\n" },
+		}) do
+			local name, path, scene_name, kind, from, to = defect[1], defect[2], defect[3], defect[4], defect[5], defect[6]
+			local file = assert(io.open(t.root .. path, "rb"))
+			local text = file:read("*a")
+
+			file:close()
+
+			local a, b = text:find(from, 1, true)
+
+			t.ok(a and not text:find(from, b + 1, true), name .. ": its text is not there once")
+
+			local scene = run_scene(t, Check, scene_name, { sources = { [path] = text:sub(1, a - 1) .. to .. text:sub(b + 1) } })
+			local found = 0
+
+			for _, failure in ipairs(kind == "engine" and scene.check.failures or scene.log.failures) do
+				found = found + (failure.kind == kind and 1 or 0)
+			end
+
+			t.ok(found > 0, "survived: " .. name)
+			t.ok(kind == "engine" or scene.log.renewals.result:find("^FAILED"), name .. ": " .. scene.log.renewals.result)
+		end
+	end },
+
+	{ "renewals: every planted defect in the log and its judge is caught", function(t)
+		local BENCH, CHECK = "tests/Healthbars/bench/hb_bench.lua", "tests/Healthbars/tools/timer_check.lua"
+		local real = dofile(t.root .. CHECK)
+
+		local function op(_, bench)
+			check_renewals_op(t, real, bench)
+		end
+
+		local function session(frames)
+			return function(_, bench)
+				check_renewals_session(t, real, bench, frames)
+			end
+		end
+
+		local function boss(_, bench)
+			check_boss_hits(t, real, bench)
+		end
+
+		local function players(_, bench)
+			check_player_items(t, bench)
+		end
+
+		local function judge(Check)
+			check_renewals_judge(t, Check)
+		end
+
+		local function shadow(Check)
+			check_shadow_hits(t, Check)
+		end
+
+		local function begun(Check, bench)
+			check_begun_in_wait(t, Check, bench)
+		end
+
+		local function scenes(...)
+			local only = { ... }
+
+			return function(Check, bench)
+				check_scenes(t, Check, { only = only, bench = bench })
+			end
+		end
+
+		for _, defect in ipairs({
+			{ "a hit alone logs no row", BENCH, op,
+				"start ~= last_start[q] or new or counted", "start ~= last_start[q] or counted" },
+			{ "a new start alone logs no row", BENCH, op, "stacks ~= before or start ~= last_start[q] or new",
+				"stacks ~= before or new" },
+			{ "a counted hit alone logs no row", BENCH, op, "or new or counted ~= last_counted[q] then", "or new then" },
+			{ "a boss without an entry is not followed", BENCH, op, "local st = own or boss_states[unit]",
+				"local st = own" },
+			{ "a dead enemy stays followed", BENCH, op,
+				"st and HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, \"buff_system\")",
+				"st and ScriptUnit.has_extension(unit, \"buff_system\")" },
+			{ "what an enemy started with counts", BENCH, op, "if not first then", "if true then" },
+			{ "a stack gained counts as silent", BENCH, op,
+				"stacks > 0 and stacks <= before then", "stacks > 0 then" },
+			{ "the last values not kept", BENCH, op,
+				"last_stacks[q], last_start[q], last_hit[q], last_counted[q] = stacks, start, hit, counted", "" },
+			{ "rows past the last are written", BENCH, op, "if r > rn.cap_rows then", "if false then" },
+			{ "a full log is dated by its stop", BENCH, op,
+				"rn.ended_t = rn.full_t or rn.last_t", "rn.ended_t = rn.last_t" },
+			{ "the log is dated by the clock at its stop", BENCH, session(0),
+				"rn.ended_t = rn.full_t or rn.last_t", "rn.ended_t = rn.full_t or gameplay_clock()" },
+			{ "it goes on in another game session", BENCH, session(5),
+				"elseif rn.last_t and now < rn.last_t then", "elseif false then" },
+			{ "a boss bar's rows hold the frame's own hits", BENCH, boss, "watch.hits or noted", "noted" },
+			{ "a boss bar's hits not kept", BENCH, boss, "kept[slot] = noted[slot]", "" },
+			{ "it goes on when no hit is noted", BENCH, op,
+				"local now = rn.report_time(true)", "local now = gameplay_time()" },
+			{ "a dead player's item listed", BENCH, players, "if unit and HEALTH_ALIVE[unit] then", "if unit then" },
+			{ "bots taken for teammates", BENCH, players, "player:is_human_controlled() and \"teammate\" or \"bot\"",
+				"\"teammate\"" },
+			{ "the players' items through the harness's own swap", BENCH, players,
+				"local blessed = (find_swap(rules, \"note\") or {}).original or rules.note", "local blessed = rules.note" },
+			{ "late starts not allowed for", CHECK, judge, "(Ref.START_OFFSET[name] or 0)", "0" },
+			{ "late starts allowed for every source", CHECK, judge, "(Ref.START_OFFSET[name] or 0)", "0.5" },
+			{ "a hit long after the start matches", CHECK, judge, "and hit - start <= Check.MATCH + eps", "" },
+			{ "a hit long before the start matches", CHECK, judge, "return start - hit <= late + eps and", "return" },
+			{ "K ignored for renewals", CHECK, judge, "if row.stacks >= K and matched then", "if matched then" },
+			{ "K ignored for hits", CHECK, judge,
+				"if row.stacks < K and not counted then", "if false then" },
+			{ "a stack gained judged", CHECK, judge, "row.start ~= start and row.stacks <= stacks then",
+				"row.start ~= start then" },
+			{ "a hit an enemy started with judged", CHECK, judge, "if row.t > span.from then\n", "if true then\n" },
+			{ "a hit no later than the start is false", CHECK, judge, "other.start and row.hit > other.start then",
+				"other.start then" },
+			{ "a hit no poll counted from is false", CHECK, judge, "if not counted and other.counted and",
+				"if not counted and" },
+			{ "a renewal in the wait not told apart", CHECK, judge, "waited = waited and noted.t < quiet", "waited = false" },
+			{ "a hit in the wait hides one after it", CHECK, judge, "waited = waited and noted.t < quiet",
+				"waited = waited or noted.t < quiet" },
+			{ "a stack gained does not end the wait", CHECK, judge, "elseif row.stacks > stacks then\n",
+				"elseif false then\n" },
+			{ "any stacks above the maximum excused", CHECK, judge, "record.stacks == maximum + 1", "record.stacks > maximum" },
+			{ "stacks past every flamer's excused", CHECK, judge, " and record.stacks <= Check.FLAME_MAXIMUM", "" },
+			{ "above the maximum a failure", CHECK, judge, "judge(record, excused or", "judge(record, false or" },
+			{ "a flame's hit beside a start is false", CHECK, judge, "beside or flame and math.abs", "beside or false and math.abs" },
+			{ "any source's hit beside a start excused", CHECK, judge, "or flame and math.abs(other.start - row.hit) <= near",
+				"or math.abs(other.start - row.hit) <= Check.FLAME_NEAR" },
+			{ "beside a start, however far", CHECK, judge, "Check.FLAME_NEAR = 0.85", "Check.FLAME_NEAR = 0.87" },
+			{ "beside a start, too near", CHECK, judge, "Check.FLAME_NEAR = 0.85", "Check.FLAME_NEAR = 0.84" },
+			{ "a maximum stepped over before a renewal is a failure", CHECK, judge, "maximum == 0 and record.stacks",
+				"false and record.stacks" },
+			{ "without a renewal any stacks excused", CHECK, judge, "record.stacks == highest and", "" },
+			{ "without a renewal the lowest maximum excused", CHECK, judge, "Check.FLAME_ABOVE = 9", "Check.FLAME_ABOVE = 8" },
+			{ "without a renewal the first count above the lowest maximum false", CHECK, judge, "Check.FLAME_ABOVE = 9",
+				"Check.FLAME_ABOVE = 10" },
+			{ "a scene without a renewal does not say why", CHECK, judge, "if total.above > 0 then", "if false then" },
+			{ "any share of missed renewals passes", CHECK, judge, "Check.MISSED_SHARE = 0.05", "Check.MISSED_SHARE = 1" },
+			{ "the share for every source", CHECK, judge, "options.expect_missed or flame and", "options.expect_missed or" },
+			{ "an expected miss with nothing matched passes", CHECK, judge, "missed_ok and total.matched > 0 and",
+				"missed_ok and" },
+			{ "expected false hits fail without a renewal", CHECK, judge, "excused or options.expect_false)",
+				"excused or options.expect_false and total.matched > 0)" },
+			{ "ends not left open, renewals", CHECK, judge, "to < row.t + Check.MATCH", "false" },
+			{ "ends not left open, hits", CHECK, judge, "to < row.hit + near then", "false then" },
+			{ "a flame's last hits judged too soon", CHECK, judge, "to < row.hit + near then", "to < row.hit + late then" },
+			{ "the client told of no hit", CHECK, shadow, "memory[name].hit = list[h].hit or nil", "" },
+			{ "a hit does not stand for its renewal", CHECK, shadow,
+				"if not hit or hit < silent - Check.late(name) then", "if true then" },
+			{ "a renewal without a hit is a failure", CHECK, shadow,
+				"Check.late(name) then\n\t\t\t\t\t\t\t\t\tunseen = true",
+				"Check.late(name) then\n" },
+			-- What a removal does to the hits, on drains of several stacks.
+			{ "what a removal writes is taken for a hit", BENCH, scenes("burn"), "hits[s] and noted[s] or false",
+				"hits[s] or false" },
+			{ "a hit in the wait is said to count", BENCH, scenes("stray"),
+				" and (not wait or now >= wait) then", " then" },
+			{ "the hits a poll could count from kept from the first on", BENCH, scenes("burn"),
+				"seen[slot], wait = hits[slot], st.hit_wait[slot]", "wait = st.hit_wait[slot]" },
+			{ "a section's hits not kept", BENCH, scenes("chordclaw"), "noted[slot] = hits[slot]\n\t\tend\n\tend\nend",
+				"end end end" },
+			{ "the section's reference has no memory", CHECK, scenes("two_maxima"),
+				"if poll.fresh then\n\t\t\tmemory", "if true then\n\t\t\tmemory" },
+			{ "a section's first poll without the wait", BENCH, begun, "wait = hits[slot], st.hit_wait[slot]",
+				"wait = hits[slot], false" },
+			{ "the reference starts without the wait", CHECK, begun, "quiet_until = row.wait or nil", "quiet_until = nil" },
+			{ "the section's reference takes the hits raw", CHECK, scenes("two_maxima"), "row.hit = reading.hit",
+				"row.hit = own.hit" },
+			{ "the shadow has no wait", CHECK, scenes("stray"), "local hit = reading.hit",
+				"reading.hit = memory[name].hit local hit = reading.hit" },
+		}) do
+			local name, path, check, from, to = defect[1], defect[2], defect[3], defect[4], defect[5]
+			local file = assert(io.open(t.root .. path, "rb"))
+			local text = file:read("*a")
+
+			file:close()
+
+			local a, b = text:find(from, 1, true)
+
+			t.ok(a and not text:find(from, b + 1, true), name .. ": its text is not there once")
+			text = text:sub(1, a - 1) .. to .. text:sub(b + 1)
+
+			local Check = path == CHECK and assert(loadstring(text, "@" .. t.root .. CHECK))() or real
+			local ok, err = pcall(check, Check, path == BENCH and text or nil)
+
+			t.ok(not ok, "survived: " .. name)
+			t.ok(tostring(err):find("test_bench.lua", 1, true), name .. " crashed: " .. tostring(err))
+		end
 	end },
 }
