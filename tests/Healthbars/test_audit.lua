@@ -522,17 +522,26 @@ return {
 		t.eq(table.concat(chunk(), "\n"), table.concat(pinned, "\n"), "the game's blessings or the mod's rules for them " ..
 			"changed; check BLESSING_HITS in HealthbarsRenewals.lua, then write fixtures/blessings.lua again")
 
-		-- The list is of blessings alone: no hit on which the game and the mod differ, no file that did not load.
+		-- The list is of blessings alone: no hit on which the game and the mod differ, no file that did not load,
+		-- and one blessing without a rule, as it names its two sources by a list.
 		local engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua").new(t)
 		local sources, seen = {}, {}
+
+		local listed = {}
 
 		for _, line in ipairs(pinned) do
 			local source, blessing = line:match("^([%w_]+) (weapon_trait_[%w_]+) at %d+/%d+/%d+/%d+$")
 
-			t.ok(source, line)
-			sources[source] = (sources[source] or 0) + 1
-			seen[blessing] = true
+			if source then
+				sources[source] = (sources[source] or 0) + 1
+				seen[blessing] = true
+			else
+				listed[#listed + 1] = line
+			end
 		end
+
+		t.same(listed, { "rending_debuff weapon_trait_bespoke_combatsword_p4_targets_receive_holy_dot_and_rending_debuff_" ..
+			"on_weakspot_hit in a list" })
 
 		t.same(sources, { flamer_assault = 6, warp_fire = 4, increase_damage_received_while_staggered = 11,
 			increase_impact_received_while_staggered = 10, rending_debuff = 25, rending_burn_debuff = 4 })
@@ -595,10 +604,11 @@ return {
 		end
 
 		table.sort(differences)
-		t.eq(#differences, 0, "the game's renewal sites changed; check their maxima against silent_at and the " ..
-			"caps (HealthbarsStatus.lua), then write fixtures/renewal_sites.lua again:\n" .. table.concat(differences, "\n"))
+		t.eq(#differences, 0, "the game's renewal sites changed; check them against the rules of HealthbarsRenewals.lua (a " ..
+			"rule's from and to, a new applier's rule), and a source with hits that is renewed below its cap also against " ..
+			"silent_at (HealthbarsStatus.lua), as a hit below that is not read, then write fixtures/renewal_sites.lua again:\n" .. table.concat(differences, "\n"))
 
-		-- The sites behind the registry's silent points: the combat sword p2's special at 1, the flamers'
+		-- The sites behind the maxima below a cap: the combat sword p2's special at 1, the flamers'
 		-- renewals and their burns' start up to 0.3 s and 0.5 s ahead, the Hive Scum spread from 2.
 		for _, site in ipairs({
 			"scripts/settings/buff/weapon_buff_templates.lua max rending_debuff_medium 1",

@@ -857,8 +857,8 @@ Steps (A: the harness or `dt-cli exec` does it; H: the maintainer by hand):
    `--offsets` for it); `{ op = "census", on = true }`, then the tester hits them with at least a flamer or Purgatus
    (blessings and a Sister's Acts as they have them), no `hold` meanwhile (a hold's refreshes count too);
    `{ op = "census" }` gives per template the renewals and the stack counts they came at (`refreshed_at`): the
-   appliers' maxima, against the registry's `silent_at` (`flamer_assault` 1, `warp_fire` 1, `neurotoxin_interval_buff3`
-   2, `rending_debuff_medium` 1) and tests/Healthbars/fixtures/renewal_sites.lua. `{ op = "census", on = false }`, then
+   appliers' maxima, against the registry's `silent_at` (`flamer_assault` 1, `warp_fire` 1,
+   `rending_debuff_medium` 1) and tests/Healthbars/fixtures/renewal_sites.lua. `{ op = "census", on = false }`, then
    `{ op = "timer_dump", part = "census", from = 1 }` (and on while `more`) and `timer_check.lua` on those files: the
    would-be client's shadow, the reference client model on the stream of buff RPCs the host sent (a client at no
    latency), against the server's own removals: no failure; misses after a renewal the stream does not show are listed

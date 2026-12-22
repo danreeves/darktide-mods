@@ -7394,7 +7394,7 @@ return {
 		t.eq(fake:instance("flamer_assault"), nil, "Burn drained")
 	end },
 
-	{ "Time (s) on a client's boss bar: a number below a silent point, an estimate at it, ? for a copy run out and a stalled tail, a write per changed text, never 0",
+	{ "Time (s) on a client's boss bar: a number below a silent point, an estimate at it, ? for a copy run out, a write per changed text, never 0",
 		function(t)
 		local world = world_of(t, { settings = { skullcrusher_display = "time", phosphor_burn_display = "time" } })
 		local _, Layout = world:status()
@@ -7410,8 +7410,8 @@ return {
 
 		for frame = 1, 60 * 8 do
 			-- Skullcrusher reaches its cap, 8, at 1.5 s, where a renewal is not sent: an estimate, unknown
-			-- 0.6 s after its end at 6.5 s. Phosphor Burn's copy ends its window at 2.5 s: its tail's
-			-- estimate, until its stall counter, 10 polls without a removal, calls it unknown.
+			-- 0.6 s after its end at 6.5 s. Phosphor Burn's copy ends its window at 2.5 s: its last interval,
+			-- then unknown once its removal is overdue, 0.95 s on.
 			if frame == 90 then
 				fake:add("increase_damage_received_while_staggered", world.now)
 			elseif frame == 150 then

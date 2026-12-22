@@ -2,11 +2,13 @@
 -- (increment 14's timer model, HealthbarsStatus.lua). A client is not told when the server renews a
 -- buff at its stack cap, or when an applier at its own maximum calls
 -- refresh_duration_of_stacking_buff (scripts/extension_systems/buff/buff_extension_base.lua:614-651;
--- scripts/settings/buff/buff_utils.lua:48-86), so the registry's silent_at must name every applier
--- maximum below a template's cap. Those maxima are game data in the appliers' code (weapon actions,
--- blessings, talents), not in BuffTemplates, so the template audit cannot see them change. This scan
--- lists the sites, and test_audit.lua pins the list (fixtures/renewal_sites.lua): a game patch that
--- adds, removes or changes one fails there and sends the maintainer to silent_at and the caps.
+-- scripts/settings/buff/buff_utils.lua:48-86), so the rules of HealthbarsRenewals.lua must know every
+-- applier that a hit shows (at which stacks: a rule's from and to), and the registry's silent_at the
+-- lowest maximum below a template's cap of a source with hits. Those maxima are game data in the appliers'
+-- code (weapon actions, blessings, talents), not in BuffTemplates, so the template audit cannot see them
+-- change. This scan lists the sites, and test_audit.lua pins the list (fixtures/renewal_sites.lua): a game
+-- patch that adds, removes or changes one fails there and sends the maintainer to the rules, silent_at
+-- and the caps.
 --
 -- One string per site, sorted, the file relative to the game source:
 --   <file> refresh <definition> | <guard>  a call of refresh_duration_of_stacking_buff: the definition
@@ -348,9 +350,10 @@ end
 local HEADER = [[
 -- The game's renewal call sites of the templates whose Time (s) the status engine counts on a client,
 -- as tools/renewal_sites.lua finds them in the game source (1.14.3); test_audit.lua pins its scan to
--- this list. A difference is a game patch that adds, removes or changes an applier: check its maximum
--- against HealthbarsStatus.lua's silent_at and the template's cap (a client is not told of a renewal at
--- an applier's maximum below the cap, buff_extension_base.lua:614-651), then write the list again:
+-- this list. A difference is a game patch that adds, removes or changes an applier: check it against the
+-- rules of HealthbarsRenewals.lua (from, to, a new applier's rule) and its maximum against
+-- HealthbarsStatus.lua's silent_at and the template's cap (a client is not told of a renewal at an
+-- applier's maximum below the cap, buff_extension_base.lua:614-651), then write the list again:
 --   luajit tests/Healthbars/tools/renewal_sites.lua <game source> > tests/Healthbars/fixtures/renewal_sites.lua
 ]]
 

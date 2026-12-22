@@ -7,6 +7,8 @@
 --
 -- One string per line of the list:
 --   <source> <buff template> at <n>/<n>/<n>/<n>   the stacks at which the game renews the source, by tier
+--   <source> <buff template> in a list            a blessing that names several sources: the mod does not read
+--                                                 it, so it has no rule
 --   <buff template> <hit> at <n>: game <yes/no>, mod <yes/no>    a hit on which they differ
 --   <weapon> has two blessings of <source>        of which the mod keeps one
 --   not loaded: <file>                            a game file these need that failed offline
@@ -164,15 +166,15 @@ local function game_takes(template, override, n, cap, hit)
 	return enemy.renewed
 end
 
-local state = { hits = {}, hit_n = {} }
+local state = { hits = {}, seen_n = {} }
 
 -- Whether the mod renews `slot` at `n` stacks with the hit.
 local function mod_takes(slot, n, hit)
 	for k = 1, Renewals.SLOTS do
-		state.hits[k], state.hit_n[k] = false, 0
+		state.hits[k], state.seen_n[k] = false, 0
 	end
 
-	state.hit_n[slot] = n
+	state.seen_n[slot] = n
 	Renewals.note(state, hit, 1)
 
 	return state.hits[slot] == 1
@@ -225,6 +227,12 @@ for trait_name, trait in pairs(TraitTemplates) do
 		local target = template and template.target_buff_data
 		local source = target and target.internal_buff_name
 		local slot = type(source) == "string" and Renewals.SLOT[source]
+
+		for _, name in ipairs(type(source) == "table" and source or {}) do
+			if Renewals.SLOT[name] then
+				lines[#lines + 1] = name .. " " .. buff_name .. " in a list"
+			end
+		end
 
 		if slot then
 			local family = family_of(trait_name)

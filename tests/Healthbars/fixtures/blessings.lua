@@ -39,6 +39,7 @@ return {
 	"rending_debuff weapon_trait_bespoke_combataxe_p3_stacking_rending_on_weakspot_parent at 16/16/16/16",
 	"rending_debuff weapon_trait_bespoke_combatknife_p1_stacking_rending_on_weakspot_parent at 16/16/16/16",
 	"rending_debuff weapon_trait_bespoke_combatsword_p3_stacking_rending_on_weakspot_parent at 16/16/16/16",
+	"rending_debuff weapon_trait_bespoke_combatsword_p4_targets_receive_holy_dot_and_rending_debuff_on_weakspot_hit in a list",
 	"rending_debuff weapon_trait_bespoke_crowbar_p1_targets_receive_rending_debuff_on_weapon_special at 16/16/16/16",
 	"rending_debuff weapon_trait_bespoke_dual_shivs_p1_stacking_rending_on_weakspot_parent at 16/16/16/16",
 	"rending_debuff weapon_trait_bespoke_forcestaff_p1_rend_armor_on_aoe_charge at 16/16/16/16",

@@ -31,18 +31,16 @@
 --   last that renewed the source and counts (Ref.observe).
 --
 -- Values (seconds) and classes, per source (Ref.source) and per entry (Ref.combine; Ref.entry runs
--- both with a client's stall counter):
+-- both):
 --   NONE      no time: no duration, a host window at progress 0 (only the frame with t = S + D)
 --   EXACT     a time the reader can know: a host's window p x D and drain (below); a client's window
---             below its silent point K while p > 0
+--             below its silent point K, also for up to RUN_OUT after its end
 --   ESTIMATE  a client's drain: the window plus one interval per stack; a client's window at or above K,
---             counted from the later of its copy's start and its last hit (Ref.RENEWS), and one that ran
---             out at most RUN_OUT ago; a host drain without the fields or the clock it needs
---   TAIL      (source only) a client's drain of one stack at most and a long window, that window over:
---             an estimate until the stall counter (Ref.stall) runs out. Several stacks still need their
---             intervals, so their estimate holds
---   UNKNOWN   paused; a client's window that ran out longer ago; a hot-join copy without a hit; a
---             stalled tail
+--             counted from the later of its copy's start and its last hit (Ref.RENEWS), also for up to
+--             RUN_OUT after its end; a host drain without the fields or the clock it needs
+--   UNKNOWN   paused; a hot-join copy without a hit; a client's copy over for longer than its removal
+--             takes: a window RUN_OUT, a drain that holds one stack at most an interval and REMOVAL_SLACK.
+--             Several stacks still need their intervals, so their estimate holds
 -- The host drain: W = S + D; T1 = N if N >= W, else N + ceil((W - N) / I) x I (the first tick at or
 -- after W if none drifts); left = max(T1 - t, MIN_LEFT) + (n - 1) x I.
 --
@@ -64,16 +62,12 @@ local Ref = {}
 Ref.POLL = 0.1
 -- Every model time is at least this, so its text is never "0".
 Ref.MIN_LEFT = 0.001
--- A drain whose template duration is at most this is short: a renewal the client does not hear of
--- hides at most its window, so it always shows an estimate.
-Ref.SHORT_WINDOW = 2
--- Latency jitter a client's tail allows for before its stall counter calls the time unknown.
-Ref.STALL_SLACK = 0.4
 -- How long after a client's first bind a copy's start still counts as a hot join's.
 Ref.JOIN_GRACE = 2
 -- How long a client's window that has run out still counts as about to end.
 Ref.RUN_OUT = 0.6
--- How long after a drain's removal its hits do not count, beyond an interval (Ref.observe).
+-- How long beyond an interval a drain's next removal can take to arrive: until then the hits after a
+-- removal do not count (Ref.observe), and a single stack still counts as about to end.
 Ref.REMOVAL_SLACK = 0.4
 
 -- Which hits renew a source, by its template: a function of one report and the source's stacks at the
@@ -87,9 +81,9 @@ Ref.REMOVAL_SLACK = 0.4
 --   flamer at 12 (bt_shoot_flames_action.lua:369-374), the shooting servo skull from 8 with its talent or
 --   during its order (cryptic_buff_templates.lua:1057-1103, 1145-1193); incendiary shells
 --   at 10 (action_shoot_pellets.lua:746-767); the 2h maul's hits at 12, from 40 charges on, and its shout
---   (weapon_buff_templates.lua:3278-3335); two talents (dauntless_buff_templates.lua:3436-3462;
+--   (weapon_buff_templates.lua:3278-3338); two talents (dauntless_buff_templates.lua:3436-3462;
 --   ogryn_buff_templates.lua:2412-2446), whose procs a profile with skip_on_hit_proc does not fire
---   (attack.lua:602).
+--   (attack.lua:600).
 -- * Warpfire: Purgatus at 8 to 16. Chordclaw Bleed: the stab's damage
 --   (cryptic_damage_profile_templates.lua:340-344). Toxins, and two
 --   talents of Hive Scum in no talent tree: none.
@@ -356,26 +350,27 @@ Ref.RENEWS = {
 Ref.START_OFFSET = { flamer_assault = 0.5, warp_fire = 0.5, shotgun_special_rending_debuff = 0.3 }
 -- The silent point K of a template whose appliers renew it below its cap: an applier at its own
 -- maximum calls refresh_duration_of_stacking_buff, which the server sends to no client
--- (buff_extension_base.lua:646-651). flamer_assault: the flamers at 8-20 stacks
+-- (buff_extension_base.lua:646-651). flamer_assault: the flamers at 8-16 stacks
 -- (action_shoot_flamer_gas.lua:79-82, 381-415), Immortal Flame at 2 (dauntless_buff_templates.lua:
 -- 2577-2611), the leftover live event from 1 (live_event_leftover_buff_templates.lua:102, 146-156);
 -- warp_fire: Purgatus at 8-16 (weapon_burninating_templates.lua:37-47) and blessings from 3
--- (burninating_trait_templates.lua); neurotoxin_interval_buff3: Hive Scum's toxin spread from 2
--- (broker_buff_templates.lua:3026-3033, 3049-3072); rending_debuff_medium: the combat sword's
--- special at 1 (weapon_buff_templates.lua:867-868). Burn and Warpfire take 1 also because a client's
--- copy of another player's burn has no burning-duration multiplier (player_husk_buff_extension.lua:
--- 88-90). Every other template's K is its cap.
-Ref.SILENT_AT = { flamer_assault = 1, warp_fire = 1, neurotoxin_interval_buff3 = 2, rending_debuff_medium = 1 }
+-- (burninating_trait_templates.lua); rending_debuff_medium: the combat sword's special at 1
+-- (weapon_buff_templates.lua:867-868). Burn and Warpfire take 1 also because a client's copy of another
+-- player's burn has no burning-duration multiplier (player_husk_buff_extension.lua:88-90). Every other
+-- template's K is its cap; a drain without hits (Ref.RENEWS) is an estimate at every stack count, so
+-- Hive Scum's toxin spread, which renews neurotoxin_interval_buff3 from 2 (broker_buff_templates.lua:
+-- 3026-3033, 3049-3072), needs none.
+Ref.SILENT_AT = { flamer_assault = 1, warp_fire = 1, rending_debuff_medium = 1 }
 
-Ref.NONE, Ref.EXACT, Ref.ESTIMATE, Ref.TAIL, Ref.UNKNOWN = "none", "exact", "estimate", "tail", "unknown"
+Ref.NONE, Ref.EXACT, Ref.ESTIMATE, Ref.UNKNOWN = "none", "exact", "estimate", "unknown"
 
-local NONE, EXACT, ESTIMATE, TAIL, UNKNOWN = Ref.NONE, Ref.EXACT, Ref.ESTIMATE, Ref.TAIL, Ref.UNKNOWN
+local NONE, EXACT, ESTIMATE, UNKNOWN = Ref.NONE, Ref.EXACT, Ref.ESTIMATE, Ref.UNKNOWN
 
 -- What the model needs of a template (a BuffTemplates entry): whether it has a duration, its interval
--- (the mean of a {min, max} pair), whether it drains, whether its window is short, its silent point
--- K (`silent_at[name]`, else its cap: max_stacks_cap, or max_stacks as BuffTemplates gives it,
--- buff_templates.lua:15-17), whether it can pause, its appliers' start offset, whether it has hits
--- (Ref.RENEWS) and whether it holds one stack at most. `silent_at` defaults to Ref.SILENT_AT.
+-- (the mean of a {min, max} pair), whether it drains, its silent point K (`silent_at[name]`, else its cap:
+-- max_stacks_cap, or max_stacks as BuffTemplates gives it, buff_templates.lua:15-17), whether it can pause,
+-- its appliers' start offset, whether it has hits (Ref.RENEWS) and whether it holds one stack at most.
+-- `silent_at` defaults to Ref.SILENT_AT.
 function Ref.facts(template, silent_at)
 	local interval = template.interval
 
@@ -399,7 +394,6 @@ function Ref.facts(template, silent_at)
 		timed = timed,
 		interval = interval,
 		drain = drain,
-		short = drain and duration <= Ref.SHORT_WINDOW,
 		silent = silent_at[name] or template.max_stacks_cap or template.max_stacks or 1,
 		pause = template.conditional_infinite_duration_func ~= nil,
 		offset = Ref.START_OFFSET[name] or 0,
@@ -537,7 +531,7 @@ end
 
 -- One source at one poll: facts `f` (Ref.facts), reading `r` (Ref.read) with stacks > 0, `peer`
 -- "host" or "client", `join_until` the hot-join mark (false or a time; client only), r.hit the last
--- renewing hit a client saw (nil: none). Returns class, seconds (EXACT, ESTIMATE, TAIL) and, for a
+-- renewing hit a client saw (nil: none). Returns class, seconds (EXACT, ESTIMATE) and, for a
 -- client's ESTIMATE window, its floor: how long the source lasts at least, which a minimum's
 -- combine needs (a client's copy runs at most as long as the server's).
 function Ref.source(f, r, peer, join_until)
@@ -589,80 +583,43 @@ function Ref.source(f, r, peer, join_until)
 	end
 
 	local left = hit and math.max(hit + D - t, 0) or copy_left
+	-- The end of the window, and how long after it the removal can still be on its way.
+	local ended = hit and hit + D or r.start and r.start + D
+	local patience = not f.drain and Ref.RUN_OUT or f.single and f.interval + Ref.REMOVAL_SLACK
 
-	if not f.drain then
-		if left > 0 then
-			if n < f.silent and not hit then
-				return EXACT, left
-			end
-
-			return ESTIMATE, left, copy_left
-		end
-
-		local ended = hit and hit + D or r.start and r.start + D
-
-		if ended and t and t - ended <= Ref.RUN_OUT then
-			return ESTIMATE, Ref.MIN_LEFT, 0
-		end
-
+	if left <= 0 and patience and not (ended and t and t - ended <= patience) then
 		return UNKNOWN
 	end
 
-	-- One stack alone, its window over, needs nothing for certain.
-	return left <= 0 and f.single and not f.short and TAIL or ESTIMATE, left + n * f.interval
-end
-
--- The stall counter's budget for an entry: the smallest whole number of polls covering the interval of its
--- drain that holds one stack at most, plus STALL_SLACK; false without one. `facts` is an array of Ref.facts.
--- A sum a hair above a whole number of polls does not add one.
-function Ref.stall_budget(facts)
-	local interval = false
-
-	for i = 1, #facts do
-		local f = facts[i]
-
-		if f.drain and f.single and not f.short then
-			interval = math.max(interval or 0, f.interval)
-		end
+	if f.drain then
+		return ESTIMATE, left + n * f.interval
+	elseif n < f.silent and not joined and not (hit and hit - r.start > Ref.REMOVAL_SLACK) then
+		-- A hit that close to the start is the last stack's own, whose report was read after its message.
+		return EXACT, left > 0 and left or Ref.MIN_LEFT
 	end
 
-	return interval and math.ceil((interval + Ref.STALL_SLACK) / Ref.POLL - 1e-9)
+	return ESTIMATE, left > 0 and left or Ref.MIN_LEFT, copy_left
 end
 
--- A new stall counter for one entry on one enemy.
+-- tools/timer_check.lua still asks for a client's stall counter, which the model no longer has: a class no
+-- source gets, and a budget and a state that change nothing. They go when it stops.
+Ref.TAIL = "tail"
+
+function Ref.stall_budget()
+	return false
+end
+
 function Ref.new_stall()
-	return { counter = false, active = false }
+	return {}
 end
 
--- One poll of an entry's stall counter, for a client: `tail`: a single stack's window is over, so its
--- removal comes within an interval and the jitter, unless the server renewed it unseen; `budget`:
--- Ref.stall_budget. The counter starts at the budget when it was false or the entry was not active at the
--- last poll; otherwise it counts down to 0, where the time is unknown. Outside the tail it is false. Returns
--- whether the time is unknown. Call Ref.stall_inactive for a poll where the entry is not active.
-function Ref.stall(state, tail, budget)
-	if not tail then
-		state.counter = false
-	elseif state.counter == false or not state.active then
-		state.counter = budget
-	elseif state.counter > 0 then
-		state.counter = state.counter - 1
-	end
-
-	state.active = true
-
-	return state.counter == 0
-end
-
-function Ref.stall_inactive(state)
-	state.counter = false
-	state.active = false
+function Ref.stall_inactive()
 end
 
 -- An entry from its sources' results at one poll: `kind` "min" (windows: the soonest to end, as
 -- 26.10.24's Brittleness) or "max" (drains: until the last ends), `results` an array of
--- { class, seconds, floor } for its sources with stacks, `stalled` from Ref.stall. Returns class and
--- seconds.
-function Ref.combine(kind, results, stalled)
+-- { class, seconds, floor } for its sources with stacks. Returns class and seconds.
+function Ref.combine(kind, results)
 	if kind == "max" then
 		local best, class, any = 0, EXACT, false
 
@@ -670,7 +627,7 @@ function Ref.combine(kind, results, stalled)
 			local r = results[i]
 			local c = r[1]
 
-			if c == UNKNOWN or (c == TAIL and stalled) then
+			if c == UNKNOWN then
 				return UNKNOWN
 			elseif c ~= NONE then
 				any = true
@@ -721,26 +678,15 @@ function Ref.combine(kind, results, stalled)
 end
 
 -- An entry at one poll: `kind` "min" or "max", `sources` an array of { facts, reading } for its
--- sources with stacks, `peer` and `join_until` as Ref.source; for a client's "max" entry `stall` its
--- stall state (Ref.new_stall) and `budget` (Ref.stall_budget): the counter runs while a source is in its
--- TAIL. Returns class and seconds, as Ref.combine.
-function Ref.entry(kind, sources, peer, join_until, stall, budget)
-	local results, tail = {}, false
+-- sources with stacks, `peer` and `join_until` as Ref.source. Returns class and seconds, as Ref.combine.
+function Ref.entry(kind, sources, peer, join_until)
+	local results = {}
 
 	for k = 1, #sources do
-		local f, r = sources[k][1], sources[k][2]
-		local class, seconds, floor = Ref.source(f, r, peer, join_until)
-
-		results[k], tail = { class, seconds, floor }, tail or class == TAIL
+		results[k] = { Ref.source(sources[k][1], sources[k][2], peer, join_until) }
 	end
 
-	local stalled = false
-
-	if kind == "max" and peer == "client" and stall then
-		stalled = Ref.stall(stall, tail, budget)
-	end
-
-	return Ref.combine(kind, results, stalled)
+	return Ref.combine(kind, results)
 end
 
 -- The encoding of a class and its seconds, and its text.

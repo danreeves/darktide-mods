@@ -18,8 +18,6 @@
 --                Env:set_gameplay_clock gave it one, as HealthbarsCore.lua gives the mod's engine
 --                the game's); false: none (a host's drain is then an estimate). engine.env.t is the
 --                time a test's polls run at: set it with the buff extension's (Engine:at)
---   renewals   = other sources with hits for the engine, { SLOT = { [template] = slot }, SLOTS = n }
---                (Status.init's renewals; default: HealthbarsRenewals.lua's)
 --   damage_profiles = another DamageProfileTemplates for the renewing hits (default: the game module
 --                stand-in's)
 --   blessing_data = another Renewals.init blessing_data (default: Engine.BLESSINGS as the game's three
@@ -64,7 +62,8 @@ Engine.BLESSINGS = {
 	burn_pistol = { "phosphor_pistol_p1_burninating_on_crit", "flamer_assault", 10, { 4, 9, 12, 15 } },
 	warp_staff = { "forcestaff_p1_warp_burninating_on_crits", "warp_fire", 6 },
 	warp_sword = { "forcesword_p1_warp_burninating_on_crit", "warp_fire", 6, { 3, 6, 9, 12 } },
-	-- The combat sword p4's names its buffs by a list, so it applies none of the sources.
+	-- The combat sword p4's names its two buffs by a list, which the mod does not read: a rule it does not
+	-- have (HealthbarsRenewals.lua's SOURCES), so its hits count for nothing.
 	listed = { "combatsword_p4_bless", { "holy", "rending_debuff" }, 31 },
 	-- A blessing of something else, which makes the enemy bleed.
 	other = { "bolter_p1_bleed_on_ranged", "bleed", 31 },
@@ -314,7 +313,7 @@ function Engine.new(t, options)
 		strict = options.strict ~= false,
 		registry = options.registry,
 		time = clock or nil,
-		renewals = options.renewals or Renewals,
+		renewals = Renewals,
 	})
 
 	-- Entry index by id.

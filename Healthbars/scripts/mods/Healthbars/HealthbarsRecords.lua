@@ -1845,7 +1845,8 @@ end
 -- On a client that shows a Time (s) counting from hits, each report also goes to the status states of
 -- its enemy, the entry's and a boss bar's (HealthbarsRenewals.lua). The reports of a frame are dated
 -- half-way between the last update and this one: they came some time since, so after a pause (a menu,
--- the tactical overlay) the error is at most half of it, either way.
+-- the tactical overlay) the error is at most half of it, either way. The spectator HUD has no
+-- Path R element to call this, so its boss bars get no hits.
 function Records.poll_ring(st, manager, t, parent)
 	if not st.bound then
 		return
@@ -1895,6 +1896,9 @@ function Records.poll_ring(st, manager, t, parent)
 		end
 	end
 
+	-- First, so that no error below makes the next frame read the same reports again.
+	st.ring_idx = write_index
+
 	for _ = 1, count do
 		local entry = ring[idx]
 		local unit = entry.attacked_unit
@@ -1922,8 +1926,6 @@ function Records.poll_ring(st, manager, t, parent)
 
 		idx = idx % RING_SIZE + 1
 	end
-
-	st.ring_idx = write_index
 end
 
 -- ---------------------------------------------------------------------------

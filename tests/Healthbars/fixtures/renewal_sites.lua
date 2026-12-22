@@ -1,8 +1,9 @@
 -- The game's renewal call sites of the templates whose Time (s) the status engine counts on a client,
 -- as tools/renewal_sites.lua finds them in the game source (1.14.3); test_audit.lua pins its scan to
--- this list. A difference is a game patch that adds, removes or changes an applier: check its maximum
--- against HealthbarsStatus.lua's silent_at and the template's cap (a client is not told of a renewal at
--- an applier's maximum below the cap, buff_extension_base.lua:614-651), then write the list again:
+-- this list. A difference is a game patch that adds, removes or changes an applier: check it against the
+-- rules of HealthbarsRenewals.lua (from, to, a new applier's rule) and its maximum against
+-- HealthbarsStatus.lua's silent_at and the template's cap (a client is not told of a renewal at an
+-- applier's maximum below the cap, buff_extension_base.lua:614-651), then write the list again:
 --   luajit tests/Healthbars/tools/renewal_sites.lua <game source> > tests/Healthbars/fixtures/renewal_sites.lua
 
 return {

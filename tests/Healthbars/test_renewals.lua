@@ -37,6 +37,11 @@ return {
 		t.eq(support(t, "renewal_checks").blessings(t), nil)
 	end },
 
+	{ "an error of the game's own functions ends the questions about attackers with one log line; every other rule goes on",
+		function(t)
+		t.eq(support(t, "renewal_checks").errors(t), nil)
+	end },
+
 	{ "each effect's text from a hit, the hold, two flamers, the wait after a removal, the effect again, a reused state, the hot join",
 		function(t)
 		t.eq(support(t, "renewal_checks").drains(t), nil)
@@ -62,7 +67,8 @@ return {
 				local problem = mutant.check(t, Mutants.sources(t, mutant))
 
 				t.ok(problem, "survived: " .. mutant.name)
-				t.eq(problem:find("^error: ") ~= nil, mutant.raises == true, mutant.name .. ": " .. problem)
+				t.eq(problem:find("^error: ") ~= nil or problem:find(Checks.ERROR_LINE, 1, true) ~= nil, mutant.raises == true,
+					mutant.name .. ": " .. problem)
 			end
 		end
 	end },
@@ -135,7 +141,7 @@ return {
 			t.ok(checked >= (lost and 100 or 10), case .. ": values checked: " .. checked)
 			t.ok(ended and ended > 35 and ended < 35.75, case .. ": ended at " .. tostring(ended))
 
-			-- Without the last report the countdown ends 7 s early: ~1 for a second, then unknown.
+			-- Without the last report the countdown ends 7 s early: ~1 for 0.95 s, then unknown.
 			if lost then
 				t.ok(unknown_from and unknown_from > 28.9 and unknown_from < 29.4, "unknown from " .. tostring(unknown_from))
 			else
@@ -179,9 +185,9 @@ return {
 			weapon_action = { special_active_at_start = true } },
 			companions = { { buffs = { cryptic_servo_skull_temporary_buff = 1 } } } }
 
-		st.hit_n[BURN] = 12
-		st.hit_n[SLOT.increase_damage_received_while_staggered], st.hit_n[SLOT.rending_debuff] = 8, 16
-		st.hit_n[SLOT.warp_fire] = 12
+		st.seen_n[BURN] = 12
+		st.seen_n[SLOT.increase_damage_received_while_staggered], st.seen_n[SLOT.rending_debuff] = 8, 16
+		st.seen_n[SLOT.warp_fire] = 12
 
 		for i, hit in ipairs(ASKED) do
 			entries[4 + i] = { damage_profile = engine.damage_profiles[hit[1]], damage = 10, attack_result = "damaged",
@@ -211,12 +217,12 @@ return {
 		collectgarbage("restart")
 		t.eq(after - before, 0, "KB allocated by 1,000 reports")
 
-		-- Without the backblast's profile and any with the staffs' flag: the shot still counts, one line for
-		-- each names what is off.
-		local fewer = {}
+		-- Without the backblast's profile, any with the staffs' flag, one of the weapons' own hits and one that
+		-- is none of theirs: the shot still counts, one line for each names what is off.
+		local fewer, GONE = {}, { [Checks.BLAST] = true, powermaul_explosion = true, push_test = true }
 
 		for name, profile in pairs(engine.damage_profiles) do
-			if name ~= Checks.BLAST and not profile.force_staff_primary then
+			if not GONE[name] and not profile.force_staff_primary then
 				fewer[name] = profile
 			end
 		end
@@ -233,6 +239,9 @@ return {
 			"not see its hits renew warp_fire",
 			"Healthbars: the game has no damage profile " .. Checks.BLAST .. "; Time (s) does not see its hits renew " ..
 				"phosphor_burn",
+			"Healthbars: the game has no damage profile powermaul_explosion; Time (s) does not take its hits for the " ..
+				"weapon's in hand",
+			"Healthbars: the game has no damage profile push_test; Time (s) takes its hits for the weapon's in hand",
 			"Healthbars: the game has no damage profile with force_staff_primary; Time (s) does not see its hits renew " ..
 				"psyker_force_staff_quick_attack_debuff" })
 	end },

@@ -1,5 +1,5 @@
 -- The status registry with Time (s) for Bleed, Burn, Warpfire and Toxin as increment 14 gives them
--- (its design, section 4.1: a drain each; Burn, Warpfire and Toxin with their silent points; Warpfire
+-- (its design, section 4.1: a drain each; Burn and Warpfire with their silent points; Warpfire
 -- with a display setting of its own), so the tests could hold a client's rules for every DoT before
 -- those options existed. Timed.registry(default) returns a copy of HealthbarsStatus.lua's
 -- DEFAULT_REGISTRY changed so; Timed.SETTINGS puts every timed entry in Time (s). Since increment 14
@@ -36,7 +36,6 @@ function Timed.registry(default)
 	end
 
 	by_id.burn.silent_at = { flamer_assault = 1 }
-	by_id.toxin.silent_at = { neurotoxin_interval_buff3 = 2 }
 	by_id.warpfire.mode = { "warpfire_display", "stacks" }
 	by_id.warpfire.text = { stacks = "stacks", time = "time", _ = "stacks" }
 	by_id.warpfire.time = "drain"

@@ -6,11 +6,13 @@
 --                   alone (support/status_engine.lua)
 --   Checks.rules    which hit renews which source, at which stacks, by whose attack
 --   Checks.blessings  the weapon in the attacker's hand: read once, late, and let go
+--   Checks.errors   an error of the game's own functions: one log line, the other rules go on
 --   Checks.drains   each source's texts from a hit, and what a removal does to a drain's hits
 --   Checks.records  the ring poll: which reports go where, dated when (support/records_world.lua)
 --   Checks.boss     the boss bars' states in the core file (support/boss_world.lua; game source)
 -- Checks.MUTANTS: { name, check, path, edits, raises } as support/status_mutants.lua's (raises: the
--- defect is an error); test_renewals.lua runs them.
+-- defect is an error, which ends the check or, in a question about an attacker, is a log line);
+-- test_renewals.lua runs them. A defect listed again, also there, shows that another check catches it too.
 
 local Checks = {}
 
@@ -18,6 +20,11 @@ local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local SHOT, BLAST, TICK = "phosphor_pistol_m1_m1_dmg", "phosphor_pistol_backblast_explosion", "phosphor_burning"
 
 Checks.SHOT, Checks.BLAST, Checks.TICK = SHOT, BLAST, TICK
+
+-- The log line of an error in a question about an attacker, but for the error.
+local ERROR_LINE = "Healthbars: Time (s) no longer sees the hits of talents and blessings renew an effect: "
+
+Checks.ERROR_LINE = ERROR_LINE
 
 -- Runs fn(expect), expect(what, actual, expected): numbers within 1e-9.
 local function checked(fn)
@@ -90,17 +97,17 @@ function Checks.engine(t, sources)
 		hit(BLAST, 0, "shield_blocked", 18)
 		times(18, -20.55, -19, "a backblast on a shield")
 
-		-- Run out: the burn at its last tick for 10 polls, the debuff for 0.6 s after its end at 37 s;
-		-- then unknown, until the next hit.
+		-- Run out: the burn at its last interval for 0.95 s after its end at 38 s, the debuff about to end for
+		-- 0.6 s after its own at 37 s; then unknown, until the next hit.
 		times(37.9, -0.65, true, "the debuff 0.9 s over")
 		times(37.5, -1.05, -0.001, "the debuff 0.5 s over")
 		expect("the debuff's text, about to end", engine:present(st, "brittleness").text, "~1")
 
-		for k = 1, 10 do
-			times(38 + k / 10, -0.55, true, "the burn's tail, poll " .. k)
+		for k = 0, 9 do
+			times(38 + k / 10, -0.55, true, "the burn over")
 		end
 
-		times(39.1, true, true, "the burn's tail, poll 11")
+		times(39, true, true, "the burn over for 1 s")
 		hit(SHOT, 60, "damaged", 39.5)
 		times(40.5, -19.55, -19, "hit again")
 
@@ -215,13 +222,13 @@ function Checks.engine(t, sources)
 		engine:refresh()
 		expect("its indicator off", Status.report_time(false), nil)
 
-		-- Sources that hold several stacks, given a slot: Burn (0.5 s a stack, its silent point 1) and
-		-- Skullcrusher (8).
-		engine = Engine.new(t, { sources = sources, settings = SETTINGS,
-			renewals = { SLOT = { flamer_assault = 1, increase_damage_received_while_staggered = 2 }, SLOTS = 2 } })
+		-- Sources that hold several stacks: Burn (0.5 s a stack, its silent point 1) and Skullcrusher (8).
+		engine = Engine.new(t, { sources = sources, settings = SETTINGS })
 		fake, st = engine:fake({ expire = false, is_server = false }), engine:state()
 
-		local skullcrusher = engine.index.skullcrusher
+		local SLOT, skullcrusher = engine.Renewals.SLOT, engine.index.skullcrusher
+		local BURN, SKULL_BUFF, REND = SLOT.flamer_assault, SLOT.increase_damage_received_while_staggered,
+			SLOT.rending_debuff
 
 		burn = engine.index.burn
 
@@ -235,7 +242,7 @@ function Checks.engine(t, sources)
 		fake:add("flamer_assault", 10, 12)
 		fake:add("increase_damage_received_while_staggered", 10, 8)
 		stacks(11, -9, -4, "at their silent points")
-		st.hits[1], st.hits[2] = 12, 12
+		st.hits[BURN], st.hits[SKULL_BUFF] = 12, 12
 		stacks(13, -9, -4, "renewed by a hit")
 
 		-- Burn's 12 stacks still need 6 s, however long its window is over; one stack less, 5.5 s.
@@ -250,8 +257,12 @@ function Checks.engine(t, sources)
 		fake:clear()
 		engine:poll(st, fake)
 		fake:add("increase_damage_received_while_staggered", 30, 7)
-		st.hits[2] = 31
+		st.hits[SKULL_BUFF] = 31
 		stacks(32, false, 3, "7 stacks, exact")
+		st.hits[SKULL_BUFF] = false
+		stacks(35.5, false, 0.001, "7 stacks, 0.5 s over")
+		expect("their text, about to end", engine:present(st, "skullcrusher").text, "1")
+		stacks(35.7, false, true, "7 stacks, 0.7 s over")
 
 		-- But not after a join, when the 7 stacks may have been renewed at any time before: from the hit
 		-- then, as an estimate.
@@ -260,18 +271,17 @@ function Checks.engine(t, sources)
 		engine.Status.set_join_anchor(39.5)
 		fake:add("increase_damage_received_while_staggered", 40, 7)
 		stacks(41, false, true, "7 stacks from a join")
-		st.hits[2] = 41
+		st.hits[SKULL_BUFF] = 41
 		stacks(42, false, -4, "7 joined stacks, hit")
 
 		-- Two estimated sources of Brittleness beside an exact one: the one that may end first decides,
 		-- also when it comes first in the registry.
-		engine = Engine.new(t, { sources = sources, settings = SETTINGS,
-			renewals = { SLOT = { rending_debuff = 1, phosphor_rending_debuff = 2 }, SLOTS = 2 } })
+		engine.Status.set_join_anchor(false)
 		fake, st = engine:fake({ expire = false, is_server = false }), engine:state()
 		fake:add("rending_debuff", 50, 16)
 		fake:add("phosphor_rending_debuff", 50)
 		fake:add("rending_burn_debuff", 52, 1)
-		st.hits[1] = 52.5
+		st.hits[REND] = 52.5
 		engine:at(52.5, fake)
 		engine:poll(st, fake)
 		expect("4.5 s, leasts of 2.5 and 17.5 s", time_of(st, engine.index.brittleness), -4.5)
@@ -291,7 +301,7 @@ function Checks.engine(t, sources)
 		engine:poll(st, fake)
 		fake:add("rending_debuff", 60, 16)
 		stacks_of(62, "rending_debuff", 16, -3, "16 stacks")
-		st.hits[1] = 63
+		st.hits[REND] = 63
 		stacks_of(67.9, "rending_debuff", 16, -0.1, "16 stacks, hit")
 		stacks_of(68.1, "rending_debuff", 14, -0.001, "14 stacks left")
 		stacks_of(68.5, "rending_debuff", 3, -0.001, "3 stacks left")
@@ -301,6 +311,14 @@ function Checks.engine(t, sources)
 		fake:add("rending_debuff", 70, 3)
 		stacks_of(72, "rending_debuff", 3, 3, "3 stacks, a hit before them")
 		stacks_of(75.7, "rending_debuff", 3, true, "3 stacks run out, a hit before them")
+
+		-- The report of the last stack can be read after its message: the time stays exact to its end.
+		fake:clear()
+		engine:poll(st, fake)
+		fake:add("saw_rending_debuff", 80, 3)
+		st.hits[SLOT.saw_rending_debuff] = 80.02
+		stacks_of(84.9, "saw_rending_debuff", 3, 0.1, "3 stacks of the saw")
+		stacks_of(85.1, "saw_rending_debuff", 3, 0.001, "3 stacks of the saw, over")
 	end)
 end
 
@@ -682,6 +700,8 @@ function Checks.rules(t, sources)
 					local where = string.format("rule %d, %s at %d, %s, %s, %s, %s", i, template, n, hit.profile,
 						tostring(hit.type), hit.damage, hit.result)
 
+					expect(where .. ": log", engine.logs[1], nil)
+
 					for other, slot in pairs(SLOT) do
 						if other ~= template then
 							expect(where .. ": " .. other, st.hits[slot], other == rule[5] and 11.5)
@@ -749,9 +769,9 @@ function Checks.blessings(t, sources)
 		end
 
 		-- Nothing is loaded or read for a hit that does not fit.
-		st.hit_n[SKULL_SLOT] = 7
+		st.seen_n[SKULL_SLOT] = 7
 		hit(1)
-		st.hit_n[SKULL_SLOT], st.hit_n[WARP_SLOT] = 8, 6
+		st.seen_n[SKULL_SLOT], st.seen_n[WARP_SLOT] = 8, 6
 		hit(1, nil, nil, "frag_grenade", "explosion")
 		hit(1, nil, nil, "zealot_dash_impact")
 		hit(1, nil, nil, "light_combatsword", "buff")
@@ -761,12 +781,13 @@ function Checks.blessings(t, sources)
 		hits("no fitting hit", false, false, false)
 
 		-- Once per item, however many hits and sources ask.
-		st.hit_n[REND_SLOT] = 16
+		st.seen_n[REND_SLOT] = 16
 
 		for k = 1, 5 do
 			hit(1 + k, nil, { weakspot = true, crit = true })
 		end
 
+		expect("log", engine.logs[1], nil)
 		hits("the axe", 6, false, false)
 		expect("loads", engine.blessing_loads, 1)
 		expect("items read", reads, 1)
@@ -805,7 +826,7 @@ function Checks.blessings(t, sources)
 		-- An item without traits applies nothing, and is no fault: a bot's weapon, a grenade, bare hands.
 		player.items.slot_secondary = { name = "a bot's weapon" }
 		hit(11, nil, { weakspot = true, crit = true })
-		expect("log lines", #engine.logs, 0)
+		expect("log", engine.logs[1], nil)
 		hits("weapons without traits", 8, 10, 9)
 
 		-- What a tier changes: the trait's own, or the highest below it; the buff template's without one; at
@@ -834,7 +855,7 @@ function Checks.blessings(t, sources)
 
 			for n = 1, 12 do
 				st = engine:state()
-				st.hit_n[WARP_SLOT] = n
+				st.seen_n[WARP_SLOT] = n
 				hit(20, Engine.wielding({ traits = { { id = case[1], rarity = case[2] } } }), { crit = true })
 				expect(string.format("%s, tier %s, at %d", case[1], tostring(case[2]), n), st.hits[WARP_SLOT],
 					n == case[3] and 20)
@@ -848,9 +869,63 @@ function Checks.blessings(t, sources)
 			end }, buffs
 		end })
 		st = engine:state()
-		st.hit_n[WARP_SLOT] = 3
+		st.seen_n[WARP_SLOT] = 3
 		hit(20, Engine.wielding({ traits = { { id = "crit", rarity = 1 } } }), { crit = true })
+		expect("no master items: log", engine.logs[1], nil)
 		expect("no master items", st.hits[WARP_SLOT], false)
+	end)
+end
+
+-- An error of the game's own functions, as a patch can bring one: it ends the questions about attackers with
+-- one log line, and every other rule goes on.
+function Checks.errors(t, sources)
+	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+	local SETTINGS = dofile(t.root .. "tests/Healthbars/support/timed_registry.lua").SETTINGS
+
+	return checked(function(expect)
+		-- A component without the field the rule reads raises, as the game's do.
+		local engine = Engine.new(t, { sources = sources, settings = SETTINGS })
+		local st, SLOT = engine:state(), engine.Renewals.SLOT
+		local BURN, BLED, PHOSPHOR = SLOT.flamer_assault, SLOT.bleed_long, SLOT.phosphor_burn
+		local maul = { talents = {}, components = { slot_primary = { charges = 40 } } }
+
+		st.seen_n[BURN] = 12
+		engine:note(st, report("maul_2h_light_tank", "melee", 60, nil, maul), 1)
+		expect("one log line", #engine.logs, 1)
+		expect("the log line", engine.logs[1] and engine.logs[1]:sub(1, #ERROR_LINE), ERROR_LINE)
+		expect("it names the field", engine.logs[1] and engine.logs[1]:find("num_special_charges", 1, true) ~= nil, true)
+		expect("the hit whose question raised", st.hits[BURN], false)
+		engine:note(st, report("maul_2h_light_tank", "melee", 60, nil, maul), 2)
+		engine:note(st, report("maul_2h_light_tank", "melee", 60, nil, armed(40)), 3)
+		engine:note(st, report("light_combatsword", "melee", 60, nil, ZEALOT), 4)
+		expect("no question after it", st.hits[BURN], false)
+		engine:note(st, report("maul_2h_p1_m1_special_shout", nil, 0, nil, maul), 5)
+		engine:note(st, report("chordclaw_stab_bleed", "melee"), 6)
+		engine:note(st, report(BLAST, "explosion", 0), 7)
+		expect("a rule without an attacker: Burn", st.hits[BURN], 5)
+		expect("a rule without an attacker: Chordclaw Bleed", st.hits[BLED], 6)
+		expect("a rule without an attacker: Phosphor Burn", st.hits[PHOSPHOR], 7)
+		expect("still one log line", #engine.logs, 1)
+
+		-- Damage profiles that cannot be loaded, or are none: no hit counts, with one log line.
+		for what, profiles in pairs({ ["profiles that raise"] = function()
+			error("no such file")
+		end, ["no profiles"] = function()
+			return nil
+		end }) do
+			engine = Engine.new(t, { sources = sources, settings = SETTINGS })
+			st = engine:state()
+			engine.Renewals.init({ damage_profiles = profiles, blessing_data = profiles, has_extension = engine.has_extension,
+				log = function(message)
+					engine.logs[#engine.logs + 1] = message
+				end })
+			engine:note(st, report(BLAST, "explosion", 0), 1)
+			engine:note(st, report("light_combatsword", "melee", 60, nil, ZEALOT), 2)
+			expect(what .. ": a hit", st.hits[PHOSPHOR], false)
+			expect(what .. ": log lines", #engine.logs, 1)
+			expect(what .. ": the log line", engine.logs[1],
+				"Healthbars: the game's damage profiles were not found; Time (s) sees no hit renew an effect")
+		end
 	end)
 end
 
@@ -1049,6 +1124,15 @@ function Checks.drains(t, sources)
 		Status.set_join_anchor(false)
 		again()
 
+		-- Below its silent point a drain's hit is a stack gained, whose message moved the copy's start: a report
+		-- that comes 0.1 s after it makes the window no longer.
+		fake:add("bleed_long", 80, 6)
+		poll(80.1)
+		engine:note(st, report("chordclaw_stab_bleed", "melee"), 80.1)
+		time_at(89.4, "chordclaw_bleed", -(0.1 + 2.25), "a stab with 6 stacks, 0.1 s before its window's end")
+		time_at(89.55, "chordclaw_bleed", -2.25, "a stab with 6 stacks, 0.05 s after its window's end")
+		again()
+
 		-- A window holds its hits over a stack less: it loses its stacks at its end alone.
 		fake:add("psyker_force_staff_quick_attack_debuff", 90, 5)
 		poll(90.1)
@@ -1174,6 +1258,23 @@ function Checks.records(t, sources)
 		expect("a boss with an entry: its bar", beside.hits[2], 1000 + w.t - DT / 2)
 		expect("a boss with an entry: its entry", st.hits[2], 1000 + w.t - DT / 2)
 
+		-- An error while the reports are read does not bring them again in the next frame.
+		local note = Renewals.note
+
+		Renewals.note = function()
+			error("planted")
+		end
+
+		w:report(unit, { profile = BLAST })
+		expect("an error in the ring poll", pcall(w.frame, w), false)
+		Renewals.note = note
+		before = st.hits[1]
+		w:frame()
+		expect("the report is not read again", st.hits[1], before)
+		w:report(unit, { profile = BLAST })
+		w:frame()
+		expect("the hit after it", st.hits[1], 1000 + w.t - DT / 2)
+
 		-- The game's traits, items and buffs reach the rules: a player's hit with Skullcrusher on the weapon.
 		local skull = Renewals.SLOT.increase_damage_received_while_staggered
 
@@ -1192,6 +1293,13 @@ function Checks.records(t, sources)
 		expect("a hit without the blessing", st.hits[skull], false)
 		w:report(unit, { profile = "light_combatsword", attacker = "player" })
 		w:frame()
+
+		for _, call in ipairs(w.env.calls) do
+			if call.kind == "warning" then
+				expect("the core's log", call.args[2], nil)
+			end
+		end
+
 		expect("a hit with the blessing", st.hits[skull], 1000 + w.t - DT / 2)
 
 		-- The enemy tracked anew: its state, reused or new, has no hit of the last one.
@@ -1358,7 +1466,7 @@ Checks.MUTANTS = {
 	{ name = "a hit counts although the copy started later", check = Checks.engine, path = STATUS,
 		edits = { { "if not now or not (joined or start and hit > start) then", "if not now then" } } },
 	{ name = "a hit counts below the silent point", check = Checks.engine, path = STATUS,
-		edits = { { "\t\t\tif slot and (silent or joined or window <= 0 and S_KIND[s] == 1) then\n", "\t\t\tif slot then\n" } } },
+		edits = { { "\t\t\tif slot and (silent or joined or window <= 0 and kind == 1) then\n", "\t\t\tif slot then\n" } } },
 	{ name = "the template's duration instead of the copy's own", check = Checks.engine, path = STATUS,
 		edits = { { "window = hit + duration - now", "window = hit + S_DURATION[s] - now" } } },
 	{ name = "a joined copy stays unknown after a hit", check = Checks.engine, path = STATUS,
@@ -1373,14 +1481,20 @@ Checks.MUTANTS = {
 		edits = { { "S_Q[s], S_LEFT[s], S_FLOOR[s] = 2, window, least", "S_Q[s], S_LEFT[s], S_FLOOR[s] = 3, window, least" } } },
 	{ name = "an estimated window without its ~", check = Checks.engine, path = STATUS,
 		edits = { { "S_Q[s], S_LEFT[s], S_FLOOR[s] = 2, window, least", "S_Q[s], S_LEFT[s], S_FLOOR[s] = 1, window, least" } } },
-	{ name = "one stack run out holds its last tick", check = Checks.engine, path = STATUS,
-		edits = { { "S_STALLS[s] = kind == 2 and cap == 1 and not S_SHORT[s]", "S_STALLS[s] = false" } } },
-	{ name = "several stacks stall instead of holding", check = Checks.engine, path = STATUS,
-		edits = { { "S_STALLS[s] = kind == 2 and cap == 1 and not S_SHORT[s]", "S_STALLS[s] = kind == 2 and not S_SHORT[s]" } } },
+	{ name = "one stack run out holds its last interval", check = Checks.engine, path = STATUS,
+		edits = { { "kind == 2 and cap == 1 and interval + REMOVAL_SLACK", "false" } } },
+	{ name = "several stacks turn unknown instead of holding", check = Checks.engine, path = STATUS,
+		edits = { { "kind == 2 and cap == 1 and interval + REMOVAL_SLACK", "kind == 2 and interval + REMOVAL_SLACK" } } },
 	{ name = "a hit's window run out is about to end for good", check = Checks.engine, path = STATUS,
-		edits = { { "\t\t\t\t\tago = -window\n", "\t\t\t\t\tago = 0\n" } } },
+		edits = { { "local ago = hit and -window or", "local ago = hit and 0 or" } } },
 	{ name = "a hit's window run out is unknown at once", check = Checks.engine, path = STATUS,
-		edits = { { "\t\t\t\t\tago = -window\n", "" } } },
+		edits = { { "local ago = hit and -window or", "local ago = hit and math_huge or" } } },
+	{ name = "a window run out below its silent point is an estimate", check = Checks.engine, path = STATUS,
+		edits = { { "\t\t\telseif silent or joined or hit and", "\t\t\telseif silent or joined or window == 0.001 or hit and" } } },
+	{ name = "a stack's own late report makes its end an estimate", check = Checks.engine, path = STATUS,
+		edits = { { "or hit and hit - start > REMOVAL_SLACK then", "or hit then" } } },
+	{ name = "a window whose removals come one by one ends exactly", check = Checks.engine, path = STATUS,
+		edits = { { "or hit and hit - start > REMOVAL_SLACK then", "then" } } },
 	{ name = "an exact source hides that an estimated one may end first", check = Checks.engine, path = STATUS,
 		edits = { { "best ~= math_huge and best <= least then", "best ~= math_huge then" } } },
 	{ name = "an estimate hides that an unknown source may end first", check = Checks.engine, path = STATUS,
@@ -1410,16 +1524,14 @@ Checks.MUTANTS = {
 	{ name = "a joined copy's hit is read only at its silent point", check = Checks.engine, path = STATUS,
 		edits = { { "if slot and (silent or joined or", "if slot and (silent or" } } },
 	{ name = "a window whose removals come one by one forgets its hit", check = Checks.engine, path = STATUS,
-		edits = { { "(silent or joined or window <= 0 and S_KIND[s] == 1)", "(silent or joined)" } } },
+		edits = { { "(silent or joined or window <= 0 and kind == 1)", "(silent or joined)" } } },
 	{ name = "a joined copy hit below its silent point is exact", check = Checks.engine, path = STATUS,
-		edits = { { "if not silent and not hit then",
-			"if not silent then" } } },
+		edits = { { "\t\t\telseif silent or joined or hit and", "\t\t\telseif silent or not joined and hit and" } } },
 	{ name = "a joined copy run out is timed from its arrival", check = Checks.engine, path = STATUS,
-		edits = { { "\t\t\t\tif hit then\n\t\t\t\t\tago = -window\n",
-			"\t\t\t\tif hit and not joined then\n\t\t\t\t\tago = -window\n" } } },
+		edits = { { "local now = not hit and start and poll_time()", "local now = (joined or not hit) and start and poll_time()" },
+			{ "local ago = hit and -window or", "local ago = hit and not joined and -window or" } } },
 	{ name = "a window without a hit run out is unknown at once", check = Checks.engine, path = STATUS,
-		edits = { { "\t\t\t\telseif start then\n",
-			"\t\t\t\telseif start and not silent then\n" } } },
+		edits = { { "local now = not hit and start and poll_time()", "local now = not hit and not silent and start and poll_time()" } } },
 	{ name = "the last estimated source's least instead of the smallest", check = Checks.engine, path = STATUS,
 		edits = { { "if own < least then",
 			"if true then" } } },
@@ -1451,8 +1563,7 @@ Checks.MUTANTS = {
 	{ name = "an attacker without companions is asked for them", check = Checks.rules, path = RENEWALS, raises = true,
 		edits = { { "\tif spawner then\n", "\tif true then\n" } } },
 	{ name = "a profile's rules hide the talents", check = Checks.rules, path = RENEWALS,
-		edits = { { "\trules = attack_type and BY_TYPE[attack_type]\n",
-			"\trules = not rules and attack_type and BY_TYPE[attack_type]\n" } } },
+		edits = { { "\trules = BY_TYPE[attack_type]\n", "\trules = not rules and BY_TYPE[attack_type]\n" } } },
 	{ name = "a shell renews another source too", check = Checks.rules, path = RENEWALS,
 		edits = { { "\t\tphosphor_pistol_backblast_explosion = { ANY_HIT },\n",
 			"\t\tphosphor_pistol_backblast_explosion = { ANY_HIT },\n\t\tshotgun_p4_m2 = { ANY_HIT },\n" } } },
@@ -1502,7 +1613,7 @@ Checks.MUTANTS = {
 	{ name = "an action the attacker does not have is read", check = Checks.rules, path = RENEWALS, raises = true,
 		edits = { { "return action ~= nil and action", "return action" } } },
 	{ name = "the attacker is not asked", check = Checks.rules, path = RENEWALS,
-		edits = { { "if renews and rule.attacker then", "if false then" } } },
+		edits = { { "if renews and (not rule.attacker or attacker_fits(rule, entry, n)) then", "if renews then" } } },
 	{ name = "the Chordclaw's stab needs no damage", check = Checks.rules, path = RENEWALS,
 		edits = { { "chordclaw_stab_bleed = { DAMAGE }", "chordclaw_stab_bleed = { ANY_HIT }" } } },
 	{ name = "the Chordclaw's stab does not count on a shield", check = Checks.rules, path = RENEWALS,
@@ -1525,10 +1636,10 @@ Checks.MUTANTS = {
 	{ name = "every shell is a special one", check = Checks.rules, path = RENEWALS,
 		edits = { { "action.special_active_at_start == true", "action.special_active_at_start ~= nil" } } },
 	{ name = "a new state starts with stacks", check = Checks.rules, path = STATUS,
-		edits = { { "hit_n = filled(TIMER.slots, 0)", "hit_n = filled(TIMER.slots, 10)" } } },
+		edits = { { "seen_n = filled(TIMER.slots, 0)", "seen_n = filled(TIMER.slots, 10)" } } },
 	{ name = "a reused state keeps its stacks", check = Checks.rules, path = STATUS,
-		edits = { { "hits[slot], hit_n[slot], hit_start[slot], hit_wait[slot] = false, 0, false, false",
-			"hits[slot], hit_start[slot], hit_wait[slot] = false, false, false" } } },
+		edits = { { "hits[slot], seen_n[slot], seen_start[slot], hit_wait[slot] = false, 0, false, false",
+			"hits[slot], seen_start[slot], hit_wait[slot] = false, false, false" } } },
 
 	-- The blessings.
 	{ name = "a blessing renews one below its maximum", check = Checks.rules, path = RENEWALS,
@@ -1615,7 +1726,7 @@ Checks.MUTANTS = {
 	{ name = "the crowbar's push follow-up counts", check = Checks.rules, path = RENEWALS,
 		edits = { { "entry.damage_profile.name ~= \"light_crowbar_tank\" and\n", "\n" } } },
 	{ name = "the drone makes everyone brittle", check = Checks.rules, path = RENEWALS,
-		edits = { { "\t\t\t\t\t\t(not rule.elite or is_elite(entry.attacked_unit))\n", "\t\t\t\t\t\ttrue\n" } } },
+		edits = { { " and (not rule.elite or is_elite(entry.attacked_unit))\n", "\n" } } },
 	{ name = "every dog's pounce makes brittle", check = Checks.rules, path = RENEWALS,
 		edits = { { "from = 16, talent = \"adamant_dog_applies_brittleness\" }", "from = 16 }" } } },
 	{ name = "an item is read at every hit", check = Checks.blessings, path = RENEWALS,
@@ -1641,33 +1752,49 @@ Checks.MUTANTS = {
 	{ name = "a trait the game no longer has is read", check = Checks.rules, path = RENEWALS, raises = true,
 		edits = { { "trait_item and rawget(TRAIT_TEMPLATES, trait_item.trait)", "rawget(TRAIT_TEMPLATES, trait_item.trait)" } } },
 
+	-- Errors.
+	{ name = "an error in a question about an attacker reaches the HUD", check = Checks.errors, path = RENEWALS, raises = true,
+		edits = { { "local ok, fits = pcall(asked, rule, entry, n)", "local ok, fits = true, asked(rule, entry, n)" } } },
+	{ name = "the questions go on after an error", check = Checks.errors, path = RENEWALS,
+		edits = { { "\tATTACKERS_OFF = true\n", "" } } },
+	{ name = "an error in a question turns every rule off", check = Checks.errors, path = RENEWALS,
+		edits = { { "\tATTACKERS_OFF = true\n", "\tATTACKERS_OFF, BY_PROFILE = true, {}\n" } } },
+	{ name = "damage profiles that cannot be loaded are an error", check = Checks.errors, path = RENEWALS, raises = true,
+		edits = { { "local ok, profiles = pcall(DAMAGE_PROFILES)", "local ok, profiles = true, DAMAGE_PROFILES()" } } },
+	{ name = "the reports of a frame with an error are read again", check = Checks.records, path = RECORDS,
+		edits = { { "\tst.ring_idx = write_index\n\n\tfor _ = 1, count do\n", "\tfor _ = 1, count do\n" },
+			{ "\t\tidx = idx % RING_SIZE + 1\n\tend\n", "\t\tidx = idx % RING_SIZE + 1\n\tend\n\n\tst.ring_idx = write_index\n" } } },
+
 	-- A removal.
 	{ name = "a removal keeps the hits", check = Checks.drains, path = STATUS,
 		edits = { { "hits[slot] = hits[slot] and now and now - duration or false\n", "" } } },
 	{ name = "a hit after a removal counts at once", check = Checks.drains, path = STATUS,
-		edits = { { "hit_wait[slot] = now and now + S_INTERVAL[s] + STALL_SLACK or false", "hit_wait[slot] = false" } } },
+		edits = { { "hit_wait[slot] = now and now + S_INTERVAL[s] + REMOVAL_SLACK or false", "hit_wait[slot] = false" } } },
 	{ name = "the wait is as short as an interval", check = Checks.drains, path = STATUS,
-		edits = { { "now + S_INTERVAL[s] + STALL_SLACK or false", "now + S_INTERVAL[s] - 0.05 or false" } } },
+		edits = { { "now + S_INTERVAL[s] + REMOVAL_SLACK or false", "now + S_INTERVAL[s] - 0.05 or false" } } },
 	{ name = "every source waits for Burn's interval", check = Checks.drains, path = STATUS,
-		edits = { { "now + S_INTERVAL[s] + STALL_SLACK or false", "now + 0.5 + STALL_SLACK or false" } } },
+		edits = { { "now + S_INTERVAL[s] + REMOVAL_SLACK or false", "now + 0.5 + REMOVAL_SLACK or false" } } },
 	{ name = "a hit in the wait is forgotten", check = Checks.drains, path = STATUS,
 		edits = { { "\t\t\t\t\t\twindow = 0\n\t\t\t\t\telse\n\t\t\t\t\t\thit = false\n",
 			"\t\t\t\t\t\twindow = 0\n\t\t\t\t\telse\n\t\t\t\t\t\thit, st.hits[slot] = false, false\n" } } },
 	{ name = "the wait never ends", check = Checks.drains, path = STATUS,
 		edits = { { "elseif not wait or now >= wait then", "elseif not wait then" } } },
 	{ name = "a stack gained leaves the wait", check = Checks.drains, path = STATUS,
-		edits = { { "hit_start[slot], hit_wait[slot] = start or false, false\n", "hit_start[slot] = start or false\n" } } },
+		edits = { { "seen_start[slot], hit_wait[slot] = start or false, false\n", "seen_start[slot] = start or false\n" } } },
 	{ name = "a new copy with fewer stacks is a removal", check = Checks.drains, path = STATUS,
-		edits = { { "\t\t\t\tif start ~= hit_start[slot] then\n",
-			"\t\t\t\tif start ~= hit_start[slot] and stacks >= hit_n[slot] then\n" } } },
+		edits = { { "\t\t\t\tif start ~= seen_start[slot] then\n",
+			"\t\t\t\tif start ~= seen_start[slot] and stacks >= seen_n[slot] then\n" } } },
 	{ name = "a reused state keeps its wait", check = Checks.drains, path = STATUS,
-		edits = { { "hits[slot], hit_n[slot], hit_start[slot], hit_wait[slot] = false, 0, false, false",
-			"hits[slot], hit_n[slot] = false, 0" } } },
+		edits = { { "hits[slot], seen_n[slot], seen_start[slot], hit_wait[slot] = false, 0, false, false",
+			"hits[slot], seen_n[slot] = false, 0" } } },
 	{ name = "the removals are not counted from poll to poll", check = Checks.drains, path = STATUS,
-		edits = { { "hit_n[slot], wait = stacks, hit_wait[slot]", "hit_n[slot], wait = math.max(stacks, hit_n[slot]), hit_wait[slot]" } } },
+		edits = { { "seen_n[slot], wait = stacks, hit_wait[slot]",
+			"seen_n[slot], wait = math.max(stacks, seen_n[slot]), hit_wait[slot]" } } },
+	{ name = "a late report of a stack gained makes a drain's window longer", check = Checks.drains, path = STATUS,
+		edits = { { "window <= 0 and kind == 1)", "window <= 0)" } } },
 	{ name = "a window's stack less is a removal", check = Checks.drains, path = STATUS,
-		edits = { { "elseif stacks < hit_n[slot] and S_KIND[s] == 2 then", "elseif stacks < hit_n[slot] then" },
-			{ "now + S_INTERVAL[s] + STALL_SLACK or false", "now + (S_INTERVAL[s] or 0) + STALL_SLACK or false" } } },
+		edits = { { "elseif stacks < seen_n[slot] and kind == 2 then", "elseif stacks < seen_n[slot] then" },
+			{ "now + S_INTERVAL[s] + REMOVAL_SLACK or false", "now + (S_INTERVAL[s] or 0) + REMOVAL_SLACK or false" } } },
 	{ name = "a removal makes a joined copy known", check = Checks.drains, path = STATUS,
 		edits = { { "hits[slot] = hits[slot] and now and now - duration or false", "hits[slot] = now and now - duration or false" } } },
 	{ name = "a removal makes a joined copy unknown again", check = Checks.drains, path = STATUS,
@@ -1677,7 +1804,7 @@ Checks.MUTANTS = {
 	{ name = "a joined copy in the wait counts from its arrival", check = Checks.drains, path = STATUS,
 		edits = { { "\t\t\t\t\telseif joined then\n\t\t\t\t\t\twindow = 0\n", "\t\t\t\t\telseif joined then\n" } } },
 	{ name = "a held drain turns to ?", check = Checks.drains, path = STATUS,
-		edits = { { "S_STALLS[s] = kind == 2 and cap == 1 and not S_SHORT[s]", "S_STALLS[s] = kind == 2 and not S_SHORT[s]" } } },
+		edits = { { "kind == 2 and cap == 1 and interval + REMOVAL_SLACK", "kind == 2 and interval + REMOVAL_SLACK" } } },
 
 	{ name = "a hit is dated on the main clock", check = Checks.records, path = RECORDS,
 		edits = { { "\t\t\thit_t = hit_t - (t - last_t) * 0.5\n", "\t\t\thit_t = t - (t - last_t) * 0.5\n" } } },

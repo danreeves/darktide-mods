@@ -28,8 +28,8 @@
 -- pause, Toxin's last template, Warpfire's stacks by default.
 --
 -- On a client (#157): Time (s) case by case against the reference (UT-12; Bleed, Burn, Warpfire and
--- Toxin timed as increment 14 gives them, support/timed_registry.lua), the silent points, the stall
--- counter per state and entry, the server's truth over the fake pair with latency, jitter and the
+-- Toxin timed as increment 14 gives them, support/timed_registry.lua), the silent points, a copy whose
+-- removal does not come, the server's truth over the fake pair with latency, jitter and the
 -- appliers' start offsets (the client's bounds, no "?" while a drain goes on), never "0" on either
 -- peer with every event and hot joins, the hot-join mark (copies that came with a join unknown until
 -- a stack add after it, with the pair and in a fuzz), one load hosting and then joining, a client's
@@ -319,11 +319,11 @@ local function states_differ(a, b, skip_time)
 end
 
 -- The fields of a state that hold one value per registry entry, and the one that holds entry indices.
-local BY_ENTRY = { "relevance", "on", "stacks", "name", "sig_percent", "percent", "time", "tstall", "shown_on",
-	"shown_text", "shown_color" }
+local BY_ENTRY = { "relevance", "on", "stacks", "name", "sig_percent", "percent", "time", "shown_on", "shown_text",
+	"shown_color" }
 -- Per slot of the renewing hits instead (db47550's engine had none): the hits, which no poll without a
 -- report writes, and what a client's polls keep of its copies.
-local BY_SLOT = { hits = true, hit_n = true, hit_start = true, hit_wait = true }
+local BY_SLOT = { hits = true, seen_n = true, seen_start = true, hit_wait = true }
 
 local function value_differs(x, y)
 	if type(x) == "table" and type(y) == "table" then
@@ -342,8 +342,7 @@ end
 -- The difference between state `a` of engine `ea` and state `b` of engine `eb`, whose registry has a
 -- subset of ea's entries: each of b's entries against a's entry of the same id (colours by value), a's
 -- other entries as a new state of `breed` has them, the active list and the signature by id, the
--- rest as it is. A per-entry field b's states lack (db47550's engine had no stall counter) is a's
--- as a new state has it, as are its hits, which no poll writes. Nil when there is none.
+-- rest as it is. a's hits are as a new state has them, as no poll writes them. Nil when there is none.
 local function states_differ_by_id(ea, a, eb, b, breed)
 	local ids_a, ids_b, index_a = ea.Status.IDS, eb.Status.IDS, ea.index
 	local fresh = ea.Status.new_state(breed, 0)
@@ -354,7 +353,7 @@ local function states_differ_by_id(ea, a, eb, b, breed)
 
 		by_entry[key] = true
 
-		for i = 1, y and eb.Status.COUNT or 0 do
+		for i = 1, eb.Status.COUNT do
 			local ia = index_a[ids_b[i]]
 
 			if value_differs(x[ia], y[i]) then
@@ -363,7 +362,7 @@ local function states_differ_by_id(ea, a, eb, b, breed)
 		end
 
 		for i = 1, ea.Status.COUNT do
-			if (y == nil or eb.index[ids_a[i]] == nil) and value_differs(x[i], fresh[key][i]) then
+			if eb.index[ids_a[i]] == nil and value_differs(x[i], fresh[key][i]) then
 				return string.format("%s[%s]: %s, a new state has %s", key, ids_a[i], tostring(x[i]),
 					tostring(fresh[key][i]))
 			end
@@ -417,20 +416,18 @@ end
 -- peer, now, join_until), right after the engine polled `st` on `fake`, returns id -> the encoded time
 -- the engine must give each active entry whose display is Time (s), at gameplay time `now` (default:
 -- the engine's), with a client's hot-join mark `join_until` (false or nil: none; Status.set_join_anchor's
--- time plus Ref.JOIN_GRACE). It runs a client's stall counters per state and entry, as the engine
--- does: an entry not active or not in Time (s) at a poll starts its counter again at its next.
--- model.note(st, report, t) gives the model an attack report on the enemy of `st` (Ref.note).
+-- time plus Ref.JOIN_GRACE). model.note(st, report, t) gives the model an attack report on the enemy of
+-- `st` (Ref.note).
 local function timer_model(t, engine)
 	local Ref = support(t, "timer_reference")
 	local Status = engine.Status
-	local budgets = Status.stall_budgets()
-	local facts, stalls = {}, setmetatable({}, { __mode = "k" })
+	local facts = {}
 
 	for name, template in pairs(engine.fixture.templates) do
 		facts[name] = Ref.facts(template)
 	end
 
-	local model = { Ref = Ref, facts = facts, budgets = budgets }
+	local model = { Ref = Ref, facts = facts }
 	local hits = setmetatable({}, { __mode = "k" })
 
 	function model.note(st, report, t_report)
@@ -440,14 +437,9 @@ local function timer_model(t, engine)
 
 	function model.poll(st, fake, peer, now, join_until)
 		local expected, active = {}, {}
-		local own, seen = stalls[st], hits[st] or Ref.memory()
+		local seen = hits[st] or Ref.memory()
 
 		now, hits[st] = now or engine.env:gameplay_time(), seen
-
-		if not own then
-			own = {}
-			stalls[st] = own
-		end
 
 		for k = 1, st.n do
 			active[st.list[k]] = true
@@ -459,9 +451,6 @@ local function timer_model(t, engine)
 			if entry.time then
 				local id = entry.id
 				local mode = entry.mode and (engine.mod:get(entry.mode[1]) or entry.mode[2])
-				local stall = own[id] or Ref.new_stall()
-
-				own[id] = stall
 
 				if active[i] and (mode and entry.text[mode] or entry.text._) == "time" then
 					local sources = {}
@@ -481,9 +470,7 @@ local function timer_model(t, engine)
 					end
 
 					expected[id] = Ref.encode(Ref.entry(entry.time == "drain" and "max" or "min", sources, peer,
-						join_until or false, stall, budgets[id]))
-				else
-					Ref.stall_inactive(stall)
+						join_until or false))
 				end
 			end
 		end
@@ -891,7 +878,8 @@ return {
 				if entry.text.time == "time" then
 					t.eq(values[s].duration, template.duration or false, name .. "'s duration")
 					t.eq(values[s].kind, template.duration and entry.time or false, name .. "'s kind")
-					t.eq(values[s].drain, entry.time == "drain" and template.duration ~= nil, name .. " drains")
+					t.eq(template.interval_stack_removal == true, entry.time == "drain" and template.duration ~= nil,
+						name .. " drains")
 				else
 					t.eq(values[s].kind, false, name .. ": no Time (s)")
 				end
@@ -1321,8 +1309,7 @@ return {
 		end
 
 		t.same(record, { id = "damage_taken", name = banner, rule = "product", op = "switch", tiers = { 1.15, 1.3 }, cap = 1,
-			duration = false, kind = false, interval = false, drain = false, short = false, pause = false, silent = 1,
-			off = false })
+			duration = false, kind = false, interval = false, pause = false, silent = 1, off = false })
 		fake:add(banner, 0)
 		fake:add("bleed", 0, 2)
 		engine:poll(st, fake)
@@ -2045,8 +2032,8 @@ return {
 		-- Decision D5 of increment 14: a drain, as every DoT's; increment 13 counted stacks x 1 s.
 		t.eq(entry.time, "drain")
 		t.eq(entry.seconds_per_stack, nil)
-		t.same({ record.kind, record.duration, record.interval, record.drain, record.short, record.pause, record.silent },
-			{ "drain", holy.duration, holy.interval, true, true, true, holy.max_stacks_cap },
+		t.same({ record.kind, record.duration, record.interval, record.pause, record.silent },
+			{ "drain", holy.duration, holy.interval, true, holy.max_stacks_cap },
 			"the engine's reading of the fixture")
 		t.eq(holy.duration, 1)
 		t.eq(holy.interval, 1)
@@ -3352,7 +3339,7 @@ return {
 		t.eq(other.calls["buff:duration"], nil, "no duration() outside Time (s)")
 	end },
 
-	{ "Time (s) on a client, case by case: windows below and at their silent points, floors, drains short and long, the tail, the pause (UT-12)",
+	{ "Time (s) on a client, case by case: windows below and at their silent points, floors, drains, a copy run out, the pause (UT-12)",
 		function(t)
 		local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t) })
 		local model = timer_model(t, engine)
@@ -3379,8 +3366,8 @@ return {
 			d.infinite, buff._infinite_duration_enabled = paused == true, paused == true
 		end
 
-		-- A poll: every timed entry as the reference model gives it (its stall counters too), and entry
-		-- `id`'s `value` (within 1e-9) and text.
+		-- A poll: every timed entry as the reference model gives it, and entry `id`'s `value` (within 1e-9)
+		-- and text.
 		local function check(id, value, text, label)
 			engine:poll(st, fake)
 
@@ -3406,7 +3393,7 @@ return {
 		-- Shock). At it, where the server renews without a message, an estimate, as the renewals are seen as
 		-- hits; a copy run out for a second (progress 0) is unknown, as the server renewed it unseen (its
 		-- copy stays until the removal arrives); up to 0.6 s after its end, when a removal is still on its
-		-- way, it is about to end.
+		-- way, it is about to end: a number below the silent point, an estimate at it.
 		set("increase_damage_received_while_staggered", 7, 0.5)
 		check("skullcrusher", 2.5, "3", "Skullcrusher at 7")
 		set("increase_damage_received_while_staggered", 8, 0.5)
@@ -3415,7 +3402,7 @@ return {
 		set("increase_damage_received_while_staggered", 3, 0)
 		check("skullcrusher", true, "?", "Skullcrusher's copy run out")
 
-		for _, case in ipairs({ { 0, 3, -0.001, "~1" }, { 0.59, 3, -0.001, "~1" }, { 0.61, 3, true, "?" },
+		for _, case in ipairs({ { 0, 3, 0.001, "1" }, { 0.59, 3, 0.001, "1" }, { 0.61, 3, true, "?" },
 			{ 0.3, 8, -0.001, "~1" }, { 0.61, 8, true, "?" } }) do
 			local copy = fake:instance("increase_damage_received_while_staggered")
 
@@ -3448,11 +3435,11 @@ return {
 		set("rending_debuff_medium", 1, 0.8)
 		check("brittleness", 3, "3", "3 s before an estimate of 4 s")
 		set("rending_debuff_medium", 1, 0)
-		check("brittleness", true, "?", "with a copy run out, a floor of 0")
+		check("brittleness", true, "?", "3 s beside a copy run out for a second")
 		fake:clear()
 
-		-- Drains: an estimate, the window and an interval per stack. A window of 2 s or less always,
-		-- at the cap too: Bleed's 1.5 s at 16, Sanctification's 1 s at 20.
+		-- Drains: an estimate, the window and an interval per stack, at the cap too: Bleed's 1.5 s at 16,
+		-- Sanctification's 1 s at 20.
 		set("bleed", 16, 0.5)
 		check("bleed", -(0.75 + 16 * 0.5), "~9", "Bleed at its cap")
 		set("holy", 20, 0.5)
@@ -3470,11 +3457,20 @@ return {
 		end
 
 		-- Phosphor Burn's cap is 1, but a client sees its renewals as hits (test_renewals.lua): its 20 s
-		-- window counts, its tail is one interval.
+		-- window counts. Once it is over, one stack needs nothing for certain: its last interval for as long
+		-- as its removal can take, that interval and 0.4 s, then unknown.
 		set("phosphor_burn", 1, 0.5)
 		check("phosphor_burn", -10.55, "~11", "Phosphor Burn's window")
-		set("phosphor_burn", 1, 0)
-		check("phosphor_burn", -0.55, "~1", "Phosphor Burn's tail")
+
+		for _, case in ipairs({ { 0, -0.55, "~1" }, { 0.94, -0.55, "~1" }, { 0.96, true, "?" } }) do
+			local copy = fake:instance("phosphor_burn")
+
+			set("phosphor_burn", 1, 0)
+			copy.__d.start, copy._start_time = -20 - case[1], -20 - case[1]
+			check("phosphor_burn", case[2], case[3], string.format("Phosphor Burn, over for %.2f s", case[1]))
+		end
+
+		fake:remove("phosphor_burn", 1)
 		-- Burn and Warpfire: silent from 1 stack (silent_at), so always counted from the hits.
 		set("flamer_assault", 5, 0.5)
 		check("burn", -4.5, "~5", "Burn's window")
@@ -3484,8 +3480,8 @@ return {
 		check("warpfire", -(1.6 + 2.25), "~4", "Warpfire's window")
 		set("warp_fire", 3, 0)
 		check("warpfire", -2.25, "~3", "Warpfire's window over")
-		-- Toxin, the last to end: 3.5 s of neurotoxin_interval_buff over neurotoxin_interval_buff2's 1.925;
-		-- neurotoxin_interval_buff3 is an estimate at its silent point 2 too, the longest at 10 stacks.
+		-- Toxin, the last to end: 3.5 s of neurotoxin_interval_buff over neurotoxin_interval_buff2's 1.925,
+		-- then neurotoxin_interval_buff3 at 10 stacks.
 		set("neurotoxin_interval_buff", 3, 0.5)
 		set("neurotoxin_interval_buff2", 5, 0.5)
 		check("toxin", -(2 + 3 * 0.5), "~4", "Toxin, the longest")
@@ -3524,12 +3520,12 @@ return {
 		local Ref = support(t, "timer_reference")
 		local templates = new_engine(t).fixture.templates
 		local engine = new_engine(t, { registry = timed_registry(t) })
-		local owners = { flamer_assault = "burn", warp_fire = "warpfire", neurotoxin_interval_buff3 = "toxin",
-			rending_debuff_medium = "brittleness" }
+		local owners = { flamer_assault = "burn", warp_fire = "warpfire", rending_debuff_medium = "brittleness" }
 		local seen = 0
 
-		-- The four of increment 14's design (section 3.1): the appliers' maxima below the caps.
-		t.same(Ref.SILENT_AT, { flamer_assault = 1, warp_fire = 1, neurotoxin_interval_buff3 = 2, rending_debuff_medium = 1 })
+		-- The appliers' maxima below the caps, but Toxin's, which has no hits to count from (increment 14's
+		-- design, section 3.1).
+		t.same(Ref.SILENT_AT, { flamer_assault = 1, warp_fire = 1, rending_debuff_medium = 1 })
 
 		for _, registry in ipairs({ engine.Status.DEFAULT_REGISTRY, engine.Status.REGISTRY }) do
 			for _, entry in ipairs(registry) do
@@ -3541,7 +3537,7 @@ return {
 			end
 		end
 
-		t.eq(seen, 4 + 4, "the registry's four (Burn, Warpfire, Toxin, Brittleness), and timed_registry's")
+		t.eq(seen, 3 + 3, "the registry's three (Burn, Warpfire, Brittleness), and timed_registry's")
 
 		for name, k in pairs(Ref.SILENT_AT) do
 			local template = templates[name]
@@ -3559,26 +3555,10 @@ return {
 		end
 	end },
 
-	{ "a client's stall counter: for one stack at most, per state and entry, set in the tail, unknown after its polls; several stacks hold (UT-12)",
+	{ "a client's drain whose window is over: one stack is about to end for its interval and 0.4 s, then unknown until a hit, each enemy's by its own copy; several stacks hold (UT-12)",
 		function(t)
-		local Ref = support(t, "timer_reference")
 		local engine = new_engine(t, { registry = timed_registry(t), settings = all_timed(t) })
 		local model = timer_model(t, engine)
-		local Status = engine.Status
-		local facts = model.facts
-
-		-- The budget: Phosphor Burn's interval and 0.4 s of jitter, in whole polls; every other drain holds
-		-- several stacks or has a short window.
-		for _, budgets in ipairs({ Status.stall_budgets(), new_engine(t).Status.stall_budgets() }) do
-			t.same(budgets, { bleed = false, chordclaw_bleed = false, burn = false, phosphor_burn = 10,
-				sanctification = false, warpfire = false, toxin = false, stagger = false, brittleness = false,
-				damage_taken = false, melee_damage_taken = false, skullcrusher = false, thunderstrike = false,
-				empyric_shock = false, electrocuted = false, weapon_malfunction = false })
-		end
-
-		t.eq(Ref.stall_budget({ facts.phosphor_burn }), 10, "the reference's Phosphor Burn")
-		t.eq(Ref.stall_budget({ facts.flamer_assault }), false, "the reference's Burn")
-
 		local fakes, states = {}, {}
 
 		for k = 1, 2 do
@@ -3586,94 +3566,62 @@ return {
 			states[k] = engine:state()
 		end
 
-		local function set(fake, name, n, p)
-			local buff = fake:instance(name)
-
-			if not buff then
-				fake:add(name, 0)
-				buff = fake:instance(name)
-			end
-
-			buff.__d.stacks, buff._template_context.stack_count = n, n
-			buff.__d.progress, buff._duration_progress = p, p
-		end
-
-		-- Polls enemy k and returns entry id's text, after checking every time against the model.
-		local function poll(k, id)
+		-- Polls enemy k at `now` and returns entry id's text, after checking every time against the model.
+		local function poll(now, k, id)
+			engine:at(now, fakes[k])
 			engine:poll(states[k], fakes[k])
 
 			for other, time in pairs(model.poll(states[k], fakes[k], "client")) do
-				t.eq(states[k].time[engine.index[other]], time, other .. " on enemy " .. k)
+				t.eq(states[k].time[engine.index[other]], time, string.format("%s on enemy %d at %.1f", other, k, now))
 			end
 
 			return engine:present(states[k], id).text
 		end
 
-		-- Phosphor Burn's tail on enemy 1: the counter is set at the first tail poll (the window phase
-		-- leaves it false), counts 10 polls down, and its time is unknown at 0. Enemy 2's tail starts 3
-		-- polls later: its own counter, in the same load and the same polls.
-		local i = engine.index.phosphor_burn
-
-		set(fakes[1], "phosphor_burn", 1, 0.2)
-		t.eq(poll(1, "phosphor_burn"), "~5", "the window phase")
-		t.eq(states[1].tstall[i], false, "no counter in the window phase")
-		set(fakes[1], "phosphor_burn", 1, 0)
-
-		local texts = { {}, {} }
+		-- Phosphor Burn's 20 s are over at 30 s on enemy 1 and at 30.3 s on enemy 2, whose polls come between
+		-- the first one's.
+		fakes[1]:add("phosphor_burn", 10)
+		fakes[2]:add("phosphor_burn", 10.3)
+		t.eq(poll(26, 1, "phosphor_burn"), "~5", "the window")
 
 		for k = 1, 14 do
-			if k == 4 then
-				set(fakes[2], "phosphor_burn", 1, 0)
-			end
+			local now = 30 + k / 10
 
-			texts[1][k] = poll(1, "phosphor_burn")
-			texts[2][k] = k >= 4 and poll(2, "phosphor_burn") or nil
+			t.eq(poll(now, 1, "phosphor_burn"), k <= 9 and "~1" or "?", string.format("enemy 1 at %.1f", now))
+			t.eq(poll(now, 2, "phosphor_burn"), k <= 12 and "~1" or "?", string.format("enemy 2 at %.1f", now))
 		end
 
-		for k = 1, 14 do
-			t.eq(texts[1][k], k <= 10 and "~1" or "?", "enemy 1, tail poll " .. k)
-			t.eq(texts[2][k], k >= 4 and (k <= 13 and "~1" or "?") or nil, "enemy 2, tail poll " .. k - 3)
-		end
-
-		t.eq(states[1].tstall[i], 0)
-
-		-- The window again: no counter; an entry that was not active, or not in Time (s), at the last poll
-		-- starts it again.
-		set(fakes[1], "phosphor_burn", 1, 0.1)
-		t.eq(poll(1, "phosphor_burn"), "~3", "the window again")
-		t.eq(states[1].tstall[i], false)
-		set(fakes[1], "phosphor_burn", 1, 0)
-
-		for _ = 1, 10 do
-			poll(1, "phosphor_burn")
-		end
-
-		t.eq(poll(1, "phosphor_burn"), "?")
+		-- Unknown for as long as nothing changes, also when it was out of Time (s) in between.
 		engine:set("phosphor_burn_display", "icon_only")
-		poll(1, "phosphor_burn")
+		poll(31.5, 1, "phosphor_burn")
 		engine:set("phosphor_burn_display", "time")
-		t.eq(poll(1, "phosphor_burn"), "~1", "back in Time (s): counting from the budget")
-		t.eq(states[1].tstall[i], 10)
-		fakes[1]:clear()
-		poll(1, "phosphor_burn")
-		set(fakes[1], "phosphor_burn", 1, 0)
-		t.eq(poll(1, "phosphor_burn"), "~1", "active again: counting from the budget")
+		t.eq(poll(31.6, 1, "phosphor_burn"), "?", "back in Time (s)")
 
-		-- Toxin's and Chordclaw Bleed's stacks in their tails: what they still need, however long.
-		local fake = fakes[2]
+		-- A hit ends it, on its own enemy; so does another copy.
+		local blast = { profile = "phosphor_pistol_backblast_explosion", damage = 0, result = "damaged", type = "explosion" }
 
-		fake:clear()
-		poll(2, "toxin")
-		set(fake, "neurotoxin_interval_buff3", 4, 0)
-		set(fake, "bleed_long", 5, 0)
+		engine:note(states[1], blast, 31.7)
+		model.note(states[1], blast, 31.7)
+		t.eq(poll(31.8, 1, "phosphor_burn"), "~21", "hit again")
+		t.eq(poll(31.8, 2, "phosphor_burn"), "?", "the other enemy was not hit")
+		fakes[2]:clear()
+		poll(31.9, 2, "phosphor_burn")
+		fakes[2]:add("phosphor_burn", 32)
+		t.eq(poll(32.1, 2, "phosphor_burn"), "~21", "another copy")
+		fakes[2]:clear()
+
+		-- Toxin's and Chordclaw Bleed's stacks, their windows of 2.6 and 9.5 s over: what they still need,
+		-- however long.
+		fakes[2]:add("neurotoxin_interval_buff3", 40, 4)
+		fakes[2]:add("bleed_long", 40, 5)
 
 		for k = 1, 20 do
-			set(fake, "neurotoxin_interval_buff2", 1 + k % 2, 0.5)
-			t.eq(poll(2, "toxin"), "~2", "4 stacks of Toxin, tail poll " .. k)
-			t.eq(engine:present(states[2], "chordclaw_bleed").text, "~2", "5 stacks of Chordclaw Bleed, tail poll " .. k)
-		end
+			local now = 49.5 + k / 10
 
-		t.eq(states[2].tstall[engine.index.toxin], false)
+			t.eq(poll(now, 2, "toxin"), "~2", string.format("4 stacks of Toxin at %.1f", now))
+			t.eq(engine:present(states[2], "chordclaw_bleed").text, "~2", string.format("5 stacks of Chordclaw Bleed at %.1f",
+				now))
+		end
 	end },
 
 	{ "the sources in Time (s) without rules for their hits are the known ones (UT-12)", function(t)
@@ -3694,7 +3642,7 @@ return {
 			"neurotoxin_interval_buff", "neurotoxin_interval_buff2", "neurotoxin_interval_buff3" })
 	end },
 
-	{ "a client's stall budget holds Phosphor Burn's tail through 0.3 s of jitter: no ? before its removal (UT-12)",
+	{ "Phosphor Burn on a client is not unknown before its removal, with up to 0.3 s of jitter (UT-12)",
 		function(t)
 		local Scenarios = scenarios_of(t)
 		local tails, longest = 0, 0
@@ -3876,8 +3824,7 @@ return {
 				if roll < 5 then
 					-- Applications as the appliers make them: a burn or a shotgun shell's start ahead, a
 					-- multiplier from its owner (another player's only on Sanctification, whose bound counts
-					-- its window: another player's longer burn reads short on a client until its stall
-					-- counter turns it to "?").
+					-- its window: another player's longer burn reads short on a client, then "?").
 					local count, own = 1 + rnd(3), rnd(2) == 0
 					local stat = BURNING[name] and rnd(4) == 0 and (rnd(2) == 0 and 1.4 or 2.6) or nil
 					local offset = f.offset > 0 and rnd(1001) / 1000 * f.offset or 0
@@ -4000,9 +3947,8 @@ return {
 						if active and value == true then
 							totals.unknown = totals.unknown + 1
 
-							-- A drain whose copies are in step (once the messages of its last change arrived), not
-							-- paused and not at their silent points: its removals keep coming, so the stall counter
-							-- must not call it unknown.
+							-- A drain whose copies are in step (once the messages of its last change arrived) and not
+							-- paused: its removals keep coming, so it must not be called unknown.
 							if DRAIN[id] then
 								local legit, in_step = false, true
 
@@ -4010,7 +3956,7 @@ return {
 									local copy = pair.client:instance(n)
 
 									if copy and copy.__d.stacks > 0 then
-										legit = legit or Ref.source(facts[n], Ref.read(copy), "client") == Ref.UNKNOWN
+										legit = legit or facts[n].pause and Ref.read(copy).paused
 										in_step = in_step and not stale[n]
 									end
 								end
@@ -4031,7 +3977,8 @@ return {
 
 									n, I, o = n + copy.__d.stacks, math.max(I, fn.interval), math.max(o, fn.offset)
 
-									if stale[name_] and fn.short then
+									-- A window of 2 s or less renewed unseen hides at most itself.
+									if stale[name_] and templates[name_].duration <= 2 then
 										local server = pair.server:instance(name_)
 
 										unseen = math.max(unseen, server and Ref.read(server).duration or 0)
@@ -4074,7 +4021,7 @@ return {
 											list[#list + 1] = { frame = frame, v = value, kind = "window", n = copy.__d.stacks, I = 0,
 												o = facts[name_].offset, unseen = 0 }
 
-											if value == -Ref.MIN_LEFT then
+											if math.abs(value) == Ref.MIN_LEFT then
 												totals.ending = totals.ending + 1
 											elseif value > 0 then
 												totals.exact = totals.exact + 1
@@ -4093,9 +4040,9 @@ return {
 			end
 		end
 
-		-- 4,727 polls of each peer, 27,094 frames checked against the client's ends; 4,136 exact windows, 315
-		-- at their silent points, 28 about to end and 13,159 estimated drains kept (690 with a short window
-		-- renewed unseen), 8,983 unknown times, 7,879 polls of long windows renewed unseen.
+		-- 4,725 polls of each peer, 27,713 frames checked against the client's ends; 4,083 exact windows, 314
+		-- at their silent points, 27 about to end and 13,392 estimated drains kept (686 with a short window
+		-- renewed unseen), 8,864 unknown times, 7,599 polls of long windows renewed unseen.
 		t.ok(totals.polls > 4000 and totals.checked > 15000, string.format("polls %d, frames checked %d",
 			totals.polls, totals.checked))
 		t.ok(totals.ending > 5, "windows about to end: " .. totals.ending)
@@ -4724,7 +4671,7 @@ return {
 		t.eq(texts.brittleness, "5", "and so does Brittleness's")
 
 		-- The client's first bind at 4.5 s marks it: every copy that started up to 2 s later is unknown,
-		-- windows (with a floor of 0, so Brittleness is unknown too) and drains, short ones included.
+		-- windows (one of which may end first, so Brittleness is unknown too) and drains.
 		Status.set_join_anchor(4.5)
 		join_until = 4.5 + Ref.JOIN_GRACE
 		run_to(4.6)
@@ -5619,8 +5566,8 @@ return {
 		t.ok(st.time[engine.index.phosphor_burn] < 0, "Phosphor Burn's estimate")
 
 		-- A client's rules (Status.set_peer): Skullcrusher below and at its silent point, Brittleness's
-		-- minimum with rending_debuff_medium's estimate, the drains' estimates, and their tails, where the
-		-- stall counter turns Phosphor Burn's time to "?" and back. Chordclaw Bleed loses and gains stacks
+		-- minimum with rending_debuff_medium's estimate, the drains' estimates, and their windows over, where
+		-- Phosphor Burn's time turns to "?" and back. Chordclaw Bleed loses and gains stacks
 		-- with a hit in between, so a removal ends its hits and a stack its wait.
 		local classes = { exact = 0, estimate = 0, unknown = 0 }
 
@@ -6027,8 +5974,8 @@ return {
 		t.eq(drain_changes, 19, "visibility changes: one a stack and the removal, none for the time alone")
 		t.eq(writes("stacks", true, 18, 1080), 19, "writes in Stacks: one a stack and the removal")
 
-		-- On a client: Phosphor Burn's one stack in its copy's window, "~11", then in the copy's tail "~1", until
-		-- the stall counter's "?": a write for each, and no visibility window, as its stack stays.
+		-- On a client: Phosphor Burn's one stack in its copy's window, "~11", then at its end "~1", until its
+		-- removal is overdue, "?": a write for each, and no visibility change, as its stack stays.
 		engine = new_engine(t, { settings = { phosphor_burn_display = "time" } })
 		Status = engine.Status
 
@@ -6036,16 +5983,13 @@ return {
 		local texts, visible = {}, 0
 
 		client:add("phosphor_burn", 0)
-		client:set_progress("phosphor_burn", 0.5, 0)
+		engine:at(10, client)
 		t.eq(engine:poll(flips, client), true, "it appears")
 		t.eq(engine:present(flips, "phosphor_burn").text, "~11")
 		Status.mark_shown(flips)
 
-		for k = 1, 14 do
-			if k == 3 then
-				client:set_progress("phosphor_burn", 0, 0)
-			end
-
+		for k = 1, 20 do
+			engine:at(19.6 + k / 10, client)
 			visible = visible + (engine:poll(flips, client) and 1 or 0)
 
 			if flips.dirty then
@@ -6924,7 +6868,7 @@ return {
 		t.ok(polls > seeds * 50, "polls: " .. polls)
 	end },
 
-	{ "an entry with one timed source takes the short path, a drain on a host and a window on either peer, and gives what combine_time's loops give for every class, time, floor, stack count and stamp",
+	{ "an entry with one timed source takes the short path and gives what combine_time's loops give for every class, time, floor, stack count and stamp",
 		function(t)
 		local settings = {}
 
@@ -6942,7 +6886,7 @@ return {
 			upvalue(combine_time, "S_FLOOR")
 		local nan, huge = 0 / 0, math.huge
 
-		-- The poll's stamp and the peer's rules, as read_time leaves them (T_GEN, T_SERVER).
+		-- The poll's stamp, as read_time leaves it (T_GEN).
 		local function set_upvalue(name, value)
 			for k = 1, debug.getinfo(combine_time, "u").nups do
 				if debug.getupvalue(combine_time, k) == name then
@@ -6963,10 +6907,10 @@ return {
 		-- the short path and through the loops (E_SOLO false), which must agree; NaN equals NaN.
 		local compared = 0
 
-		local function compare(i, s, peer)
+		local function compare(i, s)
 			for _, stamp in ipairs({ gen, gen - 1 }) do
 				for _, stacks in ipairs({ 1, 3, 0, -1, nan }) do
-					for q = 0, 4 do
+					for q = 0, 3 do
 						for _, left in ipairs({ 2.5, 0.001, 0, -1, huge, nan }) do
 							for _, floor in ipairs({ 0, 1, 3, huge }) do
 								S_GEN[s], S_STACKS[s], S_Q[s], S_LEFT[s], S_FLOOR[s] = stamp, stacks, q, left, floor
@@ -6980,9 +6924,9 @@ return {
 								E_SOLO[i] = s
 
 								if not (short == loops or short ~= short and loops ~= loops) then
-									t.fail(string.format("%s on a %s: stamp %d, stacks %s, class %d, seconds %s, floor %s: %s, " ..
-										"the loops %s", Status.IDS[i], peer, stamp, tostring(stacks), q, tostring(left),
-										tostring(floor), tostring(short), tostring(loops)))
+									t.fail(string.format("%s: stamp %d, stacks %s, class %d, seconds %s, floor %s: %s, the loops %s",
+										Status.IDS[i], stamp, tostring(stacks), q, tostring(left), tostring(floor), tostring(short),
+										tostring(loops)))
 								end
 
 								compared = compared + 1
@@ -6993,36 +6937,27 @@ return {
 			end
 		end
 
-		-- A drain on a host (a client's drains take their own loop, which runs the stall counter), a
-		-- window on both peers (its loop has no peer rule).
-		local kinds = { host = {}, client = {} }
+		local kinds = { 0, 0 }
 
-		for _, peer in ipairs({ "host", "client" }) do
-			set_upvalue("T_SERVER", peer == "host")
+		for i = 1, Status.COUNT do
+			local s = E_SOLO[i]
 
-			for i = 1, Status.COUNT do
-				local s, kind = E_SOLO[i], E_TIME_KIND[i]
-
-				if s and (peer == "host" or kind == 1) then
-					kinds[peer][kind] = (kinds[peer][kind] or 0) + 1
-					compare(i, s, peer)
-				end
+			if s then
+				kinds[E_TIME_KIND[i]] = kinds[E_TIME_KIND[i]] + 1
+				compare(i, s)
 			end
 		end
 
 		-- Drains (Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Sanctification, Warpfire) and windows
 		-- (Skullcrusher, Thunderstrike, Empyric Shock); Toxin and Brittleness have more sources.
-		t.ok((kinds.host[2] or 0) >= 5 and (kinds.host[1] or 0) >= 3 and (kinds.client[1] or 0) >= 3, string.format(
-			"a host's drains %s and windows %s, a client's windows %s", tostring(kinds.host[2]), tostring(kinds.host[1]),
-			tostring(kinds.client[1])))
-		t.ok(compared > 14000, "compared: " .. compared)
+		t.ok(kinds[2] >= 6 and kinds[1] >= 3, string.format("single-source drains %d, windows %d", kinds[2], kinds[1]))
+		t.ok(compared > 8000, "compared: " .. compared)
 
 		-- Which path runs, which the comparisons above cannot tell: E_SOLO[i] pointed at another entry's
 		-- source x, which the loops never read (they walk E_FIRST[i] to E_LAST[i]), with other seconds
 		-- than the entry's own source s. Through the short path the entry gives x's seconds, through the
-		-- loops s's (a client's drain as an estimate). A drain takes the short path on a host only, a
-		-- window on both peers. A short path that found its source another way than through E_SOLO
-		-- would fail here and need another probe.
+		-- loops s's. A short path that found its source another way than through E_SOLO would fail here and
+		-- need another probe.
 		local E_FIRST, E_LAST = upvalue(combine_time, "E_FIRST"), upvalue(combine_time, "E_LAST")
 		local solo_sources = {}
 
@@ -7032,70 +6967,34 @@ return {
 			end
 		end
 
-		local taken = { host = { short = 0, loops = 0 }, client = { short = 0, loops = 0 } }
-		local solo_kinds = { 0, 0 }
-
 		for i = 1, Status.COUNT do
-			if E_SOLO[i] then
-				solo_kinds[E_TIME_KIND[i]] = solo_kinds[E_TIME_KIND[i]] + 1
-			end
-		end
+			local s = E_SOLO[i]
 
-		set_upvalue("T_ST", engine:state())
+			if s then
+				local x = false
 
-		for _, peer in ipairs({ "host", "client" }) do
-			set_upvalue("T_SERVER", peer == "host")
-
-			for i = 1, Status.COUNT do
-				local s, kind = E_SOLO[i], E_TIME_KIND[i]
-
-				if s then
-					local x = false
-
-					for _, other in ipairs(solo_sources) do
-						if not x and (other < E_FIRST[i] or other > E_LAST[i]) then
-							x = other
-						end
-					end
-
-					S_GEN[s], S_STACKS[s], S_Q[s], S_LEFT[s], S_FLOOR[s] = gen, 1, 1, 2.5, huge
-					S_GEN[x], S_STACKS[x], S_Q[x], S_LEFT[x], S_FLOOR[x] = gen, 1, 1, 4.25, huge
-
-					E_SOLO[i] = false
-
-					local loops = combine_time(i, gen)
-
-					E_SOLO[i] = x
-
-					local through_x = combine_time(i, gen)
-
-					E_SOLO[i] = s
-
-					local short = kind == 1 or peer == "host"
-					local name = string.format("%s (%s) on a %s", Status.IDS[i], kind == 2 and "a drain" or "a window", peer)
-					local own = kind == 2 and peer == "client" and -2.5 or 2.5
-
-					t.eq(loops, own, name .. ": the loops read the entry's own source")
-					t.eq(through_x, short and 4.25 or own, name .. (short and ": the short path" or ": the loops"))
-
-					-- The path taken, as observed.
-					if through_x == 4.25 then
-						taken[peer].short = taken[peer].short + 1
-					elseif through_x == own then
-						taken[peer].loops = taken[peer].loops + 1
+				for _, other in ipairs(solo_sources) do
+					if not x and (other < E_FIRST[i] or other > E_LAST[i]) then
+						x = other
 					end
 				end
+
+				S_GEN[s], S_STACKS[s], S_Q[s], S_LEFT[s], S_FLOOR[s] = gen, 1, 1, 2.5, huge
+				S_GEN[x], S_STACKS[x], S_Q[x], S_LEFT[x], S_FLOOR[x] = gen, 1, 1, 4.25, huge
+
+				E_SOLO[i] = false
+
+				local loops = combine_time(i, gen)
+
+				E_SOLO[i] = x
+
+				local through_x = combine_time(i, gen)
+
+				E_SOLO[i] = s
+				t.eq(loops, 2.5, Status.IDS[i] .. ": the loops read the entry's own source")
+				t.eq(through_x, 4.25, Status.IDS[i] .. ": the short path")
 			end
 		end
-
-		-- A host: every single-source entry short (6 drains, 3 windows); a client: the windows short, the
-		-- drains through the loops.
-		t.ok(solo_kinds[2] >= 6 and solo_kinds[1] >= 3, string.format("single-source drains %d, windows %d",
-			solo_kinds[2], solo_kinds[1]))
-		t.eq(taken.host.short, solo_kinds[1] + solo_kinds[2], "the short path on a host")
-		t.eq(taken.host.loops, 0, "the loops on a host")
-		t.eq(taken.client.short, solo_kinds[1], "the short path on a client")
-		t.eq(taken.client.loops, solo_kinds[2], "the loops on a client")
 	end },
 
 	{ "every planted defect in the engine and the packing is caught", function(t)

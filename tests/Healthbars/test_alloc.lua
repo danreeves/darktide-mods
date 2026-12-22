@@ -253,7 +253,7 @@ local KILL = {}
 -- rules (their _is_server), its copies stay when they run out, as a client's do until the server's
 -- removal arrives, and every other enemy's Chordclaw Bleed and Phosphor Burn are started again only
 -- every 600 frames, so they outlast their windows: Chordclaw Bleed holds what its stacks still need,
--- and Phosphor Burn's stall counter turns its estimate to "?". The records poll them (R3): due polls, slot
+-- and Phosphor Burn's time turns to "?". The records poll them (R3): due polls, slot
 -- writes at every countdown step, corpses polled through the post-kill time, the post-kill hide, and
 -- released entries' states and slot caches reused by the next spawn; every 500th frame a settings
 -- revision rewrites every lane member's slots, and every 150th one enemy is staggered for 1 s. The
@@ -747,8 +747,8 @@ local function measure_churn(t, is_server, element, numbers, status)
 
 		-- Skullcrusher counts down in Time (s) on the live enemies, and the drains of Sanctification and
 		-- Chordclaw Bleed show their times (the timer model): exact on the host, estimates on a client,
-		-- where some Chordclaw Bleeds hold their 6 x 0.375 s and Phosphor Burn's stalled tails show "?".
-		local counting, sanctified, bleeding, held, stalled = 0, 0, 0, 0, 0
+		-- where some Chordclaw Bleeds hold their 6 x 0.375 s and some Phosphor Burns that ran out show "?".
+		local counting, sanctified, bleeding, held, unknown = 0, 0, 0, 0, 0
 		local sign = is_server and 1 or -1
 
 		for i = 1, #churn.units do
@@ -768,7 +768,7 @@ local function measure_churn(t, is_server, element, numbers, status)
 					bleeding = bleeding + 1
 					held = held + (time == -2.25 and 1 or 0)
 				elseif id == "phosphor_burn" and time == true then
-					stalled = stalled + 1
+					unknown = unknown + 1
 				end
 			end
 		end
@@ -779,7 +779,7 @@ local function measure_churn(t, is_server, element, numbers, status)
 
 		if not is_server then
 			t.ok(held >= 5, where .. ": Chordclaw Bleed held on " .. held .. " enemies")
-			t.ok(stalled >= 5, where .. ": Phosphor Burn's stalled tail on " .. stalled .. " enemies")
+			t.ok(unknown >= 5, where .. ": Phosphor Burn unknown on " .. unknown .. " enemies")
 		end
 	else
 		t.eq(st.n_states, 0, where .. ": no status state")

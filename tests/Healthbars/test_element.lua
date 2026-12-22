@@ -690,6 +690,58 @@ test("turned on while spectating: the enable marks the game session in place of 
 	t.eq(status_text(w, Status, later, "skullcrusher"), "5", "Skullcrusher applied after the enable's mark")
 end)
 
+-- The reports are read by the element's update, and the spectator HUD has no element but the boss bars. So a
+-- client that spectates counts a boss's effects from their last stack alone, however often a teammate's hit
+-- renews them (the timer model's "Not while the player spectates", HealthbarsStatus.lua).
+test("a spectator's boss bar gets no hits: too low, then ?, never too high; the next player HUD's hits count", function(t)
+	local w = world(t, { is_server = false, buffs = true, buffs_on_gameplay_time = true,
+		settings = { phosphor_burn = true, phosphor_burn_display = "time", burn = true, burn_display = "time" } })
+	local Status, _, Renewals = w.runtime.get_status()
+	local boss = w:spawn({ features = {}, buff_options = { expire = false, is_server = false } })
+	local state = Status.new_state(w:breed(boss), 0)
+	local id_index = {}
+
+	for i = 1, Status.COUNT do
+		id_index[Status.IDS[i]] = i
+	end
+
+	-- `seconds` more, a teammate's backblast and flame on the boss once a second, and the boss bar polled every
+	-- 0.1 s, as HealthbarsCore.lua does.
+	local function fight(seconds)
+		for frame = 1, seconds * 60 do
+			if frame % 60 == 30 then
+				w:report(boss, { profile = "phosphor_pistol_backblast_explosion", attack_type = "explosion" })
+				w:report(boss, { profile = "default_flamer_assault", attack_type = "ranged" })
+			end
+
+			w:frame()
+
+			if frame % 6 == 0 then
+				w.template.refresh_boss_status()
+				Renewals.BOSS_STATES[boss] = state
+				Status.poll(state, w:buff_ext(boss), boss, 3)
+			end
+		end
+
+		return Status.present(state, id_index.phosphor_burn).text, Status.present(state, id_index.burn).text
+	end
+
+	local _, element = w:create_hud({ renderer_name = "spectator_hud_ui_renderer", peer_id = "me", local_player_id = 1 })
+
+	t.eq(element, nil, "the spectator HUD has no element")
+	w:add_buff(boss, "phosphor_burn")
+	w:add_buff(boss, "flamer_assault", 12)
+	t.same({ fight(2.5) }, { "~19", "~8" }, "2.5 s after the last stack")
+	t.same({ fight(8) }, { "~11", "~6" }, "10.5 s: Burn holds what its 12 stacks need")
+	t.same({ fight(12) }, { "?", "~6" }, "22.5 s: Phosphor Burn ran out")
+	t.eq(state.hits[Renewals.SLOT.phosphor_burn], false, "no hit noted")
+
+	-- Respawned: the player HUD's element reads the reports from its first frame on.
+	w:destroy_hud()
+	w:create_hud()
+	t.same({ fight(2.5) }, { "~21", "~10" }, "hit again")
+end)
+
 -- ---------------------------------------------------------------------------
 -- Update and draw
 -- ---------------------------------------------------------------------------
