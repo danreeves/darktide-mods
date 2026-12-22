@@ -16,13 +16,13 @@
 - **Localized enemy names** using the game's normal display names
 - **Safe localization fallback** that avoids showing internal ids or `<unlocalized ...>` text
 - **DoT indicators**
-  - **Bleed** stacks or icon-only display
+  - **Bleed** stacks, remaining time, or icon-only display
   - **Chordclaw Bleed** stacks or remaining time
-  - **Burn** stacks or icon-only display
+  - **Burn** stacks, remaining time, or icon-only display
   - **Phosphor Burn** icon or remaining time
   - **Sanctification** stacks, remaining time, or icon-only display
-  - **Warpfire / Soulblaze** stacks
-  - **Toxin** stacks or icon-only display
+  - **Warpfire / Soulblaze** stacks or remaining time
+  - **Toxin** stacks, remaining time, or icon-only display
 - **Debuff indicators**
   - **Brittleness indicator** (combined enemy-side rending, shown as equivalent stacks, total %, time, or icon-only)
   - **Electrocuted** (presence indicator covering the complete electrocution keyword group)
@@ -194,12 +194,13 @@ The vanilla boss indicators reuse the existing status settings:
 ### Display modes (per effect)
 Some effects have a display dropdown:
 - **Info label**: `Armour type` / `Enemy name`
-- **Bleed**: `Stacks` / `Icon only`
+- **Bleed**: `Stacks` / `Icon only` / `Time (s)`
 - **Chordclaw Bleed**: `Stacks` / `Time (s)`
-- **Burn**: `Stacks` / `Icon only`
+- **Burn**: `Stacks` / `Icon only` / `Time (s)`
 - **Phosphor Burn**: `Icon only` / `Time (s)` (defaults to `Icon only`)
 - **Sanctification**: `Stacks` / `Time (s)` / `Icon only`
-- **Toxin**: `Stacks` / `Icon only`
+- **Warpfire**: `Stacks` / `Time (s)`
+- **Toxin**: `Stacks` / `Icon only` / `Time (s)`
 - **Brittleness**: `Stacks` / `Icon + text %` / `Icon only` / `Time (s)`
 - **Stagger**: `Icon only` / `Time (s)` (defaults to `Time (s)`; the feature itself is disabled by default)
 - **Skullcrusher**: `Stacks` / `Percent %` / `Icon only` / `Time (s)`
@@ -215,8 +216,37 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire and Sanctification colo
 - `Stacks` and `Time (s)` render a **bigger number** in the **bottom-right** of the icon.
 - DOT stack numbers use the configured **DOT stack number size**.
 - Debuff `Stacks` and `Time (s)` modes use the configured **Debuff stack/time text size**.
-- When **DOT numbers only** is enabled, DOT icons are hidden and the stack number is centered using the DOT effect color.
-- If the game reports active stacks but no reliable duration progress, the icon remains visible and the **time text is hidden** instead of showing a misleading `0`.
+- When **DOT numbers only** is enabled, DOT icons are hidden and the stack number or time is centered using the DOT effect color.
+- `Time (s)` counts whole seconds, rounded up, until the effect really ends, and never shows `0`. `~8` is an estimate and `?` means the time is not known; the icon stays with both (see [Time (s) in the Psykhanium and in missions](#time-s-in-the-psykhanium-and-in-missions)). Brittleness from the Mortis Trials grenade alone has no duration, so it shows no number.
+
+### Time (s) in the Psykhanium and in missions
+
+A DoT first runs for its duration, which every new stack starts again, and then loses its stacks one by one. Its time runs until the last stack is gone. **Toxin** counts to the end of the last of its toxins, **Brittleness** to the end of the first of its effects.
+
+How well Healthbars knows a time depends on where the game runs:
+
+- **On your own PC**: the Psykhanium, and missions you host with a solo-play mod. Every time comes from the game itself, longer burns from Mortis Trials boons included. Debuff times are exact. DoT times are exact once the stacks wear off; before that, the last stack can go up to one tick earlier than the number says.
+- **On Fatshark's servers**: every official mission, private ones too. The server tells your game when an effect gains or loses a stack, but not every time it is renewed, for example at its maximum. So the text says how much is known: `8` is exact, `~8` an estimate, usually within about one tick, and `?` not known.
+
+In missions on Fatshark's servers you see:
+
+| Effect | `Time (s)` shows |
+|---|---|
+| **Skullcrusher**, **Thunderstrike** | A number below 8 stacks, `?` at 8 |
+| **Empyric Shock** | A number below 5 stacks, `?` at 5 |
+| **Brittleness** | A number, or `?` when an effect that may have been renewed unseen could end first, as with phosphor or a shotgun's special shell from the first hit |
+| **Bleed**, **Sanctification** | An estimate (`~8`) |
+| **Chordclaw Bleed** | An estimate, or `?` at 18 stacks until they wear off |
+| **Burn**, **Warpfire** | `?` until 4 s (Burn) or 8 s (Warpfire) after the last new stack, then an estimate while the stacks wear off |
+| **Phosphor Burn** | `?` for its 20 s, then `~1` for its last moment |
+| **Toxin** | An estimate, or `?` from 2 stacks of most Hive Scum toxins until they wear off |
+| **Stagger** | No time (see [Stagger indicator](#stagger-indicator)) |
+
+A number also turns into `?` when its time has run out but the effect is still there, or when a DoT's stacks stop wearing off.
+
+**Joining a mission in progress**: the server does not say how long the effects already on enemies have been there. They show `?` until they gain a stack or end, and so do effects applied in the first two seconds after your HUD appears.
+
+**Electrocuted**, **Weapon Malfunction**, **Melee damage taken** and **Increased damage taken** have no `Time (s)`: in missions the first three would mostly show `?`, and Increased damage taken combines effects that end at different times.
 
 ---
 
@@ -259,13 +289,13 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire and Sanctification colo
 
 | Status | Icon | What it detects / measures | Text display options | Color/state progression |
 |---|---:|---|---|---|
-| **Bleed** | <img src="icons/bleed.png" width="50"> | Regular DoT stacks from `bleed` | `Stacks` / `Icon only` | Fixed color, blood red tint. |
+| **Bleed** | <img src="icons/bleed.png" width="50"> | Regular DoT stacks from `bleed` | `Stacks` / `Icon only` / `Time (s)` | Fixed color, blood red tint. |
 | **Chordclaw Bleed** | <img src="icons/chordclaw_bleed.png" width="50" alt="Chordclaw Bleed icon"> | Skitarii Chordclaw `bleed_long`: **9.5s** duration, **18** maximum stacks | `Stacks` / `Time (s)` | Fixed color, blood red tint. Tracked separately from regular Bleed. |
-| **Burn** | <img src="icons/burn.png" width="50"> | Regular burn stacks from `flamer_assault`, including compatible companion-applied burn | `Stacks` / `Icon only` | Fixed color, orange flame tint. |
+| **Burn** | <img src="icons/burn.png" width="50"> | Regular burn stacks from `flamer_assault`, including compatible companion-applied burn | `Stacks` / `Icon only` / `Time (s)` | Fixed color, orange flame tint. |
 | **Phosphor Burn** | <img src="icons/phosphor_burn.png" width="50" alt="Phosphor Burn icon"> | Phosphor Blast Pistol `phosphor_burn`: **20s** duration, maximum **1** stack | `Icon only` / `Time (s)` | Fixed Phosphor-orange tint. Tracked separately from regular Burn and defaults to icon-only. |
-| **Sanctification** | <img src="icons/sanctification_color_option_one.png" width="50" alt="Sanctification icon"> | Sister Novitiate's Sanctification stacks from `holy`: maximum **20** stacks, one stack wears off per second, so `Time (s)` shows one second per stack. Tracked separately from Burn, although the game treats it as burning. On by default. | `Stacks` / `Time (s)` / `Icon only` | <img src="icons/sanctification_color_option_one.png" width="25"> **Old Gold** (default)<br/><img src="icons/sanctification_color_option_two.png" width="25"> **Pale Gold**<br/><img src="icons/sanctification_color_option_three.png" width="25"> **Amber Gold** |
-| **Warpfire (Soulblaze)** | <img src="icons/warpfire_color_option_three.png" width="50"> | DoT stacks from `warp_fire` | Stacks | <img src="icons/warpfire_color_option_one.png" width="25"> **Warp-Core**<br/><img src="icons/warpfire_color_option_two.png" width="25"> **Soulblaze Cyan**<br/><img src="icons/warpfire_color_option_three.png" width="25"> **Sanctified Cerulean** (default)<br/><img src="icons/warpfire_color_option_four.png" width="25"> **Ethereal Blue**<br/><img src="icons/warpfire_color_option_five.png" width="25"> **Peril Purple** |
-| **Toxin** | <img src="icons/toxin.png" width="50"> | Combined DoT stacks from the tracked neurotoxin and exploding toxin interval buffs | `Stacks` / `Icon only` | Fixed color, toxic green tint. |
+| **Sanctification** | <img src="icons/sanctification_color_option_one.png" width="50" alt="Sanctification icon"> | Sister Novitiate's Sanctification stacks from `holy`: maximum **20** stacks. They wear off one per second, starting about a second after the last hit, so `Time (s)` is about one second per stack, and up to one more right after a hit. Tracked separately from Burn, although the game treats it as burning. On by default. | `Stacks` / `Time (s)` / `Icon only` | <img src="icons/sanctification_color_option_one.png" width="25"> **Old Gold** (default)<br/><img src="icons/sanctification_color_option_two.png" width="25"> **Pale Gold**<br/><img src="icons/sanctification_color_option_three.png" width="25"> **Amber Gold** |
+| **Warpfire (Soulblaze)** | <img src="icons/warpfire_color_option_three.png" width="50"> | DoT stacks from `warp_fire` | `Stacks` / `Time (s)` | <img src="icons/warpfire_color_option_one.png" width="25"> **Warp-Core**<br/><img src="icons/warpfire_color_option_two.png" width="25"> **Soulblaze Cyan**<br/><img src="icons/warpfire_color_option_three.png" width="25"> **Sanctified Cerulean** (default)<br/><img src="icons/warpfire_color_option_four.png" width="25"> **Ethereal Blue**<br/><img src="icons/warpfire_color_option_five.png" width="25"> **Peril Purple** |
+| **Toxin** | <img src="icons/toxin.png" width="50"> | Combined DoT stacks from the tracked neurotoxin and exploding toxin interval buffs | `Stacks` / `Icon only` / `Time (s)` | Fixed color, toxic green tint. |
 | **Stagger** | <img src="icons/stagger.png" width="50" alt="Stagger icon"> | Authoritative active stagger state and remaining time in the Psykhanium, solo play, and host games; optional Animation Events estimate for public non-host clients | `Icon only` / `Time (s)` | Fixed weapon-inspection blue `{95, 152, 180}`. Public non-host estimates are always icon-only. |
 | **Brittleness** | <img src="icons/brittleness_white.png" width="50"> | Combined enemy-side rending from `rending_debuff`, `rending_debuff_medium`, `rending_burn_debuff`, `phosphor_rending_debuff`, `shotgun_special_rending_debuff`, `saw_rending_debuff`, and the supported Horde grenade rending effect. Percentage is converted to equivalent **2.5% stacks**, with caps of **40 stacks** and **100%** total. **Only shown for armor types:** Flak, Carapace, Maniac, Unyielding. | `Stacks` / `Icon + %` / `Icon only` / `Time (s)` | <img src="icons/brittleness_white.png" width="25"> **Below 20%**<br/><img src="icons/brittleness_yellow.png" width="25"> **20-29.9%**<br/><img src="icons/brittleness_orange.png" width="25"> **30-39.9%**<br/><img src="icons/brittleness_red.png" width="25"> **40-59.9%**<br/><img src="icons/brittleness_magenta.png" width="25"> **>=60%** |
 | **Electrocuted** | <img src="icons/electrocuted.png" width="50"> | Presence of any keyword in Darktide's electrocution group, including regular electrocution, chain lightning, Arc, Arc Ability, Arc Grenade, and Shock Mine variants | No text | Fixed color, pale electrocuted tint. Presence-only because some arc buffs mark targeting state rather than a ticking DoT. |
@@ -307,7 +337,8 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire and Sanctification colo
 ## Known issues
 - With **Alf's DMF Mod Settings Extensions** and its tabbed settings interface enabled, Healthbars' DMF dropdown icon styling currently overrides ALF's extension-specific dropdown icon coloring. This is a settings-menu presentation issue only.
 - With **Alf's DMF Mod Settings Extensions** and its tabbed settings interface enabled, the active Healthbars tab is restored when reopening Mod Options, but the previous scroll position within that tab is not. Native DMF restores the scroll position correctly without ALF's tabbed interface.
-- **Brittleness `Time (s)`** depends on the game exposing reliable duration progress for the active rending buff. On some enemies or situations the icon may remain visible while the timer text is blank.
+- In missions on Fatshark's servers, `Time (s)` cannot always know the time, as the server does not tell your game about every renewal: several effects at their maximum and burns that are still being applied show `?`, and so do effects already on enemies when you join a mission in progress. An estimate can read low while **Bleed** is held at 16 stacks or **Sanctification** at 20, by up to about 1.5 seconds for Bleed and 1 second for Sanctification (2.6 with Mortis Trials boons). See [Time (s) in the Psykhanium and in missions](#time-s-in-the-psykhanium-and-in-missions).
+- At large text sizes a number can be too wide for its slot and break into two lines: a two-digit number does at size 24, and an estimate such as `~16` is wider still. A smaller **DOT stack number size** or **Debuff stack/time text size** avoids it.
 - **Armour type** in normal missions may reflect the enemy's default/body armour when exact hit-zone data is unavailable on the client.
 - Percentage text can still be hard to read depending on icon color and background contrast.
 - Very dense fights can produce a lot of simultaneous information if many status toggles are enabled at once.
@@ -328,6 +359,8 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire and Sanctification colo
 - With **Literal Blight Marks** and three or more bosses, Literal Blight Marks logs an error of its own in every frame (the mod framework catches it) and places the top bars by its own spacing; Healthbars follows those places. After a mod reload, after Healthbars is disabled and enabled, or after the boss bar indicators are switched off and on, the smaller bars under a top bar (bars 3 and 4, and 5 and 6 with five or six bosses) sit below where the game's grudge marks would be instead of below Literal Blight Marks' lines for one update.
 
 ## Recent additions
+- Added `Time (s)` to the display options of **Bleed**, **Burn** and **Toxin**, and a display setting for **Warpfire** with `Stacks` (as before) and `Time (s)`.
+- `Time (s)` now counts down until an effect really ends, the wearing off of a DoT's last stacks included. Where your game cannot know the time, it shows an estimate (`~8`) or `?` instead of a countdown that runs out too early.
 - Added support for mods that display more boss health bars, such as **Recolor Boss Health Bars**, including a compact single-row indicator layout for bars that are stacked into additional rows.
 - Overhauled the **Enemies** settings with a master enable switch and independent per-enemy controls for healthbars, damage numbers, DPS reports, info labels, DoTs, and debuffs, including automatic migration from the previous display-mode settings.
 - Modernized the settings structure for the current DMF release, including native grouping/nested settings and `.mod` package declarations for settings icons while preserving compatibility with **Alf's DMF Mod Settings Extensions**.
@@ -351,13 +384,11 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire and Sanctification colo
 - Added a fallback for **armour type** in regular missions when exact hit-zone data is not available on the client.
 - Added support for a broader status suite, including **Bleed**, **Burn**, **Warpfire**, **Toxin**, **Brittleness**, **Electrocuted**, **Skullcrusher**, **Thunderstrike**, **Melee damage taken**, **Increased damage taken**, and **Empyric Shock**.
 - Added `Time (s)` display mode for **Skullcrusher** and **Thunderstrike**.
-- Improved `Time (s)` behavior so invalid duration data hides the number instead of displaying a misleading `0`.
 - Added readability options for status text: separate DOT and debuff font sizes, plus an optional DOT numbers-only mode.
 - Increased the indicator layout to an **8-column / 2-row** grid.
 - Switched healthbar anchoring to the native head node.
 - Added a resync path so healthbars can recover more reliably for already-existing enemies when settings or marker state change.
 
 ## Future features
-- Extend `Time (s)` display mode to other debuffs where reliable durations are available.
 - Optional visual "about to expire" cue, for example blinking or alpha fade, when remaining time is low.
 - Additional layout and readability options for players who prefer a cleaner or denser HUD.

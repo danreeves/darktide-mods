@@ -692,10 +692,10 @@ end
 -- 119-252, 253-332, 1467-1492, 2482-2514). A buff already at its count gets
 -- refresh_duration_of_stacking_buff instead: its start time moves and no stack is added
 -- (buff_extension_base.lua:646-651), so the enemy's indicators keep their signature (no repack, no
--- window). An add at the count would not do: Skullcrusher's, Thunderstrike's and Empyric Shock's
--- templates have max_stacks but no max_stacks_cap, so each add adds a stack and a local index
--- (buff_extension_base.lua:484-512, 614-631; weapon_buff_templates.lua:343-367;
--- psyker_buff_templates.lua:3566-3575). A buff with a duration finishes on it however it was added
+-- window). An add does the same only at the template's cap, its max_stacks where it sets no other
+-- (scripts/settings/buff/buff_templates.lua:15-17; buff_extension_base.lua:614-644): the timed
+-- debuffs are held there, the DoTs but Phosphor Burn below it, where each add adds a stack
+-- (buff_extension_base.lua:484-512). A buff with a duration finishes on it however it was added
 -- (scripts/extension_systems/buff/buffs/buff.lua:28-61; buff_extension_base.lua:221-233), so each
 -- enemy is visited every `period` seconds, less than every timed buff's duration (checked when the
 -- load goes on). Focus Target
