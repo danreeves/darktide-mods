@@ -869,8 +869,8 @@ the spread with every timed display in Time (s) (idle Ragers carry no buff); R-2
 off; R-25 0 KB a frame (the median) both ways; PF-07's Time (s) row at most 2 µs a frame at 30 Ragers (derived for one
 timed DoT per enemy, where `dots7` has seven); R-27's Δ`r_us` per timed poll at most 3 × the performance report's 7.26
 offline cost per timed poll, on the host and with `peer` client; the client variant's draw at most 2.4 µs per `?` slot
-and 0.43 µs per `~` glyph a frame, plus the spread. A row over its bound fails and is investigated, not re-bounded; it
-stays failed when the maintainer accepts its cost.
+and 0.43 µs per `~` glyph a frame, plus the spread (since increment 14b `dots7` shows no `?`). A row over its bound
+fails and is investigated, not re-bounded; it stays failed when the maintainer accepts its cost.
 
 Clean up: `remove` (it stops a section, releases every hold, ends every pause, stops the census and resets `peer`),
 `settings_restore`, `despawn`, `start_enemies_loop`; then a save of the mod settings and the settings file checked.
@@ -881,7 +881,13 @@ A client counts Time (s) from the hits it sees (`HealthbarsRenewals.lua`), as th
 stack cap or at an applier's own maximum. This protocol checks, solo in the Psykhanium as host and with the tester's own
 weapons, that those hits are the server's renewals. The shown text can't: with `peer` client on a host the engine still
 reads the host's buff, whose start moves at every renewal, so the number is right even if no hit matches. `renewals`
-logs that start beside the hit. Not run in the game yet.
+logs that start beside the hit.
+
+Run on 2026-12-22 and 2026-12-23 on `ba04a1b`'s mod files, in the Psykhanium as host: scenes 1, 2, 5 (which covers 4),
+6, 7, 14, 15 and 18, which these runs added. Of 390 renewals 388 had their hit. The two misses came in scene 7 and
+every false hit in 15 and 18, on Skullcrusher and Thunderstrike, where the table expects them (regression tests,
+"Increment 14b's sessions"). Not run: scenes 3, 8 to 13, 16 and 17, the cost in the game, and any mission. What the
+runs taught is in the steps and the notes below.
 
 Real latency and a client's order of reports and buff messages need a mission on a server, and so do other players'
 weapons, whose blessings Healthbars reads from the item in their hand; it logs nothing of one without traits, as the
@@ -895,18 +901,24 @@ One log per scene, so that each gets its own verdict; the scenes below are in se
 1. Set-up as increment 14's (above), with every timed display in Time (s) and the scene's breed shown with its DoTs and
    debuffs (off by default for the Dreg Bruiser of 14 and 16: `cultist_melee_enabled`, `cultist_melee_show_dots`,
    `cultist_melee_show_debuffs`): `despawn`, `spawn` (one enemy unless the scene says more, a Crusher unless it names
-   another), `install`, `{ op = "peer", peer = "client" }`. No `hold` and no `pause_kw` meanwhile: a hold renews without
+   another), `install`, `{ op = "peer", peer = "client" }`. Start the health loop below before the `spawn`, and tell the
+   tester to wait until the log of step 2 is on: two Poxwalkers of the first go at scene 7 died before their section
+   made them unkillable, as the tester was still attacking. No `hold` and no `pause_kw` meanwhile: a hold renews without
    a hit (all of it counts as missed) and a pause moves the start in every frame. No menu and no tactical overlay while
    the log is on: Healthbars reads no report then, and dates those it finds afterwards half-way into the pause, so they
    are judged missed or false.
 2. A timer section on the enemies (`timer_rec` with `start` and a large `frames`), which keeps them unkillable, then
-   `{ op = "census", on = true }` and `{ op = "renewals", on = true }`. An unkillable enemy at 0 health reports each hit
-   as a death: a rule that needs damage then renews nothing and notes nothing, so take a fresh enemy with much health.
+   `{ op = "census", on = true }` and `{ op = "renewals", on = true }`. Keep the enemies' health up with the loop below
+   until the log is off. An unkillable enemy at 0 health reports each hit and each tick of a DoT as a death: a rule that
+   needs damage then renews nothing and notes nothing, and a talent that acts on kills can renew an effect by itself. In
+   the first go at scene 5 the Psyker's talent that adds Warpfire around an elite or special that dies
+   (`psyker_elite_kills_add_warpfire`) kept a Crusher at 31 stacks for minutes, renewed 367 times without a hit.
 3. The tester plays the scene's line, then leaves the enemy alone until the effect is gone. `{ op = "renewals" }`
    meanwhile shows whether both counts rise.
 4. `{ op = "renewals", on = false }`, `{ op = "census", on = false }`, `{ op = "timer_rec", stop = true }`; then
    `{ op = "timer_dump", part = "renewals", from = 1 }` (and on while `more`), the census and the section as in
-   increment 14's "Recording and checking", each reply's `lua` in a file of its own, a directory per scene.
+   increment 14's "Recording and checking", each reply's `lua` in a file of its own, a directory per scene. End the
+   health loop.
 5. Offline, `luajit tests/Healthbars/tools/timer_check.lua --renewals renewals_*.lua`, with the scene's `--expect` if
    the table names one. The first line is the result (`ok`, `FAILED` with the sources, or `nothing tested`), then a
    line per effect: `ok`, `ok, with expected misses`, `FAILED`, or `not tested` and why; an effect that a blessing of
@@ -915,14 +927,54 @@ One log per scene, so that each gets its own verdict; the scenes below are in se
    tested` exits with 0, so read the line.
 6. Offline, `timer_check.lua` on the section's files together with the census's and the renewals log's
    (`header.lua rows_*.lua census_*.lua renewals_*.lua`, `--offsets` for flamers and shotguns): the section's rows hold
-   the hits and the removals' waits, and the census's would-be client gets the log's hits. No failure for a source
-   whose renewals all matched and whose hits were all right; a false hit fails here too, as its number is too high. So
-   do hits above the maximum (nearly always) and beside a start (seldom), although `--renewals` passes them: many
-   failures of the kinds `truth` and `shadow` from such a hit until a stack is gone, and exit code 1. For Burn and
-   Warpfire with such hits in the log, and for the false hits a scene's `--expect=false` allows, that is the known,
-   accepted reading; the watch lines' `model` and `engine` must have 0 failed even then. The shadow's misses "after a
-   renewal the stream does not show" are 0 but for draining effects in a removal's wait, where no hit counts yet, and
-   for the toxins.
+   the hits and the removals' waits, and the census's would-be client gets the log's hits. No failure for a source whose
+   renewals all matched and whose hits were all right; a false hit fails here too, as its number is too high. So do hits
+   above the maximum (nearly always) and beside a start (seldom), although `--renewals` passes them: many failures of
+   the kinds `truth` and `shadow` from such a hit until a stack is gone, and exit code 1. For Burn and Warpfire with
+   such hits in the log, and for the false hits a scene's `--expect=false` allows, that is the known, accepted reading;
+   the watch lines' `model` and `engine` must have 0 failed even then. Only the numbers after the last add or renewal
+   are judged, so false hits before a later renewal fail nothing: scene 15's section passed with 33 of them, while 18's
+   failed in 163 frames for each of the two effects. The shadow's misses "after a renewal the stream does not show" are
+   0 but for draining effects in a removal's wait, where no hit counts yet, and for the toxins.
+
+The health loop, about twice a second from before the `spawn` until the log is off. It makes the harness's living
+enemies unkillable and sets their health to full; the number it returns is the lowest share of health it found. The runs
+from scene 5 on set the health with a script of their own, and from the recorded go at scene 7 on a second one in the
+spawn's callback made the enemies unkillable; scenes 1 and 2 ran without either.
+
+```lua
+-- heal.lua
+local state = get_mod("LuaExec"):persistent_table("healthbars_bench").state
+local game_mode = Managers.state and Managers.state.game_mode
+
+if not state or not game_mode or game_mode:game_mode_name() ~= "shooting_range" then
+	return "off"
+end
+
+local lowest = 1
+
+for _, unit in ipairs(state.units) do
+	local health = HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, "health_system")
+
+	if health then
+		lowest = math.min(lowest, health:current_health_percent())
+		health:set_unkillable(true)
+		health:set_health_instant(health:max_health())
+	end
+end
+
+return string.format("%.2f", lowest)
+```
+
+```sh
+while sleep 0.5; do "$DTCLI" exec --stdin < heal.lua; done
+```
+
+It never returns: run it in a shell of its own, in the directory of `heal.lua` and with `DTCLI` set, and end it with
+Ctrl+C.
+
+A weak enemy can still touch 0 between two rounds, as the Poxwalkers of scene 7 and the Dreg Bruiser of 14 did, with no
+effect seen there; take one with much health where the scene lets you. The loop leaves the enemies unkillable, so `despawn` them after each scene.
 
 Bleed, Sanctification and the toxins have no slot, as no rule of Healthbars' names a hit that renews them: they are not
 in the log, count from their stacks alone and are judged by increment 14's steps 2, 5 and 7. A toxin renewed at its
@@ -967,9 +1019,9 @@ What counts, fixed before the run:
 | # | Scene | The tester | Expected |
 |---|---|---|---|
 | 1 | Skitarius, Phosphor Blast Pistol, a Crusher | Five single shots 3 s apart, five as fast as they go, then wait 25 s | `phosphor_burn` and `phosphor_rending_debuff` ok, 0 missed, 0 false |
-| 2 | The same, a Bulwark and a second enemy 2 m beside it | One shot at the Bulwark's back and one directly at the other; within 15 s three on the shield, then three at the floor between them; one direct shot at each | 0 missed, 0 false for both; on the shield and by the blast alone only the burn is renewed |
+| 2 | The same, a Bulwark and a second enemy 2 m beside it | One shot at the Bulwark's back and one directly at the other; within 15 s three on the shield, then three at the floor between them; one direct shot at each, within the 20 s of the first two | 0 missed, 0 false for both; on the shield and by the blast alone only the burn is renewed. If the pistol's Brittleness ran out before the last shots it is `not tested`, as in the run |
 | 3 | Skitarius, Chordclaw with the talent for the quick combo of three stabs (only those bleed, 6 stacks each), its three charges ready (K 18) | Tap once: three stabs, 18 stacks. Tap again at once: three renewals. Wait until 14 stacks, about 11 s, and tap a third time: one stab back to 18, two renewals. All stabs must hit the one enemy; for a second go wait until the charges are back | `bleed_long` ok, 5 renewals matched, 0 missed, 0 false |
-| 4 | Psyker with the Empyric Shock talent, any staff (K 5) | Ten quick attacks, two charged ones, five quick, then wait 12 s | `psyker_force_staff_quick_attack_debuff` ok, 0 missed, 0 false; the charged attacks renew nothing |
+| 4 | Psyker with the Empyric Shock talent, any staff (K 5); with Purgatus together with 5 (below) | Ten quick attacks, two charged ones, five quick, then wait 12 s | `psyker_force_staff_quick_attack_debuff` ok, 0 missed, 0 false; the charged attacks renew nothing |
 | 5 | Psyker, Purgatus | From at most 3 m, on one Crusher: charge fully, burn until the charge is empty (3 to 4 s), charge again at once; four charges, or more until `{ op = "renewals" }` counts five renewals. Leave it for 7 s, then the same once more | `warp_fire` ok, under 5 % missed, 0 false; after a critical hit some above the maximum |
 | 6 | Zealot, flamer (or the Sister's flamer pistol) | As 5 with full clips (5 to 9 s; the pistol 3 to 5 s): two, with the pistol four, each reload done and the flame back on it before Burn's 4 s are over | `flamer_assault` as 5 |
 | 7 | The same, six Poxwalkers in a row, `--expect=missed` | Sweep over all of them for 15 s, reloading as needed | Misses, counted; 0 false, some beside a start |
@@ -980,11 +1032,19 @@ What counts, fixed before the run:
 | 12 | Arbitrator, shotgun `shotgun_p4_m2`, special shell (K 1) | A special shell, two ordinary ones 1 s apart, a special again; twice | `shotgun_special_rending_debuff` ok, 0 missed, 0 false; the start up to 0.3 s after the hit |
 | 13 | Veteran, Infantry Lasgun with Infernus (renewed at exactly 3, 6, 9 or 12 stacks by its tier), a Plague Ogryn, as a lasgun hardly damages a Crusher and the blessing asks for damage | Single shots as fast as they go, reloading at once, until `{ op = "renewals" }` counts five renewals: three critical hits, each within 4 s of the last, reach the maximum, and the next ones renew | `flamer_assault` ok, 0 missed, 0 false, none beside a start; the ordinary shots renew nothing |
 | 14 | Any weapon with Skullcrusher, best with Thunderstrike too (K 8 each, 1 to 4 stacks a hit by the tier); a Dreg Bruiser (`cultist_melee`), no Poxwalker | Light attacks without a pause, no special attack, until 8 stacks and five more; a second later, with the gun in hand, two shots and a bash if it has one | `increase_damage_received_while_staggered` and `increase_impact_received_while_staggered` ok, 0 missed, 0 false; the gun's hits renew nothing |
-| 15 | Skullcrusher on a Crusher, `--expect=false`: a Thunder Hammer, the two-handed power maul, or an Ogryn's Power Maul or Bully Club | Heavy attacks without a pause until 8 stacks (two staggers at tier IV, eight at tier I), then for 20 s more | 0 missed; about a third to two thirds of the hits false: the server renews only on a staggered enemy, which a client cannot see. The number is then too high, by up to 5 s |
+| 15 | Skullcrusher on a Crusher, `--expect=false`: a Thunder Hammer, the two-handed power maul, or an Ogryn's Power Maul or Bully Club | Heavy attacks without a pause until 8 stacks (two staggers at tier IV, eight at tier I), then for 20 s more | 0 missed; a quarter to nearly all of the hits false (33 of 115 in the run, by a power maul with a slab shield, with pushes between the heavy attacks): the server renews only on a staggered enemy, which a client cannot see. The number is then too high, by up to 5 s |
 | 16 | Thunderstrike, if it was on no weapon of 14 and 15: any weapon with it as in 14, one of 15's as in 15, but no Bully Club, which can't have it | As 14 and 15 | As 14 and 15, for `increase_impact_received_while_staggered` |
 | 17 | Ogryn, Ripper Gun with Can Opener (`rending_debuff`, K 16; its stab gives 10, 12, 14 or 16 stacks by the tier), a Crusher | Two stabs (special attack), then five more 2 s apart with one or two shots between them | `rending_debuff` ok, 0 missed, 0 false; the shots renew nothing. One stab alone below tier IV is `not tested` |
+| 18 | Ogryn with the talent by which pushes bring Brittleness (`rending_debuff`, K 16, 4 stacks a push), a Crusher; `--expect=false` if the weapon has Skullcrusher or Thunderstrike | Pushes alone: four quickly, then one about every 2 s until `{ op = "renewals" }` counts five renewals of `rending_debuff` | `rending_debuff` all matched, 0 false. Read its own lines, as `--expect=false` lets false hits of every effect pass: only Skullcrusher and Thunderstrike may have them |
 
-`spawn` puts several enemies side by side with `min_distance` and `max_distance` the same, else one behind the other.
+Scenes 4 and 5 with Purgatus are one recording: its quick attacks are short flames that renew Warpfire at its maximum
+and Empyric Shock at 5 stacks. Charge once and burn it empty, so that the charged flame reaches the enemy at 5 stacks of
+Empyric Shock, then quick attacks: in the run one charge and 16 quick attacks gave 13 and 11 renewals, and the nine
+hits of the charged flame at 5 stacks renewed no Empyric Shock and were not noted for it.
+
+`spawn` puts several enemies side by side with `min_distance` and `max_distance` the same, else one behind the other. It
+takes one breed a call and centres each call ahead of the camera: for two breeds side by side (scenes 2 and 10) queue
+them from an exec of your own, as in increment 14's step 2.
 
 Scene 13 with another gun: not a Recon Lasgun, whose critical hits come in pairs 0.04 to 0.14 s apart. The second can
 renew before Healthbars has looked at the stacks again (every 0.1 s) and is then missed, though the number is right.
@@ -999,29 +1059,33 @@ stacks a quarter to nearly all of the heavy attacks of 15 are false, fewest with
 stats many of the weapons never get it to 8. [The game's stagger functions run offline with the weapons' own chains and
 times, at power level 500 and every weapon stat, without talents or other blessings.]
 
+How much too high the number then was in the runs is in the regression tests, "Increment 14b's sessions".
+
 Scene 17 without an Ogryn: a Power Sword with Supercharge, 1 to 4 stacks a hit with its special on, hits without it
 between them; not a Veteran whose talent makes repeated hits brittle, as those then renew it too. A Combat Axe or
 another weapon with Thunderous renews with every hit, so it has none to leave out.
 
 `rending_burn_debuff` (renewed at 20) has no scene of its own: 5 and 6 test it too if the weapon has Penetrating Flame,
 and 10 if the maul has Burning Persecution. The rules that no scene tests rest on test_renewals.lua and
-tools/blessings.lua alone: Burn by the servo skull, a Sister's melee hits, an Ogryn's explosions, his shots in his ranged
-stance and the maul's special attack; Warpfire by critical hits; Brittleness by the arc grenade, the drone, the dog, a
-Veteran's repeated hits, an Ogryn's pushes, a Skitarius's electrocutions, a bleed's ticks and the blessings that ask for
-another hit than 17's, such as one on a weakspot (the combat sword p4's, with its blade blessed); pushes and explosions
-of a weapon with a blessing. A Veteran's hit counts where the order of the reports says that his last two shots or swings
-hit the same enemy first; with a bolter, bolt pistol or plasma gun log it on one enemy alone, as the blast of the shell
-can renew another one than the shot hit.
+tools/blessings.lua alone: Burn by the servo skull, a Sister's melee hits, an Ogryn's explosions and shots in the
+ranged stance and the maul's special attack; Warpfire by critical hits; Brittleness by the arc grenade, the drone, the
+dog, a Veteran's repeated hits, a Skitarius's electrocutions, a bleed's ticks and the blessings that ask for another hit
+than 17's, such as one on a weakspot (the combat sword p4's, with its blade blessed); explosions of a weapon with a
+blessing, and pushes with one that brings Brittleness. A Veteran's hit counts where the order of the reports says that
+his last two shots or swings hit the same enemy first; with a bolter, bolt pistol or plasma gun log it on one enemy
+alone, as the blast of the shell can renew another one than the shot hit.
 
 Scenes 5 and 6 test nothing while the stacks still rise: a flamer renews only at its own maximum, 8 to 16 stacks by its
 burn stat, which one charge or clip often does not reach. The 3 m matter too: from about 0.8 of the flame's range on
 (which is 7.5 m for a poor pistol), the first burn of each trigger pull can come before its first hit and is then
-missed.
+missed. In scene 7 only five renewals came in about 15 s, as the stacks of six enemies rise slowly: sweep on until
+`{ op = "renewals" }` counts ten or more.
 
-If time is short: 1, 2, 3, 5, 6, 14, 15, 17, 4, 11, then the rest. Brittleness needs an armoured enemy to be of use,
-but its stacks and their renewals are the same on any. Two appliers on one enemy, such as two flamers with different
-maxima, need a second player and cannot be tested here; tests/Healthbars/test_bench.lua drives that case offline: while
-the first one's window runs, the second one's hits above its own maximum are false.
+If time is short: 1, 2, 3, 5 with 4, 6, 14, 15, 17, 18, 11, then the rest. After the runs above 3, 17 and 11 come first.
+Brittleness needs an armoured enemy to be of use, but its stacks and their renewals are the same on any. Two appliers on
+one enemy, such as two flamers with different maxima, need a second player and cannot be tested here;
+tests/Healthbars/test_bench.lua drives that case offline: while the first one's window runs, the second one's hits above
+its own maximum are false.
 
 Clean up: `remove` (it stops the log, the section and the census and resets `peer`), then as increment 14.
 

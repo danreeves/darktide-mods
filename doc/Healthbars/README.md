@@ -226,27 +226,27 @@ A DoT first runs for its duration, which every new stack starts again, and then 
 How well Healthbars knows a time depends on where the game runs:
 
 - **On your own PC**: the Psykhanium, and missions you host with a solo-play mod. Every time comes from the game itself, longer burns from Mortis Trials boons included. Debuff times are exact. DoT times are exact once the stacks wear off; before that, the last stack can go up to one tick earlier than the number says.
-- **On Fatshark's servers**: every official mission, private ones too. The server tells your game when an effect gains or loses a stack, but not every time it is renewed, for example at its maximum. So the text says how much is known: `8` is exact, `~8` an estimate, usually within about one tick, and `?` not known.
+- **On Fatshark's servers**: every official mission, private ones too. The server tells your game when an effect gains or loses a stack, but not every time it is renewed, for example at its maximum. It does tell your game about every hit, your teammates' included, so Healthbars works out from the hits when an effect was renewed. The text says how much is known: `8` is exact, `~8` is an estimate, usually within about one tick, and `?`, which is rare, means that the time is not known.
 
 In missions on Fatshark's servers you see:
 
 | Effect | `Time (s)` shows |
 |---|---|
-| **Skullcrusher**, **Thunderstrike** | A number below 8 stacks, `?` at 8 |
-| **Empyric Shock** | A number below 5 stacks, `?` at 5 |
-| **Brittleness** | A number, or `?` when an effect that may have been renewed unseen could end first, as with phosphor or a shotgun's special shell from the first hit |
-| **Bleed**, **Sanctification** | An estimate (`~8`) |
-| **Chordclaw Bleed** | An estimate, or `?` at 18 stacks until they wear off |
-| **Burn**, **Warpfire** | `?` until 4 s (Burn) or 8 s (Warpfire) after the last new stack, then an estimate while the stacks wear off |
-| **Phosphor Burn** | `?` for its 20 s, then `~1` for its last moment |
-| **Toxin** | An estimate, or `?` from 2 stacks of most Hive Scum toxins until they wear off |
+| **Skullcrusher**, **Thunderstrike** | A number below 8 stacks, an estimate (`~5`) at 8 |
+| **Empyric Shock** | A number below 5 stacks, an estimate at 5 |
+| **Brittleness** | A number, or an estimate when an effect at its maximum could end first, as with phosphor or a shotgun's special shell from the first hit |
+| **Burn**, **Warpfire**, **Phosphor Burn**, **Chordclaw Bleed** | An estimate, which starts again with every new stack and every hit that renews the effect |
+| **Bleed**, **Sanctification**, **Toxin** | An estimate, which starts again with every new stack |
 | **Stagger** | No time (see [Stagger indicator](#stagger-indicator)) |
 
-A number also turns into `?` when its time has run out but the effect is still there, or when a DoT's stacks stop wearing off.
+While hits keep renewing an effect at its maximum, its estimate starts again each time; it counts down once they stop. Where an estimate can be further off is under [Known issues](#known-issues).
 
-**Joining a mission in progress**: the server does not say how long the effects already on enemies have been there. They show `?` until they gain a stack or end, and so do effects applied in the first two seconds after your HUD appears.
+You still see `?` in two cases:
 
-**Electrocuted**, **Weapon Malfunction**, **Melee damage taken** and **Increased damage taken** have no `Time (s)`: in missions the first three would mostly show `?`, and Increased damage taken combines effects that end at different times.
+- **After joining a mission in progress**: the server does not say how long the effects already on enemies have been there. They show `?` until they gain a stack, end or, except for **Bleed**, **Sanctification** and **Toxin**, are renewed by a hit. So do effects applied in the first two seconds after your HUD appears.
+- **When the time of Phosphor Burn or of a debuff has run out but the effect is still there**: it was renewed in a way your game could not see. The next hit that renews it brings the number back. The other DoTs then show the time their remaining stacks still need.
+
+Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only the server knows. **Electrocuted** and **Increased damage taken** each combine many effects that end at different times. For **Melee damage taken**, Healthbars does not count the hits that renew it.
 
 ---
 
@@ -337,7 +337,14 @@ A number also turns into `?` when its time has run out but the effect is still t
 ## Known issues
 - With **Alf's DMF Mod Settings Extensions** and its tabbed settings interface enabled, Healthbars' DMF dropdown icon styling currently overrides ALF's extension-specific dropdown icon coloring. This is a settings-menu presentation issue only.
 - With **Alf's DMF Mod Settings Extensions** and its tabbed settings interface enabled, the active Healthbars tab is restored when reopening Mod Options, but the previous scroll position within that tab is not. Native DMF restores the scroll position correctly without ALF's tabbed interface.
-- In missions on Fatshark's servers, `Time (s)` cannot always know the time, as the server does not tell your game about every renewal: several effects at their maximum and burns that are still being applied show `?`, and so do effects already on enemies when you join a mission in progress. An estimate can read low while **Bleed** is held at 16 stacks or **Sanctification** at 20, by up to about 1.5 seconds for Bleed and 1 second for Sanctification (2.6 with Mortis Trials boons). See [Time (s) in the Psykhanium and in missions](#time-s-in-the-psykhanium-and-in-missions).
+- In missions on Fatshark's servers, a `Time (s)` estimate (`~8`) can be off by more than a tick (see [Time (s) in the Psykhanium and in missions](#time-s-in-the-psykhanium-and-in-missions)). The most common cases:
+  - **Skullcrusher** and **Thunderstrike** at 8 stacks can read too high on large enemies: only a hit on a staggered enemy renews them, and your game cannot see whether the enemy is staggered. In a test in the Psykhanium, on a Crusher under heavy attacks, the number was too high 28 % of the time, by at most 2.5 seconds; up to 5 is possible.
+  - **Burn** and **Warpfire** can read too high, by up to about 4 seconds for Burn and 8 for Warpfire, when two players burn one enemy or after a critical hit with the flame. When you sweep it over a group, they can read too low by as much on the enemies it only brushes.
+  - **Toxin** can read up to 2.6 seconds too low in the cloud of Hive Scum's Chem Grenade, when the toxin spreads, or while the needle pistol holds it at 30 stacks. **Bleed** held at 16 stacks and **Sanctification** held at 20 can read too low by up to about 1.5 seconds and 1 second (2.6 with Mortis Trials boons).
+  - **Brittleness** at 16 stacks can be off by up to 5 seconds in two cases. When a Veteran with Onslaught fires a bolter, bolt pistol or plasma gun into a group, it can read too high on the enemy aimed at and too low, then `?`, on the one the blast reaches first. When only electrocutions that no hit tells of keep it up, such as those of a push by a Skitarius with System Shock, it reads too low, then `?`. Most of a Skitarius's electrocutions are counted.
+  - **Burn** on an enemy with 16 or more stacks can read up to 4 seconds too high when a teammate Ogryn with Light 'em Up shoots it after their Point-Blank Barrage has ended.
+  - Times count from the last new stack alone on the boss bars while you spectate, and, after you respawn or turn `Time (s)` on during a fight, for effects renewed before that, until the next hit renews them. They then read too low, or show `?`.
+  - Rarer: teammates' burns that last longer through Mortis Trials boons or a live event read too low, and hits that land while a menu or the tactical overlay is open are placed in time only roughly.
 - Above the default text size of `14`, a number can be too wide for its slot and break into two lines: a two-digit estimate as wide as `~88` from size 15, a two-digit number as wide as `88` from 21 and a one-digit estimate as wide as `~8` from 23. Single digits and `?` fit at every size. A smaller **DOT stack number size** or **Debuff stack/time text size** avoids it.
 - **Armour type** in normal missions may reflect the enemy's default/body armour when exact hit-zone data is unavailable on the client.
 - Percentage text can still be hard to read depending on icon color and background contrast.
@@ -360,7 +367,7 @@ A number also turns into `?` when its time has run out but the effect is still t
 
 ## Recent additions
 - Added `Time (s)` to the display options of **Bleed**, **Burn** and **Toxin**, and a display setting for **Warpfire** with `Stacks` (as before) and `Time (s)`.
-- `Time (s)` now counts down until an effect really ends, the wearing off of a DoT's last stacks included. Where your game cannot know the time, it shows an estimate (`~8`) or `?` instead of a countdown that runs out too early.
+- `Time (s)` now counts down until an effect really ends, the wearing off of a DoT's last stacks included. In missions, where your game is not told of every renewal, it shows an estimate (`~8`) that starts again with the hits that renew an effect, instead of a countdown that runs out too early, and `?` only when it cannot tell.
 - Added support for mods that display more boss health bars, such as **Recolor Boss Health Bars**, including a compact single-row indicator layout for bars that are stacked into additional rows.
 - Overhauled the **Enemies** settings with a master enable switch and independent per-enemy controls for healthbars, damage numbers, DPS reports, info labels, DoTs, and debuffs, including automatic migration from the previous display-mode settings.
 - Modernized the settings structure for the current DMF release, including native grouping/nested settings and `.mod` package declarations for settings icons while preserving compatibility with **Alf's DMF Mod Settings Extensions**.
