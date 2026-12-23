@@ -2290,11 +2290,41 @@ mod.on_setting_changed = function(setting_id)
 	end
 end
 
+-- The options page: an enemy's switch for a feature that is off in the General tab is hidden
+-- (HealthbarsEnemyFeatures.lua). DMF calls this when the page opens, a switch with settings below it
+-- changes, or the settings are reset; a DMF without it shows every switch.
+local options_page = get_mod("DMF")
+
+if options_page and type(options_page.update_mod_options_visibility) == "function" then
+	local function get(setting_id)
+		return mod:get(setting_id)
+	end
+
+	mod:hook(options_page, "update_mod_options_visibility", function(func, self, options_templates, mod_name)
+		local changed = func(self, options_templates, mod_name)
+
+		if mod_name and mod_name ~= "Healthbars" then
+			return changed
+		end
+
+		local widget_sets = options_templates and options_templates.dynamic_widget_sets
+
+		return EnemyFeatures.hide_unavailable(widget_sets and widget_sets.Healthbars, "Healthbars", get) or changed
+	end)
+else
+	options_page = nil
+end
+
 -- DMF disables the mod's hooks before this (dmf/scripts/mods/dmf/modules/core/toggling.lua:19-21),
 -- so the vanilla healthbars handed back here are not blocked by Healthbars' own hook.
 mod.on_disabled = function()
 	set_optional_hooks_active(false)
 	teardown(true)
+
+	-- The page can be open and shows a disabled mod's settings too.
+	if options_page then
+		mod:hook_enable(options_page, "update_mod_options_visibility")
+	end
 end
 
 -- DMF calls this before a mod reload (exit_game false) and when the game closes (true). On

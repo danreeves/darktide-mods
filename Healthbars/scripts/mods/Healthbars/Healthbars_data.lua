@@ -180,6 +180,7 @@ local widgets = {
 						setting_id = "show_bar",
 						type = "checkbox",
 						default_value = true,
+						tooltip = "global_feature_setting_tooltip",
 						sub_widgets = {
 							{
 								setting_id = "healthbar_width_scale",
@@ -216,11 +217,13 @@ local widgets = {
 						setting_id = "show_damage_numbers",
 						type = "checkbox",
 						default_value = true,
+						tooltip = "global_feature_setting_tooltip",
 					},
 					{
 						setting_id = "show_dps",
 						type = "checkbox",
 						default_value = true,
+						tooltip = "global_feature_setting_tooltip",
 						sub_widgets = {
 							{
 								setting_id = "dps_report_duration",
@@ -236,6 +239,7 @@ local widgets = {
 						setting_id = "show_armour_type",
 						type = "checkbox",
 						default_value = true,
+						tooltip = "global_feature_setting_tooltip",
 					},
 				},
 			},
@@ -247,323 +251,345 @@ local widgets = {
 		tab = TAB_DOT_DEBUFFS,
 		sub_widgets = {
 			{
-				setting_id = "bleed",
-				type = "checkbox",
-				default_value = true,
-
+				setting_id = "dot_debuff_general_settings",
+				title = "tab_general",
+				type = "group",
+				tab = TAB_DOT_DEBUFFS,
 				sub_widgets = {
 					{
-						setting_id = "bleed_display",
-						type = "dropdown",
-						default_value = "stacks",
-						options = {
-							dropdown_option("display_stacks", "stacks", ICON_BLEED, ICON_COLOUR_BLEED),
-							dropdown_option("display_icon_only", "icon_only", ICON_BLEED, ICON_COLOUR_BLEED),
-							dropdown_option("display_time", "time", ICON_BLEED, ICON_COLOUR_BLEED),
+						setting_id = "dot_text_font_size",
+						type = "numeric",
+						default_value = 14,
+						range = { 10, 24 },
+						step_size_value = 1,
+					},
+					{
+						setting_id = "debuff_text_font_size",
+						type = "numeric",
+						default_value = 14,
+						range = { 10, 24 },
+						step_size_value = 1,
+					},
+					{
+						setting_id = "dot_numbers_only",
+						type = "checkbox",
+						default_value = false,
+					},
+					{
+						setting_id = "show_time_estimate_symbol",
+						type = "checkbox",
+						default_value = true,
+						tooltip = "show_time_estimate_symbol_tooltip",
+					},
+				},
+			},
+			{
+				setting_id = "dot_settings",
+				type = "group",
+				tab = TAB_DOT_DEBUFFS,
+				sub_widgets = {
+					{
+						setting_id = "bleed",
+						type = "checkbox",
+						default_value = true,
+
+						sub_widgets = {
+							{
+								setting_id = "bleed_display",
+								type = "dropdown",
+								default_value = "stacks",
+								options = {
+									dropdown_option("display_stacks", "stacks", ICON_BLEED, ICON_COLOUR_BLEED),
+									dropdown_option("display_icon_only", "icon_only", ICON_BLEED, ICON_COLOUR_BLEED),
+									dropdown_option("display_time", "time", ICON_BLEED, ICON_COLOUR_BLEED),
+								},
+							},
+						},
+					},
+					{
+						setting_id = "chordclaw_bleed",
+						type = "checkbox",
+						default_value = true,
+
+						sub_widgets = {
+							{
+								setting_id = "chordclaw_bleed_display",
+								type = "dropdown",
+								default_value = "stacks",
+								options = {
+									dropdown_option("display_stacks", "stacks", ICON_CHORDCLAW_BLEED,
+										ICON_COLOUR_CHORDCLAW_BLEED),
+									dropdown_option("display_time", "time", ICON_CHORDCLAW_BLEED,
+										ICON_COLOUR_CHORDCLAW_BLEED),
+								},
+							},
+						},
+					},
+					{
+						setting_id = "burn",
+						type = "checkbox",
+						default_value = true,
+
+						sub_widgets = {
+							{
+								setting_id = "burn_display",
+								type = "dropdown",
+								default_value = "stacks",
+								options = {
+									dropdown_option("display_stacks", "stacks", ICON_BURN, ICON_COLOUR_BURN),
+									dropdown_option("display_icon_only", "icon_only", ICON_BURN, ICON_COLOUR_BURN),
+									dropdown_option("display_time", "time", ICON_BURN, ICON_COLOUR_BURN),
+								},
+							},
+						},
+					},
+					{
+						setting_id = "phosphor_burn",
+						type = "checkbox",
+						default_value = true,
+
+						sub_widgets = {
+							{
+								setting_id = "phosphor_burn_display",
+								type = "dropdown",
+								default_value = "icon_only",
+								options = {
+									dropdown_option("display_icon_only", "icon_only", ICON_PHOSPHOR_BURN,
+										ICON_COLOUR_PHOSPHOR_BURN),
+									dropdown_option("display_time", "time", ICON_PHOSPHOR_BURN,
+										ICON_COLOUR_PHOSPHOR_BURN),
+								},
+							},
+						},
+					},
+					{
+						setting_id = "sanctification",
+						type = "checkbox",
+						default_value = true,
+
+						sub_widgets = {
+							{
+								setting_id = "sanctification_display",
+								type = "dropdown",
+								default_value = "stacks",
+								options = {
+									dropdown_option("display_stacks", "stacks", ICON_SANCTIFICATION,
+										ICON_COLOUR_SANCTIFICATION_ONE),
+									dropdown_option("display_time", "time", ICON_SANCTIFICATION,
+										ICON_COLOUR_SANCTIFICATION_ONE),
+									dropdown_option("display_icon_only", "icon_only", ICON_SANCTIFICATION,
+										ICON_COLOUR_SANCTIFICATION_ONE),
+								},
+							},
+							{
+								setting_id = "sanctification_color_option",
+								type = "dropdown",
+								default_value = "sanctification_color_option_one",
+								options = {
+									dropdown_option("sanctification_color_option_one", "sanctification_color_option_one",
+										ICON_SANCTIFICATION, ICON_COLOUR_SANCTIFICATION_ONE),
+									dropdown_option("sanctification_color_option_two", "sanctification_color_option_two",
+										ICON_SANCTIFICATION, ICON_COLOUR_SANCTIFICATION_TWO),
+									dropdown_option("sanctification_color_option_three", "sanctification_color_option_three",
+										ICON_SANCTIFICATION, ICON_COLOUR_SANCTIFICATION_THREE),
+								},
+							},
+						},
+					},
+					{
+						setting_id = "warpfire",
+						type = "checkbox",
+						default_value = true,
+
+						sub_widgets = {
+							{
+								setting_id = "warpfire_display",
+								type = "dropdown",
+								default_value = "stacks",
+								options = {
+									dropdown_option("display_stacks", "stacks", ICON_WARPFIRE, ICON_COLOUR_WARPFIRE_THREE),
+									dropdown_option("display_time", "time", ICON_WARPFIRE, ICON_COLOUR_WARPFIRE_THREE),
+								},
+							},
+							{
+								setting_id = "warpfire_color_option",
+								type = "dropdown",
+								default_value = "warpfire_color_option_three",
+								options = {
+									dropdown_option("warpfire_color_option_one", "warpfire_color_option_one", ICON_WARPFIRE,
+										ICON_COLOUR_WARPFIRE_ONE),
+									dropdown_option("warpfire_color_option_two", "warpfire_color_option_two", ICON_WARPFIRE,
+										ICON_COLOUR_WARPFIRE_TWO),
+									dropdown_option("warpfire_color_option_three", "warpfire_color_option_three", ICON_WARPFIRE,
+										ICON_COLOUR_WARPFIRE_THREE),
+									dropdown_option("warpfire_color_option_four", "warpfire_color_option_four", ICON_WARPFIRE,
+										ICON_COLOUR_WARPFIRE_FOUR),
+									dropdown_option("warpfire_color_option_five", "warpfire_color_option_five", ICON_WARPFIRE,
+										ICON_COLOUR_WARPFIRE_FIVE),
+								},
+							},
+						},
+					},
+					{
+						setting_id = "toxin",
+						type = "checkbox",
+						default_value = true,
+
+						sub_widgets = {
+							{
+								setting_id = "toxin_display",
+								type = "dropdown",
+								default_value = "stacks",
+								options = {
+									dropdown_option("display_stacks", "stacks", ICON_TOXIN, ICON_COLOUR_TOXIN),
+									dropdown_option("display_icon_only", "icon_only", ICON_TOXIN, ICON_COLOUR_TOXIN),
+									dropdown_option("display_time", "time", ICON_TOXIN, ICON_COLOUR_TOXIN),
+								},
+							},
 						},
 					},
 				},
 			},
 			{
-				setting_id = "chordclaw_bleed",
-				type = "checkbox",
-				default_value = true,
-
+				setting_id = "debuff_settings",
+				type = "group",
+				tab = TAB_DOT_DEBUFFS,
 				sub_widgets = {
 					{
-						setting_id = "chordclaw_bleed_display",
-						type = "dropdown",
-						default_value = "stacks",
-						options = {
-							dropdown_option("display_stacks", "stacks", ICON_CHORDCLAW_BLEED,
-								ICON_COLOUR_CHORDCLAW_BLEED),
-							dropdown_option("display_time", "time", ICON_CHORDCLAW_BLEED,
-								ICON_COLOUR_CHORDCLAW_BLEED),
-						},
-					},
-				},
-			},
-			{
-				setting_id = "burn",
-				type = "checkbox",
-				default_value = true,
+						setting_id = "brittleness_indicator",
+						type = "checkbox",
+						default_value = true,
 
-				sub_widgets = {
-					{
-						setting_id = "burn_display",
-						type = "dropdown",
-						default_value = "stacks",
-						options = {
-							dropdown_option("display_stacks", "stacks", ICON_BURN, ICON_COLOUR_BURN),
-							dropdown_option("display_icon_only", "icon_only", ICON_BURN, ICON_COLOUR_BURN),
-							dropdown_option("display_time", "time", ICON_BURN, ICON_COLOUR_BURN),
-						},
-					},
-				},
-			},
-			{
-				setting_id = "phosphor_burn",
-				type = "checkbox",
-				default_value = true,
-
-				sub_widgets = {
-					{
-						setting_id = "phosphor_burn_display",
-						type = "dropdown",
-						default_value = "icon_only",
-						options = {
-							dropdown_option("display_icon_only", "icon_only", ICON_PHOSPHOR_BURN,
-								ICON_COLOUR_PHOSPHOR_BURN),
-							dropdown_option("display_time", "time", ICON_PHOSPHOR_BURN,
-								ICON_COLOUR_PHOSPHOR_BURN),
-						},
-					},
-				},
-			},
-			{
-				setting_id = "sanctification",
-				type = "checkbox",
-				default_value = true,
-
-				sub_widgets = {
-					{
-						setting_id = "sanctification_display",
-						type = "dropdown",
-						default_value = "stacks",
-						options = {
-							dropdown_option("display_stacks", "stacks", ICON_SANCTIFICATION,
-								ICON_COLOUR_SANCTIFICATION_ONE),
-							dropdown_option("display_time", "time", ICON_SANCTIFICATION,
-								ICON_COLOUR_SANCTIFICATION_ONE),
-							dropdown_option("display_icon_only", "icon_only", ICON_SANCTIFICATION,
-								ICON_COLOUR_SANCTIFICATION_ONE),
+						sub_widgets = {
+							{
+								setting_id = "brittleness_indicator_display",
+								type = "dropdown",
+								default_value = "icon_text",
+								options = {
+									dropdown_option("display_stacks", "stacks", ICON_BRITTLENESS, ICON_COLOUR_WHITE),
+									dropdown_option("display_icon_text", "icon_text", ICON_BRITTLENESS, ICON_COLOUR_WHITE),
+									dropdown_option("display_icon_only", "icon_only", ICON_BRITTLENESS, ICON_COLOUR_WHITE),
+									dropdown_option("display_time", "time", ICON_BRITTLENESS, ICON_COLOUR_WHITE),
+								},
+							},
 						},
 					},
 					{
-						setting_id = "sanctification_color_option",
-						type = "dropdown",
-						default_value = "sanctification_color_option_one",
-						options = {
-							dropdown_option("sanctification_color_option_one", "sanctification_color_option_one",
-								ICON_SANCTIFICATION, ICON_COLOUR_SANCTIFICATION_ONE),
-							dropdown_option("sanctification_color_option_two", "sanctification_color_option_two",
-								ICON_SANCTIFICATION, ICON_COLOUR_SANCTIFICATION_TWO),
-							dropdown_option("sanctification_color_option_three", "sanctification_color_option_three",
-								ICON_SANCTIFICATION, ICON_COLOUR_SANCTIFICATION_THREE),
-						},
+						setting_id = "electrocuted",
+						type = "checkbox",
+						default_value = true,
 					},
-				},
-			},
-			{
-				setting_id = "warpfire",
-				type = "checkbox",
-				default_value = true,
-
-				sub_widgets = {
 					{
-						setting_id = "warpfire_display",
-						type = "dropdown",
-						default_value = "stacks",
-						options = {
-							dropdown_option("display_stacks", "stacks", ICON_WARPFIRE, ICON_COLOUR_WARPFIRE_THREE),
-							dropdown_option("display_time", "time", ICON_WARPFIRE, ICON_COLOUR_WARPFIRE_THREE),
+						setting_id = "weapon_malfunction",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
+						setting_id = "stagger",
+						type = "checkbox",
+						default_value = false,
+						tooltip = "stagger_tooltip",
+
+						sub_widgets = {
+							{
+								setting_id = "stagger_display",
+								type = "dropdown",
+								default_value = "time",
+								options = {
+									dropdown_option("display_icon_only", "icon_only", ICON_STAGGER, ICON_COLOUR_STAGGER),
+									dropdown_option("display_time", "time", ICON_STAGGER, ICON_COLOUR_STAGGER),
+								},
+							},
 						},
 					},
 					{
-						setting_id = "warpfire_color_option",
-						type = "dropdown",
-						default_value = "warpfire_color_option_three",
-						options = {
-							dropdown_option("warpfire_color_option_one", "warpfire_color_option_one", ICON_WARPFIRE,
-								ICON_COLOUR_WARPFIRE_ONE),
-							dropdown_option("warpfire_color_option_two", "warpfire_color_option_two", ICON_WARPFIRE,
-								ICON_COLOUR_WARPFIRE_TWO),
-							dropdown_option("warpfire_color_option_three", "warpfire_color_option_three", ICON_WARPFIRE,
-								ICON_COLOUR_WARPFIRE_THREE),
-							dropdown_option("warpfire_color_option_four", "warpfire_color_option_four", ICON_WARPFIRE,
-								ICON_COLOUR_WARPFIRE_FOUR),
-							dropdown_option("warpfire_color_option_five", "warpfire_color_option_five", ICON_WARPFIRE,
-								ICON_COLOUR_WARPFIRE_FIVE),
+						setting_id = "skullcrusher",
+						type = "checkbox",
+						default_value = true,
+
+						sub_widgets = {
+							{
+								setting_id = "skullcrusher_display",
+								type = "dropdown",
+								default_value = "stacks",
+								options = {
+									dropdown_option("display_stacks", "stacks", ICON_SKULLCRUSHER, ICON_COLOUR_WHITE),
+									dropdown_option("display_percent", "percent", ICON_SKULLCRUSHER, ICON_COLOUR_WHITE),
+									dropdown_option("display_icon_only", "icon_only", ICON_SKULLCRUSHER, ICON_COLOUR_WHITE),
+									dropdown_option("display_time", "time", ICON_SKULLCRUSHER, ICON_COLOUR_WHITE),
+								},
+							}
 						},
 					},
-				},
-			},
-			{
-				setting_id = "toxin",
-				type = "checkbox",
-				default_value = true,
-
-				sub_widgets = {
 					{
-						setting_id = "toxin_display",
-						type = "dropdown",
-						default_value = "stacks",
-						options = {
-							dropdown_option("display_stacks", "stacks", ICON_TOXIN, ICON_COLOUR_TOXIN),
-							dropdown_option("display_icon_only", "icon_only", ICON_TOXIN, ICON_COLOUR_TOXIN),
-							dropdown_option("display_time", "time", ICON_TOXIN, ICON_COLOUR_TOXIN),
+						setting_id = "thunderstrike",
+						type = "checkbox",
+						default_value = true,
+
+						sub_widgets = {
+							{
+								setting_id = "thunderstrike_display",
+								type = "dropdown",
+								default_value = "stacks",
+								options = {
+									dropdown_option("display_stacks", "stacks", ICON_THUNDERSTRIKE, ICON_COLOUR_WHITE),
+									dropdown_option("display_percent", "percent", ICON_THUNDERSTRIKE, ICON_COLOUR_WHITE),
+									dropdown_option("display_icon_only", "icon_only", ICON_THUNDERSTRIKE, ICON_COLOUR_WHITE),
+									dropdown_option("display_time", "time", ICON_THUNDERSTRIKE, ICON_COLOUR_WHITE),
+								},
+							},
 						},
 					},
-				},
-			},
-			{
-				setting_id = "dot_text_font_size",
-				type = "numeric",
-				default_value = 14,
-				range = { 10, 24 },
-				step_size_value = 1,
-			},
-			{
-				setting_id = "debuff_text_font_size",
-				type = "numeric",
-				default_value = 14,
-				range = { 10, 24 },
-				step_size_value = 1,
-			},
-			{
-				setting_id = "dot_numbers_only",
-				type = "checkbox",
-				default_value = false,
-			},
-			{
-				setting_id = "show_time_estimate_symbol",
-				type = "checkbox",
-				default_value = true,
-				tooltip = "show_time_estimate_symbol_tooltip",
-			},
-			{
-				setting_id = "brittleness_indicator",
-				type = "checkbox",
-				default_value = true,
-
-				sub_widgets = {
 					{
-						setting_id = "brittleness_indicator_display",
-						type = "dropdown",
-						default_value = "icon_text",
-						options = {
-							dropdown_option("display_stacks", "stacks", ICON_BRITTLENESS, ICON_COLOUR_WHITE),
-							dropdown_option("display_icon_text", "icon_text", ICON_BRITTLENESS, ICON_COLOUR_WHITE),
-							dropdown_option("display_icon_only", "icon_only", ICON_BRITTLENESS, ICON_COLOUR_WHITE),
-							dropdown_option("display_time", "time", ICON_BRITTLENESS, ICON_COLOUR_WHITE),
+						setting_id = "melee_damage_taken",
+						type = "checkbox",
+						default_value = true,
+
+						sub_widgets = {
+							{
+								setting_id = "melee_damage_taken_display",
+								type = "dropdown",
+								default_value = "icon_only",
+								options = {
+									dropdown_option("display_icon_text", "icon_text", ICON_MELEE_DAMAGE_TAKEN, ICON_COLOUR_WHITE),
+									dropdown_option("display_icon_only", "icon_only", ICON_MELEE_DAMAGE_TAKEN, ICON_COLOUR_WHITE),
+								},
+							}
 						},
 					},
-				},
-			},
-			{
-				setting_id = "electrocuted",
-				type = "checkbox",
-				default_value = true,
-			},
-			{
-				setting_id = "weapon_malfunction",
-				type = "checkbox",
-				default_value = true,
-			},
-			{
-				setting_id = "stagger",
-				type = "checkbox",
-				default_value = false,
-				tooltip = "stagger_tooltip",
-
-				sub_widgets = {
 					{
-						setting_id = "stagger_display",
-						type = "dropdown",
-						default_value = "time",
-						options = {
-							dropdown_option("display_icon_only", "icon_only", ICON_STAGGER, ICON_COLOUR_STAGGER),
-							dropdown_option("display_time", "time", ICON_STAGGER, ICON_COLOUR_STAGGER),
+						setting_id = "damage_taken",
+						type = "checkbox",
+						default_value = true,
+
+						sub_widgets = {
+							{
+								setting_id = "damage_taken_display",
+								type = "dropdown",
+								default_value = "icon_text",
+								options = {
+									dropdown_option("display_icon_text", "icon_text", ICON_DAMAGE_TAKEN, ICON_COLOUR_WHITE),
+									dropdown_option("display_icon_only", "icon_only", ICON_DAMAGE_TAKEN, ICON_COLOUR_WHITE),
+								},
+							},
 						},
 					},
-				},
-			},
-			{
-				setting_id = "skullcrusher",
-				type = "checkbox",
-				default_value = true,
-
-				sub_widgets = {
 					{
-						setting_id = "skullcrusher_display",
-						type = "dropdown",
-						default_value = "stacks",
-						options = {
-							dropdown_option("display_stacks", "stacks", ICON_SKULLCRUSHER, ICON_COLOUR_WHITE),
-							dropdown_option("display_percent", "percent", ICON_SKULLCRUSHER, ICON_COLOUR_WHITE),
-							dropdown_option("display_icon_only", "icon_only", ICON_SKULLCRUSHER, ICON_COLOUR_WHITE),
-							dropdown_option("display_time", "time", ICON_SKULLCRUSHER, ICON_COLOUR_WHITE),
-						},
-					}
-				},
-			},
-			{
-				setting_id = "thunderstrike",
-				type = "checkbox",
-				default_value = true,
+						setting_id = "empyric_shock",
+						type = "checkbox",
+						default_value = true,
 
-				sub_widgets = {
-					{
-						setting_id = "thunderstrike_display",
-						type = "dropdown",
-						default_value = "stacks",
-						options = {
-							dropdown_option("display_stacks", "stacks", ICON_THUNDERSTRIKE, ICON_COLOUR_WHITE),
-							dropdown_option("display_percent", "percent", ICON_THUNDERSTRIKE, ICON_COLOUR_WHITE),
-							dropdown_option("display_icon_only", "icon_only", ICON_THUNDERSTRIKE, ICON_COLOUR_WHITE),
-							dropdown_option("display_time", "time", ICON_THUNDERSTRIKE, ICON_COLOUR_WHITE),
-						},
-					},
-				},
-			},
-			{
-				setting_id = "melee_damage_taken",
-				type = "checkbox",
-				default_value = true,
-
-				sub_widgets = {
-					{
-						setting_id = "melee_damage_taken_display",
-						type = "dropdown",
-						default_value = "icon_only",
-						options = {
-							dropdown_option("display_icon_text", "icon_text", ICON_MELEE_DAMAGE_TAKEN, ICON_COLOUR_WHITE),
-							dropdown_option("display_icon_only", "icon_only", ICON_MELEE_DAMAGE_TAKEN, ICON_COLOUR_WHITE),
-						},
-					}
-				},
-			},
-			{
-				setting_id = "damage_taken",
-				type = "checkbox",
-				default_value = true,
-
-				sub_widgets = {
-					{
-						setting_id = "damage_taken_display",
-						type = "dropdown",
-						default_value = "icon_text",
-						options = {
-							dropdown_option("display_icon_text", "icon_text", ICON_DAMAGE_TAKEN, ICON_COLOUR_WHITE),
-							dropdown_option("display_icon_only", "icon_only", ICON_DAMAGE_TAKEN, ICON_COLOUR_WHITE),
-						},
-					},
-				},
-			},
-			{
-				setting_id = "empyric_shock",
-				type = "checkbox",
-				default_value = true,
-
-				sub_widgets = {
-					{
-						setting_id = "empyric_shock_display",
-						type = "dropdown",
-						default_value = "stacks",
-						options = {
-							dropdown_option("display_stacks", "stacks", ICON_EMPYRIC_SHOCK, ICON_COLOUR_WHITE),
-							dropdown_option("display_percent", "percent", ICON_EMPYRIC_SHOCK, ICON_COLOUR_WHITE),
-							dropdown_option("display_time", "time", ICON_EMPYRIC_SHOCK, ICON_COLOUR_WHITE),
+						sub_widgets = {
+							{
+								setting_id = "empyric_shock_display",
+								type = "dropdown",
+								default_value = "stacks",
+								options = {
+									dropdown_option("display_stacks", "stacks", ICON_EMPYRIC_SHOCK, ICON_COLOUR_WHITE),
+									dropdown_option("display_percent", "percent", ICON_EMPYRIC_SHOCK, ICON_COLOUR_WHITE),
+									dropdown_option("display_time", "time", ICON_EMPYRIC_SHOCK, ICON_COLOUR_WHITE),
+								},
+							},
 						},
 					},
 				},

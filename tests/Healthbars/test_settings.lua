@@ -5,7 +5,8 @@
 -- (UT-20). Increment 14's (#159): Time (s) for Bleed, Burn and Toxin, Warpfire's display setting,
 -- every display default kept, and the setting's text in the 12 languages (UT-20). The checkbox for an
 -- estimate's "~": its place, default and tooltip, and both texts in the 12 languages. The healthbars'
--- width (#191): its place, range and step, and both texts in the 12 languages.
+-- width (#191): its place, range and step, and both texts in the 12 languages. The DoT and debuff page's
+-- three groups, and the enemies' switches hidden while their feature is off under General.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local LANGUAGES = { "en", "de", "it", "es", "pl", "pt-br", "ja", "ko", "zh-cn", "zh-tw", "ru", "fr" }
@@ -538,7 +539,7 @@ return {
 		end
 	end },
 
-	{ "the estimates' ~: a checkbox after DOT numbers only, on by default, its title and tooltip in all 12 languages with each one's Time (s) and word for estimated (UT-03, UT-20)",
+	{ "the estimates' ~: a checkbox after DOT numbers only, the last of the page's General group, on by default, its title and tooltip in all 12 languages with each one's Time (s) and word for estimated (UT-03, UT-20)",
 		function(t)
 		local Settings, data = load(t)
 		local localization = load_localization(t)
@@ -553,7 +554,8 @@ return {
 
 		t.eq(group.tab, localization.tab_dot_debuffs.en)
 		t.eq(siblings[at - 1].setting_id, "dot_numbers_only")
-		t.eq(siblings[at + 1].setting_id, "brittleness_indicator")
+		t.eq(siblings[at + 1], nil)
+		t.eq(group.setting_id, "dot_debuff_general_settings")
 		t.eq(checkbox.type, "checkbox")
 		t.eq(checkbox.default_value, true)
 		t.eq(checkbox.tooltip, "show_time_estimate_symbol_tooltip")
@@ -655,6 +657,348 @@ return {
 		-- Taiwan's own characters, not the mainland's.
 		for _, word in ipairs({ "条", "宽", "变", "敌", "数", "标", "签", "记", "维", "较", "时", "会", "顶", "响", "屏幕" }) do
 			t.eq((titles["zh-tw"] .. tooltips["zh-tw"]):find(word, 1, true), nil, "zh-tw: " .. word)
+		end
+	end },
+
+	{ "the DoT and debuff page: General, DoTs and Debuffs, each indicator in the group of its kind and in the page's order as before, titles in all 12 languages (UT-03, UT-20)",
+		function(t)
+		local Settings, data = load(t)
+		local localization = load_localization(t)
+		local page = widget_of(Settings, data, "dot_debuff_settings")
+		local groups = {}
+
+		for i, group in ipairs(page.sub_widgets) do
+			local ids = {}
+
+			for k, widget in ipairs(group.sub_widgets) do
+				ids[k] = widget.setting_id
+			end
+
+			t.eq(group.type, "group")
+			t.eq(group.tab, page.tab, "the page's tab, for Alf's extension")
+			groups[i] = { group.setting_id, group.title or false, ids }
+		end
+
+		t.same(groups, {
+			{ "dot_debuff_general_settings", "tab_general",
+				{ "dot_text_font_size", "debuff_text_font_size", "dot_numbers_only", "show_time_estimate_symbol" } },
+			{ "dot_settings", false,
+				{ "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "sanctification", "warpfire", "toxin" } },
+			{ "debuff_settings", false, { "brittleness_indicator", "electrocuted", "weapon_malfunction", "stagger",
+				"skullcrusher", "thunderstrike", "melee_damage_taken", "damage_taken", "empyric_shock" } },
+		})
+
+		-- The status engine's split: each indicator is in the group of its kind.
+		local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+		local Status = Engine.new(t).Status
+		local dots = {}
+
+		for _, id in ipairs(groups[2][3]) do
+			dots[id] = true
+		end
+
+		for i = 1, Status.COUNT do
+			local id = Status.IDS[i]
+
+			t.eq(Status.IS_DOT[i] == true, dots[id == "brittleness" and "brittleness_indicator" or id] == true, id)
+		end
+
+		-- The two titles are the halves of the page's own.
+		for _, lang in ipairs(LANGUAGES) do
+			local whole = localization.dot_debuff_settings[lang]:lower()
+			local dot, debuff = localization.dot_settings[lang], localization.debuff_settings[lang]
+
+			t.ok(dot and debuff, lang)
+			t.eq(dot:find("%", 1, true) or debuff:find("%", 1, true), nil, lang .. ": a %")
+
+			-- The page has the short form of DoTs in English and German; lower() leaves other scripts as they are.
+			if lang == "ru" then
+				t.ok(whole:find("слабления", 1, true) and debuff == "Ослабления" and whole:find(dot:lower(), 1, true), lang)
+			elseif lang == "pl" then
+				t.ok(whole:find("osłabienia", 1, true) and debuff == "Osłabienia" and whole:find("w czasie", 1, true), lang)
+			else
+				t.ok(whole:find((dot:lower():gsub("^dots$", "dot")), 1, true), lang .. ": " .. dot)
+				t.ok(whole:find(debuff:lower(), 1, true), lang .. ": " .. debuff)
+			end
+		end
+	end },
+
+	{ "an enemy's switches of a feature that is off under General are hidden on the options page, and back when it is on (UT-03)",
+		function(t)
+		-- What DMF makes of the options for its page, and how it hides what is under a switch that is off
+		-- (dmf/scripts/mods/dmf/modules/core/options.lua, unfold_table;
+		-- dmf/scripts/mods/dmf/modules/ui/options/mod_options.lua, update_widget_set_visibility): written anew
+		-- for the test, for checkboxes and groups, the parents Healthbars has.
+		local function page_of(widgets, get)
+			local flat, templates = { { type = "header", index = 1 } }, {}
+
+			local function add(list, parent_index)
+				for _, widget in ipairs(list) do
+					local index = #flat + 1
+
+					flat[index] = { index = index, parent_index = parent_index, type = widget.type, setting_id = widget.setting_id }
+					templates[index] = { setting_id = widget.setting_id,
+						controls_sub_widgets = widget.type == "checkbox" and widget.sub_widgets and true or nil }
+
+					if widget.sub_widgets then
+						add(widget.sub_widgets, index)
+					end
+				end
+			end
+
+			add(widgets, 1)
+
+			local calls = 0
+			local dmf = {}
+
+			function dmf.update_mod_options_visibility(self, options_templates, mod_name)
+				calls = calls + 1
+				assert(self == dmf and options_templates.dynamic_widget_sets.Healthbars.widgets == flat)
+
+				local visible, changed = { true }, false
+
+				for i = 2, #flat do
+					local parent = flat[flat[i].parent_index]
+
+					visible[i] = visible[parent.index] and (parent.type ~= "checkbox" or get(parent.setting_id) == true)
+
+					local hidden = not visible[i]
+
+					if templates[i].hidden ~= hidden then
+						templates[i].hidden = hidden
+						changed = true
+					end
+				end
+
+				return changed
+			end
+
+			return dmf, { dynamic_widget_sets = { Healthbars = { widgets = flat, templates = templates } } }, function()
+				local out = {}
+
+				for i = 2, #flat do
+					if templates[i].hidden and flat[i].type ~= "group" then
+						out[#out + 1] = flat[i].setting_id
+					end
+				end
+
+				table.sort(out)
+
+				return out
+			end, function(id)
+				for i = 2, #flat do
+					if flat[i].setting_id == id then
+						return templates[i]
+					end
+				end
+			end, function()
+				return calls
+			end
+		end
+
+		local Settings, data = load(t)
+		local settings, breeds = {}, {}
+
+		for _, entry in ipairs(Settings.describe(data)) do
+			settings[entry.id] = entry.default
+
+			local breed = entry.id:match("^(.*)_info_label_content$")
+
+			if breed then
+				breeds[#breeds + 1] = breed
+			end
+		end
+
+		-- The first enemy is off as a whole: DMF hides what is under its switch.
+		t.ok(#breeds >= 3, #breeds .. " enemies")
+		table.sort(breeds)
+
+		for i, breed in ipairs(breeds) do
+			settings[breed .. "_enabled"] = i > 1
+		end
+
+		local env = t.Env.new({ settings = settings })
+		local dmf, options_templates, hidden, template_of, calls = page_of(data.options.widgets, function(id)
+			return settings[id]
+		end)
+
+		env.mods.DMF = dmf
+		env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+		env:load(MOD_DIR .. "Healthbars.lua")
+
+		local handler
+
+		for _, call in ipairs(env:calls_of("hook")) do
+			if call.args[1] == dmf then
+				t.eq(call.args[2], "update_mod_options_visibility")
+				t.eq(handler, nil, "one hook")
+				handler = call.args[3]
+			end
+		end
+
+		t.ok(handler, "the page's visibility is hooked")
+
+		local original = dmf.update_mod_options_visibility
+
+		local function update(mod_name)
+			return handler(original, dmf, options_templates, mod_name)
+		end
+
+		-- What DMF hides by itself with these settings.
+		original(dmf, options_templates)
+
+		local by_dmf = hidden()
+
+		t.eq(update(), false, "everything on under General: nothing more")
+		t.same(hidden(), by_dmf)
+
+		-- The features and what each hides on every enemy that is on.
+		local FEATURES = {
+			{ "show_bar", { "_show_healthbar" }, { "healthbar_width_scale" } },
+			{ "show_damage_numbers", { "_show_damage_numbers" }, {} },
+			{ "show_dps", { "_show_dps" }, { "dps_report_duration" } },
+			{ "show_armour_type", { "_show_info_label", "_info_label_content" }, {} },
+		}
+
+		local function expect(off)
+			local set, out = {}, {}
+
+			for _, id in ipairs(by_dmf) do
+				set[id] = true
+			end
+
+			for _, feature in ipairs(off) do
+				for i = 2, #breeds do
+					for _, suffix in ipairs(feature[2]) do
+						set[breeds[i] .. suffix] = true
+					end
+				end
+
+				for _, id in ipairs(feature[3]) do
+					set[id] = true
+				end
+			end
+
+			for id in pairs(set) do
+				out[#out + 1] = id
+			end
+
+			table.sort(out)
+
+			return out
+		end
+
+		for _, feature in ipairs(FEATURES) do
+			local id = feature[1]
+
+			-- The page asks again only for a switch marked as one with settings below it.
+			t.eq(template_of(id).controls_sub_widgets, true, id)
+			t.eq(template_of(id).mod_name, "Healthbars", id)
+			settings[id] = false
+			t.eq(update("Healthbars"), true, id .. " off: the page changes")
+			t.same(hidden(), expect({ feature }), id .. " off")
+			settings[id] = true
+			t.eq(update("Healthbars"), true, id .. " on: the page changes")
+			t.same(hidden(), by_dmf, id .. " on again")
+		end
+
+		for _, feature in ipairs(FEATURES) do
+			settings[feature[1]] = false
+		end
+
+		update("Healthbars")
+		t.same(hidden(), expect(FEATURES), "all four off")
+
+		-- The DoTs' and debuffs' switches of an enemy stay.
+		for i = 2, #breeds do
+			for _, suffix in ipairs({ "_enabled", "_show_dots", "_show_debuffs" }) do
+				t.eq(template_of(breeds[i] .. suffix).hidden, false, breeds[i] .. suffix)
+			end
+		end
+
+		-- Another mod's page: DMF's own answer, and nothing of Healthbars is touched, also where it would
+		-- have something to hide.
+		original(dmf, options_templates)
+
+		local before, dmf_alone = calls(), hidden()
+
+		t.eq(handler(function()
+			return "DMF's answer"
+		end, dmf, options_templates, "AnotherMod"), "DMF's answer")
+		t.eq(calls(), before)
+		t.same(hidden(), dmf_alone)
+		t.eq(update(), true, "every mod's page, as when it opens")
+		t.same(hidden(), expect(FEATURES))
+
+		-- A DMF whose page is made otherwise: its own answer, no error.
+		for _, other in ipairs({ {}, { dynamic_widget_sets = {} }, { dynamic_widget_sets = { Healthbars = {} } } }) do
+			t.eq(handler(function()
+				return true
+			end, dmf, other), true)
+		end
+
+		-- DMF turns a disabled mod's hooks off and keeps its page: this one goes on again.
+		local function enabled_on(target)
+			local n = 0
+
+			for _, call in ipairs(env:calls_of("hook_enable")) do
+				if call.args[1] == target then
+					t.eq(call.args[2], "update_mod_options_visibility")
+					n = n + 1
+				end
+			end
+
+			return n
+		end
+
+		t.eq(enabled_on(dmf), 0)
+		env.mod.on_disabled()
+		t.eq(enabled_on(dmf), 1, "the hook stays on while the mod is off")
+
+		-- And one without the function: no hook on it.
+		env = t.Env.new({ settings = settings })
+		env.mods.DMF = {}
+		env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+		env:load(MOD_DIR .. "Healthbars.lua")
+
+		for _, call in ipairs(env:calls_of("hook")) do
+			t.ok(call.args[1] ~= env.mods.DMF, "a hook on a function that is not there")
+		end
+
+		env.mod.on_disabled()
+		t.eq(enabled_on(env.mods.DMF), 0)
+	end },
+
+	{ "the tooltips of the switches in the General tab and of the enemies' say where the other is, in all 12 languages (UT-20)",
+		function(t)
+		local Settings, data = load(t)
+		local localization = load_localization(t)
+		local tooltips = {}
+
+		Settings.walk(data.options.widgets, function(widget)
+			local id = widget.setting_id
+
+			for _, suffix in ipairs({ "_show_healthbar", "_show_damage_numbers", "_show_dps", "_show_info_label" }) do
+				if id:sub(-#suffix) == suffix then
+					t.eq(widget.tooltip, "enemy_feature_global_setting_tooltip", id)
+					tooltips[suffix] = true
+				end
+			end
+		end)
+
+		for _, id in ipairs({ "show_bar", "show_damage_numbers", "show_dps", "show_armour_type" }) do
+			t.eq(widget_of(Settings, data, id).tooltip, "global_feature_setting_tooltip", id)
+		end
+
+		t.ok(tooltips._show_healthbar and tooltips._show_damage_numbers and tooltips._show_dps and tooltips._show_info_label)
+
+		for _, lang in ipairs(LANGUAGES) do
+			local global = localization.global_feature_setting_tooltip[lang]
+			local enemy = localization.enemy_feature_global_setting_tooltip[lang]
+
+			t.ok(global:find(localization.tab_enemies[lang], 1, true), lang .. ": the Enemies tab")
+			t.ok(enemy:find(localization.tab_general[lang], 1, true), lang .. ": the General tab")
+			t.eq((global .. enemy):find("%", 1, true), nil, lang .. ": a %")
 		end
 	end },
 }

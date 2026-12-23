@@ -832,6 +832,16 @@ Increment 14 showed a client `?` for every effect at its maximum or renewed with
 - **Checked offline** [measured, offline]: 677 tests, 0 failed, with the game source, 12 of them new. At 50, 75, 83, 125 and 150 % the frozen marker of `998ccc2`, loaded with its one bar width replaced, equals Path R bit for bit over a scripted fight, though Path R knows only the setting; the draw calls equal the game's world-marker element's at 50, 83 and 150 %; the slots equal the test's own formula at all 101 widths. A width changed in the middle of a fight leaves nothing of the old one on a settled bar, a running ghost, a sliver of it, a fading bar, a dead one in its post-kill display, one that went quiet and comes back through an indicator, and one with everything on. Back at 100 % all is as without the setting. A drag through all widths makes about one slot grid per step and then nothing. 14 planted defects, each caught. `check_globals.lua` ok; the gate's 19 recordings and 4 poll logs byte-identical to the previous commit's. Three reviewers, one with 360 random fights of their own in which a changed width and one from the start drew the same; they found no defect in the mod, and what they found in tests, comments and documents is corrected.
 - **Not run in the game:** ISS-191-2 is planned for a short session in the Psykhanium.
 
+### After increment 15: the options page (2026-12-24)
+
+- **What** [source], at the maintainer's request:
+  - The DoT and debuff page has three groups: **General** (the two text sizes, **DOT numbers only** and **Show ~ before estimated times**, which stood between the DoTs and the debuffs), **DoTs** and **Debuffs**, each with its indicators in the order the page had before (for the debuffs that is not the order of their row).
+  - In the **Enemies** tab an enemy's switch for the healthbar, the damage numbers, the DPS report or the info label (with its content) is hidden while that feature is off in the **General** tab, as it does nothing then. It keeps its value and comes back with the feature. The tooltips of both switches say so.
+- **How** [source]: DMF hides a setting only under its own parent's switch, and the **General** tab's switches are no parents of the enemies'. So Healthbars hooks the function with which DMF decides what its page shows (`dmf.update_mod_options_visibility`) and hides these after it, for its own page alone (`HealthbarsEnemyFeatures.lua`, `hide_unavailable`). It marks the four switches as DMF marks one with settings below it, so the page updates at once when one is changed. A DMF without that function or its tables shows every switch, as before. It runs only when the page opens, when a switch with settings below it is changed (now the four too), when the settings are reset and when Alf's extension refreshes the page after a profile change, never during play. DMF turns a disabled mod's hooks off, but its page stays; so Healthbars turns this one on again.
+- **Settings:** none added, removed or changed; saved values stay. The groups are headings without a value. The four switches in the **General** tab got a tooltip, and the enemies' tooltip, which warned of a case nobody can see any more, says when the switch is hidden, in the 12 languages.
+- **Checked offline** [measured, offline]: 680 tests, 0 failed, three of them new, one with a stand-in for DMF's rules; seven planted defects, each caught. Two reviewers, one with a model of DMF's page and 1,200 random presses; what they found (the page of a disabled Healthbars, the tooltips, documents) is corrected.
+- **Not run in the game.**
+
 ## Increments
 
 One commit each; nothing is pushed until the work is reviewed. "Checked at" names the in-game test session that verifies the increment.
@@ -910,6 +920,8 @@ Collected per increment; the release-preparation commit writes them into `Health
 - Added `Time (s)` to the display options of `Bleed`, `Burn` and `Toxin`, and a `Warpfire display` setting with `Stacks` (as before) and `Time (s)`. (increment 14, #159)
 - Added the setting `Show ~ before estimated times`, on by default. Turned off, estimated times show only the number, `8` instead of `~8`. (after increment 14b)
 - Added the setting `Healthbar width (%)`, from 50 to 150, for narrower or wider healthbars above enemies. Damage numbers, labels and indicators keep their size, and boss health bars stay the same. (increment 15, #191)
+- The `DoT & Debuffs` settings are now sorted into three groups: `General`, `DoTs` and `Debuffs`. (after increment 15)
+- When the healthbar, damage numbers, DPS report or info label is turned off for all enemies in the `General` tab, its setting is now hidden for each enemy in the `Enemies` tab. It keeps its value and comes back when you turn the feature on again. (after increment 15)
 
 ## Conventions for new settings
 
