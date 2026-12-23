@@ -742,6 +742,82 @@ test("a spectator's boss bar gets no hits: too low, then ?, never too high; the 
 	t.same({ fight(2.5) }, { "~21", "~10" }, "hit again")
 end)
 
+-- The setting show_time_estimate_symbol on healthbars, as they are drawn; test_boss.lua has the boss bars.
+test("an estimate's ~ turned off and on changes a healthbar's texts in the next frame, with one write a bar; ? and exact times stay", function(t)
+	for _, numbers_only in ipairs({ false, true }) do
+		local w = world(t, { is_server = false, buffs = true, buffs_on_gameplay_time = true,
+			settings = { phosphor_burn = true, phosphor_burn_display = "time", burn = true, burn_display = "time",
+				skullcrusher = true, skullcrusher_display = "time", thunderstrike = true, thunderstrike_display = "time",
+				dot_numbers_only = numbers_only },
+			features = { show_dots = true, show_debuffs = true } })
+		local units, out = {}, {}
+
+		for i = 1, 2 do
+			units[i] = w:spawn({ buff_options = { expire = false, is_server = false } })
+		end
+
+		-- Past the 2 s in which a client takes an effect for one from before its HUD (a hot join).
+		w:create_hud()
+		w:run(2.2)
+
+		-- Estimates of both kinds on each, an exact time on the first, and on the second a Phosphor Burn that
+		-- ran out.
+		for i = 1, 2 do
+			w:add_buff(units[i], "flamer_assault", 12)
+			w:add_buff(units[i], "increase_damage_received_while_staggered", 8)
+		end
+
+		w:add_buff(units[1], "increase_impact_received_while_staggered", 3)
+		w:add_buff(units[2], "phosphor_burn")
+		w:run(0.5)
+		w:buff_ext(units[2]):set_progress("phosphor_burn", 0, w.env:gameplay_time() - 1)
+		w:run(0.6)
+
+		-- The texts drawn in the next frame, sorted, and the slot writes in it.
+		local function drawn()
+			w.runtime.dev_snapshot(out)
+
+			local writes = out.status_repacks
+
+			w:clear_counts()
+			w:frame()
+			w.runtime.dev_snapshot(out)
+
+			local texts = {}
+
+			for _, d in ipairs(w.draws) do
+				if d.kind == "text" then
+					texts[#texts + 1] = d.text
+				end
+			end
+
+			table.sort(texts)
+
+			return texts, out.status_repacks - writes
+		end
+
+		-- As Healthbars.lua's on_setting_changed.
+		local function set(value)
+			w.env.settings.show_time_estimate_symbol = value
+			w.template.on_settings_changed()
+			w.runtime.refresh_cfg()
+		end
+
+		-- 1.1 s after the hits: Burn 4 + 12 x 0.5 s, Skullcrusher and Thunderstrike 5 s. Before a value is
+		-- saved the "~" shows.
+		local ON, OFF = { "4", "?", "~4", "~4", "~9", "~9" }, { "4", "4", "4", "9", "9", "?" }
+		local where = numbers_only and "numbers only" or "icons"
+
+		t.same({ drawn() }, { ON, 0 }, where)
+
+		for k, value in ipairs({ false, true, false }) do
+			set(value)
+			t.same({ drawn() }, { value and ON or OFF, 2 }, where .. ", change " .. k)
+			t.same({ drawn() }, { value and ON or OFF, 0 }, where .. ", the frame after change " .. k)
+		end
+	end
+end)
+
 -- ---------------------------------------------------------------------------
 -- Update and draw
 -- ---------------------------------------------------------------------------

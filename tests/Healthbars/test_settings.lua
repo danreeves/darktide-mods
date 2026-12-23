@@ -3,7 +3,8 @@
 -- Sanctification's settings (increment 13): its options, its icon and colours against
 -- Healthbars.lua's, and its texts in the 12 languages with the game's term or each language's own
 -- (UT-20). Increment 14's (#159): Time (s) for Bleed, Burn and Toxin, Warpfire's display setting,
--- every display default kept, and the setting's text in the 12 languages (UT-20).
+-- every display default kept, and the setting's text in the 12 languages (UT-20). The checkbox for an
+-- estimate's "~": its place, default and tooltip, and both texts in the 12 languages.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local LANGUAGES = { "en", "de", "it", "es", "pl", "pt-br", "ja", "ko", "zh-cn", "zh-tw", "ru", "fr" }
@@ -171,7 +172,7 @@ return {
 		end
 	end },
 
-	{ "the settings beyond 26.10.24's are Sanctification's three and Warpfire's display, with their defaults (UT-03)",
+	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display and the estimates' ~, with their defaults (UT-03)",
 		function(t)
 		local Settings, data = load(t)
 		local released = {}
@@ -188,7 +189,8 @@ return {
 		end
 
 		t.same(added, { sanctification = true, sanctification_display = "stacks",
-			sanctification_color_option = "sanctification_color_option_one", warpfire_display = "stacks" })
+			sanctification_color_option = "sanctification_color_option_one", warpfire_display = "stacks",
+			show_time_estimate_symbol = true })
 
 		local features = t.Env.new():load(MOD_DIR .. "HealthbarsEnemyFeatures.lua")
 
@@ -307,7 +309,8 @@ return {
 		local defaults = {}
 
 		-- Every display dropdown's default: db47550's (increment 13), and Warpfire's new one, its stacks
-		-- as before. None has a tooltip: players learn "~" and "?" from the README (decision D4).
+		-- as before. None has a tooltip (decision D4): players learn "~" from its own setting's, and "?" from
+		-- the README.
 		Settings.walk(data.options.widgets, function(widget)
 			if widget.setting_id and widget.setting_id:match("_display$") then
 				defaults[widget.setting_id] = widget.default_value
@@ -531,6 +534,64 @@ return {
 			local ok, formatted = pcall(string.format, text)
 
 			t.ok(ok and formatted == text, lang .. ": DMF's string.format")
+		end
+	end },
+
+	{ "the estimates' ~: a checkbox after DOT numbers only, on by default, its title and tooltip in all 12 languages with each one's Time (s) and word for estimated (UT-03, UT-20)",
+		function(t)
+		local Settings, data = load(t)
+		local localization = load_localization(t)
+		local checkbox, group = widget_of(Settings, data, "show_time_estimate_symbol")
+		local siblings, at = group.sub_widgets, nil
+
+		for i = 1, #siblings do
+			if siblings[i] == checkbox then
+				at = i
+			end
+		end
+
+		t.eq(group.tab, localization.tab_dot_debuffs.en)
+		t.eq(siblings[at - 1].setting_id, "dot_numbers_only")
+		t.eq(siblings[at + 1].setting_id, "brittleness_indicator")
+		t.eq(checkbox.type, "checkbox")
+		t.eq(checkbox.default_value, true)
+		t.eq(checkbox.tooltip, "show_time_estimate_symbol_tooltip")
+		t.eq(checkbox.sub_widgets, nil)
+
+		local titles, tooltips = localization.show_time_estimate_symbol, localization[checkbox.tooltip]
+		local TITLES_AS_WRITTEN = {
+			en = "Show ~ before estimated times", de = "~ vor geschätzten Zeiten anzeigen",
+			it = "Mostra ~ prima dei tempi stimati", es = "Mostrar ~ antes de los tiempos estimados",
+			pl = "Pokaż ~ przed szacowanym czasem", ["pt-br"] = "Exibir ~ antes de tempos estimados",
+			ja = "推定時間の前に ~ を表示", ko = "추정 시간 앞에 ~ 표시", ["zh-cn"] = "在估算时间前显示 ~",
+			["zh-tw"] = "在估算時間前顯示 ~", ru = "Показывать ~ перед приблизительным временем",
+			fr = "Afficher ~ devant les temps estimés",
+		}
+		-- The word for estimated, as Stagger's tooltip has it.
+		local WORDS = {
+			en = "estimate", de = "geschätzt", it = "stima", es = "estima", pl = "szacowan", ["pt-br"] = "estima",
+			ja = "推定", ko = "추정", ["zh-cn"] = "估算", ["zh-tw"] = "估算", ru = "приблизительн", fr = "estim",
+		}
+
+		for _, lang in ipairs(LANGUAGES) do
+			t.eq(titles[lang], TITLES_AS_WRITTEN[lang], lang)
+			t.ok(localization.stagger_tooltip[lang]:find(WORDS[lang], 1, true), lang .. ": Stagger's word for estimated")
+			t.ok(tooltips[lang]:find(localization.display_time[lang], 1, true), lang .. ": the option's name")
+			t.ok(tooltips[lang]:find("Fatshark", 1, true), lang .. ": whose servers")
+
+			for key, text in pairs({ title = titles[lang], tooltip = tooltips[lang] }) do
+				local where = lang .. ", " .. key
+				local ok, formatted = pcall(string.format, text)
+
+				t.ok(text:find("~", 1, true), where .. ": the symbol")
+				t.ok(text:find(WORDS[lang], 1, true), where .. ": the word for estimated")
+				t.ok(ok and formatted == text, where .. ": DMF's string.format")
+			end
+		end
+
+		-- Taiwan's own characters and words, not the mainland's.
+		for _, word in ipairs({ "时", "间", "显", "务", "标", "关", "闭", "项", "后", "数", "仅", "服务器", "服務器" }) do
+			t.eq((titles["zh-tw"] .. tooltips["zh-tw"]):find(word, 1, true), nil, "zh-tw: " .. word)
 		end
 	end },
 }

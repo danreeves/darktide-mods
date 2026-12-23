@@ -164,6 +164,7 @@ Both durations only apply while the enemy unit still exists in the world. Health
 - **DOT stack number size**: adjusts the font size for Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Sanctification, Warpfire / Soulblaze, and Toxin status text. Range: `10-24`, default: `14`.
 - **Debuff stack/time text size**: adjusts the font size for debuff `Stacks` and `Time (s)` display modes. Range: `10-24`, default: `14`.
 - **DOT numbers only**: hides eligible DOT icons and shows only their number, tinted with the DOT effect color. Effects explicitly configured as `Icon only`, and Phosphor Burn, retain their icon.
+- **Show ~ before estimated times**: in missions on Fatshark's servers, most `Time (s)` values are estimates, shown as `~8`. Turn this off to show only the number, `8`; an estimate then looks like an exact time. `?` stays either way. Default: on.
 
 ### Stagger indicator
 
@@ -189,6 +190,7 @@ The vanilla boss indicators reuse the existing status settings:
 - DOT stack number size
 - Debuff stack/time text size
 - DOT numbers only
+- Show ~ before estimated times
 - Warpfire and Sanctification colors
 
 ### Display modes (per effect)
@@ -217,7 +219,7 @@ With **Alf's DMF Mod Settings Extensions**, the Warpfire and Sanctification colo
 - DOT stack numbers use the configured **DOT stack number size**.
 - Debuff `Stacks` and `Time (s)` modes use the configured **Debuff stack/time text size**.
 - When **DOT numbers only** is enabled, DOT icons are hidden and the stack number or time is centered using the DOT effect color.
-- `Time (s)` counts whole seconds, rounded up, until the effect really ends, and never shows `0`. `~8` is an estimate and `?` means the time is not known; the icon stays with both (see [Time (s) in the Psykhanium and in missions](#time-s-in-the-psykhanium-and-in-missions)). Brittleness from the Mortis Trials grenade alone has no duration, so it shows no number.
+- `Time (s)` counts whole seconds, rounded up, until the effect really ends, and never shows `0`. `~8` is an estimate (`8` with **Show ~ before estimated times** off) and `?` means the time is not known; the icon stays with both (see [Time (s) in the Psykhanium and in missions](#time-s-in-the-psykhanium-and-in-missions)). Brittleness from the Mortis Trials grenade alone has no duration, so it shows no number.
 
 ### Time (s) in the Psykhanium and in missions
 
@@ -226,7 +228,7 @@ A DoT first runs for its duration, which every new stack starts again, and then 
 How well Healthbars knows a time depends on where the game runs:
 
 - **On your own PC**: the Psykhanium, and missions you host with a solo-play mod. Every time comes from the game itself, longer burns from Mortis Trials boons included. Debuff times are exact. DoT times are exact once the stacks wear off; before that, the last stack can go up to one tick earlier than the number says.
-- **On Fatshark's servers**: every official mission, private ones too. The server tells your game when an effect gains or loses a stack, but not every time it is renewed, for example at its maximum. It does tell your game about every hit, your teammates' included, so Healthbars works out from the hits when an effect was renewed. The text says how much is known: `8` is exact, `~8` is an estimate, usually within about one tick, and `?`, which is rare, means that the time is not known.
+- **On Fatshark's servers**: every official mission, private ones too. The server tells your game when an effect gains or loses a stack, but not every time it is renewed, for example at its maximum. It does tell your game about every hit, your teammates' included, so Healthbars works out from the hits when an effect was renewed. The text says how much is known: `8` is exact, `~8` is an estimate, usually within about one tick, and `?`, which is rare, means that the time is not known. With **Show ~ before estimated times** off, an estimate shows as `8` too.
 
 In missions on Fatshark's servers you see:
 
@@ -345,7 +347,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
   - **Burn** on an enemy with 16 or more stacks can read up to 4 seconds too high when a teammate Ogryn with Light 'em Up shoots it after their Point-Blank Barrage has ended.
   - Times count from the last new stack alone on the boss bars while you spectate, and, after you respawn or turn `Time (s)` on during a fight, for effects renewed before that, until the next hit renews them. They then read too low, or show `?`.
   - Rarer: teammates' burns that last longer through Mortis Trials boons or a live event read too low, and hits that land while a menu or the tactical overlay is open are placed in time only roughly.
-- Above the default text size of `14`, a number can be too wide for its slot and break into two lines: a two-digit estimate as wide as `~88` from size 15, a two-digit number as wide as `88` from 21 and a one-digit estimate as wide as `~8` from 23. Single digits and `?` fit at every size. A smaller **DOT stack number size** or **Debuff stack/time text size** avoids it.
+- Above the default text size of `14`, a number can be too wide for its slot and break into two lines: a two-digit estimate as wide as `~88` from size 15, a two-digit number as wide as `88` from 21 and a one-digit estimate as wide as `~8` from 23. Single digits and `?` fit at every size. A smaller **DOT stack number size** or **Debuff stack/time text size** avoids it. With **Show ~ before estimated times** off, an estimate is only as wide as its number.
 - **Armour type** in normal missions may reflect the enemy's default/body armour when exact hit-zone data is unavailable on the client.
 - Percentage text can still be hard to read depending on icon color and background contrast.
 - Very dense fights can produce a lot of simultaneous information if many status toggles are enabled at once.
@@ -368,6 +370,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
 ## Recent additions
 - Added `Time (s)` to the display options of **Bleed**, **Burn** and **Toxin**, and a display setting for **Warpfire** with `Stacks` (as before) and `Time (s)`.
 - `Time (s)` now counts down until an effect really ends, the wearing off of a DoT's last stacks included. In missions, where your game is not told of every renewal, it shows an estimate (`~8`) that starts again with the hits that renew an effect, instead of a countdown that runs out too early, and `?` only when it cannot tell.
+- Added **Show ~ before estimated times**, on by default: turned off, an estimate shows only its number, without the `~`.
 - Added support for mods that display more boss health bars, such as **Recolor Boss Health Bars**, including a compact single-row indicator layout for bars that are stacked into additional rows.
 - Overhauled the **Enemies** settings with a master enable switch and independent per-enemy controls for healthbars, damage numbers, DPS reports, info labels, DoTs, and debuffs, including automatic migration from the previous display-mode settings.
 - Modernized the settings structure for the current DMF release, including native grouping/nested settings and `.mod` package declarations for settings icons while preserving compatibility with **Alf's DMF Mod Settings Extensions**.

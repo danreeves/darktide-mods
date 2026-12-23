@@ -22,6 +22,7 @@
 --   baseline, what the writer last wrote) equals the reference's text (Ref.entry, Ref.text) on the
 --   fields recorded at the state's last poll, run with the peer the engine followed, or the previous
 --   poll's within a poll of the change. At each poll the engine's own value (st.time) equals the reference's.
+--   Record with the setting show_time_estimate_symbol on: without its "~" every estimate fails here.
 --   A client's hits go through the reference's own memory (Ref.observe) from poll to poll, so what a
 --   removal does to them is the reference's rule, not the recorded state's; only at a watch's first
 --   poll, or after one that was not recorded, it takes the state's hit and wait as they are.

@@ -46,7 +46,7 @@
 --
 -- Encoding (Ref.encode, as HealthbarsStatus.lua's st.time will hold it): false no time, true unknown,
 -- a positive number exact seconds, a negative number an estimate of -value seconds. Text (Ref.text):
--- "", "?", ceil(value), "~" .. ceil(-value).
+-- "", "?", ceil(value), "~" .. ceil(-value), as with the setting show_time_estimate_symbol on, its default.
 --
 -- Truth (Ref.log): the frames at which a server's copy loses its last stack of a template; the time
 -- left at a poll is that frame's time minus the poll's. Bounds (Ref.host_bounds, Ref.client_bounds):

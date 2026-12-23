@@ -6712,9 +6712,29 @@ return {
 
 		t.eq(estimated, 7, "dots7's texts")
 
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+
+		-- A section of a tester who turned the "~" off (show_time_estimate_symbol): the reference writes it, so
+		-- each estimate fails the model check and nothing else does. README's settings turn it on.
+		game.engine:set("show_time_estimate_symbol", false)
+		game.timer_frames(12)
+		game.exec({ op = "timer_rec", start = true, units = { 2 }, entries = { "bleed", "phosphor_burn" } })
+		game.timer_frames(60)
+		game.exec({ op = "timer_rec", stop = true })
+		game.engine:set("show_time_estimate_symbol", true)
+		game.timer_frames(12)
+
+		local bare = Check.run(Check.load(dumped_chunks(game, 2000)))
+
+		t.ok(bare.n_failures >= 100, "failures without the ~: " .. bare.n_failures)
+
+		for _, failure in ipairs(bare.failures) do
+			t.eq(failure.kind, "model")
+			t.eq("~" .. failure.shown, failure.reference)
+		end
+
 		-- A section under client rules: released, both drain to their ends; timer_check follows the peer
 		-- the engine followed (a client's model, its bounds at no latency).
-		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
 
 		game.exec({ op = "timer_rec", start = true, units = { 1 }, entries = { "bleed", "chordclaw_bleed" } })
 		game.timer_frames(30)

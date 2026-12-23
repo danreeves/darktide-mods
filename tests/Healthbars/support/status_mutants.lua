@@ -548,7 +548,7 @@ Mutants.ENGINE = {
 -- Warpfire and Toxin timed (support/timed_registry.lua): windows below and at their silent points,
 -- a copy run out, silent_at, Brittleness's floors, drains, Toxin's maximum, how long Phosphor Burn's one
 -- stack is about to end (each enemy's by its own copy), the texts, the hot-join mark, the peer read per
--- poll. No hit is noted; those are support/renewal_checks.lua's.
+-- poll, and an estimate's "~" turned off and on. No hit is noted; those are support/renewal_checks.lua's.
 -- Values worked out by hand. Returns nil or the first problem; an error is a problem too.
 function Mutants.client_check(t, sources)
 	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
@@ -681,6 +681,24 @@ function Mutants.client_check(t, sources)
 		expect(engine:state(), host, "skullcrusher", 2.5, "3", "a host at 8")
 		set(fake, "increase_damage_received_while_staggered", 8, 0.5)
 		expect(st, fake, "skullcrusher", -2.5, "~3", "the client after a host")
+
+		-- The "~" turned off, on again, off, and without a saved value: an estimate's alone, for a debuff and
+		-- a DoT, also one whose text is cached already.
+		fake:clear()
+		set(fake, "increase_damage_received_while_staggered", 8, 0.5)
+		set(fake, "rending_debuff", 4, 0.4)
+		set(fake, "bleed_long", 5, 0.2)
+		set(fake, "phosphor_burn", 1, 0)
+
+		for k, case in ipairs({ { false, "" }, { true, "~" }, { false, "" }, { engine.UNSET, "~" } }) do
+			local label = "the ~ setting, change " .. k
+
+			engine:set("show_time_estimate_symbol", case[1])
+			expect(st, fake, "skullcrusher", -2.5, case[2] .. "3", label)
+			expect(st, fake, "chordclaw_bleed", -(1.9 + 1.875), case[2] .. "4", label)
+			expect(st, fake, "brittleness", 2, "2", label)
+			expect(st, fake, "phosphor_burn", true, "?", label)
+		end
 	end
 
 	local ok, err = pcall(run)
@@ -753,7 +771,20 @@ Mutants.CLIENT = {
 	},
 	{
 		name = "client: an estimate without its ~",
-		edits = { { "\t\t\ttext = \"~\" .. -key\n", "\t\t\ttext = tostring(-key)\n" } },
+		edits = { { "\t\t\ttext = TIMER.prefix .. -key\n", "\t\t\ttext = tostring(-key)\n" } },
+	},
+	{
+		name = "client: an estimate keeps its ~ when it is turned off",
+		edits = { { "\t\t\ttext = TIMER.prefix .. -key\n", "\t\t\ttext = \"~\" .. -key\n" } },
+	},
+	{
+		name = "client: no ~ without a saved value",
+		edits = { { "SETTING(\"show_time_estimate_symbol\") == false and \"\" or \"~\"",
+			"SETTING(\"show_time_estimate_symbol\") and \"~\" or \"\"" } },
+	},
+	{
+		name = "client: the cached estimates outlive a change of the ~",
+		edits = { { "\t\t\ttable_clear(INT_TEXT)\n", "" } },
 	},
 	{
 		name = "client: an unknown time shows nothing",

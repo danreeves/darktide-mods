@@ -221,7 +221,11 @@ function Engine.new(t, options)
 	local settings = merge(Parity.defaults(t), {})
 
 	for k, v in pairs(options.settings or {}) do
-		settings[k] = v ~= Parity.UNSET and v or nil
+		if v == Parity.UNSET then
+			v = nil
+		end
+
+		settings[k] = v
 	end
 
 	local env = t.Env.new({ settings = settings, sources = options.sources })
@@ -344,7 +348,11 @@ end
 -- A setting changes: its value, a new revision and new colours (refresh_colors), as Healthbars.lua
 -- does. UNSET unsets it.
 function Engine:set(id, value)
-	self.env.settings[id] = value ~= self.UNSET and value or nil
+	if value == self.UNSET then
+		value = nil
+	end
+
+	self.env.settings[id] = value
 	self.revision = self.revision + 1
 	self.mod.colors = self.colors.colors(self.env.settings.warpfire_color_option,
 		self.env.settings.sanctification_color_option)

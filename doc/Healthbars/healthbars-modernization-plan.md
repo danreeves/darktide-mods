@@ -794,6 +794,17 @@ Increment 14 showed a client `?` for every effect at its maximum or renewed with
   - **A cheaper look at the attacker's weapon**, once per attacker and frame, was prototyped: up to 5-11 µs less in the slowest 1 % of frames of the largest scenes, offline. It is worth building only if a run in the game shows that the reports' reading matters.
   - **A patch** that adds an applier or renames a profile fails a test at the next offline run; until then the game shows a number that is too low, or `?`.
 
+### After increment 14b: the `~` of an estimate can be turned off, built and checked offline (2026-12-23)
+
+- **What** [source]: a new checkbox, **Show ~ before estimated times** (`show_time_estimate_symbol`), after **DOT numbers only**, with a tooltip, in the 12 languages. Off, an estimate shows as `8` instead of `~8`, for DoTs and debuffs, on healthbars and boss bars, also with **DOT numbers only**. `?`, exact numbers and the countdown stay as they are. A change shows at once, both ways.
+- **Why:** the maintainer's idea. Since increment 14b most times in a mission are estimates, so the `~` is on nearly every number.
+- **Default:** on, so nothing changes for anyone who does not touch it. Turned off, a player can no longer tell an estimate from an exact time; the README says so.
+- **How** [source]: the engine keeps what an estimate's text starts with in the timer model's table (`TIMER.prefix`, `HealthbarsStatus.lua`). `TIMER.resolve` sets it with the other settings and empties the cached texts when it changes, so a poll costs the same with either choice and the main chunk gets no new local.
+- **Text width:** without the `~` an estimate wraps where its number does: with two digits from text size 21 instead of 15, and with one digit not at all (up to 24, the largest size) instead of from 23 (the widths measured for "Text size 24", Increment 14 status).
+- **Checked offline** [measured, offline]: 661 tests, 0 failed, with the game source, four of them new, and three new planted defects, each caught; `check_globals.lua` ok; the gate's 19 recordings and 4 poll logs byte-identical to increment 14b's.
+- **In the timer sessions** the setting is on: the reference model writes the `~`, so `timer_check.lua` would fail every estimate of a tester who has it off. The bench README's settings for a section include it.
+- **Not run in the game:** FT-26.
+
 ## Increments
 
 One commit each; nothing is pushed until the work is reviewed. "Checked at" names the in-game test session that verifies the increment.
@@ -870,6 +881,7 @@ Collected per increment; the release-preparation commit writes them into `Health
 - In missions on Fatshark's servers your game is not told every time an effect is renewed. `Time (s)` there now shows an estimate, such as `~8`, which starts again with the hits that renew the effect, instead of counting down to nothing, and only rarely `?`, when it cannot tell. In the Psykhanium and solo play the times come from the game itself. (increments 14 and 14b, #157)
 - After joining a mission in progress, `Time (s)` shows `?` for effects that were already on enemies until they are renewed, instead of counting down a full duration. (increment 14, #157)
 - Added `Time (s)` to the display options of `Bleed`, `Burn` and `Toxin`, and a `Warpfire display` setting with `Stacks` (as before) and `Time (s)`. (increment 14, #159)
+- Added the setting `Show ~ before estimated times`, on by default. Turned off, estimated times show only the number, `8` instead of `~8`. (after increment 14b)
 
 ## Conventions for new settings
 

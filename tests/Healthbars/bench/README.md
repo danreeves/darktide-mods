@@ -686,7 +686,8 @@ Set-up:
    2560×1440 at HUD scale 100 % (see "Rules").
 3. Settings change only through `settings_apply` and go back with `settings_restore` before any game-state change; the
    settings file is compared before and after: the tester's values plus only the settings the file did not have yet,
-   which DMF saves at their defaults at the first load: `warpfire_display = "stacks"`, and increment 13's three
+   which DMF saves at their defaults at the first load: `warpfire_display = "stacks"`,
+   `show_time_estimate_symbol = true` on a build that has it, and increment 13's three
    Sanctification settings in a file from before it. Never a public mission.
 4. The timer session's tools (see "Commands"): `timer_rec` and `timer_dump`, `hold`, `pause_kw`, `peer`, `glyphs`,
    `census` and the `dots7` load. All of them but `peer` and `glyphs` run as host in the Psykhanium, on the harness's
@@ -703,11 +704,14 @@ Set-up:
      bleed_display = "time", chordclaw_bleed_display = "time", burn_display = "time", phosphor_burn_display = "time",
      sanctification_display = "time", warpfire_display = "time", toxin_display = "time",
      brittleness_indicator_display = "time", skullcrusher_display = "time", thunderstrike_display = "time",
-     empyric_shock_display = "time",
+     empyric_shock_display = "time", show_time_estimate_symbol = true,
      chaos_ogryn_executor_enabled = true, chaos_ogryn_executor_show_dots = true, chaos_ogryn_executor_show_debuffs = true,
      chaos_poxwalker_enabled = true, chaos_poxwalker_show_dots = true, chaos_poxwalker_show_debuffs = true,
      chaos_plague_ogryn_enabled = true, chaos_plague_ogryn_show_dots = true, chaos_plague_ogryn_show_debuffs = true } }
    ```
+
+   `show_time_estimate_symbol` is for a tester who turned the `~` of estimates off: the reference model's texts have it,
+   so without it `timer_check.lua` fails every estimate (`kind=model`, `shown=8 reference=~8`).
 
 **Recording and checking.** A section is `{ op = "timer_rec", start = true, units = { 1, 2, 3 }, boss = 1 }` (the
 harness's enemies by their index in its list, in spawn order, and the target of boss bar 1), the buffs driven with
@@ -822,7 +826,8 @@ Steps (A: the harness or `dt-cli exec` does it; H: the maintainer by hand):
      phosphor_burn_display = "icon_only", sanctification_display = "stacks", warpfire_display = "stacks",
      toxin_display = "stacks", brittleness_indicator_display = "icon_text", skullcrusher_display = "stacks",
      thunderstrike_display = "stacks", melee_damage_taken_display = "icon_only", damage_taken_display = "icon_text",
-     empyric_shock_display = "stacks", dot_numbers_only = false, dot_text_font_size = 14, debuff_text_font_size = 14 } }
+     empyric_shock_display = "stacks", dot_numbers_only = false, show_time_estimate_symbol = true,
+     dot_text_font_size = 14, debuff_text_font_size = 14 } }
    ```
 
    The runs in performance report 7.27 had `phosphor_burn_display = "time"` in these defaults, which gives every timed

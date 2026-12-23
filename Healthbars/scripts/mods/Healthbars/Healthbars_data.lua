@@ -416,6 +416,12 @@ local widgets = {
 				default_value = false,
 			},
 			{
+				setting_id = "show_time_estimate_symbol",
+				type = "checkbox",
+				default_value = true,
+				tooltip = "show_time_estimate_symbol_tooltip",
+			},
+			{
 				setting_id = "brittleness_indicator",
 				type = "checkbox",
 				default_value = true,

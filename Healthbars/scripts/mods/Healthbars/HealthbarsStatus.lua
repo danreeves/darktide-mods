@@ -409,8 +409,8 @@ local BUFFS_OFF, PROGRESS_OFF, KEYWORDS_OFF, SWITCH_OFF = false, false, false, f
 
 -- String caches: each value's text is made once. Stacks reach about 124, seconds about 53 (a
 -- Phosphor Burn lengthened by Mortis boons), percents 8,452 and Brittleness's decimal stacks are
--- multiples of 0.2 up to 40. INT_TEXT also holds an estimate's text ("~7") under its seconds as a
--- negative key (-7).
+-- multiples of 0.2 up to 40. INT_TEXT also holds an estimate's text ("~7", or "7" when the
+-- player turned the "~" off) under its seconds as a negative key (-7).
 local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 
 -- ---------------------------------------------------------------------------
@@ -510,8 +510,8 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 --
 -- st.time[i] holds the time with its class, so commit copies it as any value: false no time, true
 -- unknown (text "?"), a positive number exact seconds, a negative number an estimate of -value
--- seconds (text "~7"). Every time the model gives is above 0 (a host's drain at least 0.001 s), so
--- no text is "0".
+-- seconds (text "~7", or "7": TIMER.prefix). Every time the model gives is above 0 (a host's drain at
+-- least 0.001 s), so no text is "0".
 --
 -- The model sits in a block, as the main chunk is close to Lua's 200 locals. A block's locals count
 -- towards them while it runs, so it sits here, before most of the main chunk's are declared. Three
@@ -577,6 +577,8 @@ do
 		-- The sources with hits: their slots by template and their number (Status.init's deps.renewals).
 		slot_of = {},
 		slots = 0,
+		-- What an estimate's text starts with: "~", or "" when the player turned it off (TIMER.resolve).
+		prefix = "~",
 	}
 
 	-- The gameplay time of this poll, read once: false without a clock.
@@ -1043,8 +1045,16 @@ do
 	-- unless the field check found no template data or context; a switch starts at its first value,
 	-- what a client counts), 1 for a timed source of such an entry, else false. The product rule has
 	-- no Time (s) (check_entry), so a switch source never needs both. And whether hits renew an enabled
-	-- one of the timed sources (Status.report_time).
+	-- one of the timed sources (Status.report_time), and what an estimate's text starts with.
 	function TIMER.resolve()
+		local prefix = SETTING("show_time_estimate_symbol") == false and "" or "~"
+
+		-- The cached estimates start with the old one, so a change makes INT_TEXT's texts anew.
+		if prefix ~= TIMER.prefix then
+			TIMER.prefix = prefix
+			table_clear(INT_TEXT)
+		end
+
 		HITS_WANTED = false
 
 		for i = 1, COUNT do
@@ -2055,7 +2065,8 @@ end
 
 -- What entry i shows as text, from the state's last poll and the resolved mode. Cached strings,
 -- equal to 26.10.24's tostring, "%d%%" of the rounded percent and "%g". A time (see the timer model)
--- is "" (none), "?" (unknown), its seconds rounded up, or an estimate's with "~"; never "0".
+-- is "" (none), "?" (unknown), its seconds rounded up, or an estimate's with "~" before them unless the
+-- player turned that off; never "0".
 local function text_of(st, i)
 	local kind = TEXT_KIND[i]
 
@@ -2096,7 +2107,7 @@ local function text_of(st, i)
 		local text = INT_TEXT[key]
 
 		if text == nil then
-			text = "~" .. -key
+			text = TIMER.prefix .. -key
 			INT_TEXT[key] = text
 		end
 

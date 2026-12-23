@@ -3,7 +3,7 @@
 --
 -- The registry against the buff template fixture and the settings (UT-09), values worked out by
 -- hand (UT-10), how a poll reads the buff list and what it allocates and keeps (UT-11), the cached
--- texts (UT-15), the signature's percent guard over every reachable Increased damage taken value,
+-- texts and an estimate's "~" turned off (UT-15), the signature's percent guard over every reachable Increased damage taken value,
 -- the change detection's two baselines, settings resolution, state reuse, Status.step, the poll's
 -- short path for an enemy with nothing on it (D2: its guards with planted defects, and against the
 -- full path), the schedule helpers (also through the marker file, support/marker_driver.lua), the
@@ -6287,6 +6287,137 @@ return {
 		t.eq(Status.counters.percent_formats, 0)
 	end },
 
+	{ "an estimate's ~ turned off and on: at once, for a DoT and a debuff, with and without the icon; ?, exact times and stacks stay; one write a change, no text made anew without one (UT-15)",
+		function(t)
+		local engine = new_engine(t, { settings = { chordclaw_bleed_display = "time", phosphor_burn_display = "time",
+			skullcrusher_display = "time", thunderstrike_display = "time", brittleness_indicator_display = "time" } })
+		local Status = engine.Status
+		local fake = engine:fake({ expire = false, is_server = false })
+		local st = engine:state()
+		-- Every entry's text with the "~", and without it where that differs.
+		local ON = { bleed = "3", chordclaw_bleed = "~10", phosphor_burn = "?", skullcrusher = "~4", thunderstrike = "4",
+			brittleness = "4" }
+		local OFF = { chordclaw_bleed = "10", skullcrusher = "4" }
+
+		t.eq(engine.env.settings.show_time_estimate_symbol, true, "on by default")
+
+		-- A client's copies 1.2 s old: Chordclaw Bleed's 9.5 s and 4 x 0.375 s, an estimate as every DoT's;
+		-- Skullcrusher at its maximum an estimate, Thunderstrike and Brittleness below theirs exact, 5 s
+		-- each; Phosphor Burn's copy ran out at 0 s, unknown.
+		fake:add("bleed", 0, 3)
+		fake:add("bleed_long", 0, 4)
+		fake:add("phosphor_burn", 0)
+		fake:add("increase_damage_received_while_staggered", 0, 8)
+		fake:add("increase_impact_received_while_staggered", 0, 3)
+		fake:add("rending_debuff", 0, 2)
+		engine:at(1.2, fake)
+		fake:set_progress("phosphor_burn", 0, 0)
+		engine:poll(st, fake)
+
+		local function shown()
+			local records = {}
+
+			for id in pairs(ON) do
+				records[id] = engine:present(st, id)
+			end
+
+			return records
+		end
+
+		-- The setting's text without a poll in between, both ways and without a saved value; nothing but
+		-- the texts of the estimates differs (icon, colours, font size, alignment).
+		for _, numbers_only in ipairs({ false, true }) do
+			engine:set("dot_numbers_only", numbers_only)
+
+			local expected = shown()
+
+			for id, text in pairs(ON) do
+				t.eq(expected[id].text, text, id)
+			end
+
+			for k, value in ipairs({ false, true, false, engine.UNSET, false, true }) do
+				engine:set("show_time_estimate_symbol", value)
+
+				for id, text in pairs(ON) do
+					expected[id].text = value == false and OFF[id] or text
+				end
+
+				t.same(shown(), expected, "change " .. k .. ", numbers only " .. tostring(numbers_only))
+			end
+		end
+
+		-- The shown baseline: a change makes the slots stale once, and is no visibility change; the same
+		-- value again and further polls make nothing stale.
+		Status.mark_shown(st)
+
+		for _, value in ipairs({ false, true, false }) do
+			engine:set("show_time_estimate_symbol", value)
+			t.eq(engine:poll(st, fake), false, "no visibility change")
+			t.eq(st.dirty, true, "the texts changed")
+			Status.mark_shown(st)
+
+			for _ = 1, 5 do
+				engine:set("show_time_estimate_symbol", value)
+				engine:poll(st, fake)
+				t.eq(st.dirty, false, "nothing changed")
+			end
+		end
+
+		-- Off: every time from 1 to 60 s as its number, an estimate's never "0".
+		local i = engine.index.chordclaw_bleed
+
+		for k = 1, 600 do
+			st.time[i] = -k / 10
+			t.eq(engine:present(st, "chordclaw_bleed").text, tostring(math.ceil(k / 10)))
+		end
+
+		st.time[i] = -0.001
+		t.eq(engine:present(st, "chordclaw_bleed").text, "1")
+		engine:poll(st, fake)
+
+		-- A text is made once per choice: one planted in the cache stays through polls and other settings'
+		-- changes, with a slider's every frame, and goes with the next change of this one.
+		local cache = upvalue(upvalue(Status.mark_shown, "text_of"), "INT_TEXT")
+
+		t.eq(cache[-10], "10", "the cached estimate")
+		cache[-10] = "planted"
+
+		for size = 10, 24 do
+			engine:set("dot_text_font_size", size)
+			engine:poll(st, fake)
+			t.eq(engine:present(st, "chordclaw_bleed").text, "planted", "a text made anew")
+		end
+
+		engine:set("show_time_estimate_symbol", true)
+		t.eq(engine:present(st, "chordclaw_bleed").text, "~10")
+		engine:set("show_time_estimate_symbol", false)
+		engine:poll(st, fake)
+		t.eq(engine:present(st, "chordclaw_bleed").text, "10")
+
+		-- Polls, the texts and resolutions allocate nothing with it off.
+		Status.mark_shown(st)
+
+		local revision = engine.revision
+
+		t.eq(allocated(function()
+			for k = 1, 1000 do
+				Status.refresh(revision + k, false)
+				Status.poll(st, fake, "unit", 3)
+				Status.mark_shown(st)
+			end
+		end), 0, "KB allocated by 1,000 polls and resolutions")
+
+		-- Saved as off before the load, as in every session after it was turned off.
+		local saved = new_engine(t, { settings = { chordclaw_bleed_display = "time", skullcrusher_display = "time",
+			show_time_estimate_symbol = false } })
+		local first = saved:state()
+
+		saved:at(1.2, fake)
+		saved:poll(first, fake)
+		t.eq(saved:present(first, "chordclaw_bleed").text, "10", "off from the load on")
+		t.eq(saved:present(first, "skullcrusher").text, "4", "off from the load on")
+	end },
+
 	{ "the signature's percent guard prints like tostring over every reachable damage taken value", function(t)
 		local engine = new_engine(t)
 		local Status = engine.Status
@@ -7075,7 +7206,7 @@ return {
 		local Mutants = support(t, "status_mutants")
 
 		t.eq(Mutants.client_check(t), nil, "the engine")
-		t.ok(#Mutants.CLIENT >= 18)
+		t.ok(#Mutants.CLIENT >= 21)
 
 		for _, mutant in ipairs(Mutants.CLIENT) do
 			t.ok(Mutants.client_check(t, Mutants.sources(t, mutant)), "survived: " .. mutant.name)

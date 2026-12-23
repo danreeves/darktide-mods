@@ -416,7 +416,7 @@ Built in `27db658` (host), `1029327` (client), `694b562` (hot join) and `6b53d6d
 
 **What Time (s) shows**, worked out at each 0.1 s poll (`Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua:2060-2081`, inc14) [source]:
 - `12`: exact, whole seconds rounded up.
-- `~12`: an estimate.
+- `~12`: an estimate; since the commit after `461f7e0` `12` too, with **Show ~ before estimated times** off (on by default).
 - `?`: not known. The icon stays; with **DOT numbers only** the `?` stands in the icon's place.
 - No text: an effect without a duration. That is only the Mortis grenade's Brittleness, when no other source is on the enemy.
 - Never "0" while a stack is left.

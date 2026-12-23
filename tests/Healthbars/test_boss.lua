@@ -7449,4 +7449,61 @@ return {
 		t.ok(seen["5"] and seen["~5"] and seen["~21"] and seen["?"], "the texts: a number, estimates and ?")
 		t.ok(seen["?"] > 200, "frames with ?: " .. tostring(seen["?"]))
 	end },
+
+	{ "an estimate's ~ turned off and on changes a boss bar's texts in the next frame, with one write; ? and exact times stay",
+		function(t)
+		for _, numbers_only in ipairs({ false, true }) do
+			local world = world_of(t, { settings = { skullcrusher_display = "time", thunderstrike_display = "time",
+				burn_display = "time", phosphor_burn_display = "time", dot_numbers_only = numbers_only } })
+			local _, Layout = world:status()
+			local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+
+			-- A client's copies: estimates of a DoT and of a debuff at its maximum, an exact time, and a
+			-- Phosphor Burn that ran out.
+			fake._is_server = false
+			fake:add("flamer_assault", world.now, 12)
+			fake:add("increase_damage_received_while_staggered", world.now, 8)
+			fake:add("increase_impact_received_while_staggered", world.now, 3)
+			fake:add("phosphor_burn", world.now)
+			world:start(unit)
+			world:frames(30)
+			fake:set_progress("phosphor_burn", 0, world.now - 1)
+			world:frames(36)
+
+			-- The bar's texts after the next frame, sorted, and the bar writes in it.
+			local function shown()
+				local before = Layout.counters.boss_writes
+
+				world:frame()
+
+				local content = world:indicator(world:mapping()[1].group).content
+				local texts = {}
+
+				for slot = 1, 16 do
+					local text = content["boss_status_stacks_" .. slot]
+
+					if text and text ~= "" then
+						texts[#texts + 1] = text
+					end
+				end
+
+				table.sort(texts)
+
+				return texts, Layout.counters.boss_writes - before
+			end
+
+			-- 1.1 s after the hits: Burn 4 + 12 x 0.5 s, Skullcrusher and Thunderstrike 5 s.
+			local ON, OFF = { "4", "?", "~4", "~9" }, { "4", "4", "9", "?" }
+			local where = numbers_only and "numbers only" or "icons"
+
+			t.eq(world.env.settings.show_time_estimate_symbol, true, "on by default")
+			t.same({ shown() }, { ON, 0 }, where)
+
+			for k, value in ipairs({ false, true, false }) do
+				world:set("show_time_estimate_symbol", value)
+				t.same({ shown() }, { value and ON or OFF, 1 }, where .. ", change " .. k)
+				t.same({ shown() }, { value and ON or OFF, 0 }, where .. ", the frame after change " .. k)
+			end
+		end
+	end },
 }
