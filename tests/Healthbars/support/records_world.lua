@@ -611,6 +611,29 @@ function World:check_invariants(t, options)
 		live = live + 1
 	end
 
+	-- The bars' width (healthbar_width_scale): right after an update no entry keeps another width's
+	-- geometry (layout's first and last values), and no slot stands on another width's grid.
+	local W = st.W
+
+	if after_update then
+		t.eq(W, 120 * st.cfg.width_percent / 100, "the width in use")
+		t.ok(st.span.W == W and st.span.fill_x == -W / 2, "the renderer's width")
+
+		for e in pairs(seen) do
+			if e.logic then
+				t.eq(e.w_h, W * e.fh, "the fill's width")
+				t.eq(e.off_g, -W / 2 + e.w_h, "the ghost's left end")
+				t.eq(e.off_cap, -(W - W * e.fh) + 6 + W / 2, "the end cap's place")
+			end
+
+			for j = 1, e.g_n do
+				local s = e.grid.slots[j]
+
+				t.eq(s.x, -W / 2 + 12.5 + (s.slot - 1) % 8 * 29, "a slot's place")
+			end
+		end
+	end
+
 	local mapped = 0
 
 	for unit, e in pairs(st.by_unit) do

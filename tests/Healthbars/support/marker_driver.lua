@@ -53,6 +53,21 @@ local function new_marker_cache()
 	return setmetatable({}, { __mode = "k" })
 end
 
+-- 998ccc2's marker file with bars `width` UI units wide, as a text: everything it derives from the bar's
+-- width (the bar's passes, the texts' left end, the slots' grid) follows its one constant.
+function Driver.wider(root, width)
+	local file = assert(io.open(root .. TEMPLATE_PATH, "rb"))
+	local text = file:read("*a"):gsub("\r\n", "\n")
+
+	file:close()
+
+	local wide, n = text:gsub("\nlocal BAR_WIDTH = 120\n", string.format("\nlocal BAR_WIDTH = %.17g\n", width))
+
+	assert(n == 1, "the frozen marker file's BAR_WIDTH")
+
+	return wide
+end
+
 -- options:
 --   settings      = { setting_id = value }      -- mod:get values
 --   features      = { show_dps = true, ... }     -- the breed's per-enemy features
@@ -71,6 +86,9 @@ end
 --                                                  in the same environment at its first use; the
 --                                                  template_path file runs both as one module
 --   sources       = { path = text }             -- Env.new's sources: text that runs instead of a file
+--   bar_width     = number                      -- 998ccc2's marker with bars this wide instead of its
+--                                                  120, in UI units (Driver.wider): what the mod's
+--                                                  healthbar_width_scale has to look like
 --   breed         = table                       -- the unit's breed (default: a Scab Rager without
 --                                                  an armour type)
 --   buff_extension = table                      -- the unit's buff_system extension (default: none)
@@ -105,8 +123,20 @@ function Driver.new(t, options)
 			end,
 		},
 	}
+	local sources = options.sources
+
+	if options.bar_width then
+		sources = {}
+
+		for path, text in pairs(options.sources or {}) do
+			sources[path] = text
+		end
+
+		sources[TEMPLATE_PATH] = Driver.wider(t.root, options.bar_width)
+	end
+
 	local env = Env.new({ settings = options.settings or {}, game_modules = options.game_modules,
-		sources = options.sources, modules = modules, localize = options.localize })
+		sources = sources, modules = modules, localize = options.localize })
 	local G = env.G
 	local breed = options.breed or BREED
 	local template_path = options.template_path or TEMPLATE_PATH

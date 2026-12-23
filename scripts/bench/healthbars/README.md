@@ -200,6 +200,8 @@ luajit -joff scripts/bench/healthbars/parity.lua ../Darktide-Source-Code ../heal
 
 A folder without one, as this one, is refused with a message that names `--oracle`.
 
+`--width <percent>` compares another width of the healthbars (`healthbar_width_scale`), with any of the modes: the oracle runs with its one `BAR_WIDTH` replaced in memory, and Path R's draw gets the released template and the width as its records hand it over.
+
 The unit tests run it too: `test_draw.lua` starts it, with `--oracle` named, when they find a copy of the game's source, named by the `HB_GAME_SOURCE` environment variable (the folder that holds the game's `scripts` folder) or else `../Darktide-Source-Code`, and skip it otherwise (see `tests/Healthbars/README.md`).
 
 ```sh

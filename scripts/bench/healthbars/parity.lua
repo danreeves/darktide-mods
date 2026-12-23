@@ -35,11 +35,15 @@
 -- then "parity-grid: ...".
 --
 -- Usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid] [--oracle <file>]
+--        [--width <percent>]
 --   frames: the number of render-setting cells to run, from the first (default: all)
 --   --oracle: the marker file whose template the world-marker element runs, and whose constants and
 --     status engine Path R's draw is handed (default: the folder's HealthbarMarker.lua, while it
 --     holds the world-marker template). It loads the folder's own HealthbarsStatus.lua and
 --     HealthbarsLayout.lua through mod:io_dofile, as the mod's core does (HealthbarsCore.lua).
+--   --width: the healthbars' width (healthbar_width_scale, default 100): the marker file runs with its one
+--     BAR_WIDTH that wide, and Path R's draw with the file's own template and the width as
+--     HealthbarsRecords.lua hands it over (its span)
 -- The last line is "parity: ..." with the counts; the exit code is 1 on any difference.
 -- HealthbarMarker.lua below is 998ccc2's, the oracle the tests pass, frozen as
 -- tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua.
@@ -49,6 +53,7 @@ local TEXTS = false
 local GRID = false
 local MAX_FRAMES
 local ORACLE
+local WIDTH = 100
 local BAD_ARGUMENT = false
 
 do
@@ -63,6 +68,10 @@ do
 			ORACLE = arg[i + 1]
 			BAD_ARGUMENT = BAD_ARGUMENT or ORACLE == nil
 			i = i + 1
+		elseif arg[i] == "--width" then
+			WIDTH = tonumber(arg[i + 1])
+			BAD_ARGUMENT = BAD_ARGUMENT or WIDTH == nil
+			i = i + 1
 		else
 			MAX_FRAMES = tonumber(arg[i])
 		end
@@ -72,7 +81,8 @@ do
 end
 
 if not SOURCE_ROOT or not MOD_ROOT or BAD_ARGUMENT then
-	io.stderr:write("usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid] [--oracle <file>]\n")
+	io.stderr:write("usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid] [--oracle <file>]" ..
+		" [--width <percent>]\n")
 	os.exit(1)
 end
 
@@ -305,14 +315,34 @@ end
 -- file, while it holds the world-marker template (its update_function); a folder without it needs
 -- --oracle.
 local template
+-- Path R's: the marker file's own with --width, else the same table.
+local draw_template
+local BAR_WIDTH = 120 * WIDTH / 100
 
 do
 	local path = ORACLE or MOD_DIR .. "HealthbarMarker.lua"
 	local file = io.open(path, "rb")
 
 	if file then
+		local text = file:read("*a"):gsub("\r\n", "\n")
+
 		file:close()
 		template = dofile(path)
+		draw_template = template
+
+		if WIDTH ~= 100 then
+			local wide, n = text:gsub("\nlocal BAR_WIDTH = 120\n", string.format("\nlocal BAR_WIDTH = %.17g\n", BAR_WIDTH))
+
+			assert(n == 1, path .. ": the marker's BAR_WIDTH")
+
+			local released = template
+
+			template = assert(loadstring(wide, "@" .. path))()
+			assert(template.get_bar_style().width == BAR_WIDTH and released.get_bar_style().width == 120)
+			-- The rest is the running marker's: the status engine and the settings are one with it.
+			draw_template = setmetatable({ size = released.size, get_bar_style = released.get_bar_style,
+				get_text_style = released.get_text_style }, { __index = template })
+		end
 	end
 
 	if type(template) ~= "table" or type(template.update_function) ~= "function" then
@@ -343,7 +373,8 @@ end
 
 local number_pool = Numbers.new_pool(64)
 local draw_state = Draw.new({
-	template = template,
+	template = draw_template,
+	span = { W = BAR_WIDTH, fill_x = -BAR_WIDTH * 0.5 },
 	Gui2_rect = Gui2.rect,
 	Gui2_bitmap = Gui2.bitmap,
 	Color_create = Color.create,

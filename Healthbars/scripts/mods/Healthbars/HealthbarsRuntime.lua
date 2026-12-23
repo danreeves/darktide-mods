@@ -240,6 +240,7 @@ function Runtime.new(deps)
 			new_array = natives.new_array,
 			Numbers = deps.Numbers,
 			num_pool = records.num_pool,
+			span = records.span,
 			status_text_options = natives.status_text_options,
 		})
 		R.records = records

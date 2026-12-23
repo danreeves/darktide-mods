@@ -111,6 +111,10 @@ local LOS_PENDING_TIMEOUT = 0.5
 local DEFAULT_POST_KILL = 1
 local DEFAULT_DPS_REPORT = 3
 local MAX_DURATION = 10
+-- The bars' width in percent of the template's: the default and the slider's range.
+local DEFAULT_WIDTH = 100
+local MIN_WIDTH = 50
+local MAX_WIDTH = 150
 -- Attack types that count as the local player's own hit [src attack_settings.lua:21].
 local OWN_HIT_TYPES = {
 	melee = true,
@@ -1419,6 +1423,13 @@ function Records.read_settings(cfg, mod)
 	-- _feature_enabled("show_bar") and _feature_enabled("show_dps") [src HM:171-173, 2278, 2660].
 	cfg.show_bar = full_debug or mod:get("show_bar") == true
 	cfg.show_dps = full_debug or mod:get("show_dps") == true
+	-- The bars' width, in whole percent of the template's (#191). DMF snaps only a dragged slider to its
+	-- steps, so any whole number may come. 100 while no bar can show: the options page then hides
+	-- the slider, and the texts and indicator rows, which start at the bar's left end, are where they
+	-- are without the setting.
+	cfg.width_percent = cfg.show_bar and
+		math_clamp(math_floor((mod:get("healthbar_width_scale") or DEFAULT_WIDTH) + 0.5), MIN_WIDTH, MAX_WIDTH) or
+		DEFAULT_WIDTH
 	cfg.post_kill = math_clamp(mod:get("post_kill_display_duration") or DEFAULT_POST_KILL, 0, MAX_DURATION)
 	cfg.dps_dur = math_clamp(mod:get("dps_report_duration") or DEFAULT_DPS_REPORT, 0, MAX_DURATION)
 	-- R2's texts: _feature_enabled("show_damage_numbers") and _feature_enabled("show_armour_type")
@@ -1498,11 +1509,18 @@ function Records.new(deps)
 		label_name_mode = template.LABEL_ENEMY_NAME,
 		-- The hit zone HM takes when the extension names none [src HM:194, 1438].
 		default_zone = template.default_hit_zone_name,
-		-- HM's constants: the bar width, the gap next to the fill, half the end cap, the window, its
-		-- fade and the removal delay of a dead bar that never took damage [src HM:83-158, 2632-2655].
+		-- The bars' width in use with its half and its left end (the template's until set_width), then
+		-- HM's constants: half the end cap, the gap next to the fill, the window, its fade and the
+		-- removal delay of a dead bar that never took damage [src HM:83-158, 2632-2655].
 		W = W,
 		neg_half_w = -W * 0.5,
 		half_w = math.abs(-W * 0.5),
+		-- The bars' width and left end in use, for the renderer (Draw.new's deps.span): written here alone
+		-- (set_width), so a frame never mixes two widths. The template's width, which the setting
+		-- scales, and height.
+		span = { W = W, fill_x = -W * 0.5 },
+		base_w = W,
+		bar_height = template.size[2],
 		half_cap = style.cap_size[1] * 0.5,
 		spacing = template.bar_settings.bar_spacing,
 		window_duration = dns.visibility_delay,
@@ -1564,8 +1582,8 @@ function Records.new(deps)
 		-- the engine's flags of what is enabled (Status.ANY, filled in place by a resolution), the
 		-- template's key check (it resolves the engine when the settings or the full-debug flag
 		-- changed, and returns Status.ANY [src HM:1085-1096]) and settings revision, the poll
-		-- schedule's functions, and the slots' places below the bar: the template's own table
-		-- (Layout.overhead_grid keeps one per bar size [src HM:370]).
+		-- schedule's functions, and the slots' places at the bar for the width in use
+		-- (Layout.overhead_grid keeps a table per bar size [src HM:370]).
 		Status = Status,
 		Layout = Layout,
 		-- The hits that restart a client's Time (s) (HealthbarsRenewals.lua).
@@ -2181,6 +2199,40 @@ end
 -- Per frame
 -- ---------------------------------------------------------------------------
 
+-- What a new bar width leaves outdated on n entries: the bar's geometry, which is only computed when
+-- the health animates, so it is computed again from the fractions kept with it (a settled bar, a dead
+-- one in its post-kill display, a candidate that was a record), and the indicators' slots, which
+-- their next write puts on the new grid (-1 is a new state's revision: not written yet).
+local function widen(st, list, n)
+	for i = 1, n do
+		local e = list[i]
+		local status = e.status
+
+		if e.logic then
+			layout(st, e, e.fh, e.fg)
+		end
+
+		if status then
+			status.applied_revision = -1
+		end
+	end
+end
+
+-- The bars' width became `W` (cfg.width_percent). The bar logic, the timers and the visibility know
+-- nothing of the width, and the shield line takes it in every records pass.
+local function set_width(st, W)
+	local span = st.span
+
+	st.W = W
+	st.neg_half_w = -W * 0.5
+	st.half_w = math.abs(-W * 0.5)
+	st.grid_geom = st.Layout.overhead_grid(W, st.bar_height)
+	span.W = W
+	span.fill_x = -W * 0.5
+	widen(st, st.cands, st.n_cands)
+	widen(st, st.recs, st.n_recs)
+end
+
 -- When the settings revision moved: a setting, full debug or the game state changed (Healthbars.lua
 -- calls read_settings then, and after a breed's switch also the resync, mod.on_setting_changed).
 --
@@ -2195,7 +2247,15 @@ end
 -- Then the text flags of every record. Numbered candidates get only HM's clear of numbers turned
 -- off [src HM:1333-1335]; the rest waits for their promotion, as any candidate's. Every entry left
 -- takes the indicators' flags again (grid_flags), as every marker does at its next update.
+--
+-- First the bars' width, before anything of this update makes or draws a bar.
 local function revision_step(st)
+	local W = st.base_w * st.cfg.width_percent / 100
+
+	if W ~= st.W then
+		set_width(st, W)
+	end
+
 	-- With the indicators polled: the engine resolves now, on the template's key, before any gate or
 	-- birth reads Status.ANY. The lane's slots are checked against the writer's key [src
 	-- HM:1418-1420] after this update's polls (walk_step): the settings revision may have moved, and

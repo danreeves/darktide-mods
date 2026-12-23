@@ -818,6 +818,185 @@ test("an estimate's ~ turned off and on changes a healthbar's texts in the next 
 	end
 end)
 
+-- The healthbars' width (#191), through the whole element. The numbers are test_r_parity.lua's.
+local WIDTH_BREED = { name = "renegade_berzerker", armor_type = "armored", hit_zone_weakspot_types = {} }
+
+local function width_world(t, percent, options)
+	options = options or {}
+
+	local settings = { show_bar = true, show_damage_numbers = true, show_armour_type = true, bleed = true,
+		skullcrusher = true, healthbar_width_scale = percent }
+
+	for k, v in pairs(options.settings or {}) do
+		settings[k] = v
+	end
+
+	local w = world(t, { is_server = true, buffs = true, settings = settings,
+		localize = { loc_weapon_stats_display_armored = "Flak Armour" },
+		features = { show_dots = true, show_debuffs = true, show_damage_numbers = true, show_info_label = true } })
+	local units = {}
+
+	for i = 1, 3 do
+		units[i] = w:spawn({ x = i - 2, shield = i == 2 and { 100, 100 } or nil, breed = WIDTH_BREED })
+	end
+
+	w:create_hud()
+
+	for i = 1, 3 do
+		w:hit(units[i], 200 * i)
+		w:add_buff(units[i], "bleed", i)
+		w:add_buff(units[i], "increase_damage_received_while_staggered", 2)
+	end
+
+	w:run(1)
+
+	return w, units
+end
+
+-- As Healthbars.lua's on_setting_changed.
+local function save(w, id, value)
+	w.env.settings[id] = value
+	w.template.on_settings_changed()
+	w.runtime.refresh_cfg()
+end
+
+-- The calls the next frame draws, and the slot writes in it.
+local function drawn_next(w)
+	local out = {}
+
+	w.runtime.dev_snapshot(out)
+
+	local writes = out.status_repacks
+
+	w:clear_counts()
+	w:frame()
+	w.runtime.dev_snapshot(out)
+
+	local draws = {}
+
+	for i = 1, #w.draws do
+		draws[i] = w.draws[i]
+	end
+
+	return draws, out.status_repacks - writes
+end
+
+test("a new width shows in the next frame on every healthbar in view, whole, with one slot write a bar and nothing after it", function(t)
+	-- What a game with that width from the start draws in the same frame.
+	local function expected(percent, frames)
+		local w = width_world(t, percent)
+
+		for _ = 2, frames do
+			w:frame()
+		end
+
+		return (drawn_next(w))
+	end
+
+	local w = width_world(t, nil)
+	local at_100 = drawn_next(w)
+	local kinds = {}
+
+	for _, d in ipairs(at_100) do
+		kinds[d.kind] = (kinds[d.kind] or 0) + 1
+	end
+
+	-- Three bars with a background, a fill and an end cap each and one shield line; on each two icons with
+	-- their texts, a damage number and the label.
+	t.ok(kinds.rect >= 7 and kinds.bitmap == 9 and kinds.text == 12, string.format("every part is drawn: %d rects, %d bitmaps, %d texts", kinds.rect, kinds.bitmap, kinds.text))
+	t.same(at_100, expected(nil, 1), "the two games draw alike")
+
+	local frames = 1
+
+	for _, percent in ipairs({ 50, 150, 83, 100 }) do
+		save(w, "healthbar_width_scale", percent)
+		frames = frames + 1
+
+		local draws, writes = drawn_next(w)
+
+		t.eq(writes, 3, percent .. " %: one slot write a bar")
+		t.same(draws, expected(percent, frames), percent .. " %: the frame after the change")
+		-- Both games would share a renderer that never heard of the width.
+		t.eq(w.runtime.drawing.span, w.st.span, "the renderer reads the records' width")
+		t.eq(w.st.span.W, 120 * percent / 100)
+		frames = frames + 1
+		draws, writes = drawn_next(w)
+		t.eq(writes, 0, percent .. " %: none in the next")
+		t.same(draws, expected(percent, frames), percent .. " %: and the next")
+	end
+end)
+
+test("a width saved between the update and the draw waits for the next update: no frame mixes two widths", function(t)
+	local w, other = width_world(t, nil), width_world(t, nil)
+
+	w.game_mode:resolve_rays()
+	other.game_mode:resolve_rays()
+	w:clear_counts()
+	other:clear_counts()
+
+	for _, x in ipairs({ w, other }) do
+		x.t = x.t + 1 / 60
+		x.env.t = x.t
+		x.hud:update(1 / 60, x.t)
+	end
+
+	save(w, "healthbar_width_scale", 50)
+	w.hud:draw(1 / 60, w.t)
+	other.hud:draw(1 / 60, other.t)
+	t.ok(#w.draws > 20)
+	t.same(w.draws, other.draws, "the frame is drawn in the old width")
+	w:frame()
+	t.eq(w.st.W, 60)
+	t.eq(w.st.span.W, 60)
+end)
+
+test("the width without bars, back with them, over a HUD rebuild, and a game that starts with it", function(t)
+	local w = width_world(t, 50)
+
+	t.eq(w.st.W, 60)
+
+	local with_bars = drawn_next(w)
+
+	-- Without bars the slider is hidden: numbers, labels and slots are where they are at 100 %.
+	local no_bars = width_world(t, nil, { settings = { show_bar = false } })
+
+	no_bars:frame()
+	save(w, "show_bar", false)
+	t.same(drawn_next(w), drawn_next(no_bars), "bars off at 50 %")
+	t.eq(w.st.W, 120)
+
+	-- The Psykhanium's full debug display shows the bars all the same, at their width. The flag may flip
+	-- without a saved setting, so without a new settings revision: the slots follow the bars still.
+	local e = w.st.recs[1]
+
+	t.eq(e.grid.slots[1].x, -47.5)
+	w.env.mod._psykhanium_full_debug_display = true
+	w.runtime.refresh_cfg()
+	w:frame()
+	t.eq(w.st.W, 60)
+	t.eq(e.grid.slots[1].x, -17.5, "the slots with the bar")
+	w.env.mod._psykhanium_full_debug_display = false
+	w.runtime.refresh_cfg()
+	w:frame()
+	t.eq(e.grid.slots[1].x, -47.5, "and back")
+	save(w, "show_bar", true)
+	w:frame()
+	t.eq(w.st.W, 60)
+
+	-- The records and the renderer outlive the HUD (they are built once per load).
+	local st = w.st
+
+	w:destroy_hud()
+	w.env.settings.healthbar_width_scale = 150
+	w.template.on_settings_changed()
+	w:create_hud()
+	t.eq(w.st, st, "the same records")
+	w:frame()
+	t.eq(w.st.W, 180)
+	t.eq(w.st.span.fill_x, -90)
+	t.ok(#with_bars > 20)
+end)
+
 -- ---------------------------------------------------------------------------
 -- Update and draw
 -- ---------------------------------------------------------------------------

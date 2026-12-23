@@ -1602,9 +1602,18 @@ return {
 	{ "the grids are the oracle's positions, bit for bit", function(t)
 		local Layout = load_layout(t)
 
-		for _, size in ipairs({ { 120, 6 }, { 60, 6 }, { 200, 10 }, { 121.5, 7 } }) do
+		local sizes = { { 120, 6 }, { 60, 6 }, { 200, 10 }, { 121.5, 7 } }
+
+		-- healthbar_width_scale: every whole percent, the slider's steps among them.
+		for percent = 50, 150 do
+			sizes[#sizes + 1] = { 120 * percent / 100, 6 }
+		end
+
+		for _, size in ipairs(sizes) do
 			local grid = Layout.overhead_grid(size[1], size[2])
 			local x, y, y_label = oracle_overhead(size[1], size[2])
+
+			t.eq(x[1] - 12.5, -size[1] / 2, "the first slot starts at the bar's left end")
 
 			for i = 1, 16 do
 				t.ok(same_number(grid.x[i], x[i]), "x " .. i)
@@ -3053,6 +3062,51 @@ return {
 		t.eq(stub.content.healthbars_indicator_active, false)
 		t.eq(stub.content.boss_status_stacks_1, "")
 		t.eq(template.hide_vanilla_boss_indicator, Layout.hide_boss)
+	end },
+
+	{ "the boss bars take no notice of the healthbars' width setting: the same definitions, rows and shrunk rows", function(t)
+		local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
+		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+		local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
+
+		-- A widget of a bar `width` wide, written with enough effects that the narrowest one's row shrinks.
+		local function written(percent, width)
+			local env, template, Status, Layout = load_marker(t)
+
+			env.settings.show_bar = true
+			env.settings.healthbar_width_scale = percent
+
+			local definition = template.create_vanilla_boss_indicator_definition(width, 0)
+			local widget = new_widget(env, definition)
+			local fake = Fake.new({ templates = fixture.templates, expire = false })
+			local st = Status.new_state(Parity.BREEDS.plague_ogryn, 0)
+
+			for _, name in ipairs({ "bleed", "flamer_assault", "holy", "warp_fire", "bleed_long", "phosphor_burn",
+				"increase_damage_received_while_staggered" }) do
+				fake:add(name, 0, 1)
+			end
+
+			Status.refresh(template.get_settings_revision(), false)
+			Status.step(st, fake, nil, 3)
+			-- One row, as a lower row of another mod's boss bars has it.
+			Layout.apply_boss(widget, st, true, Status.counters.resolves)
+
+			return definition, widget, Layout.counters.boss_shrinks
+		end
+
+		for _, width in ipairs({ 640, 305, 90 }) do
+			local definition, widget, shrinks = written(100, width)
+
+			t.eq(shrinks, width == 90 and 1 or 0, width .. " wide")
+
+			for _, percent in ipairs({ 50, 150 }) do
+				local other_definition, other_widget = written(percent, width)
+
+				same_definition(t, definition, other_definition, "definition")
+				same_definition(t, widget.content, other_widget.content, "content")
+				same_definition(t, widget.style, other_widget.style, "style")
+			end
+		end
 	end },
 
 	{ "the boss bar writer writes once per row key, and every write puts every slot where its layout has it", function(t)

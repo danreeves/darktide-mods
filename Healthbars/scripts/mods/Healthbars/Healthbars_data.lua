@@ -180,6 +180,16 @@ local widgets = {
 						setting_id = "show_bar",
 						type = "checkbox",
 						default_value = true,
+						sub_widgets = {
+							{
+								setting_id = "healthbar_width_scale",
+								type = "numeric",
+								default_value = 100,
+								range = { 50, 150 },
+								step_size_value = 5,
+								tooltip = "healthbar_width_scale_tooltip",
+							},
+						},
 					},
 					{
 						setting_id = "show_vanilla_boss_bar_indicators",

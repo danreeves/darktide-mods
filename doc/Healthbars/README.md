@@ -42,7 +42,7 @@
 Open the Healthbars page in the mod options.
 
 Healthbars uses the current Darktide Mod Framework settings system and organizes its options into three main sections:
-- **General** - general feature toggles, Psykhanium behavior, post-kill timing, and damage-number settings
+- **General** - general feature toggles, the healthbars' width, Psykhanium behavior, post-kill timing, and damage-number settings
 - **DoT & Debuffs** - status indicators, display modes, text sizing, and Warpfire and Sanctification colors
 - **Enemies** - per-enemy enable and feature controls
 
@@ -161,6 +161,7 @@ The marker remains alive for the longer active timer. The DPS duration does not 
 Both durations only apply while the enemy unit still exists in the world. Healthbars are anchored to the enemy unit's head node, so when the game removes the body, the marker loses its world anchor and cannot continue rendering in the current implementation.
 
 ### Readability options
+- **Healthbar width (%)**: how wide the healthbars above enemies are, as a percentage of the normal width. Range: `50-150`, default: `100`, in steps of `5`; a typed number may be in between. Only the width changes: damage numbers, info labels, DPS reports and indicators keep their size, start at the healthbar's left end as before, and can reach past the end of a narrow healthbar. To make the display smaller still, turn off the info label or single indicators. The setting is shown below **Show health bar** and does nothing while that is off, except in the Psykhanium's **Full Healthbars debug display**, which always shows the healthbars. The healthbars are hidden while the options are open, so the new width shows once you close them. Boss health bars at the top of the screen stay the same.
 - **DOT stack number size**: adjusts the font size for Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Sanctification, Warpfire / Soulblaze, and Toxin status text. Range: `10-24`, default: `14`.
 - **Debuff stack/time text size**: adjusts the font size for debuff `Stacks` and `Time (s)` display modes. Range: `10-24`, default: `14`.
 - **DOT numbers only**: hides eligible DOT icons and shows only their number, tinted with the DOT effect color. Effects explicitly configured as `Icon only`, and Phosphor Burn, retain their icon.
@@ -260,6 +261,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
   - **DoTs** shift into the second visual row.
 - If no debuff is active:
   - **DoTs** occupy the first visual row.
+- Both rows start at the healthbar's left end, at every **Healthbar width (%)**. A row that is longer than the healthbar (more than 4 indicators at the normal width, more than 2 at 50 %) goes on past its right end.
 
 ## Layout rules: vanilla boss health bar indicators
 
@@ -371,6 +373,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
 - Added `Time (s)` to the display options of **Bleed**, **Burn** and **Toxin**, and a display setting for **Warpfire** with `Stacks` (as before) and `Time (s)`.
 - `Time (s)` now counts down until an effect really ends, the wearing off of a DoT's last stacks included. In missions, where your game is not told of every renewal, it shows an estimate (`~8`) that starts again with the hits that renew an effect, instead of a countdown that runs out too early, and `?` only when it cannot tell.
 - Added **Show ~ before estimated times**, on by default: turned off, an estimate shows only its number, without the `~`.
+- Added **Healthbar width (%)**, from 50 to 150, for narrower or wider healthbars above enemies. Damage numbers, labels and indicators keep their size, and boss health bars stay the same.
 - Added support for mods that display more boss health bars, such as **Recolor Boss Health Bars**, including a compact single-row indicator layout for bars that are stacked into additional rows.
 - Overhauled the **Enemies** settings with a master enable switch and independent per-enemy controls for healthbars, damage numbers, DPS reports, info labels, DoTs, and debuffs, including automatic migration from the previous display-mode settings.
 - Modernized the settings structure for the current DMF release, including native grouping/nested settings and `.mod` package declarations for settings icons while preserving compatibility with **Alf's DMF Mod Settings Extensions**.

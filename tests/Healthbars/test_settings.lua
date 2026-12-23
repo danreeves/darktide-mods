@@ -4,7 +4,8 @@
 -- Healthbars.lua's, and its texts in the 12 languages with the game's term or each language's own
 -- (UT-20). Increment 14's (#159): Time (s) for Bleed, Burn and Toxin, Warpfire's display setting,
 -- every display default kept, and the setting's text in the 12 languages (UT-20). The checkbox for an
--- estimate's "~": its place, default and tooltip, and both texts in the 12 languages.
+-- estimate's "~": its place, default and tooltip, and both texts in the 12 languages. The healthbars'
+-- width (#191): its place, range and step, and both texts in the 12 languages.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local LANGUAGES = { "en", "de", "it", "es", "pl", "pt-br", "ja", "ko", "zh-cn", "zh-tw", "ru", "fr" }
@@ -172,7 +173,7 @@ return {
 		end
 	end },
 
-	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display and the estimates' ~, with their defaults (UT-03)",
+	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~ and the healthbars' width, with their defaults (UT-03)",
 		function(t)
 		local Settings, data = load(t)
 		local released = {}
@@ -190,7 +191,7 @@ return {
 
 		t.same(added, { sanctification = true, sanctification_display = "stacks",
 			sanctification_color_option = "sanctification_color_option_one", warpfire_display = "stacks",
-			show_time_estimate_symbol = true })
+			show_time_estimate_symbol = true, healthbar_width_scale = 100 })
 
 		local features = t.Env.new():load(MOD_DIR .. "HealthbarsEnemyFeatures.lua")
 
@@ -591,6 +592,68 @@ return {
 
 		-- Taiwan's own characters and words, not the mainland's.
 		for _, word in ipairs({ "时", "间", "显", "务", "标", "关", "闭", "项", "后", "数", "仅", "服务器", "服務器" }) do
+			t.eq((titles["zh-tw"] .. tooltips["zh-tw"]):find(word, 1, true), nil, "zh-tw: " .. word)
+		end
+	end },
+
+	{ "the healthbars' width: a slider under Show health bar, 50 to 150 % in steps of 5, its title and tooltip in all 12 languages with each one's words (UT-03, UT-20)",
+		function(t)
+		local Settings, data = load(t)
+		local localization = load_localization(t)
+		local slider, parent = widget_of(Settings, data, "healthbar_width_scale")
+
+		t.eq(parent.setting_id, "show_bar")
+		t.eq(#parent.sub_widgets, 1)
+		t.eq(parent.type, "checkbox")
+		t.eq(parent.default_value, true)
+		t.same(slider, { setting_id = "healthbar_width_scale", type = "numeric", default_value = 100, range = { 50, 150 },
+			step_size_value = 5, tooltip = "healthbar_width_scale_tooltip" })
+		-- The slider's steps reach the default.
+		t.eq((slider.default_value - slider.range[1]) % slider.step_size_value, 0)
+
+		local titles, tooltips = localization.healthbar_width_scale, localization[slider.tooltip]
+		local TITLES_SHOWN = {
+			en = "Healthbar width (%)", de = "Breite der Lebensbalken (%)", it = "Larghezza delle barre della salute (%)",
+			es = "Anchura de las barras de salud (%)", pl = "Szerokość pasków zdrowia (%)",
+			["pt-br"] = "Largura das barras de vida (%)", ja = "体力バーの幅（%）", ko = "체력 표시줄 너비(%)",
+			["zh-cn"] = "血条宽度（%）", ["zh-tw"] = "血條寬度（%）", ru = "Ширина полосок здоровья (%)",
+			fr = "Largeur des barres de santé (%)",
+		}
+		-- The words both texts share: the width's, the healthbar's as Show health bar's title has it (its stem
+		-- where the case or number differs), and in the tooltip the boss bar's as its setting's title.
+		local WIDTHS = { en = "width", de = "breite", it = "larghezza", es = "anchura", pl = "szerokość",
+			["pt-br"] = "largura", ja = "幅", ko = "너비", ["zh-cn"] = "宽度", ["zh-tw"] = "寬度", ru = "ширин",
+			fr = "largeur" }
+		local BARS = { en = "bar", de = "Lebensbalken", it = "della salute", es = "de salud", pl = "zdrowia",
+			["pt-br"] = "de vida", ja = "体力バー", ko = "체력 표시줄", ["zh-cn"] = "血条", ["zh-tw"] = "血條",
+			ru = "здоровья", fr = "de santé" }
+		local BOSS = { en = "oss health bars", de = "osslebensbalken", it = "boss", es = "jefes", pl = "bossów",
+			["pt-br"] = "chefes", ja = "ボス体力バー", ko = "보스 체력 표시줄", ["zh-cn"] = "首领生命条", ["zh-tw"] = "首領血條",
+			ru = "здоровья боссов", fr = "boss" }
+
+		-- Cyrillic capitals of the words above, which lower() leaves as they are.
+		local function lower(text)
+			return (text:lower():gsub("Ш", "ш"):gsub("П", "п"))
+		end
+
+		for _, lang in ipairs(LANGUAGES) do
+			local ok, title = pcall(string.format, titles[lang])
+
+			t.ok(ok, lang .. ": the title through DMF's string.format")
+			t.eq(title, TITLES_SHOWN[lang], lang)
+			t.eq(tooltips[lang]:find("%", 1, true), nil, lang .. ": no % in the tooltip")
+			t.ok(localization.show_bar[lang]:find(BARS[lang], 1, true), lang .. ": Show health bar's word")
+			t.ok(localization.show_vanilla_boss_bar_indicators[lang]:find(BOSS[lang], 1, true), lang .. ": the boss bars' word")
+			t.ok(tooltips[lang]:find(BOSS[lang], 1, true), lang .. ": the boss bars in the tooltip")
+
+			for key, text in pairs({ title = title, tooltip = tooltips[lang] }) do
+				t.ok(lower(text):find(WIDTHS[lang], 1, true), lang .. ", " .. key .. ": the word for width")
+				t.ok(text:find(BARS[lang], 1, true), lang .. ", " .. key .. ": the word for healthbar")
+			end
+		end
+
+		-- Taiwan's own characters, not the mainland's.
+		for _, word in ipairs({ "条", "宽", "变", "敌", "数", "标", "签", "记", "维", "较", "时", "会", "顶", "响", "屏幕" }) do
 			t.eq((titles["zh-tw"] .. tooltips["zh-tw"]):find(word, 1, true), nil, "zh-tw: " .. word)
 		end
 	end },

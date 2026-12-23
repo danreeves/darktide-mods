@@ -40,6 +40,7 @@
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local HEALTH_BAR_LOGIC = "scripts/ui/hud/elements/hud_health_bar_logic"
+local MARKER_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
 local RING_SIZE = 2048
 -- The enemy's breed: flak armour, a weak spot and super armour on the head; and what Localize
 -- gives for its name and armour types (the info label).
@@ -97,7 +98,9 @@ end
 -- updates at the start of every frame), mode ("state": only the DoT and debuff indicators' states and
 -- slots are compared, not the visibility and the texts, for a twin whose extra markers the draw
 -- stand-ins do not place), no_buffs (the unit starts without the fake), damage (taken before the
--- marker exists), max_health. The records poll the indicators and keep records visible through them,
+-- marker exists), max_health, bar_width (the marker's bars this wide, in UI units, instead of 120; Path R
+-- keeps the mod's own template and gets the width from its setting alone), apart (no comparison until
+-- the test ends it: the marker has the width Path R only gets later). The records poll the indicators and keep records visible through them,
 -- as the runtime's do (polls_status, draws_status).
 local function new_twin(t, options)
 	t.need_game_source()
@@ -112,6 +115,7 @@ local function new_twin(t, options)
 		game_modules = { HEALTH_BAR_LOGIC },
 		breed = options.breed or BREED,
 		sources = options.sources,
+		bar_width = options.bar_width,
 		localize = LOCALIZE,
 		buff_extension = not options.no_buffs and options.fake or nil,
 		full_debug = options.full_debug,
@@ -164,6 +168,24 @@ local function new_twin(t, options)
 		end,
 	}, { __index = d.template })
 
+	-- With a wider or narrower marker, Path R's template keeps the released bar: its size, bar style and
+	-- text style come from the unchanged file.
+	if options.bar_width then
+		local env_sources = env.sources
+		local wide = env_sources[MARKER_PATH]
+
+		env_sources[MARKER_PATH] = nil
+
+		local released = env:load(MARKER_PATH)
+
+		env_sources[MARKER_PATH] = wide
+		template.size = released.size
+		template.get_bar_style = released.get_bar_style
+		template.get_text_style = released.get_text_style
+		t.eq(template.get_bar_style().width, 120)
+		t.eq(d.template.get_bar_style().width, options.bar_width)
+	end
+
 	Records.read_settings(cfg, env.mod)
 
 	local st = Records.new({
@@ -195,9 +217,10 @@ local function new_twin(t, options)
 	local positions = { [d.unit] = { x = 0, y = AHEAD, z = 0, head = true } }
 	local stubs = dofile(t.root .. "tests/Healthbars/support/draw_stubs.lua").new(G, positions)
 
-	stubs.deps.template = d.module
+	stubs.deps.template = options.bar_width and template or d.module
 	stubs.deps.Numbers = Numbers
 	stubs.deps.num_pool = st.num_pool
+	stubs.deps.span = st.span
 
 	local drawing = Draw.new(stubs.deps)
 
@@ -234,6 +257,8 @@ local function new_twin(t, options)
 		rng = options.seed or 1,
 		fake = options.fake or false,
 		mode = options.mode or "full",
+		apart = options.apart == true,
+		bar_width = options.bar_width or 120,
 		-- The unit left the game: its marker runs no update any more.
 		gone = false,
 		-- What the status comparison covered: frames with a state on both sides, with an indicator,
@@ -438,7 +463,9 @@ function Twin:compare()
 	if shown then
 		self.drawn.bar_end = self.drawn.bar_end + 1
 		t.eq(e.off_cap, style.bar_end.offset[1], where .. ": end cap offset")
-		t.eq(style.bar.offset[1], -60, where .. ": fill offset")
+		t.eq(style.bar.offset[1], -self.bar_width / 2, where .. ": fill offset")
+		t.eq(self.st.span.fill_x, style.bar.offset[1], where .. ": the renderer's left end")
+		t.eq(self.st.span.W, self.bar_width, where .. ": the renderer's width")
 	end
 end
 
@@ -606,7 +633,10 @@ function Twin:frame(dt)
 	d.health.critical = false
 
 	self.frame_count = self.frame_count + 1
-	self:compare_status()
+
+	if not self.apart then
+		self:compare_status()
+	end
 
 	if self.mode == "state" then
 		-- The world-marker element drops a removed marker before its next update
@@ -626,8 +656,10 @@ function Twin:frame(dt)
 		self.st.cfg.text, self.st.numc, self.st.n_numc)
 	d:draw_logic(dt, PIXEL_X, PIXEL_Y, 0)
 
-	self:compare()
-	self:compare_numbers()
+	if not self.apart then
+		self:compare()
+		self:compare_numbers()
+	end
 
 	if d.marker.remove and not self.removed_frame then
 		self.removed_frame = self.frame_count
@@ -1990,6 +2022,8 @@ local function status_twin(t, options, client, sources)
 		mode = options.mode or "full",
 		seed = 5,
 		sources = sources,
+		bar_width = options.bar_width,
+		apart = options.apart,
 	})
 
 	for _ = 1, options.phases or 0 do
@@ -2988,6 +3022,295 @@ tests[#tests + 1] = { "the text comparison fails for each planted defect of the 
 		{ "no refresh at a promotion", "HealthbarsRecords.lua",
 			"\tif e.trev ~= st.cfg.rev then\n\t\trefresh_text(st, e)", "\tif false then\n\t\trefresh_text(st, e)", "labels" },
 	})
+end }
+
+-- ---------------------------------------------------------------------------
+-- The healthbars' width (#191): healthbar_width_scale against the frozen marker built that wide
+-- ---------------------------------------------------------------------------
+
+-- A twin whose marker has bars `percent` of 120 wide, with every text and both indicators' categories on.
+-- Path R has the setting from the start, or with `later` only from Twin:widen on: until then nothing is
+-- compared, as the marker is that wide already.
+local function width_twin(t, client, sources, percent, later, options)
+	options = options or {}
+	status_support(t)
+
+	local settings = { bleed = true, skullcrusher = true, show_armour_type = true, show_damage_numbers = true,
+		show_dps = true, dps_report_duration = 3, post_kill_display_duration = 4,
+		healthbar_width_scale = not later and percent or nil }
+
+	for k, v in pairs(options.settings or {}) do
+		settings[k] = v
+	end
+
+	return status_twin(t, { settings = settings,
+		features = { show_info_label = true, show_damage_numbers = true, show_dps = true },
+		fake = { expire = false }, shield = options.shield, bar_width = 120 * percent / 100, apart = later }, client,
+		sources)
+end
+
+-- The width comes to Path R; from this frame on both sides are compared.
+function Twin:widen(percent)
+	self:set("healthbar_width_scale", percent)
+	self.apart = false
+end
+
+-- What the enemy is doing when the width changes: each runs up to that moment, calls change(), and
+-- goes on until what the change could have left behind would show.
+local WIDTH = {}
+
+-- A bar whose animation ended: nothing computes its geometry again until its health changes.
+WIDTH.settled = function(t, twin, change)
+	twin:run(0.2)
+	twin:hit(600)
+	twin:run(1.5)
+	t.eq(twin:entry().settled, true, "the bar is settled")
+	t.ok(twin:entry().w_b > 0 and twin:entry().w_g == 0)
+	change()
+	twin:run(1)
+	twin:hit(200)
+	twin:run(0.5)
+end
+
+WIDTH.ghost = function(t, twin, change)
+	twin:run(0.2)
+	twin:hit(700)
+	twin:run(0.03)
+	t.ok(twin:entry().w_g > 0, "the ghost trails")
+	change()
+	twin:run(1)
+	t.ok(twin.drawn.ghost_bar > 0, "compared while it trailed")
+end
+
+-- A small hit during the ghost's animation leaves a sliver of it, which stays once the bar is settled.
+WIDTH.sliver = function(t, twin, change)
+	twin:run(0.2)
+	twin:hit(120)
+	twin:run(0.1)
+	twin:hit(300)
+	twin:run(0.02)
+	twin:hit(30)
+	twin:run(1)
+	t.ok(twin:entry().settled and twin:entry().w_g > 0, "settled with a sliver of the ghost")
+	change()
+	twin:run(0.5)
+	t.ok(twin.drawn.ghost_bar > 0, "compared with it")
+end
+
+WIDTH.fade_out = function(t, twin, change)
+	twin:run(0.2)
+	twin:hit(500)
+	twin:run_until(function()
+		return twin:entry().fade >= 0
+	end, 6)
+	change()
+	twin:run(1)
+	t.ok(twin.drawn.bar > 0, "compared while it faded")
+end
+
+-- A dead enemy's bar, its fill empty, in its post-kill display with its DPS report.
+WIDTH.dead = function(t, twin, change)
+	twin:run(0.2)
+	twin:hit(500)
+	twin:run(1)
+	twin:kill()
+	twin:run(1.5)
+	t.ok(twin:entry().dying and twin:entry().settled and twin:entry().bar_on, "a dead, settled bar")
+	change()
+	twin:run_to_removal(10)
+	t.ok(twin.drawn.background > 0 and twin.numbers.dps > 0, "compared with its background and DPS report")
+end
+
+-- A bar that went quiet: its enemy is a candidate again and keeps the bar's last geometry. A debuff brings
+-- it back without a change of its health.
+WIDTH.quiet = function(t, twin, change)
+	twin:run(0.2)
+	twin:hit(450)
+	twin:run(0.2)
+	twin:run_until(function()
+		return twin:entry().state == twin.Records.CAND
+	end, 9)
+	t.ok(twin:entry().logic, "with its bar logic")
+	change()
+	twin:run(0.3)
+	t.eq(twin:entry().state, twin.Records.CAND, "the width is no reason to show it")
+	twin.fake:add(VIS_DEBUFF, twin.d.t, 2)
+	twin:run(1)
+	t.eq(twin:entry().state, twin.Records.REC)
+	t.ok(twin.drawn.background > 0, "compared with its background")
+end
+
+-- Indicators in both rows, the info label and damage numbers, with a shield; the slots are written
+-- in the change's own frame, not by a later poll.
+WIDTH.everything = function(t, twin, change)
+	twin.fake:add(VIS_DEBUFF, 0, 2)
+	twin.fake:add("bleed", 0, 3)
+	twin:run(0.3)
+	twin:shield(60)
+	twin:hit(300)
+	twin:run(0.4)
+	twin:hit(120)
+	twin:run(0.1)
+
+	local e = twin:entry()
+	local before, polls = e.grid.slots[1].x, e.status.polls
+
+	t.eq(e.g_n, 2)
+	change()
+	twin:frame()
+
+	if twin.st.W ~= 120 then
+		t.ok(e.grid.slots[1].x ~= before, "the slots moved in the change's frame")
+	end
+
+	t.ok(e.status.polls - polls <= 1)
+	twin:run(1)
+	t.ok(twin.drawn.shield_bar > 0 and twin.numbers.labels > 0 and twin.numbers.drawn > 0 and twin.status.slots > 0,
+		"compared with all of them")
+end
+
+local WIDTH_SHIELD = { everything = { 100, 100 } }
+
+local function width_case(t, name, client, percent, sources)
+	local twin = width_twin(t, client, sources, percent, true, { shield = WIDTH_SHIELD[name] })
+	local changed = false
+
+	WIDTH[name](t, twin, function()
+		changed = true
+		twin:widen(percent)
+	end)
+	t.ok(changed and not twin.apart)
+
+	return twin
+end
+
+tests[#tests + 1] = { "at every width the bars, texts and indicators are the marker's built that wide", function(t)
+	-- The scripted fight, a host's (a client sees its heal, which comes without a report, a little later than
+	-- the marker). 83: a typed value, between the slider's steps.
+	for _, percent in ipairs({ 50, 75, 83, 125, 150 }) do
+		for _, shielded in ipairs({ false, true }) do
+			local ok, err = pcall(function()
+				local twin = numbers_twin(t, { seed = 300 + percent, shield = shielded and { 100, 100 } or nil,
+					settings = { show_dps = true, dps_report_duration = 3, healthbar_width_scale = percent },
+					bar_width = 120 * percent / 100 })
+
+				main_fight(twin, shielded)
+
+				for _, id in ipairs({ "bar", "ghost_bar", "background", "bar_end" }) do
+					t.ok(twin.drawn[id] > 0, id .. " was compared while drawn")
+				end
+
+				t.ok(twin.numbers.drawn > 0 and twin.numbers.dps > 0 and twin.numbers.labels > 0, "texts were compared")
+			end)
+
+			if not ok then
+				t.fail(percent .. " %" .. (shielded and ", shield" or "") .. ": " .. tostring(err))
+			end
+		end
+	end
+end }
+
+tests[#tests + 1] = { "a width that changes in a fight leaves nothing of the old one, whatever the enemy is doing", function(t)
+	for _, name in ipairs({ "settled", "ghost", "sliver", "fade_out", "dead", "quiet", "everything" }) do
+		for _, percent in ipairs({ 50, 83, 150 }) do
+			for _, client in ipairs({ false, true }) do
+				local ok, err = pcall(width_case, t, name, client, percent)
+
+				if not ok then
+					t.fail(name .. ", " .. percent .. " %" .. (client and ", client" or ", host") .. ": " .. tostring(err))
+				end
+			end
+		end
+	end
+end }
+
+tests[#tests + 1] = { "back at 100 % everything is as without the setting; without bars the width counts as 100 %", function(t)
+	for _, client in ipairs({ false, true }) do
+		-- 100, 150, 50 and back in a fight.
+		local twin = width_twin(t, client, nil, 100, false, { shield = { 100, 100 } })
+
+		twin.fake:add(VIS_DEBUFF, 0, 2)
+		twin:run(0.3)
+		twin:hit(500)
+		twin:run(1)
+		twin.apart = true
+
+		for _, percent in ipairs({ 150, 50 }) do
+			twin:set("healthbar_width_scale", percent)
+			twin:frame()
+			t.eq(twin.st.W, 120 * percent / 100)
+		end
+
+		twin:widen(100)
+		twin:run(0.5)
+		twin:hit(100)
+		twin:run(0.5)
+		twin:kill()
+		twin:run_to_removal(10)
+
+		-- The bars off for all enemies: the numbers, the label and the indicators stay at 100 %'s places.
+		twin = width_twin(t, client, nil, 100, false, { settings = { show_bar = false, healthbar_width_scale = 50 } })
+		twin.fake:add(VIS_DEBUFF, 0, 2)
+		twin.fake:add("bleed", 0, 3)
+		twin:run(0.3)
+		twin:hit(500)
+		twin:run(1)
+		twin:kill()
+		twin:run_to_removal(10)
+		t.eq(twin.st.W, 120)
+		t.ok(twin.drawn.bar == 0 and twin.numbers.drawn > 0 and twin.numbers.labels > 0 and twin.status.slots > 0)
+	end
+end }
+
+-- Planted defects: each { name, file, text, planted text, case, percent } must make its case fail on
+-- the host.
+tests[#tests + 1] = { "the width comparison fails for each planted defect", function(t)
+	t.need_game_source()
+
+	for i, defect in ipairs({
+		{ "no geometry of old entries", "HealthbarsRecords.lua", "\t\tif e.logic then\n\t\t\tlayout(st, e, e.fh, e.fg)\n",
+			"\t\tif false then\n\t\t\tlayout(st, e, e.fh, e.fg)\n", "settled" },
+		{ "none of a dead bar", "HealthbarsRecords.lua", "\t\tif e.logic then\n\t\t\tlayout(st, e, e.fh, e.fg)\n",
+			"\t\tif e.logic and not e.dying then\n\t\t\tlayout(st, e, e.fh, e.fg)\n", "dead" },
+		{ "none of the candidates", "HealthbarsRecords.lua", "\twiden(st, st.cands, st.n_cands)\n", "", "quiet" },
+		{ "none of the records", "HealthbarsRecords.lua", "\twiden(st, st.recs, st.n_recs)\n", "", "settled" },
+		{ "the fractions swapped", "HealthbarsRecords.lua", "\t\t\tlayout(st, e, e.fh, e.fg)\n",
+			"\t\t\tlayout(st, e, e.fg, e.fh)\n", "sliver" },
+		{ "the old left end of the background and the ghost", "HealthbarsRecords.lua",
+			"\tst.W = W\n\tst.neg_half_w = -W * 0.5\n", "\tst.W = W\n", "settled" },
+		{ "the old end cap", "HealthbarsRecords.lua", "\tst.half_w = math.abs(-W * 0.5)\n\tst.grid_geom",
+			"\tst.grid_geom", "settled" },
+		{ "the old slot grid", "HealthbarsRecords.lua", "\tst.grid_geom = st.Layout.overhead_grid(W, st.bar_height)\n",
+			"", "everything" },
+		{ "the gap scaled too", "HealthbarsRecords.lua", "\tspan.W = W\n", "\tspan.W = W\n\tst.spacing = 2 * W / 120\n",
+			"settled" },
+		{ "the end cap scaled too", "HealthbarsRecords.lua", "\tspan.W = W\n",
+			"\tspan.W = W\n\tst.half_cap = 6 * W / 120\n", "settled" },
+		{ "the renderer's left end forgotten", "HealthbarsRecords.lua", "\tspan.fill_x = -W * 0.5\n", "", "settled" },
+		{ "the renderer's width forgotten", "HealthbarsRecords.lua", "\tspan.W = W\n", "", "settled" },
+		{ "the texts at the released bar's left end", "HealthbarsDraw.lua", "\tlocal x0 = (xb + f_fill_x) + 1\n",
+			"\tlocal x0 = (xb + -60) + 1\n", "everything" },
+		{ "the width taken at every other step", "HealthbarsRecords.lua", "\tif W ~= st.W then\n\t\tset_width(st, W)\n",
+			"\tif W ~= st.W and st.n_recs == 0 then\n\t\tset_width(st, W)\n", "settled" },
+	}) do
+		local name, file, old, new, case = defect[1], defect[2], defect[3], defect[4], defect[5]
+		local handle = assert(io.open(t.root .. MOD_DIR .. file, "rb"))
+		local text = handle:read("*a"):gsub("\r\n", "\n")
+
+		handle:close()
+
+		local first = text:find(old, 1, true)
+
+		t.ok(first and not text:find(old, first + 1, true), name .. ": the defect's text is once in " .. file)
+
+		if first then
+			local planted = text:sub(1, first - 1) .. new .. text:sub(first + #old)
+
+			t.ok(loadstring(planted), name .. ": the planted file compiles")
+			t.ok(not pcall(width_case, t, case, false, 50, { [MOD_DIR .. file] = planted }), name .. ": the " .. case ..
+				" case fails")
+		end
+	end
 end }
 
 return tests

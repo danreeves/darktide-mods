@@ -2388,6 +2388,42 @@ test("parity.lua --texts: the damage numbers, DPS reports and labels are the wor
 	t.ok(count("numbered") > count("numbered_in_view"), "numbered candidates out of view too: " .. line)
 end)
 
+-- The healthbars' width (healthbar_width_scale): the marker file built that wide against Path R's draw with
+-- the width of its records (span) and the released bar's template. Fewer render settings than above:
+-- what they do does not depend on the width.
+test("parity.lua --width: narrower and wider bars, slots and texts are the world-marker element's built that wide", function(t)
+	t.need_game_source()
+
+	local source = t.Env.game_source():gsub("[/\\]+$", "")
+
+	for _, case in ipairs({ { "50", "parity", "300" }, { "150", "parity", "300" }, { "50", "parity-grid", "100", "--grid" },
+		{ "150", "parity-texts", "144", "--texts" }, { "83", "parity-texts", "144", "--texts" } }) do
+		local width, title, frames, mode = case[1], case[2], case[3], case[4] or ""
+		local command = string.format("%s -joff %s %s %s %s %s --width %s --oracle %s 2>&1", quote(t.interpreter),
+			quote(t.root .. "scripts/bench/healthbars/parity.lua"), quote(source), quote(t.root .. "Healthbars"), frames, mode,
+			width, quote(oracle(t)))
+
+		-- cmd.exe drops the outer quotes of a command line that starts with one.
+		if package.config:sub(1, 1) == "\\" then
+			command = '"' .. command .. '"'
+		end
+
+		local pipe = assert(io.popen(command, "r"))
+		local output = pipe:read("*a")
+
+		pipe:close()
+
+		local line = output:match(title:gsub("%-", "%%-") .. ": [^\n]*")
+		local where = title .. " at " .. width .. " %"
+
+		t.ok(line, where .. " printed no result:\n" .. output)
+		t.eq(line:match("frames=(%d+)"), frames, where)
+		t.eq(line:match(" differences=(%d+)"), "0", where .. ": " .. output)
+		t.eq(line:match("view_differences=(%d+)"), "0", where)
+		t.ok(tonumber(line:match(" calls=(%d+)")) > 10000, where .. ": draw calls")
+	end
+end)
+
 -- Without --oracle parity.lua runs the folder's own HealthbarMarker.lua while it holds the
 -- world-marker template. The mod's folder has none since its core became HealthbarsCore.lua, so it
 -- is refused as a folder without that file is (the bench's stand-in tree), and so is an --oracle

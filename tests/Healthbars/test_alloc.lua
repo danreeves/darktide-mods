@@ -552,6 +552,8 @@ local function churn_world(t, is_server, element, numbers, status)
 
 	local churn = new_churn(w, units, shielded, revive, look_away, status)
 
+	w.width_units = units
+
 	if status then
 		for i = 1, #units do
 			-- A client's: its rules, and copies that stay at progress 0 (see new_churn).
@@ -652,6 +654,65 @@ local function count_slot_record_bytes(Layout)
 	return counter, function()
 		Layout.write_overhead = write_overhead
 	end
+end
+
+-- A drag of the healthbars' width slider at its worst: another width in every frame, each saved as
+-- Healthbars.lua's on_setting_changed does, with bars, numbers, labels and slots in view (in the game the
+-- options hide the healthbars, so only the last one is applied). The first pass over the slider's 21 steps
+-- makes one slot grid each; after it nothing is made. The same frames run first at one width, so that the
+-- text of every number the indicators count down to is made already (a string is made once).
+local function measure_width_drag(t, is_server)
+	local where = is_server and "host" or "client"
+
+	collectgarbage("collect")
+	collectgarbage("stop")
+	grow_stack(200)
+
+	local function run(dragged)
+		local w = churn_world(t, is_server, true, true, true)
+		local st, settings = w.st, w.env.settings
+
+		for i = 1, 20 do
+			w:hit(w.width_units[i], 100)
+		end
+
+		w:run(1)
+
+		local step = 0
+
+		local function frames(n, drag)
+			for _ = 1, n do
+				step = step % 21 + 1
+				settings.healthbar_width_scale = drag and 45 + 5 * step or 100
+				w.template.on_settings_changed()
+				w.runtime.refresh_cfg()
+				w:frame()
+			end
+		end
+
+		frames(50, false)
+
+		local start = heap_bytes()
+
+		frames(21, dragged)
+
+		local first_pass, repacks = heap_bytes() - start, st.n_repacks
+
+		start = heap_bytes()
+		frames(210, dragged)
+
+		return heap_bytes() - start, first_pass, st.n_repacks - repacks, w.runtime.n_drawn
+	end
+
+	run(false)
+
+	local later, first_pass, repacks, drawn = run(true)
+
+	collectgarbage("restart")
+	t.ok(drawn >= 20, where .. ": bars drawn")
+	t.ok(repacks >= 210 * 20, where .. ": the slots of every bar written at every width")
+	t.eq(later, 0, where .. ": bytes in 210 frames of a drag")
+	t.ok(first_pass > 0 and first_pass < 32 * 1024, where .. ": the first pass made " .. first_pass .. " bytes")
 end
 
 local function measure_churn(t, is_server, element, numbers, status)
@@ -862,5 +923,13 @@ return {
 
 	{ "element: the churn with R3's polls and drawn slots allocates nothing of its own (client)", function(t)
 		measure_churn(t, false, true, false, true)
+	end },
+
+	{ "element: a drag of the width slider makes one slot grid a step and then nothing (host)", function(t)
+		measure_width_drag(t, true)
+	end },
+
+	{ "element: a drag of the width slider makes one slot grid a step and then nothing (client)", function(t)
+		measure_width_drag(t, false)
 	end },
 }

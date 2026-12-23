@@ -1302,6 +1302,22 @@ test("the settings snapshot follows the marker's rules", function(t)
 	w:set("dps_report_duration", -1)
 	t.eq(cfg.dps_dur, 0)
 
+	-- The bars' width: 100 % while no bar can show; unset 100, a typed value as it is, a fraction rounded,
+	-- the rest within the slider's range.
+	w:set("healthbar_width_scale", 50)
+	t.eq(cfg.width_percent, 100, "no bars: the hidden slider does nothing")
+	w:set("show_bar", true)
+	t.eq(cfg.width_percent, 50)
+
+	for _, case in ipairs({ { nil, 100 }, { 100, 100 }, { 83, 83 }, { 85.4, 85 }, { 25, 50 }, { 400, 150 }, { 150, 150 } }) do
+		w:set("healthbar_width_scale", case[1])
+		t.eq(cfg.width_percent, case[2], "saved " .. tostring(case[1]))
+	end
+
+	w:set("healthbar_width_scale", 75)
+	w:set("show_bar", false)
+	t.eq(cfg.width_percent, 100)
+
 	-- Each text's global switch, and any of them makes cfg.text.
 	for _, case in ipairs({
 		{ "show_damage_numbers", "show_numbers" },
@@ -1328,6 +1344,7 @@ test("the settings snapshot follows the marker's rules", function(t)
 	w.Records.read_settings(cfg, w.env.mod)
 	t.eq(cfg.full_debug, true)
 	t.eq(cfg.show_bar, true)
+	t.eq(cfg.width_percent, 75, "full debug shows the bars, at their width")
 	t.eq(cfg.show_dps, true)
 	t.eq(cfg.show_numbers, true, "full debug turns every text on")
 	t.eq(cfg.show_label, true)
@@ -4204,6 +4221,11 @@ local function property_run(t, seed, dt, is_server, status)
 				w:remove_buff_extension(unit)
 				seen.extensions_removed = seen.extensions_removed + 1
 			end
+		end
+
+		-- The healthbars' width goes through the slider's steps, whatever the fight does.
+		if step % 40 == 0 then
+			w:set("healthbar_width_scale", 45 + 5 * (step / 40 % 21 + 1))
 		end
 
 		w:frame(dt)
