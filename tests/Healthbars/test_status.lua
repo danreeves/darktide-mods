@@ -442,7 +442,12 @@ local function timer_model(t, engine)
 		local expected, active = {}, {}
 		local seen = hits[st] or Ref.memory()
 
-		now, hits[st] = now or engine.env:gameplay_time(), seen
+		-- now = false: no clock.
+		if now == nil then
+			now = engine.env:gameplay_time()
+		end
+
+		hits[st] = seen
 
 		for k = 1, st.n do
 			active[st.list[k]] = true
@@ -2358,35 +2363,35 @@ return {
 
 	{ "Time (s) reads duration() from a Buff's and an IntervalBuff's fields as the methods compute it, and calls the methods without the fields (UT-12)",
 		function(t)
-		local engine = new_engine(t, { settings = { sanctification_display = "time", brittleness_indicator_display = "time" } })
+		local engine = new_engine(t, { settings = { burn_display = "time", brittleness_indicator_display = "time" } })
 		local fields, methods = engine:fake({ expire = false }), engine:fake({ variant = "methods_only", expire = false })
 		local st, methods_st = engine:state(), engine:state()
-		local sanctification, brittleness = engine.index.sanctification, engine.index.brittleness
+		local burn, brittleness = engine.index.burn, engine.index.brittleness
 
-		-- A client's rules: Sanctification (holy, an interval buff with a 1 s window and 1 s ticks) is an
+		-- A client's rules: Burn (flamer_assault, an interval buff with a 4 s window and 0.5 s ticks) is an
 		-- estimate, p x D + n x I, and Brittleness (rending_debuff, a buff below its cap) a window, p x D:
 		-- both from D, and neither needs the ticks' fields the buffs without fields lack.
 		engine.Status.set_peer("client")
 
 		for _, fake in ipairs({ fields, methods }) do
-			-- Sanctification of an owner whose burning_duration is 2.6, and 0.5 s of extra_duration on each.
-			fake:add("holy", 0, 3, 2.6)
+			-- Burn of an owner whose burning_duration is 2.6, and 0.5 s of extra_duration on each.
+			fake:add("flamer_assault", 0, 3, 2.6)
 			fake:add("rending_debuff", 0, 2)
-			fake:add_duration("holy", 0.5)
+			fake:add_duration("flamer_assault", 0.5)
 			fake:add_duration("rending_debuff", 0.5)
 		end
 
-		-- The methods' durations (buff.lua:579-596, interval_buff.lua:50-54): (1 + 0.5) x 2.6 and 5 + 0.5.
-		local holy_duration = fields:instance("holy"):duration()
+		-- The methods' durations (buff.lua:579-596, interval_buff.lua:50-54): (4 + 0.5) x 2.6 and 5 + 0.5.
+		local burn_duration = fields:instance("flamer_assault"):duration()
 		local rending_duration = fields:instance("rending_debuff"):duration()
 
-		t.ok(math.abs(holy_duration - 3.9) < 1e-12 and rending_duration == 5.5, holy_duration .. " " .. rending_duration)
+		t.ok(math.abs(burn_duration - 11.7) < 1e-12 and rending_duration == 5.5, burn_duration .. " " .. rending_duration)
 
 		for k = 1, 5 do
 			local p = k / 6
 
 			for _, fake in ipairs({ fields, methods }) do
-				fake:set_progress("holy", p, 0)
+				fake:set_progress("flamer_assault", p, 0)
 				fake:set_progress("rending_debuff", p, 0)
 				fake:reset_calls()
 			end
@@ -2394,12 +2399,12 @@ return {
 			engine:poll(st, fields)
 			engine:poll(methods_st, methods)
 			-- The same operands in the same order as the methods: bit for bit.
-			t.eq(st.time[sanctification], -(p * holy_duration + 3 * 1), "the estimate, from the fields")
+			t.eq(st.time[burn], -(p * burn_duration + 3 * 0.5), "the estimate, from the fields")
 			t.eq(st.time[brittleness], p * rending_duration, "the window, from the fields")
 			t.eq(fields.calls["buff:duration"], nil, "no duration() with the fields")
 			t.eq(fields.calls["buff:duration_progress"], nil, "no duration_progress() with the field")
 			-- Without the fields, the methods, for the two timed sources: the same times.
-			t.eq(methods_st.time[sanctification], st.time[sanctification], "the estimate, from the methods")
+			t.eq(methods_st.time[burn], st.time[burn], "the estimate, from the methods")
 			t.eq(methods_st.time[brittleness], st.time[brittleness], "the window, from the methods")
 			t.eq(methods.calls["buff:duration"], 2, "duration() without the fields")
 			t.eq(methods.calls["buff:duration_progress"], 2, "duration_progress() without the field")
@@ -2410,7 +2415,7 @@ return {
 		function(t)
 		local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
 		local Fake = support(t, "fake_buff_extension")
-		local settings = { sanctification_display = "time", brittleness_indicator_display = "time" }
+		local settings = { burn_display = "time", brittleness_indicator_display = "time" }
 
 		local function counted(buff, name)
 			local calls = buff.__d.calls
@@ -2467,10 +2472,10 @@ return {
 			end, false, true },
 		}
 
-		-- Brittleness's rending_debuff, a Buff (a window: p x D), and Sanctification's holy, an
+		-- Brittleness's rending_debuff, a Buff (a window: p x D), and Burn's flamer_assault, an
 		-- IntervalBuff (a drain, on a client the estimate p x D + n x I) with a 2.6 burning multiplier;
 		-- 0.5 s of extra_duration on each. A client's rules need no ticks' fields (as above).
-		local sources = { { "rending_debuff", "brittleness", 2 }, { "holy", "sanctification", 3, 2.6 } }
+		local sources = { { "rending_debuff", "brittleness", 2 }, { "flamer_assault", "burn", 3, 2.6 } }
 
 		for _, source in ipairs(sources) do
 			local name, stacks = source[1], source[3]
@@ -2519,7 +2524,7 @@ return {
 					-- The same operands in the same order as read_time: bit for bit.
 					local expected = progress * duration
 
-					if i == engine.index.sanctification then
+					if i == engine.index.burn then
 						expected = -(expected + stacks * template.interval)
 					end
 
@@ -2805,7 +2810,7 @@ return {
 				totals.none))
 	end },
 
-	{ "Time (s) reads the gameplay clock once per poll, only for a host's drain or a client's hits and windows run out, and Status.init keeps a clock set before it",
+	{ "Time (s) reads the gameplay clock once per poll, only for a host's drain or a client's hits, own ticks and windows run out, and Status.init keeps a clock set before it",
 		function(t)
 		local calls = 0
 		local engine
@@ -2834,15 +2839,19 @@ return {
 			t.eq(calls, k, "one clock read for three drains, poll " .. k)
 		end
 
-		-- A client's rules read none without a hit, one once a window has run out (the rending_debuff's
-		-- 5 s), one for the hits of every source; any mode but Time (s) reads none.
+		-- A client's rules read none without a hit, one for Sanctification's own ticks, one once a window has
+		-- run out (the rending_debuff's 5 s), one for the hits of every source; any mode but Time (s) reads none.
 		fake._is_server = false
 		fake:add("phosphor_rending_debuff", 0)
+		engine:set("sanctification_display", "icon_only")
 		engine:poll(st, fake)
 		t.eq(calls, 5, "a client")
+		engine:set("sanctification_display", "time")
+		engine:poll(st, fake)
+		t.eq(calls, 6, "a client's own ticks")
 		engine:at(5.3, fake)
 		engine:poll(st, fake)
-		t.eq(calls, 6, "a client's window run out")
+		t.eq(calls, 7, "a client's window run out")
 		engine:note(st, { profile = "phosphor_pistol_m1_m1_dmg", damage = 10 }, 5.3)
 		t.eq(st.hits[1] == 5.3 and st.hits[2] == 5.3, true, "both hits noted")
 
@@ -2851,7 +2860,7 @@ return {
 		end
 
 		engine:poll(st, fake)
-		t.eq(calls, 7, "a client's window run out and two hits")
+		t.eq(calls, 8, "a client's window run out and two hits")
 		fake._is_server = true
 
 		for _, setting in ipairs({ "chordclaw_bleed_display", "phosphor_burn_display", "sanctification_display" }) do
@@ -2859,7 +2868,7 @@ return {
 		end
 
 		engine:poll(st, fake)
-		t.eq(calls, 7, "no drain in Time (s)")
+		t.eq(calls, 8, "no drain in Time (s)")
 
 		-- Without a clock a host's drain is its estimate (Status.set_clock(nil)); a clock set before an
 		-- init without one stays (998ccc2's frozen marker file passes none).
@@ -3034,9 +3043,10 @@ return {
 		end
 
 		-- The host (Psykhanium, solo play): the drains, 5 + 2 x 0.375 for Chordclaw Bleed (its window ends
-		-- at 4.75, the tick after it at 5), 1 + 3 x 1 for Sanctification. A client: their estimates, the
-		-- window and an interval per stack, 9.5 x 0.5 + 3 x 0.375 and 1 + 4 x 1.
-		local HOST, CLIENT = { 5.75, 4 }, { -5.875, -5 }
+		-- at 4.75, the tick after it at 5), 1 + 3 x 1 for Sanctification. A client: their estimates, for
+		-- Chordclaw Bleed the window and an interval per stack, 9.5 x 0.5 + 3 x 0.375, for Sanctification by
+		-- its copy's own ticks the host's.
+		local HOST, CLIENT = { 5.75, 4 }, { -5.875, -4 }
 
 		local function check(state, fake, expected, label)
 			engine:poll(state, fake)
@@ -3075,6 +3085,7 @@ return {
 			t.ok(psykhanium_st.time[chordclaw] > 0, "the Psykhanium: exact at " .. k / 10)
 		end
 
+		engine.env.t = 0
 		mission:add("bleed_long", 0, 3)
 		mission:set_progress("bleed_long", 0.5, 0)
 		mission:add("holy", 0, 4)
@@ -3371,10 +3382,10 @@ return {
 
 		-- A poll: every timed entry as the reference model gives it, and entry `id`'s `value` (within 1e-9)
 		-- and text.
-		local function check(id, value, text, label)
+		local function check(id, value, text, label, now)
 			engine:poll(st, fake)
 
-			local expected = model.poll(st, fake, "client")
+			local expected = model.poll(st, fake, "client", now)
 
 			for other, time in pairs(expected) do
 				t.eq(st.time[engine.index[other]], time, label .. ": " .. other .. ", the reference model")
@@ -3441,12 +3452,27 @@ return {
 		check("brittleness", true, "?", "3 s beside a copy run out for a second")
 		fake:clear()
 
-		-- Drains: an estimate, the window and an interval per stack, at the cap too: Bleed's 1.5 s at 16,
-		-- Sanctification's 1 s at 20.
+		-- Drains: an estimate, the window and an interval per stack, at the cap too: Bleed's 1.5 s at 16.
 		set("bleed", 16, 0.5)
 		check("bleed", -(0.75 + 16 * 0.5), "~9", "Bleed at its cap")
-		set("holy", 20, 0.5)
-		check("sanctification", -(0.5 + 20 * 1), "~21", "Sanctification at its cap")
+
+		-- Sanctification by the copy's own ticks, each case worked out by hand (support/status_mutants.lua).
+		local Mutants = support(t, "status_mutants")
+
+		for k, case in ipairs(Mutants.OWN_TICKS) do
+			local now = nil
+
+			if case[6] and case[6].no_clock then
+				now = false
+			end
+
+			Mutants.set_own_ticks(engine, fake, case)
+			check("sanctification", case[4], case[5], "Sanctification's own ticks, case " .. k, now)
+			fake:remove("holy", 20)
+		end
+
+		Mutants.set_own_ticks(engine, fake, { 1, 0, 1 })
+		fake:remove("holy", 20)
 		-- Chordclaw Bleed's 9.5 s: the estimate, at its cap too, where its renewals are seen as hits; once the
 		-- window is over its stacks still need 6.75 s, which hold however long nothing changes.
 		set("bleed_long", 17, 0.5)
@@ -3496,8 +3522,9 @@ return {
 		-- Paused (D6): unknown on a client too.
 		set("holy", 5, 0.5, true)
 		check("sanctification", true, "?", "Sanctification paused")
+		-- Half its window over, its next tick at 1 s.
 		set("holy", 5, 0.5)
-		check("sanctification", -5.5, "~6", "Sanctification's pause over")
+		check("sanctification", -5, "~5", "Sanctification's pause over")
 		set("flamer_assault", 5, 0, true)
 		check("burn", true, "?", "Burn paused in its tail")
 		fake:clear()
@@ -3516,6 +3543,192 @@ return {
 		set("bleed_long", 18, 0)
 		t.eq(engine:poll(st, fake), false, "~12 to ~7: no visibility change")
 		t.eq(engine:present(st, "chordclaw_bleed").text, "~7")
+	end },
+
+	{ "Sanctification on a client counts 2, 1 and goes after one hit of two stacks: every number from the stacks down to 1, never one more and never up again, both sides at their own frame rates (UT-12)",
+		function(t)
+		local Scenarios = scenarios_of(t)
+		local seen, sevens = 0, 0
+
+		for seed = 1, 120 do
+			local rnd = Scenarios.lcg(9700 + seed)
+			local engine = new_engine(t, { settings = { sanctification_display = "time" } })
+			-- One message a stack, each up to 0.02 s later than the one before.
+			local pair = engine.Fake.pair({ templates = engine.fixture.templates, latency = 0.03 + rnd(91) / 1000,
+				jitter = rnd(21) / 1000, seed = seed })
+			local st, i = engine:state(), engine.index.sanctification
+			local n = 1 + rnd(6)
+			-- Every fourth one the player's own, 1.4 times as long, which the copy knows: its window ends at
+			-- 1.4 s and the tick after it comes at 2 s, a second later than the others' first.
+			local own = seed % 4 == 0
+			local first = own and n + 1 or n
+			local server_dt, client_dt = 1 / (30 + rnd(31)), 1 / (60 + rnd(81))
+			local server_t, client_t, next_poll = rnd(1000) / 1000 * server_dt, rnd(1000) / 1000 * client_dt, 0.1
+			local numbers, last = {}, nil
+
+			pair.now = 0
+			pair:add("holy", 0, n, own and 1.4 or nil, own)
+
+			for _ = 1, 5000 do
+				if server_t <= client_t then
+					pair.now = server_t
+					pair.server:update(server_t, server_dt)
+					server_t = server_t + server_dt * (0.85 + rnd(301) / 1000)
+				else
+					pair:_deliver(client_t)
+					pair.client:update(client_t, client_dt)
+					engine.env.t = client_t
+
+					local copy = pair.client:instance("holy")
+
+					if last and not copy then
+						break
+					end
+
+					if client_t >= next_poll then
+						next_poll = next_poll + 0.1
+						engine:poll(st, pair.client)
+
+						-- From the message of its last stack on.
+						if copy and (last or copy.__d.stacks == n) then
+							local shown = tonumber(engine:present(st, "sanctification").text:match("^~(%d+)$"))
+
+							t.ok(shown and st.time[i] < 0, string.format("seed %d: an estimate at %.3f", seed, client_t))
+							t.ok(shown <= (last or first), string.format("seed %d: %d after %s at %.3f, %d stacks", seed, shown,
+								tostring(last), client_t, n))
+							numbers[shown], last = true, shown
+							seen = seen + 1
+						end
+					end
+
+					client_t = client_t + client_dt * (0.85 + rnd(301) / 1000)
+				end
+			end
+
+			for k = 1, first do
+				t.ok(numbers[k], string.format("seed %d: %d of %d never shown", seed, k, first))
+			end
+
+			t.eq(last, 1, "seed " .. seed .. ": the last number")
+			sevens = sevens + (numbers[7] and 1 or 0)
+		end
+
+		t.ok(seen > 3000, "polls: " .. seen)
+		t.ok(sevens > 0, "an own one of 6 stacks")
+	end },
+
+	{ "Sanctification on a client after a series of hits: the number is right far more often than the window and an interval per stack, and within the client's bounds (UT-12)",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local Scenarios = scenarios_of(t)
+		-- Of the polls while the last hit's window ran: all, those with the right number, and those whose
+		-- number the window and an interval per stack would have made right.
+		local polls, right, right_before = 0, 0, 0
+
+		for seed = 1, 150 do
+			local rnd = Scenarios.lcg(9900 + seed)
+			local engine = new_engine(t, { settings = { sanctification_display = "time" } })
+			local latency, jitter = 0.03 + rnd(91) / 1000, rnd(41) / 1000
+			local pair = engine.Fake.pair({ templates = engine.fixture.templates, latency = latency, jitter = jitter,
+				seed = seed })
+			local st, i = engine:state(), engine.index.sanctification
+			local server_dt, client_dt = 1 / (30 + rnd(31)), 1 / (60 + rnd(81))
+			local server_t, client_t, next_poll = 0.001, 0, 0.1
+			local next_hit, last_hit = 0, 2 + rnd(6000) / 1000
+			local kept, ended = {}, nil
+
+			for _ = 1, 9000 do
+				if server_t <= client_t then
+					pair.now = server_t
+
+					-- One or two stacks a hit, 0.2 to 1.5 s apart, as melee hits add them.
+					if server_t >= next_hit and next_hit <= last_hit then
+						pair:add("holy", server_t, 1 + rnd(2))
+						next_hit = server_t + 0.2 + rnd(1301) / 1000
+
+						if next_hit > last_hit then
+							last_hit = server_t
+						end
+					end
+
+					pair.server:update(server_t, server_dt)
+					server_t = server_t + server_dt * (0.85 + rnd(301) / 1000)
+				else
+					pair:_deliver(client_t)
+					pair.client:update(client_t, client_dt)
+					engine.env.t = client_t
+
+					local copy = pair.client:instance("holy")
+
+					if not copy and next_hit > last_hit and #kept > 0 then
+						ended = client_t
+
+						break
+					end
+
+					if client_t >= next_poll then
+						next_poll = next_poll + 0.1
+						engine:poll(st, pair.client)
+
+						-- After the last hit's message, so that the end is this one's.
+						if copy and next_hit > last_hit and client_t > last_hit + latency + jitter + 0.04 then
+							local r = Ref.read(copy, client_t)
+
+							kept[#kept + 1] = { t = client_t, value = st.time[i], n = r.stacks, window = r.progress > 0,
+								before = r.progress * r.duration + r.stacks * 1 }
+						end
+					end
+
+					client_t = client_t + client_dt * (0.85 + rnd(301) / 1000)
+				end
+			end
+
+			t.ok(ended, "seed " .. seed .. ": the end")
+
+			for _, p in ipairs(kept) do
+				local rest = ended - p.t
+				local low, high = Ref.client_bounds("drain", p.n, server_dt * 1.15 + client_dt * 1.15, 1, 0,
+					latency + jitter, 0, p.window and 1 or 0)
+				local shown = math.ceil(-p.value)
+
+				t.ok(shown - rest > low and shown - rest < high, string.format("seed %d: %d shown, %.3f s left", seed, shown,
+					rest))
+
+				if p.window then
+					polls = polls + 1
+					right = right + (shown == math.ceil(rest) and 1 or 0)
+					right_before = right_before + (math.ceil(p.before) == math.ceil(rest) and 1 or 0)
+				end
+			end
+		end
+
+		-- 1,429 polls: 83.8 % right, 56.6 % by the window and an interval per stack.
+		t.ok(polls > 1000 and right / polls > 0.8 and right_before / polls < 0.65, string.format(
+			"%d polls: %.3f right, %.3f before", polls, right / polls, right_before / polls))
+	end },
+
+	{ "the drains counted by a client's own ticks are the reference's, and their window is their interval (UT-12)",
+		function(t)
+		local Ref = support(t, "timer_reference")
+		local engine = new_engine(t)
+		local seen = {}
+
+		for _, entry in ipairs(engine.Status.DEFAULT_REGISTRY) do
+			if entry.own_ticks ~= nil then
+				t.eq(entry.own_ticks, true, entry.id)
+				t.eq(entry.time, "drain", entry.id .. " drains")
+
+				for _, source in ipairs(entry.sources) do
+					local template = engine.fixture.templates[source[1]]
+
+					-- Were the window longer, an interval too much would show less, and the ticks drift further.
+					t.eq(template.duration, template.interval, source[1])
+					seen[source[1]] = true
+				end
+			end
+		end
+
+		t.same(seen, Ref.OWN_TICKS)
 	end },
 
 	{ "the silent points: the registry's silent_at is the reference's, at most the cap, of the entry's own sources (UT-12)",
@@ -3798,7 +4011,7 @@ return {
 						f = math.max(f, dts[x])
 					end
 
-					local low, high = Ref.client_bounds(p.kind, p.n, f, p.I, p.o, L, p.unseen)
+					local low, high = Ref.client_bounds(p.kind, p.n, f, p.I, p.o, L, p.unseen, p.slip)
 					local shown = math.ceil(math.abs(p.v))
 
 					for x = p.frame, math.min(next_frame, e) - 1 do
@@ -3970,7 +4183,7 @@ return {
 						elseif active and type(value) == "number" and DRAIN[id] then
 							t.ok(value < 0, "a client's drain is an estimate")
 
-							local skip, n, I, o, unseen = false, 0, 0, 0, 0
+							local skip, n, I, o, unseen, slip = false, 0, 0, 0, 0, 0
 
 							for _, name_ in ipairs(ENTRIES[id]) do
 								local copy = pair.client:instance(name_)
@@ -3979,6 +4192,7 @@ return {
 									local fn = facts[name_]
 
 									n, I, o = n + copy.__d.stacks, math.max(I, fn.interval), math.max(o, fn.offset)
+									slip = math.max(slip, Ref.slip(fn, Ref.read(copy)))
 
 									-- A window of 2 s or less renewed unseen hides at most itself.
 									if stale[name_] and templates[name_].duration <= 2 then
@@ -3998,7 +4212,7 @@ return {
 
 								kept[id] = list
 								list[#list + 1] = { frame = frame, v = value, kind = "drain", n = n, I = I, o = o,
-									unseen = unseen }
+									unseen = unseen, slip = slip }
 								totals.estimates = totals.estimates + 1
 								totals.unseen_window = totals.unseen_window + (unseen > 0 and 1 or 0)
 							end

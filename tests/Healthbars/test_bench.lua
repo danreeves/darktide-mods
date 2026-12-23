@@ -7170,6 +7170,89 @@ return {
 		t.ok(Check.run(Check.load(chunks)).shadow.failed > 0, "late removals")
 	end },
 
+	{ "timer_check follows Sanctification's own ticks by a client's rules, in a section and in the census's shadow: 2 stacks count 2 s, and a hit between two ticks to the tick after its window", function(t)
+		local Check = dofile(t.root .. "tests/Healthbars/tools/timer_check.lua")
+
+		-- 2 stacks at once, and a third one between their first two ticks; then to the end. `start` runs before
+		-- them, `stop` after. Returns the game.
+		local function fight(census, start, stop)
+			local game = new_game(t, { path_r = true, no_switch = true })
+
+			add_timer_world(game, { census = census })
+			game.exec({ op = "install" })
+			game.exec({ op = "peer", peer = "client" })
+			-- An indicator from the start on: a section follows an enemy that shows one.
+			game.exec({ op = "hold", unit = 1, name = "bleed", count = 4 })
+			game.timer_frames(12)
+			t.eq(game.exec(start).error, nil)
+			-- 24 frames of TIMER_DTS are about 0.4 s.
+			t.eq(game.exec({ op = "hold", unit = 1, name = "holy", add = 2 }).error, nil)
+			game.timer_frames(24)
+			t.eq(game.exec({ op = "hold", unit = 1, name = "holy", add = 1 }).error, nil)
+			game.timer_frames(400)
+			t.eq(game.exec(stop).error, nil)
+
+			return game
+		end
+
+		local game = fight(false, { op = "timer_rec", start = true, units = { 1 }, entries = { "sanctification" } },
+			{ op = "timer_rec", stop = true })
+		local loaded = Check.load(dumped_chunks(game, 700))
+		local report = Check.run(loaded)
+
+		t.eq(report.n_failures, 0, table.concat(Check.lines(report, 10), "\n"))
+
+		local entry = report.watches[1].entries[1]
+
+		t.eq(entry.id, "sanctification")
+		t.ok(entry.model > 100 and entry.truth > 100, string.format("frames judged: %d, %d", entry.model, entry.truth))
+
+		-- What the engine gave: 2 s at most before the third stack, then up to 1 s to the tick after the
+		-- window and 2 s for the others, never the 4 s of its window and an interval per stack.
+		local before, after = 0, 0
+
+		for _, poll in ipairs(loaded.polls) do
+			local value = poll.time[1]
+
+			if type(value) == "number" then
+				t.ok(value < 0, "an estimate")
+
+				if value > -2.01 and after == 0 then
+					before = math.max(before, -value)
+				else
+					after = math.max(after, -value)
+				end
+			end
+		end
+
+		t.ok(before > 1.8 and before <= 2, "2 stacks: " .. before)
+		t.ok(after > 3.2 and after < 3.8, "3 stacks, their window's end between two ticks: " .. after)
+
+		-- The census's shadow: the reference client on the server's messages.
+		game = fight(true, { op = "census", on = true }, { op = "census", on = false })
+
+		local chunks, from = {}, 1
+
+		repeat
+			local dump = game.exec({ op = "timer_dump", part = "census", from = from })
+			local fn = assert(loadstring(dump.lua))
+
+			setfenv(fn, { math = math })
+			chunks[#chunks + 1] = fn()
+			from = dump.to + 1
+		until not dump.more
+
+		local shadow = Check.run(Check.load(chunks)).shadow
+		local checked = 0
+
+		for _, stats in ipairs(shadow.entries) do
+			checked = checked + (stats.id == "sanctification" and stats.checked or 0)
+		end
+
+		t.eq(shadow.failed, 0)
+		t.ok(checked >= 25, "Sanctification in the shadow: " .. checked)
+	end },
+
 	{ "renewals: a row per change of an enemy's stacks, real start or noted hit in every frame, followed from its first to its last state; past its rows it counts; it ends when no hit is noted", function(t)
 		check_renewals_op(t, dofile(t.root .. "tests/Healthbars/tools/timer_check.lua"))
 	end },

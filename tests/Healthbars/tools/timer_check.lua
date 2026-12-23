@@ -511,13 +511,16 @@ local function evaluate(entry, poll, facts, now)
 		end
 	end
 
-	local total, longest, offset = 0, 0, 0
+	local total, longest, offset, slip = 0, 0, 0, 0
 
 	for _, r in ipairs(results) do
 		total = total + r[3].stacks
 		longest = math.max(longest, r[2].interval or 0)
 		offset = math.max(offset, r[2].offset)
+		slip = math.max(slip, Ref.slip(r[2], r[3]))
 	end
+
+	detail.slip = slip
 
 	detail.total, detail.longest, detail.max_offset = total, longest, offset
 
@@ -766,7 +769,7 @@ function Check.run(recording, options)
 
 									if estimate then
 										low, high = Ref.client_bounds("drain", detail.total, f, detail.longest,
-											detail.max_offset, L, 0)
+											detail.max_offset, L, 0, detail.slip)
 									elseif peer == "host" then
 										local o = options.offsets and detail.offset or 0
 
@@ -935,7 +938,8 @@ function Check.shadow(census, options, fail, renewals)
 							local copy = copies[s]
 
 							if not copy or copy.stacks == 0 then
-								copies[s] = { stacks = 1, start = event.t, multiplier = event.value or 1 }
+								copies[s] = { stacks = 1, start = event.t, multiplier = event.value or 1,
+									next = facts[s].interval and event.t + facts[s].interval or nil }
 							else
 								copy.stacks = copy.stacks + 1
 
@@ -945,8 +949,16 @@ function Check.shadow(census, options, fail, renewals)
 								end
 							end
 						elseif event.kind == 2 then
-							if copies[s] then
-								copies[s].stacks = math.max(copies[s].stacks - 1, 0)
+							local copy = copies[s]
+
+							if copy then
+								copy.stacks = math.max(copy.stacks - 1, 0)
+
+								-- A drained stack goes in the server's tick (interval_buff.lua:30-48), and the copy's is about
+								-- as late.
+								if copy.next and templates[s].interval_stack_removal then
+									copy.next = event.t + facts[s].interval
+								end
 							end
 						elseif event.kind == 5 then
 							extended_at[s] = event.t
@@ -969,6 +981,11 @@ function Check.shadow(census, options, fail, renewals)
 							local name = templates[s].name
 							local list, h = unit_hits[unit] and unit_hits[unit][name], n_hits[s] or 0
 
+							-- The copy's own ticks, between two removals without drift.
+							while copy.next and copy.next < tau - 1e-9 do
+								copy.next = copy.next + facts[s].interval
+							end
+
 							memory[name] = memory[name] or { stacks = 0 }
 
 							while list and list[h + 1] and list[h + 1].t <= tau + 1e-9 do
@@ -979,7 +996,7 @@ function Check.shadow(census, options, fail, renewals)
 							n_hits[s] = h
 
 							local reading = { stacks = copy.stacks, progress = progress, duration = duration, paused = false,
-								start = copy.start, now = tau }
+								start = copy.start, next = copy.next, now = tau }
 
 							Ref.observe(memory, facts[s], reading)
 
@@ -1028,16 +1045,17 @@ function Check.shadow(census, options, fail, renewals)
 							end
 
 							if removal then
-								local total, longest, offset = 0, 0, 0
+								local total, longest, offset, slip = 0, 0, 0, 0
 
 								for _, source in ipairs(sources) do
 									total = total + source[2].stacks
 									longest = math.max(longest, source[1].interval or 0)
 									offset = math.max(offset, source[1].offset)
+									slip = math.max(slip, Ref.slip(source[1], source[2]))
 								end
 
 								local low, high = Ref.client_bounds(class == Ref.EXACT and "window" or "drain", total, f,
-									longest, offset, L + skew, 0)
+									longest, offset, L + skew, 0, slip)
 								local d = shown - (removal - tau)
 
 								stats.checked = stats.checked + 1

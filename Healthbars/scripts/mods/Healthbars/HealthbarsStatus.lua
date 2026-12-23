@@ -156,6 +156,8 @@ Status.counters = counters
 --               it without telling a client, below its stack cap (see the timer model); game data
 --               from the appliers' code, not from BuffTemplates. Read for a window, and for a drain with
 --               hits (HealthbarsRenewals.lua)
+--   own_ticks   true: a drain that counts its window on a client to the copy's own next tick (see the
+--               timer model); only for one whose source has no hits (HealthbarsRenewals.lua)
 --   Rule parameters, display constants rather than template values: max_percent,
 --   percent_per_stack, max_stacks (rending: Brittleness's stacks are its percent in units of
 --   rending_debuff's 2.5 %); min_percent (product).
@@ -191,11 +193,14 @@ local REGISTRY = {
 		color = "phosphor_burn" },
 	-- Sanctification: holy alone, never Burn although it carries the burning keyword. Its Time (s) is a
 	-- drain like every DoT's: its window (1 s, times the burning-duration multiplier of the Sister who
-	-- applied it), then one stack per 1 s interval (weapon_buff_templates.lua:3120-3144).
+	-- applied it), then one stack per 1 s interval (weapon_buff_templates.lua:3120-3144). As both are 1 s, a
+	-- new one's first stack goes right at the window's end, so a client that counted a whole interval after
+	-- it would show one second too many (own_ticks).
 	{ id = "sanctification", category = "dot", toggle = "sanctification", rule = "stacks", sources = { { "holy" } },
 		mode = { "sanctification_display", "stacks" },
 		text = { stacks = "stacks", time = "time", icon_only = "none", _ = "stacks" },
-		dot_display = { "sanctification_display", "stacks" }, time = "drain", color = "sanctification" },
+		dot_display = { "sanctification_display", "stacks" }, time = "drain", own_ticks = true,
+		color = "sanctification" },
 	-- Purgatus renews warp_fire at its own maximum and its blessings from 3 stacks
 	-- (weapon_burninating_templates.lua:37-47; burninating_trait_templates.lua:31-46;
 	-- base_weapon_trait_buff_templates.lua:2249-2304), and a client's copy of another player's has no
@@ -475,12 +480,20 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 -- * A window: p x D below K, exact. At K w, an estimate, lasting at least p x D. Once it has run out: the
 --   smallest time, of the same class, for RUN_OUT seconds, in which the server's removal arrives after a
 --   normal end, then unknown, as a renewal went unseen.
--- * A drain: an estimate, w + n x I. Without a slot (Bleed, Sanctification, the toxins) w is p x D: a
---   renewal is seen as a stack gained alone, and an unseen one hides at most the window, 4 s or less. Once
---   the window is over, n x I is what its stacks still need at least, so it holds there until the next
---   removal. But one stack alone needs nothing for certain, so the time of a source capped at 1 (Phosphor
+-- * A drain: an estimate, w + n x I, up to an interval too long while the window runs: the first stack goes
+--   at the server's first tick at or after its end, W. Without a slot (Bleed, Sanctification, the toxins) w
+--   is p x D: a renewal is seen as a stack gained alone, and an unseen one hides at most the window, 4 s or
+--   less. Once the window is over, n x I is what its stacks still need at least, so it holds there until the
+--   next removal. But one stack alone needs nothing for certain, so the time of a source capped at 1 (Phosphor
 --   Burn) turns unknown an interval and REMOVAL_SLACK after its window's end, in which its removal arrives
 --   after a normal end, until a hit renews the window.
+-- * A drain with own_ticks (Sanctification, whose window and interval are both 1 s): while its window runs,
+--   the copy's own ticks stand in for the server's: max(T1 - t, 0.001) + (n - 1) x I as on a host, T1 from
+--   the copy's N and W, both of which it has from its messages. The two sides' ticks start together, less the
+--   latency, and drift apart by their frame times, the server's mostly later. So after some 20-30 s of hits
+--   without a break the time is no nearer than w + n x I, and then mostly an interval too short. It is that, or
+--   more, from the first hit on when the client's copy lacks its owner's multiplier (another player's: Mortis,
+--   two live events), as its window then ends too soon. A copy that a hot join made has ticks of its own.
 -- * Paused: unknown, on either peer.
 -- * After a hot join: a client that joins a mission in progress gets every minion buff again, each
 --   copy starting at its arrival (minion_buff_extension.lua:33-74; buff_extension_base.lua:
@@ -506,12 +519,13 @@ local INT_TEXT, PERCENT_TEXT, DECIMAL_TEXT = {}, {}, {}
 -- a host's drain is the estimate p x D + n x I (the window, then an interval per stack). A host's
 -- drain read without a clock (Status.set_clock, Status.init's time) is that estimate too. A client's
 -- copy without _start_time or a clock counts no hit: w is p x D, and once that is over the time is
--- unknown.
+-- unknown. Without these or _next_interval_t it counts no tick of its own either (own_ticks), but
+-- w + n x I, with no line.
 --
 -- st.time[i] holds the time with its class, so commit copies it as any value: false no time, true
 -- unknown (text "?"), a positive number exact seconds, a negative number an estimate of -value
--- seconds (text "~7", or "7": TIMER.prefix). Every time the model gives is above 0 (a host's drain at
--- least 0.001 s), so no text is "0".
+-- seconds (text "~7", or "7": TIMER.prefix). Every time the model gives is above 0 (a host's drain and a
+-- client's own ticks at least 0.001 s), so no text is "0".
 --
 -- The model sits in a block, as the main chunk is close to Lua's 200 locals. A block's locals count
 -- towards them while it runs, so it sits here, before most of the main chunk's are declared. Three
@@ -527,9 +541,15 @@ do
 	-- Seconds a client's window that has run out is still about to end (see above): the jitter between
 	-- the buff messages, and an applier's start up to 0.3 s ahead (action_shoot_pellets.lua:766).
 	local RUN_OUT = 0.6
+	-- Seconds before a window's end at which a client's copy's own tick still counts as the one that takes the
+	-- first stack (own_ticks), for a window that ends with a tick. The stacks of one hit come as one message
+	-- each (buff_extension_base.lua:462-466; minion_buff_extension.lua:266-283, 403-417): a copy ticks from the
+	-- first one's arrival and its window counts from the last one's, which can be a frame later, and arrivals
+	-- count in fixed steps of 1/52 s (buff_extension_base.lua:1468-1471; default_game_parameters.lua:17).
+	local TICK_SLACK = 0.05
 	-- Per entry, from the registry (TIMER.entry): its kind of time (0 none, 1 window, 2 drain) and its
-	-- silent_at map or false.
-	local E_TIME_KIND, E_SILENT_AT = {}, {}
+	-- silent_at map or false, and whether a client counts it by its copy's own ticks.
+	local E_TIME_KIND, E_SILENT_AT, E_OWN_TICKS = {}, {}, {}
 	-- Per entry (TIMER.size): its source when it is the entry's only one and gives a time, else false.
 	local E_SOLO = {}
 	-- Per source, from its template (TIMER.source): what its time is (0 none: no duration, or a
@@ -538,8 +558,9 @@ do
 	local S_KIND, S_INTERVAL, S_PAUSE, S_SILENT = {}, {}, {}, {}
 	-- Per source (TIMER.source): its slot in the states' hits (HealthbarsRenewals.lua), or false, and how
 	-- long after its window's end a client still expects its removal (seconds), or false for a drain of
-	-- several stacks, which still needs its intervals.
-	local S_SLOT, S_RUN_OUT = {}, {}
+	-- several stacks, which still needs its intervals; and whether a client counts it by its copy's own ticks
+	-- (a drain of an entry with own_ticks).
+	local S_SLOT, S_RUN_OUT, S_OWN_TICKS = {}, {}, {}
 	-- Per source, from its template (TIMER.source): how read_time reads its buff's progress and
 	-- duration (see read_time). S_RAWP: true when Buff.duration_progress returns _duration_progress
 	-- unchanged. S_INLINE: 1 (Buff) or 2 (IntervalBuff) when duration() is the template's duration
@@ -774,7 +795,37 @@ do
 			end
 
 			if kind == 2 then
-				S_Q[s], S_LEFT[s] = 2, window + stacks * S_INTERVAL[s]
+				local interval = S_INTERVAL[s]
+				local left = window + stacks * interval
+
+				if window > 0 and S_OWN_TICKS[s] then
+					-- By the copy's own ticks while its window runs (see above).
+					local first, now = buff._next_interval_t, poll_time()
+					-- An owner's multiplier can end the window between two ticks: then none is near its end.
+					local slack = duration % interval == 0 and TICK_SLACK or 0
+
+					if window <= slack then
+						-- Its last moment, whose tick may have fired already: as once it is over.
+						left = stacks * interval
+					elseif first and start and now then
+						local window_end = start + duration - slack
+
+						if first < window_end then
+							first = first + math_ceil((window_end - first) / interval) * interval
+						end
+
+						left = first - now
+
+						-- At least 0.001 s, as a stack is left.
+						if left < 0.001 then
+							left = 0.001
+						end
+
+						left = left + (stacks - 1) * interval
+					end
+				end
+
+				S_Q[s], S_LEFT[s] = 2, left
 			elseif silent or joined or hit and hit - start > REMOVAL_SLACK then
 				S_Q[s], S_LEFT[s], S_FLOOR[s] = 2, window, least
 			else
@@ -963,6 +1014,7 @@ do
 
 		E_TIME_KIND[i] = time == "window" and 1 or time == "drain" and 2 or 0
 		E_SILENT_AT[i] = valid and entry.silent_at or false
+		E_OWN_TICKS[i] = valid and entry.own_ticks == true
 	end
 
 	-- Source s of entry i, its template `template` (nil for a source that does not count), after
@@ -1017,6 +1069,7 @@ do
 		S_SILENT[s] = template ~= nil and silent_at and silent_at[name] or cap
 		S_SLOT[s] = kind > 0 and TIMER.slot_of[name] or false
 		S_RUN_OUT[s] = kind == 1 and RUN_OUT or kind == 2 and cap == 1 and interval + REMOVAL_SLACK
+		S_OWN_TICKS[s] = kind == 2 and E_OWN_TICKS[i]
 	end
 
 	-- Sizes the per-poll arrays for `sources` sources, resets the field check's flags (a new
@@ -1088,7 +1141,7 @@ do
 	end
 
 	-- The gameplay clock (a function returning the gameplay time, or nil), read by a host's drain (an
-	-- estimate without it), by a client's copy with a hit or with its window over, and by
+	-- estimate without it), by a client's copy with a hit, with its window over or with own_ticks, and by
 	-- Status.report_time (no hit counts without it). Status.init sets it from deps.time when that is
 	-- given and keeps it otherwise, so a caller without one (the tests' frozen marker files) can set it
 	-- before or after its init.

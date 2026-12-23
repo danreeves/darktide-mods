@@ -502,7 +502,7 @@ Mutants.ENGINE = {
 		name = "engine: a drain's tail counts an interval for every stack",
 		path = STATUS,
 		engine = true,
-		edits = { { "left + (stacks - 1) * interval", "left + stacks * interval" } },
+		edits = { { "S_LEFT[s] = 1, left + (stacks - 1) * interval", "S_LEFT[s] = 1, left + stacks * interval" } },
 		scenarios = named("A chordclaw_bleed chordclaw_bleed_display=time"),
 	},
 	{
@@ -524,7 +524,7 @@ Mutants.ENGINE = {
 		name = "engine: a drain's time has no minimum",
 		path = STATUS,
 		engine = true,
-		edits = { { "\t\t\tif left < 0.001 then\n", "\t\t\tif false then\n" } },
+		edits = { { "\n\t\t\tif left < 0.001 then\n", "\n\t\t\tif false then\n" } },
 		scenarios = named("A chordclaw_bleed chordclaw_bleed_display=time"),
 	},
 	{
@@ -617,9 +617,38 @@ function Mutants.client_check(t, sources)
 		expect(st, fake, "brittleness", true, "?", "2 s beside a copy run out")
 		fake:clear()
 
+		-- Sanctification by the copy's own ticks (Mutants.OWN_TICKS).
+		for k, case in ipairs(Mutants.OWN_TICKS) do
+			Mutants.set_own_ticks(engine, fake, case)
+			expect(st, fake, "sanctification", case[4], case[5], "Sanctification's own ticks, case " .. k)
+			fake:clear()
+		end
+
+		Mutants.set_own_ticks(engine, fake, { 1, 0, 1 })
+		fake:clear()
+
+		-- The same with a window and an interval of 1.5 s, as a later game could have them: three stacks go at
+		-- 1.5, 3 and 4.5 s.
+		local templates = {}
+
+		for name, template in pairs(engine.fixture.templates) do
+			templates[name] = template
+		end
+
+		templates.holy = setmetatable({ duration = 1.5, interval = 1.5 }, { __index = engine.fixture.templates.holy })
+
+		local slow = Engine.new(t, { sources = sources, buff_templates = templates, settings = Timed.SETTINGS })
+		local slow_fake, slow_st = slow.Fake.new({ templates = templates, expire = false, is_server = false }), slow:state()
+
+		slow_fake:add("holy", 0, 3)
+		slow:poll(slow_st, slow_fake)
+
+		if slow_st.time[slow.index.sanctification] ~= -4.5 then
+			problem = problem or "Sanctification's own ticks of 1.5 s: " ..
+				tostring(slow_st.time[slow.index.sanctification]) .. ", expected -4.5"
+		end
+
 		-- Drains: estimated at their caps too; Toxin the longest of its templates.
-		set(fake, "holy", 20, 0.5)
-		expect(st, fake, "sanctification", -20.5, "~21", "Sanctification at 20")
 		set(fake, "neurotoxin_interval_buff", 3, 0.5)
 		set(fake, "neurotoxin_interval_buff2", 5, 0.5)
 		expect(st, fake, "toxin", -3.5, "~4", "Toxin")
@@ -710,6 +739,67 @@ function Mutants.client_check(t, sources)
 	return problem
 end
 
+-- Sanctification on a client at 0 s, a window and an interval of 1 s: { stacks, the copy's start, its next
+-- tick (false: the field is missing), the time worked out by hand, its text, more }, more = { now = the poll's
+-- time instead of 0, progress = the copy's instead of the one its start gives, multiplier = its owner's
+-- burning-duration multiplier instead of 1, no_start = the field is missing, no_clock = no gameplay clock }.
+Mutants.OWN_TICKS = {
+	-- Just applied: the first stack goes with the tick at the window's end, 1 s from now.
+	{ 1, 0, 1, -1, "~1" },
+	{ 2, 0, 1, -2, "~2" },
+	{ 20, 0, 1, -20, "~20" },
+	{ 2, -0.4, 0.6, -1.6, "~2" },
+	-- Renewed between two ticks: the tick at 0.3 s is in the window, the one at 1.3 s takes the first stack.
+	{ 2, 0, 0.3, -2.3, "~3" },
+	{ 5, -0.5, 0.75, -4.75, "~5" },
+	-- A tick 40 ms before the window's end counts as at it, one 60 ms before does not.
+	{ 2, 0, 0.96, -1.96, "~2" },
+	{ 2, 0, 0.94, -2.94, "~3" },
+	-- The window's last 40 ms, its tick fired just now, and the window over: what the stacks still need.
+	{ 2, -0.96, 0.999, -2, "~2" },
+	{ 2, -1.2, 0.8, -2, "~2" },
+	-- Without the tick, the start or the clock: the window and an interval per stack.
+	{ 2, 0, false, -3, "~3" },
+	{ 2, -0.5, false, -2.5, "~3" },
+	{ 2, -0.5, 0.5, -2.5, "~3", { no_start = true } },
+	{ 2, -0.5, 0.5, -2.5, "~3", { no_clock = true } },
+	-- A longer window of the player's own: 1.03 and 1.4 s end between the ticks at 1 and 2 s, 2 s with one,
+	-- also when the ticks came 20 ms early.
+	{ 2, 0, 1, -3, "~3", { multiplier = 1.03 } },
+	{ 2, 0, 1, -3, "~3", { multiplier = 1.4 } },
+	{ 2, 0, 1, -3, "~3", { multiplier = 2 } },
+	{ 2, 0, 0.98, -2.98, "~3", { multiplier = 2 } },
+	-- The buffs' update has not come for 3 s: never 0 or less.
+	{ 2, 0, 1, -1.001, "~2", { now = 3, progress = 0.5 } },
+}
+
+-- Puts case `case` of Mutants.OWN_TICKS on `fake`, a client's copy as its update leaves it, and sets the
+-- clock of `engine`.
+function Mutants.set_own_ticks(engine, fake, case)
+	local more = case[6] or {}
+	local copy = fake:instance("holy")
+
+	if not copy then
+		fake:add("holy", 0)
+		copy = fake:instance("holy")
+	end
+
+	local d = copy.__d
+	local duration = 1 * (more.multiplier or 1)
+
+	d.stacks, copy._template_context.stack_count = case[1], case[1]
+	d.multiplier, copy._duration_bonus_multiplier = more.multiplier or 1, more.multiplier or 1
+	d.start = case[2]
+	copy._start_time = not more.no_start and case[2] or nil
+	copy._next_interval_t = case[3] or nil
+	d.progress = more.progress or math.max(0, (duration + case[2]) / duration)
+	copy._duration_progress = d.progress
+	engine.env.t = more.now or 0
+	engine.Status.set_clock(not more.no_clock and function()
+		return engine.env.t
+	end or nil)
+end
+
 -- Mutants of the timer model on a client (increment 14): Mutants.client_check catches them, and
 -- test_status.lua's case and pair tests too.
 Mutants.CLIENT = {
@@ -785,6 +875,63 @@ Mutants.CLIENT = {
 	{
 		name = "client: the cached estimates outlive a change of the ~",
 		edits = { { "\t\t\ttable_clear(INT_TEXT)\n", "" } },
+	},
+	{
+		name = "client: Sanctification does not count its own ticks",
+		edits = { { "E_OWN_TICKS[i] = valid and entry.own_ticks == true", "E_OWN_TICKS[i] = false" } },
+	},
+	{
+		name = "client: every drain counts its own ticks",
+		edits = { { "S_OWN_TICKS[s] = kind == 2 and E_OWN_TICKS[i]", "S_OWN_TICKS[s] = kind == 2" } },
+	},
+	{
+		name = "client: the first own tick is the last one in the window",
+		edits = { { "math_ceil((window_end - first) / interval)", "math_floor((window_end - first) / interval)" } },
+	},
+	{
+		name = "client: the first own tick is the next one, in the window or not",
+		edits = { { "\t\t\t\t\t\tif first < window_end then\n", "\t\t\t\t\t\tif false then\n" } },
+	},
+	{
+		name = "client: own ticks count an interval for every stack",
+		edits = { { "left = left + (stacks - 1) * interval", "left = left + stacks * interval" } },
+	},
+	{
+		name = "client: an own tick just before the window's end does not count",
+		edits = { { "local window_end = start + duration - slack", "local window_end = start + duration" } },
+	},
+	{
+		name = "client: an own tick near the end of a window that ends between two ticks counts",
+		edits = { { "local slack = duration % interval == 0 and TICK_SLACK or 0", "local slack = TICK_SLACK" } },
+	},
+	{
+		name = "client: only a window without a multiplier may end with an own tick",
+		edits = { { "local slack = duration % interval == 0 and TICK_SLACK or 0",
+			"local slack = duration == interval and TICK_SLACK or 0" } },
+	},
+	{
+		name = "client: own ticks take an interval for a second",
+		edits = { { "left = left + (stacks - 1) * interval", "left = left + stacks - 1" } },
+	},
+	{
+		name = "client: own ticks without the copy's start",
+		edits = { { "elseif first and start and now then", "elseif first and now then" } },
+	},
+	{
+		name = "client: own ticks without the clock",
+		edits = { { "elseif first and start and now then", "elseif first and start then" } },
+	},
+	{
+		name = "client: the window's last moment waits for another own tick",
+		edits = { { "\t\t\t\t\tif window <= slack then\n", "\t\t\t\t\tif false then\n" } },
+	},
+	{
+		name = "client: own ticks have no minimum",
+		edits = { { "\t\t\t\t\t\tif left < 0.001 then\n", "\t\t\t\t\t\tif false then\n" } },
+	},
+	{
+		name = "client: own ticks without the tick's field",
+		edits = { { "elseif first and start and now then", "elseif start and now then" } },
 	},
 	{
 		name = "client: an unknown time shows nothing",

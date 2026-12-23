@@ -35,7 +35,8 @@
 --   NONE      no time: no duration, a host window at progress 0 (only the frame with t = S + D)
 --   EXACT     a time the reader can know: a host's window p x D and drain (below); a client's window
 --             below its silent point K, also for up to RUN_OUT after its end
---   ESTIMATE  a client's drain: the window plus one interval per stack; a client's window at or above K,
+--   ESTIMATE  a client's drain: the window plus one interval per stack (Sanctification's, Ref.OWN_TICKS: by
+--             the copy's own ticks while the window runs); a client's window at or above K,
 --             counted from the later of its copy's start and its last hit (Ref.RENEWS), also for up to
 --             RUN_OUT after its end; a host drain without the fields or the clock it needs
 --   UNKNOWN   paused; a hot-join copy without a hit; a client's copy over for longer than its removal
@@ -69,6 +70,16 @@ Ref.RUN_OUT = 0.6
 -- How long beyond an interval a drain's next removal can take to arrive: until then the hits after a
 -- removal do not count (Ref.observe), and a single stack still counts as about to end.
 Ref.REMOVAL_SLACK = 0.4
+-- The drains a client counts by its copy's own ticks while their window runs. A copy ticks as the server's
+-- buff does (interval_buff.lua:30-48 runs on both; only the removal is the server's), from its own arrival
+-- on. holy's window and interval are both 1 s (weapon_buff_templates.lua:3120-3144), so a new one's first
+-- stack goes at the window's end, a whole interval before what the window plus one interval per stack says.
+Ref.OWN_TICKS = { holy = true }
+-- How long before the window's end such a tick already counts as the first removal, when the window is a whole
+-- number of intervals: a hit's stacks come as one message each (minion_buff_extension.lua:266-283, 403-417),
+-- the copy's ticks start with the first and its window with the last, both rounded down to a fixed step of
+-- 1/52 s (buff_extension_base.lua:1471; default_game_parameters.lua:17).
+Ref.TICK_SLACK = 0.05
 
 -- Which hits renew a source, by its template: a function of one report and the source's stacks at the
 -- last poll. A report: { profile = its damage profile's name, damage, result, type = its attack type or
@@ -437,6 +448,7 @@ function Ref.facts(template, silent_at)
 		offset = Ref.START_OFFSET[name] or 0,
 		hits = Ref.RENEWS[name] ~= nil,
 		single = (template.max_stacks_cap or template.max_stacks or 1) == 1,
+		own_ticks = drain and Ref.OWN_TICKS[name] == true,
 	}
 end
 
@@ -658,7 +670,18 @@ function Ref.source(f, r, peer, join_until)
 		return UNKNOWN
 	end
 
-	if f.drain then
+	-- A window that ends between two ticks has none near its end.
+	local slack = f.own_ticks and D % f.interval == 0 and Ref.TICK_SLACK or 0
+
+	if f.own_ticks and left <= slack then
+		-- The window is over, or its last tick may have been already: what the stacks still need.
+		return ESTIMATE, n * f.interval
+	elseif f.own_ticks and type(r.start) == "number" and type(r.next) == "number" and t then
+		-- The host's drain, on the copy's own clockwork.
+		local T1 = Ref.first_removal(r.next, r.start + D - slack, f.interval)
+
+		return ESTIMATE, math.max(T1 - t, Ref.MIN_LEFT) + (n - 1) * f.interval
+	elseif f.drain then
 		return ESTIMATE, left + n * f.interval
 	elseif n < f.silent and not joined and not (hit and hit - r.start > Ref.REMOVAL_SLACK) then
 		-- A hit that close to the start is the last stack's own, whose report was read after its message.
@@ -793,13 +816,20 @@ end
 -- counts the first removal a full interval after the copy's window, and the server's first tick
 -- after its window comes within I + f, every later one within I + f of the one before
 -- (interval_buff.lua:30-48); removals arrive a delay after the server's. These hold while the copy is
--- in step with the server's buff. Returns the open interval (low, high).
-function Ref.client_bounds(kind, n, f, I, o, L, unseen)
+-- in step with the server's buff. `slip`: Ref.slip's longest. Returns the open interval (low, high).
+function Ref.client_bounds(kind, n, f, I, o, L, unseen, slip)
 	if kind == "window" then
 		return -((o or 0) + f + L), 1 + Ref.POLL + f + L
 	end
 
-	return -((o or 0) + n * f + L + (unseen or 0)), 1 + Ref.POLL + f + I + L
+	return -((o or 0) + n * f + L + (unseen or 0) + (slip or 0)), 1 + Ref.POLL + f + I + L
+end
+
+-- How much too short a client's time can be for its own ticks (Ref.OWN_TICKS): the copy's tick can fall
+-- after the window's end where the server's falls before it, and the next one comes an interval later. Only
+-- while the window runs; facts `f`, reading `r`.
+function Ref.slip(f, r)
+	return f.own_ticks and r.progress * r.duration > 0 and f.interval or 0
 end
 
 -- The truth: when a server's copy loses its last stack of each template. log:frame(t, buffs) after
