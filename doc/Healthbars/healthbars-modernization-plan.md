@@ -791,7 +791,7 @@ Increment 14 showed a client `?` for every effect at its maximum or renewed with
   - **The expiry cue** (#160, increment 17): most times of a client are estimates now, where they were `?`. Increment 17 has to decide whether `~N` gets the cue: with exact times alone it would hardly show in a mission.
   - **Text size** (#158, increment 16): missions now show `~21` or `~14` where they showed `?`, and an estimate as wide as `~88` breaks into two lines from text size 15 on (Increment 14 status, "Text size 24").
   - **Rules that could still be added**, each for a rare case: a Skitarius's own Discharge, the first enemy of a critical swing and the stun blessings of the Skitarius's power maul; the first enemy a Veteran's exploding shell reaches.
-  - **Sanctification's first second** on a client read one second too high after each fresh application, as both recorded missions showed: one stack showed 2 and went, two showed 3, then 1. Corrected at the maintainer's request (below, "Sanctification counts by its own ticks").
+  - **Sanctification's first second** on a client read one second too high after each fresh application, as both recorded missions showed: one stack showed 2 and went, two showed 3, then 1. Corrected at the maintainer's request, and right in a fourth mission (below, "Sanctification counts by its own ticks").
   - **The Sanctification wreath** can hardly be seen before bright yellow fire, gas or walls [measured, recording]: for increment 16 (#158).
   - **A spectator's boss bars** count from the last stack alone. The boss bars could read the reports themselves; left out, as a player seldom reads them then.
   - **A cheaper look at the attacker's weapon**, once per attacker and frame, was prototyped: up to 5-11 µs less in the slowest 1 % of frames of the largest scenes, offline. It is worth building only if a run in the game shows that the reports' reading matters.
@@ -806,7 +806,7 @@ Increment 14 showed a client `?` for every effect at its maximum or renewed with
 - **Text width:** without the `~` an estimate wraps where its number does: with two digits from text size 21 instead of 15, and with one digit not at all (up to 24, the largest size) instead of from 23 (the widths measured for "Text size 24", Increment 14 status).
 - **Checked offline** [measured, offline]: 661 tests, 0 failed, with the game source, four of them new, and three new planted defects, each caught; `check_globals.lua` ok; the gate's 19 recordings and 4 poll logs byte-identical to increment 14b's.
 - **In the timer sessions** the setting is on: the reference model writes the `~`, so `timer_check.lua` would fail every estimate of a tester who has it off. The bench README's settings for a section include it.
-- **In the game:** FT-26's mission step alone, in a public mission as a client on 2026-12-23: with the setting off no number had a `~`; and turned on midway through another one, every estimate had it from the first enemies on [measured, recording]. The rest of FT-26 is not run.
+- **In the game:** FT-26's mission step alone, in a public mission as a client on 2026-12-23: with the setting off no number had a `~`; and turned on midway through another one, every estimate had it from the first enemies on; and turned off midway through a later one, no Sanctification number had it any more [measured, recording]. The rest of FT-26 is not run.
 
 ### After increment 14b: Sanctification counts by its own ticks, built and checked offline (2026-12-23)
 
@@ -816,7 +816,7 @@ Increment 14 showed a client `?` for every effect at its maximum or renewed with
 - **A tolerance of 0.05 s** (`TICK_SLACK`): the server sends one message per stack, and arrivals count in steps of 1/52 s, so a later one can move the window's end just past the copy's tick. With 0.01 s, 7 % of the numbers after a fresh hit were one too high when one message in seven came late, with 0.05 s 0.6 % [measured, simulation].
 - **Checked offline** [measured, offline]: 665 tests, 0 failed, with the game source, four of them new; 14 new planted defects, each caught; `check_globals.lua` ok; the gate's 19 recordings and 4 poll logs byte-identical, as their fight has no Sanctification. About 0.1 µs more per poll of an enemy with Sanctification in Time (s), nothing otherwise. Three reviewers, one with a simulation of their own on the game's buff classes; what they found is fixed or listed as a limit.
 - **Changelog:** nothing of its own, as Sanctification itself is new in the release.
-- **Not run in the game.**
+- **In the game:** a public mission as a client on 2026-12-23, recorded, on `397adb9`'s mod files (regression tests, "A fourth mission as a client"). Two fresh stacks show 2 for 1 s, then 1 for 1 s, and the icon goes; 3 was never followed by 1, and on enemies that lived the icon never went before `1` [measured, recording]. A recording has none of the server's values, so the client row ST-SAN-C stays Not run. How far the number is off in fights of more than 20 to 30 s without a break was not measured.
 
 ## Increments
 
