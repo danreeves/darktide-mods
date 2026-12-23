@@ -611,15 +611,22 @@ function World:check_invariants(t, options)
 		live = live + 1
 	end
 
-	-- The bars' width (healthbar_width_scale): right after an update no entry keeps another width's
-	-- geometry (layout's first and last values), and no slot stands on another width's grid.
-	local W = st.W
-
+	-- The bars' width, an enemy's own or healthbar_width_scale: right after an update no entry keeps
+	-- another width or its geometry (layout's first and last values), and no slot stands on another
+	-- width's grid.
 	if after_update then
-		t.eq(W, 120 * st.cfg.width_percent / 100, "the width in use")
-		t.ok(st.span.W == W and st.span.fill_x == -W / 2, "the renderer's width")
+		t.eq(st.span.W, 120 * cfg.width_percent / 100, "the width of the bars without their own")
 
-		for e in pairs(seen) do
+		for e, where in pairs(seen) do
+			local W = e.W
+
+			if where == "pool" then
+				t.eq(W, 0, "a pooled entry's width")
+			else
+				t.eq(W, 120 * (cfg.show_bar and e.features.width_percent or cfg.width_percent) / 100, "an entry's width")
+				t.eq(e.fill_x, -W / 2, "its left end")
+			end
+
 			if e.logic then
 				t.eq(e.w_h, W * e.fh, "the fill's width")
 				t.eq(e.off_g, -W / 2 + e.w_h, "the ghost's left end")

@@ -60,6 +60,7 @@ local function geometry(rec, fh, fg)
 	local w_g = math.max(120 * fg - w_h, 0)
 	local w_b = math.max(math.max(120 - w_g - w_h, 0) - 2, 0)
 
+	rec.fill_x = -60
 	rec.w_h, rec.w_g, rec.off_g, rec.w_b, rec.off_b = w_h, w_g, -60 + w_h, w_b, -60 + 120 - w_b
 	rec.off_cap = -(120 - 120 * fh) + 6 + math.abs(-60)
 
@@ -167,6 +168,33 @@ test("a damaged bar with a ghost and a shield: background, ghost, fill, shield l
 	-- The shield line 2 high, 2 above the fill's centre: (540 - 1) - 2.
 	t.same({ d[4].kind, d[4].pos, d[4].size, d[4].color }, { "rect", { 900, 537, 8 }, { 60, 2, 0 }, { 255, 255, 255, 255 } })
 	t.same({ d[5].kind, d[5].pos, d[5].size }, { "bitmap", { 966, 531, 7 }, { 12, 18, 0 } })
+end)
+
+test("full bars and shield lines of different widths in one frame: each has its own size and left end", function(t)
+	local Draw, st, e, env = new_draw(t)
+	local WIDTHS = { 60, 120, 99.6, 180, 120, 60 }
+	local recs = {}
+
+	for i, W in ipairs(WIDTHS) do
+		-- A full bar's end cap: the bar's half width and half the cap right of the anchor.
+		recs[i] = record(env, 0, 10, 2, { fill_x = -W / 2, w_h = W, w_s = W, off_cap = 6 + W / 2 })
+	end
+
+	-- st.span: the width of the bars without their own, whose full size the frame shares.
+	for _, span in ipairs({ 120, 60, 150 }) do
+		st.span.W = span
+		t.eq(draw(Draw, st, e, recs), #WIDTHS)
+		t.eq(#e.draws, 3 * #WIDTHS)
+
+		for i, W in ipairs(WIDTHS) do
+			local fill, shield, cap = e.draws[3 * i - 2], e.draws[3 * i - 1], e.draws[3 * i]
+			local where = span .. " for all, bar " .. i
+
+			t.same({ fill.pos[1], fill.size }, { 960 - W / 2, { W, 6, 0 } }, where)
+			t.same({ shield.pos[1], shield.size }, { 960 - W / 2, { W, 2, 0 } }, where .. ", shield line")
+			near(t, { cap.pos[1], cap.size[1] }, { 960 + W / 2 - 6, 12 }, where .. ", end cap")
+		end
+	end
 end)
 
 test("HUD scale 1.3333: the bar scales with the HUD, its anchor stays on the projected pixel", function(t)

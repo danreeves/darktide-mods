@@ -77,6 +77,26 @@ local function add(tbl, breed_name, default_enabled)
 				tooltip = "enemy_feature_global_setting_tooltip",
 				type = "checkbox",
 				default_value = true,
+				sub_widgets = {
+					{
+						setting_id = enemy_feature_setting_id(breed_name, "own_width"),
+						title = "own_width",
+						tooltip = "own_width_tooltip",
+						type = "checkbox",
+						default_value = false,
+						sub_widgets = {
+							{
+								setting_id = enemy_feature_setting_id(breed_name, "width"),
+								title = "own_width_percent",
+								tooltip = "own_width_percent_tooltip",
+								type = "numeric",
+								default_value = 100,
+								range = { 50, 150 },
+								step_size_value = 5,
+							},
+						},
+					},
+				},
 			},
 			{
 				setting_id = enemy_feature_setting_id(breed_name, "show_damage_numbers"),

@@ -1,6 +1,8 @@
 local FEATURE_SETTING_SUFFIXES = {
 	enabled = "_enabled",
 	show_healthbar = "_show_healthbar",
+	own_width = "_own_healthbar_width",
+	width = "_healthbar_width",
 	show_damage_numbers = "_show_damage_numbers",
 	show_dps = "_show_dps",
 	show_info_label = "_show_info_label",
@@ -16,6 +18,8 @@ end
 -- The switch in the General tab that turns a feature off for every enemy.
 local GLOBAL_SETTING_IDS = {
 	show_healthbar = "show_bar",
+	own_width = "show_bar",
+	width = "show_bar",
 	show_damage_numbers = "show_damage_numbers",
 	show_dps = "show_dps",
 	show_info_label = "show_armour_type",

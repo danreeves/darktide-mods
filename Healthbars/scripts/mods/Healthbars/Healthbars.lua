@@ -527,6 +527,11 @@ local function cache_breed_features()
 				INFO_LABEL_CONTENT_ENEMY_NAME or INFO_LABEL_CONTENT_ARMOUR_TYPE
 			features.show_dots = mod:get(enemy_feature_setting_id(setting_breed_name, "show_dots")) == true
 			features.show_debuffs = mod:get(enemy_feature_setting_id(setting_breed_name, "show_debuffs")) == true
+			-- The healthbar's own width in percent; false: the General tab's. An enemy whose healthbar is off has
+			-- none, as the options page hides the setting then, also where the full debug display shows its bar.
+			features.width_percent = features.show_healthbar and
+				mod:get(enemy_feature_setting_id(setting_breed_name, "own_width")) == true and
+				HealthbarsRecords.width_percent(mod:get(enemy_feature_setting_id(setting_breed_name, "width"))) or false
 
 			breed_features_by_breed[breed_name] = features
 			enemy_enabled_setting_ids[enabled_setting_id] = true

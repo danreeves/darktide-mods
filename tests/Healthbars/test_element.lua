@@ -821,6 +821,20 @@ end)
 -- The healthbars' width (#191), through the whole element. The numbers are test_r_parity.lua's.
 local WIDTH_BREED = { name = "renegade_berzerker", armor_type = "armored", hit_zone_weakspot_types = {} }
 
+-- The world's features with an own width in percent (false: none), a table per enemy.
+local function features_with(w, width_percent)
+	local features = {}
+
+	for k, v in pairs(w.features) do
+		features[k] = v
+	end
+
+	features.width_percent = width_percent
+
+	return features
+end
+
+-- options: settings; own (each enemy's own width, or false).
 local function width_world(t, percent, options)
 	options = options or {}
 
@@ -837,7 +851,8 @@ local function width_world(t, percent, options)
 	local units = {}
 
 	for i = 1, 3 do
-		units[i] = w:spawn({ x = i - 2, shield = i == 2 and { 100, 100 } or nil, breed = WIDTH_BREED })
+		units[i] = w:spawn({ x = i - 2, shield = i == 2 and { 100, 100 } or nil, breed = WIDTH_BREED,
+			features = options.own and features_with(w, options.own[i]) or nil })
 	end
 
 	w:create_hud()
@@ -926,6 +941,103 @@ test("a new width shows in the next frame on every healthbar in view, whole, wit
 	end
 end)
 
+test("own widths: each healthbar with everything on it is drawn as in a game where every bar is that wide", function(t)
+	local w, units = width_world(t, 75, { own = { 50, false, 150 } })
+
+	-- Which enemy each draw belongs to: a record draws its number, its label, its bar and its slots, one
+	-- record after the other, so its first draw is the one before its label.
+	local function owners(draws)
+		local owner, r = {}, 0
+
+		for k = 1, #draws do
+			local after = draws[k + 1]
+
+			if after and after.text == "Flak Armour" then
+				r = r + 1
+			end
+
+			for i = 1, #units do
+				if w.st.recs[r].unit == units[i] then
+					owner[k] = i
+				end
+			end
+		end
+
+		t.eq(r, 3, "three records")
+
+		return owner
+	end
+
+	-- The frame drawn next with `own`, against the same enemy's draws where its width is every bar's.
+	local function check(draws, widths, frames, where)
+		local owner, by_width = owners(draws), {}
+
+		for _, percent in ipairs(widths) do
+			if not by_width[percent] then
+				local uniform = width_world(t, percent)
+
+				for _ = 2, frames do
+					uniform:frame()
+				end
+
+				by_width[percent] = drawn_next(uniform)
+			end
+		end
+
+		local seen = {}
+
+		for k, d in ipairs(draws) do
+			local i = owner[k]
+
+			seen[i] = true
+			t.same(d, by_width[widths[i]][k], where .. ": enemy " .. i .. ", draw " .. k)
+		end
+
+		t.ok(#draws > 20 and seen[1] and seen[2] and seen[3], where .. ": all three drawn")
+		t.eq(#draws, #by_width[widths[1]], where)
+	end
+
+	-- From the start: the first at 50 %, the second as set for all (75 %), the third at 150 %.
+	check(drawn_next(w), { 50, 75, 150 }, 1, "from the start")
+
+	-- A change of one enemy's own width, of the width for all, and own widths gone: with each every bar's
+	-- slots are written once, as the settings revision moved, and none in the next frame.
+	local function changed(widths, frames, where)
+		local draws, writes = drawn_next(w)
+
+		t.eq(writes, 3, where .. ": slot writes")
+		check(draws, widths, frames, where)
+	end
+
+	local function own(i, width_percent)
+		w.unit_features[units[i]].width_percent = width_percent
+		w.st.by_unit[units[i]].features.width_percent = width_percent
+		w.template.on_settings_changed()
+		w.runtime.refresh_cfg()
+	end
+
+	own(1, 125)
+	changed({ 125, 75, 150 }, 2, "another own width")
+	save(w, "healthbar_width_scale", 50)
+	changed({ 125, 50, 150 }, 3, "another width for all")
+	own(1, false)
+	own(3, false)
+	changed({ 50, 50, 50 }, 4, "own widths off")
+
+	local _, writes = drawn_next(w)
+
+	t.eq(writes, 0)
+
+	-- Bars off for all: own widths count as little as the one for all.
+	own(1, 150)
+	save(w, "show_bar", false)
+	w:frame()
+
+	for i = 1, 3 do
+		t.eq(w.st.by_unit[units[i]].W, 120, "bars off, enemy " .. i)
+	end
+end)
+
 test("a width saved between the update and the draw waits for the next update: no frame mixes two widths", function(t)
 	local w, other = width_world(t, nil), width_world(t, nil)
 
@@ -946,14 +1058,14 @@ test("a width saved between the update and the draw waits for the next update: n
 	t.ok(#w.draws > 20)
 	t.same(w.draws, other.draws, "the frame is drawn in the old width")
 	w:frame()
-	t.eq(w.st.W, 60)
 	t.eq(w.st.span.W, 60)
+	t.eq(w.st.recs[1].W, 60)
 end)
 
 test("the width without bars, back with them, over a HUD rebuild, and a game that starts with it", function(t)
 	local w = width_world(t, 50)
 
-	t.eq(w.st.W, 60)
+	t.eq(w.st.span.W, 60)
 
 	local with_bars = drawn_next(w)
 
@@ -963,7 +1075,7 @@ test("the width without bars, back with them, over a HUD rebuild, and a game tha
 	no_bars:frame()
 	save(w, "show_bar", false)
 	t.same(drawn_next(w), drawn_next(no_bars), "bars off at 50 %")
-	t.eq(w.st.W, 120)
+	t.eq(w.st.span.W, 120)
 
 	-- The Psykhanium's full debug display shows the bars all the same, at their width. The flag may flip
 	-- without a saved setting, so without a new settings revision: the slots follow the bars still.
@@ -973,7 +1085,7 @@ test("the width without bars, back with them, over a HUD rebuild, and a game tha
 	w.env.mod._psykhanium_full_debug_display = true
 	w.runtime.refresh_cfg()
 	w:frame()
-	t.eq(w.st.W, 60)
+	t.eq(w.st.span.W, 60)
 	t.eq(e.grid.slots[1].x, -17.5, "the slots with the bar")
 	w.env.mod._psykhanium_full_debug_display = false
 	w.runtime.refresh_cfg()
@@ -981,7 +1093,7 @@ test("the width without bars, back with them, over a HUD rebuild, and a game tha
 	t.eq(e.grid.slots[1].x, -47.5, "and back")
 	save(w, "show_bar", true)
 	w:frame()
-	t.eq(w.st.W, 60)
+	t.eq(w.st.span.W, 60)
 
 	-- The records and the renderer outlive the HUD (they are built once per load).
 	local st = w.st
@@ -992,8 +1104,8 @@ test("the width without bars, back with them, over a HUD rebuild, and a game tha
 	w:create_hud()
 	t.eq(w.st, st, "the same records")
 	w:frame()
-	t.eq(w.st.W, 180)
-	t.eq(w.st.span.fill_x, -90)
+	t.eq(w.st.span.W, 180)
+	t.eq(w.st.recs[1].fill_x, -90)
 	t.ok(#with_bars > 20)
 end)
 

@@ -2884,11 +2884,9 @@ test("the records take the template's status engine, slot places and key check; 
 	-- The template's own grid: Layout.overhead_grid keeps one table per bar size, and the marker
 	-- widget is built from it (998ccc2's marker file, frozen, the last with the widget, in the same
 	-- environment with its own layout).
-	local grid = st.grid_geom
+	local grid = Layout.overhead_grid(template.size[1], template.size[2])
 	local frozen = w.env:load("tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua")
 	local definition = frozen.create_widget_defintion(frozen, "pivot")
-
-	t.eq(grid, Layout.overhead_grid(template.size[1], template.size[2]), "the template's table")
 
 	for i = 1, Layout.SLOTS do
 		local icon, text = definition.style[Layout.ICON_IDS[i]], definition.style[Layout.TEXT_IDS[i]]
@@ -4225,6 +4223,8 @@ local function property_run(t, seed, dt, is_server, status)
 
 		-- The healthbars' width goes through the slider's steps, whatever the fight does.
 		if step % 40 == 0 then
+			-- Now and then the enemies have a width of their own, and lose it again.
+			w.features.width_percent = step % 200 == 80 and 50 + step % 101 or step % 200 ~= 160 and w.features.width_percent
 			w:set("healthbar_width_scale", 45 + 5 * (step / 40 % 21 + 1))
 		end
 

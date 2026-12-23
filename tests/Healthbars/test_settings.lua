@@ -100,6 +100,19 @@ local function healthbars(t, settings)
 	return env.mod
 end
 
+-- The upvalue `name` of a function.
+local function upvalue(fn, name)
+	for i = 1, 60 do
+		local n, value = debug.getupvalue(fn, i)
+
+		if n == name then
+			return value
+		elseif not n then
+			error("no upvalue " .. name)
+		end
+	end
+end
+
 return {
 	{ "setting ids are unique", function(t)
 		local Settings, data = load(t)
@@ -174,7 +187,7 @@ return {
 		end
 	end },
 
-	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~ and the healthbars' width, with their defaults (UT-03)",
+	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~, the healthbars' width and each enemy's own, with their defaults (UT-03)",
 		function(t)
 		local Settings, data = load(t)
 		local released = {}
@@ -184,12 +197,28 @@ return {
 			released[old.id] = true
 		end
 
+		local own, enemies = {}, 0
+
 		for _, entry in ipairs(Settings.describe(data)) do
-			if not released[entry.id] then
+			local breed, feature = entry.id:match("^(.-)(_own_healthbar_width)$")
+
+			if not breed then
+				breed, feature = entry.id:match("^(.-)(_healthbar_width)$")
+			end
+
+			if breed then
+				t.ok(released[breed .. "_enabled"], entry.id)
+				own[feature] = (own[feature] or 0) + 1
+				t.eq(entry.default, feature == "_healthbar_width" and 100 or false, entry.id)
+			elseif not released[entry.id] then
 				added[entry.id] = entry.default
+			elseif entry.id:match("_show_healthbar$") then
+				enemies = enemies + 1
 			end
 		end
 
+		t.ok(enemies >= 3)
+		t.same(own, { _own_healthbar_width = enemies, _healthbar_width = enemies }, "each enemy has both")
 		t.same(added, { sanctification = true, sanctification_display = "stacks",
 			sanctification_color_option = "sanctification_color_option_one", warpfire_display = "stacks",
 			show_time_estimate_symbol = true, healthbar_width_scale = 100 })
@@ -815,6 +844,8 @@ return {
 
 		for i, breed in ipairs(breeds) do
 			settings[breed .. "_enabled"] = i > 1
+			-- The second has a width of its own, so DMF shows its slider.
+			settings[breed .. "_own_healthbar_width"] = i == 2
 		end
 
 		local env = t.Env.new({ settings = settings })
@@ -854,7 +885,7 @@ return {
 
 		-- The features and what each hides on every enemy that is on.
 		local FEATURES = {
-			{ "show_bar", { "_show_healthbar" }, { "healthbar_width_scale" } },
+			{ "show_bar", { "_show_healthbar", "_own_healthbar_width", "_healthbar_width" }, { "healthbar_width_scale" } },
 			{ "show_damage_numbers", { "_show_damage_numbers" }, {} },
 			{ "show_dps", { "_show_dps" }, { "dps_report_duration" } },
 			{ "show_armour_type", { "_show_info_label", "_info_label_content" }, {} },
@@ -994,11 +1025,131 @@ return {
 
 		for _, lang in ipairs(LANGUAGES) do
 			local global = localization.global_feature_setting_tooltip[lang]
+
+			t.ok(localization.healthbar_width_scale_tooltip[lang]:find(localization.tab_enemies[lang], 1, true),
+				lang .. ": the width for all names the Enemies tab")
 			local enemy = localization.enemy_feature_global_setting_tooltip[lang]
 
 			t.ok(global:find(localization.tab_enemies[lang], 1, true), lang .. ": the Enemies tab")
 			t.ok(enemy:find(localization.tab_general[lang], 1, true), lang .. ": the General tab")
 			t.eq((global .. enemy):find("%", 1, true), nil, lang .. ": a %")
 		end
+	end },
+
+	{ "an enemy's own width: a switch under its Show health bar, off by default, and its slider under it, both texts in all 12 languages (UT-03, UT-20)",
+		function(t)
+		local Settings, data = load(t)
+		local localization = load_localization(t)
+		local n = 0
+
+		Settings.walk(data.options.widgets, function(widget)
+			local breed = widget.setting_id:match("^(.*)_show_healthbar$")
+
+			if breed then
+				n = n + 1
+				t.same(widget.sub_widgets, { { setting_id = breed .. "_own_healthbar_width", title = "own_width",
+					tooltip = "own_width_tooltip", type = "checkbox", default_value = false, sub_widgets = {
+						{ setting_id = breed .. "_healthbar_width", title = "own_width_percent",
+							tooltip = "own_width_percent_tooltip", type = "numeric", default_value = 100, range = { 50, 150 },
+							step_size_value = 5 } } } }, breed)
+			end
+		end)
+		t.ok(n >= 3, n .. " enemies")
+
+		-- The width for all has the same range and steps.
+		local slider = widget_of(Settings, data, "healthbar_width_scale")
+
+		t.same({ slider.range, slider.step_size_value, slider.default_value }, { { 50, 150 }, 5, 100 })
+
+		local WIDTHS = { en = "width", de = "breite", it = "larghezza", es = "anchura", pl = "szerokość",
+			["pt-br"] = "largura", ja = "幅", ko = "너비", ["zh-cn"] = "宽度", ["zh-tw"] = "寬度", ru = "ирин", fr = "largeur" }
+
+		for _, lang in ipairs(LANGUAGES) do
+			local ok, title = pcall(string.format, localization.own_width_percent[lang])
+
+			t.ok(ok and title:find("%", 1, true), lang .. ": the slider's title through DMF's string.format")
+
+			for key, text in pairs({ switch = localization.own_width[lang], slider = title,
+				tooltip = localization.own_width_tooltip[lang], slider_tooltip = localization.own_width_percent_tooltip[lang] }) do
+				t.ok(text:lower():gsub("Szeroko", "szeroko"):find(WIDTHS[lang], 1, true) or text:lower():find("szeroko", 1, true),
+					lang .. ", " .. key .. ": the word for width")
+			end
+
+			for _, key in ipairs({ "own_width_tooltip", "own_width_percent_tooltip" }) do
+				local text = localization[key][lang]
+
+				t.eq(text:find("%", 1, true), nil, lang .. ", " .. key .. ": a %")
+				t.ok(text:find(localization.tab_general[lang], 1, true), lang .. ", " .. key .. ": the General tab")
+			end
+		end
+
+		for _, word in ipairs({ "条", "宽", "敌", "单", "独", "设", "选项卡", "与", "为", "准" }) do
+			for _, key in ipairs({ "own_width", "own_width_tooltip", "own_width_percent", "own_width_percent_tooltip" }) do
+				t.eq(localization[key]["zh-tw"]:find(word, 1, true), nil, "zh-tw, " .. key .. ": " .. word)
+			end
+		end
+	end },
+
+	{ "an enemy's own width reaches its features: only with its switch and its healthbar on, rounded and within the range, live, no other enemy's, and its mutator variant's too",
+		function(t)
+		local Settings, data = load(t)
+		local settings = {}
+
+		for _, entry in ipairs(Settings.describe(data)) do
+			settings[entry.id] = entry.default
+		end
+
+		-- The game's mutator variant of the Dreg Ritualist, which shares that enemy's settings.
+		local Breeds = dofile(t.root .. "tests/Healthbars/fixtures/breeds.lua")
+
+		Breeds.chaos_mutator_ritualist = { name = "chaos_mutator_ritualist", tags = Breeds.cultist_ritualist.tags }
+
+		local env = t.Env.new({ settings = settings, modules = { ["scripts/settings/breed/breeds"] = Breeds } })
+		local get = env.mod.get
+
+		-- Whatever order the breeds come in, no variant may ask for settings of its own.
+		env.mod.get = function(self, id)
+			t.eq(id:find("mutator", 1, true), nil, "read " .. id)
+
+			return get(self, id)
+		end
+		env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+		env:load(MOD_DIR .. "Healthbars.lua")
+
+		-- The features by breed, which the runtime's records read.
+		local features = upvalue(upvalue(env.mod.on_setting_changed, "cache_breed_features"), "breed_features_by_breed")
+		local breed, other = "cultist_ritualist", nil
+
+		for name in pairs(features) do
+			if name ~= breed and settings[name .. "_own_healthbar_width"] ~= nil then
+				other = name
+			end
+		end
+
+		local function set(suffix, value)
+			settings[breed .. suffix] = value
+			env.mod.on_setting_changed(breed .. suffix)
+		end
+
+		t.ok(other)
+		t.eq(features.chaos_mutator_ritualist, features[breed], "one table for both")
+		t.eq(features[breed].width_percent, false, "none by default")
+		set("_healthbar_width", 75)
+		t.eq(features[breed].width_percent, false, "the switch is off")
+		set("_own_healthbar_width", true)
+		t.eq(features[breed].width_percent, 75)
+		t.eq(features[other].width_percent, false, "another enemy's")
+
+		for _, case in ipairs({ { 100, 100 }, { 83, 83 }, { 62.5, 63 }, { 20, 50 }, { 999, 150 } }) do
+			set("_healthbar_width", case[1])
+			t.eq(features[breed].width_percent, case[2], "saved " .. case[1])
+		end
+
+		set("_show_healthbar", false)
+		t.eq(features[breed].width_percent, false, "without its healthbar the setting is hidden")
+		set("_show_healthbar", true)
+		t.eq(features[breed].width_percent, 150)
+		set("_own_healthbar_width", false)
+		t.eq(features[breed].width_percent, false)
 	end },
 }

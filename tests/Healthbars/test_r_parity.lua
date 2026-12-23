@@ -464,8 +464,8 @@ function Twin:compare()
 		self.drawn.bar_end = self.drawn.bar_end + 1
 		t.eq(e.off_cap, style.bar_end.offset[1], where .. ": end cap offset")
 		t.eq(style.bar.offset[1], -self.bar_width / 2, where .. ": fill offset")
-		t.eq(self.st.span.fill_x, style.bar.offset[1], where .. ": the renderer's left end")
-		t.eq(self.st.span.W, self.bar_width, where .. ": the renderer's width")
+		t.eq(e.fill_x, style.bar.offset[1], where .. ": the record's left end")
+		t.eq(e.W, self.bar_width, where .. ": the record's width")
 	end
 end
 
@@ -3030,28 +3030,36 @@ end }
 
 -- A twin whose marker has bars `percent` of 120 wide, with every text and both indicators' categories on.
 -- Path R has the setting from the start, or with `later` only from Twin:widen on: until then nothing is
--- compared, as the marker is that wide already.
+-- compared, as the marker is that wide already. options.own: the width is the enemy's own (the feature
+-- width_percent), and all others' stands at 130 %.
 local function width_twin(t, client, sources, percent, later, options)
 	options = options or {}
 	status_support(t)
 
 	local settings = { bleed = true, skullcrusher = true, show_armour_type = true, show_damage_numbers = true,
 		show_dps = true, dps_report_duration = 3, post_kill_display_duration = 4,
-		healthbar_width_scale = not later and percent or nil }
+		healthbar_width_scale = options.own and 130 or not later and percent or nil }
 
 	for k, v in pairs(options.settings or {}) do
 		settings[k] = v
 	end
 
 	return status_twin(t, { settings = settings,
-		features = { show_info_label = true, show_damage_numbers = true, show_dps = true },
+		features = { show_info_label = true, show_damage_numbers = true, show_dps = true,
+			width_percent = options.own and not later and percent or false },
 		fake = { expire = false }, shield = options.shield, bar_width = 120 * percent / 100, apart = later }, client,
 		sources)
 end
 
--- The width comes to Path R; from this frame on both sides are compared.
-function Twin:widen(percent)
-	self:set("healthbar_width_scale", percent)
+-- The width comes to Path R, for every enemy or as this one's `own`; from this frame on both sides are
+-- compared.
+function Twin:widen(percent, own)
+	if own then
+		self:set_feature("width_percent", percent)
+	else
+		self:set("healthbar_width_scale", percent)
+	end
+
 	self.apart = false
 end
 
@@ -3159,7 +3167,7 @@ WIDTH.everything = function(t, twin, change)
 	change()
 	twin:frame()
 
-	if twin.st.W ~= 120 then
+	if e.W ~= 120 then
 		t.ok(e.grid.slots[1].x ~= before, "the slots moved in the change's frame")
 	end
 
@@ -3171,13 +3179,13 @@ end
 
 local WIDTH_SHIELD = { everything = { 100, 100 } }
 
-local function width_case(t, name, client, percent, sources)
-	local twin = width_twin(t, client, sources, percent, true, { shield = WIDTH_SHIELD[name] })
+local function width_case(t, name, client, percent, sources, own)
+	local twin = width_twin(t, client, sources, percent, true, { shield = WIDTH_SHIELD[name], own = own })
 	local changed = false
 
 	WIDTH[name](t, twin, function()
 		changed = true
-		twin:widen(percent)
+		twin:widen(percent, own)
 	end)
 	t.ok(changed and not twin.apart)
 
@@ -3224,6 +3232,53 @@ tests[#tests + 1] = { "a width that changes in a fight leaves nothing of the old
 	end
 end }
 
+tests[#tests + 1] = { "an enemy's own width: the marker's built that wide, from the start and after a change in a fight, beside another width for the rest", function(t)
+	for _, percent in ipairs({ 50, 83, 150 }) do
+		for _, client in ipairs({ false, true }) do
+			local where = percent .. " %" .. (client and ", client" or ", host")
+			local ok, err = pcall(function()
+				local twin = width_twin(t, client, nil, percent, false, { shield = { 100, 100 }, own = true })
+
+				twin.fake:add(VIS_DEBUFF, 0, 2)
+				twin.fake:add("bleed", 0, 3)
+				twin:run(0.3)
+				twin:shield(60)
+				twin:hit(400)
+				twin:run(1)
+				twin:kill()
+				twin:run_to_removal(10)
+				t.ok(twin.drawn.bar > 0 and twin.drawn.background > 0 and twin.numbers.labels > 0 and twin.status.slots > 0)
+				t.eq(twin.st.span.W, 156, "the others' width")
+			end)
+
+			if not ok then
+				t.fail("from the start, " .. where .. ": " .. tostring(err))
+			end
+
+			for _, name in ipairs({ "settled", "ghost", "sliver", "fade_out", "dead", "quiet", "everything" }) do
+				ok, err = pcall(width_case, t, name, client, percent, nil, true)
+
+				if not ok then
+					t.fail(name .. ", " .. where .. ": " .. tostring(err))
+				end
+			end
+		end
+	end
+
+	-- Off again: the width of the rest, on a settled bar.
+	local twin = width_twin(t, false, nil, 130, false, {})
+
+	twin:set_feature("width_percent", 50)
+	twin.apart = true
+	twin:run(0.2)
+	twin:hit(600)
+	twin:run(1.5)
+	t.eq(twin:entry().W, 60)
+	twin:widen(false, true)
+	twin:run(0.5)
+	t.ok(twin.drawn.background > 0)
+end }
+
 tests[#tests + 1] = { "back at 100 % everything is as without the setting; without bars the width counts as 100 %", function(t)
 	for _, client in ipairs({ false, true }) do
 		-- 100, 150, 50 and back in a fight.
@@ -3238,7 +3293,7 @@ tests[#tests + 1] = { "back at 100 % everything is as without the setting; witho
 		for _, percent in ipairs({ 150, 50 }) do
 			twin:set("healthbar_width_scale", percent)
 			twin:frame()
-			t.eq(twin.st.W, 120 * percent / 100)
+			t.eq(twin:entry().W, 120 * percent / 100)
 		end
 
 		twin:widen(100)
@@ -3257,41 +3312,47 @@ tests[#tests + 1] = { "back at 100 % everything is as without the setting; witho
 		twin:run(1)
 		twin:kill()
 		twin:run_to_removal(10)
-		t.eq(twin.st.W, 120)
+		t.eq(twin.st.span.W, 120)
 		t.ok(twin.drawn.bar == 0 and twin.numbers.drawn > 0 and twin.numbers.labels > 0 and twin.status.slots > 0)
 	end
 end }
 
--- Planted defects: each { name, file, text, planted text, case, percent } must make its case fail on
--- the host.
+-- Planted defects: each { name, file, text, planted text, case, own } must make its case fail on the host,
+-- with `own` as the enemy's own width.
 tests[#tests + 1] = { "the width comparison fails for each planted defect", function(t)
 	t.need_game_source()
 
 	for i, defect in ipairs({
-		{ "no geometry of old entries", "HealthbarsRecords.lua", "\t\tif e.logic then\n\t\t\tlayout(st, e, e.fh, e.fg)\n",
-			"\t\tif false then\n\t\t\tlayout(st, e, e.fh, e.fg)\n", "settled" },
-		{ "none of a dead bar", "HealthbarsRecords.lua", "\t\tif e.logic then\n\t\t\tlayout(st, e, e.fh, e.fg)\n",
-			"\t\tif e.logic and not e.dying then\n\t\t\tlayout(st, e, e.fh, e.fg)\n", "dead" },
-		{ "none of the candidates", "HealthbarsRecords.lua", "\twiden(st, st.cands, st.n_cands)\n", "", "quiet" },
-		{ "none of the records", "HealthbarsRecords.lua", "\twiden(st, st.recs, st.n_recs)\n", "", "settled" },
-		{ "the fractions swapped", "HealthbarsRecords.lua", "\t\t\tlayout(st, e, e.fh, e.fg)\n",
-			"\t\t\tlayout(st, e, e.fg, e.fh)\n", "sliver" },
-		{ "the old left end of the background and the ghost", "HealthbarsRecords.lua",
-			"\tst.W = W\n\tst.neg_half_w = -W * 0.5\n", "\tst.W = W\n", "settled" },
-		{ "the old end cap", "HealthbarsRecords.lua", "\tst.half_w = math.abs(-W * 0.5)\n\tst.grid_geom",
-			"\tst.grid_geom", "settled" },
-		{ "the old slot grid", "HealthbarsRecords.lua", "\tst.grid_geom = st.Layout.overhead_grid(W, st.bar_height)\n",
-			"", "everything" },
-		{ "the gap scaled too", "HealthbarsRecords.lua", "\tspan.W = W\n", "\tspan.W = W\n\tst.spacing = 2 * W / 120\n",
+		{ "no geometry of old entries", "HealthbarsRecords.lua", "\tif e.logic then\n\t\tlayout(st, e, e.fh, e.fg)\n",
+			"\tif false then\n\t\tlayout(st, e, e.fh, e.fg)\n", "settled" },
+		{ "none of a dead bar", "HealthbarsRecords.lua", "\tif e.logic then\n\t\tlayout(st, e, e.fh, e.fg)\n",
+			"\tif e.logic and not e.dying then\n\t\tlayout(st, e, e.fh, e.fg)\n", "dead" },
+		{ "none of the candidates", "HealthbarsRecords.lua", "\t\t\tgrid_flags(st, e)\n\t\t\tfit_width(st, e)\n",
+			"\t\t\tgrid_flags(st, e)\n", "quiet" },
+		{ "none of the records", "HealthbarsRecords.lua", "\t\tgrid_flags(st, e)\n\t\tfit_width(st, e)\n",
+			"\t\tgrid_flags(st, e)\n", "settled" },
+		{ "the fractions swapped", "HealthbarsRecords.lua", "\t\tlayout(st, e, e.fh, e.fg)\n\tend\n",
+			"\t\tlayout(st, e, e.fg, e.fh)\n\tend\n", "sliver" },
+		{ "the old left end", "HealthbarsRecords.lua", "\te.fill_x = -W * 0.5\n", "\te.fill_x = e.fill_x == 0 and -W * 0.5 or e.fill_x\n",
 			"settled" },
-		{ "the end cap scaled too", "HealthbarsRecords.lua", "\tspan.W = W\n",
-			"\tspan.W = W\n\tst.half_cap = 6 * W / 120\n", "settled" },
-		{ "the renderer's left end forgotten", "HealthbarsRecords.lua", "\tspan.fill_x = -W * 0.5\n", "", "settled" },
-		{ "the renderer's width forgotten", "HealthbarsRecords.lua", "\tspan.W = W\n", "", "settled" },
-		{ "the texts at the released bar's left end", "HealthbarsDraw.lua", "\tlocal x0 = (xb + f_fill_x) + 1\n",
+		{ "the end cap at the released bar's middle", "HealthbarsRecords.lua", "st.half_cap - left\n", "st.half_cap + 60\n",
+			"settled" },
+		{ "the slots on the released bar's grid", "HealthbarsRecords.lua", "Layout.overhead_grid(e.W, st.bar_height)",
+			"Layout.overhead_grid(st.base_w, st.bar_height)", "everything" },
+		{ "the shield line of the released bar", "HealthbarsRecords.lua", "shield_frac > 0 and e.W * math_clamp",
+			"shield_frac > 0 and st.base_w * math_clamp", "everything" },
+		{ "the gap scaled too", "HealthbarsRecords.lua", "\te.fill_x = -W * 0.5\n",
+			"\te.fill_x = -W * 0.5\n\tst.spacing = 2 * W / 120\n", "settled" },
+		{ "the end cap scaled too", "HealthbarsRecords.lua", "\te.fill_x = -W * 0.5\n",
+			"\te.fill_x = -W * 0.5\n\tst.half_cap = 6 * W / 120\n", "settled" },
+		{ "the texts at the released bar's left end", "HealthbarsDraw.lua", "\tlocal x0 = (xb + e.fill_x) + 1\n",
 			"\tlocal x0 = (xb + -60) + 1\n", "everything" },
-		{ "the width taken at every other step", "HealthbarsRecords.lua", "\tif W ~= st.W then\n\t\tset_width(st, W)\n",
-			"\tif W ~= st.W and st.n_recs == 0 then\n\t\tset_width(st, W)\n", "settled" },
+		{ "no width for an enemy on screen", "HealthbarsRecords.lua", "\tif W == e.W then\n",
+			"\tif W == e.W or e.state == REC then\n", "settled" },
+		{ "an own width ignored", "HealthbarsRecords.lua", "(cfg.show_bar and e.features.width_percent or cfg.width_percent)",
+			"cfg.width_percent", "settled", true },
+		{ "an own width of the rest's", "HealthbarsRecords.lua", "(cfg.show_bar and e.features.width_percent or cfg.width_percent) / 100",
+			"(cfg.show_bar and e.features.width_percent or 100) * cfg.width_percent / 10000", "settled", true },
 	}) do
 		local name, file, old, new, case = defect[1], defect[2], defect[3], defect[4], defect[5]
 		local handle = assert(io.open(t.root .. MOD_DIR .. file, "rb"))
@@ -3307,7 +3368,7 @@ tests[#tests + 1] = { "the width comparison fails for each planted defect", func
 			local planted = text:sub(1, first - 1) .. new .. text:sub(first + #old)
 
 			t.ok(loadstring(planted), name .. ": the planted file compiles")
-			t.ok(not pcall(width_case, t, case, false, 50, { [MOD_DIR .. file] = planted }), name .. ": the " .. case ..
+			t.ok(not pcall(width_case, t, case, false, 50, { [MOD_DIR .. file] = planted }, defect[6]), name .. ": the " .. case ..
 				" case fails")
 		end
 	end

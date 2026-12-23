@@ -147,7 +147,6 @@ local f_size_full = false
 local f_size_shield_full = false
 local f_size_cap = false
 local f_W = 0
-local f_fill_x = 0
 local f_bar_y = 0
 local f_shield_y = 0
 local f_shield_offset_y = 0
@@ -205,8 +204,8 @@ local f_gsize = false
 --   Gui2_slug_text, Gui_RenderPass  Gui2.slug_text and Gui.RenderPass, for the texts
 --   Numbers             HealthbarsNumbers.lua (configured), whose drop takes an expired number back
 --   num_pool            the records' number pool (HealthbarsRecords.lua's num_pool)
---   span                optional: the records' { W, fill_x }, the bars' width and left end in use in UI
---                       units, read at every begin_frame; the template's by default
+--   span                optional: the records' { W }, the width in UI units of the bars without their own,
+--                       read at every begin_frame; the template's by default
 --   status_text_options optional, function(horizontal, vertical): a status slot's text options for
 --                       those alignments, a new map, and its pass style (Healthbars.lua's native);
 --                       without it no grid is drawn
@@ -256,7 +255,7 @@ function Draw.new(deps)
 	-- texts() and numbers() have the rest of the texts' constants as literal operands: the game runs
 	-- Lua without its JIT compiler, where an upvalue costs a load and an instruction of its own and a
 	-- literal operand neither. They are the logic pass's offset (-6 and 2; its x, -60, is the left end
-	-- of the template's bar: texts() starts at the bar's in use, f_fill_x) and its vertical centring
+	-- of the template's bar: texts() starts at the record's own, e.fill_x) and its vertical centring
 	-- on the pivot ((0 - 6) / 2 = -3); a number's offsets (1 right, 15 down, 38 right per older one),
 	-- its timers (gone at 3 s, expanding for 0.2 s, shrinking from 2 s over 1 s), its expand bonus
 	-- (30), the newest's scales (1.2, and 1.5 when critical) and the default colour's alpha (255),
@@ -351,9 +350,9 @@ function Draw.new(deps)
 		ease = fade.easing_function,
 		-- The bar passes in UI units, as create_widget_defintion built them: vertically centred on a
 		-- pivot of size 0, (0 - height) / 2 [src ui_widget.lua:240-256], the fill and shield line at
-		-- -width / 2 (span), the shield line 2 above the fill's centre, the end cap right-aligned
+		-- -width / 2 (the record's fill_x), the shield line 2 above the fill's centre, the end cap right-aligned
 		-- [src HealthbarMarker.lua:690-786].
-		span = deps.span or { W = W, fill_x = -W * 0.5 },
+		span = deps.span or { W = W },
 		bar_y = (0 - H) / 2,
 		H = H,
 		shield_y = (0 - shield_height) / 2,
@@ -493,8 +492,8 @@ function Draw.begin_frame(st, ui_renderer, render_settings, text, grid)
 	end
 
 	-- Sizes in pixels, with the 1-px floor.
-	local span = st.span
-	local full_w = span.W * P
+	local W = st.span.W
+	local full_w = W * P
 	local bar_h = st.H * P
 	local shield_h = st.shield_height * P
 
@@ -532,8 +531,7 @@ function Draw.begin_frame(st, ui_renderer, render_settings, text, grid)
 	f_size_full = false
 	f_size_shield_full = false
 	f_size_cap = false
-	f_W = span.W
-	f_fill_x = span.fill_x
+	f_W = W
 	f_bar_y = st.bar_y
 	f_shield_y = st.shield_y
 	f_shield_offset_y = st.shield_offset_y
@@ -731,7 +729,7 @@ local function bar(st, e, xb, yb, z, A)
 		rect(xb + e.off_g, bar_y, z + LAYER_GHOST, w_g, bar_h, color_of(GHOST, A), false)
 	end
 
-	local fill_x = xb + f_fill_x
+	local fill_x = xb + e.fill_x
 	local w_h = e.w_h
 
 	if w_h > 0 then
@@ -961,7 +959,7 @@ end
 local function texts(e, xb, yb, z, A, dt)
 	-- (xb + the bar's left end) + 1, ((yb + -3) + -6) + 15 and z + 2: the pass's offset and centring,
 	-- then x_offset and y_offset.
-	local x0 = (xb + f_fill_x) + 1
+	local x0 = (xb + e.fill_x) + 1
 	local y0 = ((yb + -3) + -6) + 15
 	local P = f_P
 	local px0 = x0 * P

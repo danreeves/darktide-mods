@@ -374,7 +374,7 @@ end
 local number_pool = Numbers.new_pool(64)
 local draw_state = Draw.new({
 	template = draw_template,
-	span = { W = BAR_WIDTH, fill_x = -BAR_WIDTH * 0.5 },
+	span = { W = BAR_WIDTH },
 	Gui2_rect = Gui2.rect,
 	Gui2_bitmap = Gui2.bitmap,
 	Color_create = Color.create,
@@ -935,6 +935,7 @@ local function run_texts()
 			e.alpha = widget.alpha_multiplier
 			e.vis = widget.visible and 1 or 0
 			e.bar_on = style.bar.visible == true
+			e.fill_x = style.bar.offset[1]
 			e.w_h = style.bar.size[1]
 			e.w_g = style.ghost_bar.size[1]
 			e.off_g = style.ghost_bar.offset[1]
@@ -1586,6 +1587,7 @@ local function run_grid()
 			e.alpha = widget.alpha_multiplier
 			e.vis = widget.visible and 1 or 0
 			e.bar_on = style.bar.visible == true
+			e.fill_x = style.bar.offset[1]
 			e.w_h = style.bar.size[1]
 			e.w_g = style.ghost_bar.size[1]
 			e.off_g = style.ghost_bar.offset[1]
@@ -1865,6 +1867,7 @@ for f = 1, frames do
 		e.alpha = widget.alpha_multiplier
 		e.vis = widget.visible and 1 or 0
 		e.bar_on = style.bar.visible == true
+		e.fill_x = style.bar.offset[1]
 		e.w_h = style.bar.size[1]
 		e.w_g = style.ghost_bar.size[1]
 		e.off_g = style.ghost_bar.offset[1]
