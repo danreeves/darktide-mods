@@ -891,7 +891,9 @@ logs that start beside the hit.
 Run on 2026-12-22 and 2026-12-23 on `ba04a1b`'s mod files, in the Psykhanium as host: scenes 1, 2, 5 (which covers 4),
 6, 7, 14, 15 and 18, which these runs added. Of 390 renewals 388 had their hit. The two misses came in scene 7 and
 every false hit in 15 and 18, on Skullcrusher and Thunderstrike, where the table expects them (regression tests,
-"Increment 14b's sessions"). Not run: scenes 3, 8 to 13, 16 and 17, the cost in the game, and any mission. What the
+"Increment 14b's sessions"). Not run: scenes 3, 8 to 13, 16 and 17, the cost in the game, and any mission
+with the harness. Two public missions as a client followed on 2026-12-23, so without it, and were judged by eye and from a
+recording (regression tests, "Two missions as a client"). What the
 runs taught is in the steps and the notes below.
 
 Real latency and a client's order of reports and buff messages need a mission on a server, and so do other players'
