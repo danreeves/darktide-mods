@@ -1,16 +1,16 @@
--- Where the DoT and debuff indicators go: the slots' content and style ids, their positions below a
+-- Where the DoT and debuff indicators go: the slots' content and style ids, their positions above a
 -- marker's bar and around a boss bar, and how the active indicators are packed into the slots.
 -- HealthbarsCore.lua loads it once (mod:io_dofile runs the file again on every call, so a second
 -- load would be a second, separate instance) and builds the boss bars' widget definition from it.
 --
 -- It reads only Lua's built-ins and requires nothing; what it needs arrives through Layout.init.
 --
--- Slots: 16, 8 to a row. Below a marker's bar, slot 1 is the left end of the row nearest the bar
--- and slot 9 the left end of the row below it; around a boss bar, slot 1 starts the row farther
+-- Slots: 16, 8 to a row. Above a marker's bar, slot 1 is the left end of the row nearest the bar
+-- and slot 9 the left end of the row above it; around a boss bar, slot 1 starts the row farther
 -- from the bar (61 units above its centre) and slot 9 the row nearest it.
 --
 -- Packing:
--- * Below a marker's bar, the rule of 26.10.24: with any debuff, the debuffs fill slots 1-8 and the
+-- * Above a marker's bar, the rule of 26.10.24: with any debuff, the debuffs fill slots 1-8 and the
 --   DoTs 9-16; with none, the DoTs fill 1-8. A ninth debuff has no slot.
 -- * Around a boss bar nothing is left out. The DoTs fill the row farther from the bar from slot 1
 --   and the debuffs the row nearest it; without debuffs the DoTs take the row nearest it. When
@@ -87,7 +87,7 @@ local W_ENTRY, W_SLOT, W_BY = {}, {}, {}
 -- deps (all optional; the defaults are the layout of 26.10.24):
 --   slots = 16, cols = 8, icon_size = 25 (the icon and its text box), gap_x = 4, gap_y = 4 (between
 --   slots), bar_margin_y = 5 (between the bar and the first row), label_row_shift = 20 (how much
---   lower the rows sit when the info label takes the row below the bar), boss_base_y = -61 (the
+--   higher the rows sit when the info label takes the row above the bar), boss_base_y = -61 (the
 --   boss row farther from the bar), boss_z = 100, boss_name_y = -48 (the centre of a top boss bar's
 --   name; the row above it sits one row stride higher), name_margin = gap_x (the least gap between
 --   a boss row's last icon and the name), boss_lift = -15.5 (how much higher a top bar's two rows
@@ -144,8 +144,8 @@ function Layout.init(deps)
 	return Layout
 end
 
--- The slots below a marker's bar, relative to the bar's centre: { x = {}, y = {}, y_label = {} },
--- y_label for a marker whose info label takes the row below the bar. Built once per bar size; the
+-- The slots above a marker's bar, relative to the bar's centre: { x = {}, y = {}, y_label = {} },
+-- y_label for a marker whose info label takes the row above the bar. Built once per bar size; the
 -- result is shared, so it is read, never written.
 function Layout.overhead_grid(bar_width, bar_height)
 	local by_height = OVERHEAD_GRIDS[bar_width]
@@ -206,7 +206,7 @@ function Layout.boss_row_scale(count, width)
 	return width / needed
 end
 
--- Packs the n active entries list[1..n] below a marker's bar. Writes the k-th placement's entry and
+-- Packs the n active entries list[1..n] above a marker's bar. Writes the k-th placement's entry and
 -- slot to out_entry[k] and out_slot[k]; returns the number of placements.
 function Layout.pack_overhead(list, n, is_dot, out_entry, out_slot)
 	local cols = COLS

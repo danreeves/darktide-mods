@@ -236,7 +236,7 @@ Layout.init({
 	gap_x = GRID_GAP_X,
 	gap_y = GRID_GAP_Y,
 	bar_margin_y = BAR_TO_DEBUFF_MARGIN_Y,
-	-- The info label takes the row below the bar, so the indicators sit this much lower.
+	-- The info label takes the row above the bar, so the indicators sit this much higher.
 	label_row_shift = 20,
 	boss_base_y = -61,
 	boss_z = 100,

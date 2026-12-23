@@ -857,7 +857,7 @@ end
 
 -- The DoT and debuff indicators' flags of entry `e`, as HM's update takes them [src HM:1320-1342,
 -- 1385]: combo, the categories shown on the enemy (2 for the DoTs plus 1 for the debuffs), and g_row,
--- the info label's row below the bar (use_armour_slot_offset). Both are off once the post-kill hide
+-- the info label's row above the bar (use_armour_slot_offset). Both are off once the post-kill hide
 -- ran (pk_visible false). cfg.show_label holds full debug, as _feature_enabled does. The row follows
 -- the label's flag, not e.label, which is false for an empty or unlocalized text (label_of): the
 -- marker's rows move anyway. Taken at the spawn, in the revision step and at the post-kill hide,
