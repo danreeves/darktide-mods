@@ -1,5 +1,9 @@
 # ProfilePictures Changelog
 
+## 26.12.24
+
+Fixed an error when WeaponHunter shows a notification for one of your characters. Reported by SloughMonster.
+
 ## 26.10.14
 
 Changed profile pictures of downed or dead players in the player HUD to darken and keep their colours instead of turning grey.
