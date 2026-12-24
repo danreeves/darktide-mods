@@ -386,6 +386,8 @@ async function uploadMod(modName, zipPath, version, fileGroupId, apiKey) {
       file_category: "main",
       // Archive the existing file when uploading a new version
       archive_existing_file: true,
+      // Show the new version on the mod page too, which Nexus doesn't do by default
+      update_mod_version: true,
     },
   );
   const versionId = result.version.id;
