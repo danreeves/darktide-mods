@@ -380,6 +380,79 @@ Corrections.LIST = {
 			},
 		},
 	},
+	-- Increment 16 (#158): no text breaks into two lines. By its number of characters a text's size is
+	-- capped, and above the largest size that fits the slot's 25 units its box is 29 wide: a centred
+	-- one's 2 further to each side, a right-aligned one's 4 to the left (the pass is centred on its
+	-- offset). The sizes are literals here too.
+	{
+		name = "one_line",
+		commit = "16",
+		scenarios = "A bleed bleed_display=stacks",
+		edits = {
+			{
+				"local function _set_style_color(style_color, src_color)\n",
+				"local HB_LARGEST = { 24, 23, 16, 12, 8 } -- increment 16\n" ..
+					"local HB_NARROW = { 24, 20, 14, 10, 6 }\n\n" ..
+					"local function hb_one_line(stacks_style, text)\n" ..
+					"\tlocal length = math.min(#text, 5)\n\n" ..
+					"\tif length > 0 then\n" ..
+					"\t\tif stacks_style.font_size > HB_NARROW[length] then\n" ..
+					"\t\t\tstacks_style.size[1] = 29\n\n" ..
+					"\t\t\tif stacks_style.text_horizontal_alignment == \"right\" then\n" ..
+					"\t\t\t\tstacks_style.offset[1] = stacks_style.offset[1] - 2\n" ..
+					"\t\t\tend\n" ..
+					"\t\tend\n\n" ..
+					"\t\tstacks_style.font_size = math.min(stacks_style.font_size, HB_LARGEST[length])\n" ..
+					"\tend\n" ..
+					"end\n\n" ..
+					"local function _set_style_color(style_color, src_color)\n",
+			},
+			{
+				"\t\t\t\t-- Electrocution: no text\n" ..
+					"\t\t\t\tif debuff.type == \"electrocuted\" then\n" ..
+					"\t\t\t\t\tcontent[stacks_id] = \"\"\n" ..
+					"\t\t\t\tend\n",
+				"\t\t\t\t-- Electrocution: no text\n" ..
+					"\t\t\t\tif debuff.type == \"electrocuted\" then\n" ..
+					"\t\t\t\t\tcontent[stacks_id] = \"\"\n" ..
+					"\t\t\t\tend\n\n" ..
+					"\t\t\t\tif stacks_style then\n" ..
+					"\t\t\t\t\thb_one_line(stacks_style, content[stacks_id]) -- increment 16\n" ..
+					"\t\t\t\tend\n",
+			},
+			{
+				"\t\t\tif rule and mode == rule.center_on then\n" ..
+					"\t\t\t\t_center_small_text(stacks_style, content[stacks_id])\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\tif debuff.type == \"electrocuted\" then\n" ..
+					"\t\t\t\tcontent[stacks_id] = \"\"\n" ..
+					"\t\t\tend\n",
+				"\t\t\tif rule and mode == rule.center_on then\n" ..
+					"\t\t\t\t_center_small_text(stacks_style, content[stacks_id])\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\tif debuff.type == \"electrocuted\" then\n" ..
+					"\t\t\t\tcontent[stacks_id] = \"\"\n" ..
+					"\t\t\tend\n\n" ..
+					"\t\t\tif stacks_style then\n" ..
+					"\t\t\t\thb_one_line(stacks_style, content[stacks_id]) -- increment 16\n" ..
+					"\t\t\tend\n",
+			},
+			-- A write puts every slot's box back first: the slot's own, at its icon's place.
+			{
+				"\tcontent.healthbars_indicator_active = true\n" ..
+					"\t_clear_boss_indicator_slots(content, style)\n",
+				"\tcontent.healthbars_indicator_active = true\n" ..
+					"\t_clear_boss_indicator_slots(content, style)\n\n" ..
+					"\tfor slot = 1, max_slots_used do -- increment 16\n" ..
+					"\t\tlocal slot_data = BOSS_INDICATOR_SLOT_CACHE[slot]\n" ..
+					"\t\tlocal icon_style, stacks_style = style[slot_data.icon_id], style[slot_data.stacks_id]\n\n" ..
+					"\t\tif icon_style and stacks_style then\n" ..
+					"\t\t\tstacks_style.size[1], stacks_style.offset[1] = ICON_SIZE, icon_style.offset[1]\n" ..
+					"\t\tend\n" ..
+					"\tend\n",
+			},
+		},
+	},
 }
 
 -- support/status_mutants.lua, loaded on first use: it loads this file in turn.

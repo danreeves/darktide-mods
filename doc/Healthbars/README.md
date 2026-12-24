@@ -163,8 +163,8 @@ Both durations only apply while the enemy unit still exists in the world. Health
 
 ### Readability options
 - **Healthbar width (%)**: how wide the healthbars above enemies are, as a percentage of the normal width. Range: `50-150`, default: `100`, in steps of `5`; a typed number may be in between. Only the width changes: damage numbers, info labels, DPS reports and indicators keep their size, start at the healthbar's left end as before, and can reach past the end of a narrow healthbar. To make the display smaller still, turn off the info label or single indicators. The setting is shown below **Show health bar** and does nothing while that is off, except in the Psykhanium's **Full Healthbars debug display**, which always shows the healthbars. The healthbars are hidden while the options are open, so the new width shows once you close them. An enemy can have a width of its own in the **Enemies** tab (**Own width**). Boss health bars at the top of the screen stay the same.
-- **DOT stack number size**: adjusts the font size for Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Sanctification, Warpfire / Soulblaze, and Toxin status text. Range: `10-24`, default: `14`.
-- **Debuff stack/time text size**: adjusts the font size for debuff `Stacks` and `Time (s)` display modes. Range: `10-24`, default: `14`.
+- **DOT stack number size**: adjusts the font size for Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Sanctification, Warpfire / Soulblaze, and Toxin status text. Range: `10-24`, default: `14`. A number always stays on one line: one that would be too wide for its slot is drawn a little smaller, so three characters such as `~12` are at most size `16`.
+- **Debuff stack/time text size**: adjusts the font size for debuff `Stacks` and `Time (s)` display modes. Range: `10-24`, default: `14`. Numbers stay on one line here too.
 - **DOT numbers only**: hides eligible DOT icons and shows only their number, tinted with the DOT effect color. Effects explicitly configured as `Icon only`, and Phosphor Burn, retain their icon.
 - **Show ~ before estimated times**: in missions on Fatshark's servers, most `Time (s)` values are estimates, shown as `~8`. Turn this off to show only the number, `8`; an estimate then looks like an exact time. `?` stays either way. Default: on.
 
@@ -350,7 +350,6 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
   - **Burn** on an enemy with 16 or more stacks can read up to 4 seconds too high when a teammate Ogryn with Light 'em Up shoots it after their Point-Blank Barrage has ended.
   - Times count from the last new stack alone on the boss bars while you spectate, and, after you respawn or turn `Time (s)` on during a fight, for effects renewed before that, until the next hit renews them. They then read too low, or show `?`.
   - Rarer: teammates' burns that last longer through Mortis Trials boons or a live event read too low, and hits that land while a menu or the tactical overlay is open are placed in time only roughly.
-- Above the default text size of `14`, a number can be too wide for its slot and break into two lines: a two-digit estimate as wide as `~88` from size 15, a two-digit number as wide as `88` from 21 and a one-digit estimate as wide as `~8` from 23. Single digits and `?` fit at every size. A smaller **DOT stack number size** or **Debuff stack/time text size** avoids it. With **Show ~ before estimated times** off, an estimate is only as wide as its number.
 - **Armour type** in normal missions may reflect the enemy's default/body armour when exact hit-zone data is unavailable on the client.
 - Percentage text can still be hard to read depending on icon color and background contrast.
 - Very dense fights can produce a lot of simultaneous information if many status toggles are enabled at once.
@@ -371,6 +370,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
 - With **Literal Blight Marks** and three or more bosses, Literal Blight Marks logs an error of its own in every frame (the mod framework catches it) and places the top bars by its own spacing; Healthbars follows those places. After a mod reload, after Healthbars is disabled and enabled, or after the boss bar indicators are switched off and on, the smaller bars under a top bar (bars 3 and 4, and 5 and 6 with five or six bosses) sit below where the game's grudge marks would be instead of below Literal Blight Marks' lines for one update.
 
 ## Recent additions
+- Numbers on the indicators no longer break into two lines at text sizes above the default `14`.
 - Added `Time (s)` to the display options of **Bleed**, **Burn** and **Toxin**, and a display setting for **Warpfire** with `Stacks` (as before) and `Time (s)`.
 - `Time (s)` now counts down until an effect really ends, the wearing off of a DoT's last stacks included. In missions, where your game is not told of every renewal, it shows an estimate (`~8`) that starts again with the hits that renew an effect, instead of a countdown that runs out too early, and `?` only when it cannot tell.
 - Added **Show ~ before estimated times**, on by default: turned off, an estimate shows only its number, without the `~`.

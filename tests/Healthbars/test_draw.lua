@@ -1531,7 +1531,7 @@ local function grid_cache(template, specs, label)
 		slots[i] = {
 			slot = slot, x = geom.x[slot], y = ys[slot], mat = s.mat or false, ia = s.ia or 255, ir = s.ir or 255,
 			ig = s.ig or 255, ib = s.ib or 255, txt = s.txt or false, fs = s.fs or 14, cen = s.cen == true,
-			ty = false, ta = s.ta or 255, tr = s.tr or 255, tg = s.tg or 255, tb = s.tb or 0,
+			wx = s.wide and (s.cen and geom.x[slot] or geom.x[slot] - 2) or false, ty = false, ta = s.ta or 255, tr = s.tr or 255, tg = s.tg or 255, tb = s.tb or 0,
 		}
 		ni = ni + (s.mat and 1 or 0)
 		nt = nt + (s.txt and 1 or 0)
@@ -1719,6 +1719,71 @@ test("the grid at the HUD scale: places and the 25 x 25 size scaled with the 1-p
 	-- At a scale below 0.04 the size is 1 x 1.
 	draw_grid(Draw, st, e, { rec }, nil, settings({ scale = 0.02, inverse_scale = 50 }))
 	t.same(e.draws[1].size, { 1, 1, 0 })
+end)
+
+-- A slot's text that needs more than 25 units (Status.present's wide): its box is 29 wide.
+test("the grid: a wide text's box keeps the slot's right edge, a centred one's its middle; made once per frame that has one", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local rec = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), {
+		{ slot = 1, mat = ICON, txt = "~88", fs = 16, wide = true }, { slot = 2, mat = ICON, txt = "8", fs = 24 },
+		{ slot = 3, txt = "88", fs = 23, cen = true, wide = true }, { slot = 4, mat = ICON, txt = "88", fs = 14 },
+	})
+
+	for _, P in ipairs({ 1, 1.3333, 0.75 }) do
+		draw_grid(Draw, st, e, { rec }, nil, settings({ scale = P, inverse_scale = 1 / P }))
+
+		local d = e.draws
+		local icon, wide, centred, plain = d[1], d[2], d[5], d[7]
+		local xb = 960 * (1 / P)
+
+		-- The icon and the texts in the slot's own box as ever.
+		t.same(icon.size, { 25 * P, 25 * P, 0 })
+		t.eq(icon.pos[1], ((xb + -12.5) + -47.5) * P)
+		t.same(plain.size, icon.size, "the next text in the slot's own box again")
+		t.eq(plain.pos[1], ((xb + -12.5) + 39.5) * P)
+		t.same(d[4].size, icon.size)
+		-- 29 wide, 25 high.
+		t.same(wide.size, { 29 * P, 25 * P, 0 })
+		t.same(centred.size, wide.size)
+		t.eq(wide.pos[1], ((xb + -14.5) + -49.5) * P)
+		t.near(wide.pos[1] + wide.size[1], icon.pos[1] + icon.size[1], 1e-9, "right edge")
+		t.eq(wide.pos[2], icon.pos[2])
+		-- Slot 3's middle: x 10.5 from the bar's.
+		t.near(centred.pos[1] + centred.size[1] * 0.5, (xb + 10.5) * P, 1e-9, "middle")
+	end
+
+	-- The frame's other HUD scale gives another size: none is kept.
+	draw_grid(Draw, st, e, { rec }, nil, settings({ scale = 2, inverse_scale = 0.5 }))
+	t.same(e.draws[2].size, { 58, 50, 0 })
+
+	-- A box that starts less than a pixel into the screen starts at 1; one left of it stays there.
+	local corner = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), {
+		{ slot = 1, mat = ICON, txt = "88", fs = 23, wide = true } })
+
+	for _, case in ipairs({ { 64.5, 1 }, { 61, -3 } }) do
+		corner.unit.x = (case[1] - 960) / 96
+		draw_grid(Draw, st, e, { corner })
+		t.near(e.draws[2].pos[1], case[2], 1e-9, "x at " .. case[1])
+	end
+
+	-- One Vector3 more per frame with a wide text, whatever their number; none without.
+	local function vectors(specs)
+		local recs = {}
+
+		for i = 1, 3 do
+			recs[i] = give_grid(template, record(env, i - 2, 10, 2, { bar_on = false }), specs)
+		end
+
+		draw_grid(Draw, st, e, recs)
+		e.counts["Vector3"] = 0
+		draw_grid(Draw, st, e, recs)
+
+		return e.counts["Vector3"]
+	end
+
+	local plain = vectors({ { mat = ICON, txt = "88" }, { slot = 2, txt = "88" } })
+
+	t.eq(vectors({ { mat = ICON, txt = "88", wide = true }, { slot = 2, txt = "88", wide = true } }), plain + 1)
 end)
 
 test("the grid's colours: alpha times the record's, the HUD's and the distance fade's, RGB times the intensity, per call", function(t)
@@ -1940,7 +2005,7 @@ test("Draw.new checks the slots' literals and the text style; the template's slo
 	local _, Layout = template.get_status()
 
 	-- A changed layer or size.
-	for _, case in ipairs({ { "ICON_Z", 9 }, { "TEXT_Z", 12 }, { "ICON_SIZE", 24 } }) do
+	for _, case in ipairs({ { "ICON_Z", 9 }, { "TEXT_Z", 12 }, { "ICON_SIZE", 24 }, { "TEXT_WIDE", 30 } }) do
 		local old = Layout[case[1]]
 
 		Layout[case[1]] = case[2]

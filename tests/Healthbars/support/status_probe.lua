@@ -256,10 +256,12 @@ function Probe:compare_slots()
 		elseif color_differs(P.text_color, text_style.text_color) then
 			return where .. " text colour: " .. describe(P.text_color) .. ", the oracle has " ..
 				describe(text_style.text_color)
-		elseif text_style.size[1] ~= Layout.ICON_SIZE or text_style.size[2] ~= Layout.ICON_SIZE then
-			return where .. " text box: " .. describe(text_style.size)
+		elseif text_style.size[1] ~= (P.wide and 29 or Layout.ICON_SIZE) or text_style.size[2] ~= Layout.ICON_SIZE then
+			return where .. " text box: " .. (P.wide and "wide" or "the slot's") .. ", the oracle has " ..
+				describe(text_style.size)
 		elseif not same(icon_style.offset[1], xs[slot]) or not same(icon_style.offset[2], ys[slot]) or
-			not same(text_style.offset[1], xs[slot]) or not same(text_style.offset[2], ys[slot]) then
+			not same(text_style.offset[1], P.wide and not P.centered and xs[slot] - 2 or xs[slot]) or
+			not same(text_style.offset[2], ys[slot]) then
 			return where .. " offset: " .. describe(xs[slot]) .. "," .. describe(ys[slot]) .. ", the oracle has " ..
 				describe(icon_style.offset)
 		end

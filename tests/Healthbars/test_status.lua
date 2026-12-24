@@ -7238,6 +7238,96 @@ return {
 		t.eq(clone.get_settings_revision(), revision + 1, "a clone reads the same revision")
 	end },
 
+	-- The engine breaks a text in two when it is wider than its box. Measured in the game at HUD scale
+	-- 100 % and 2560x1440 (2026-12-21, the harness's glyphs), the largest size at which each text stayed
+	-- on one line in the slot's 25 units; widths grow with the size alone, so at size s it stays on one
+	-- line in a box of at least 25 s / that size.
+	{ "no text breaks into two lines at any size, and up to 14 its size and box are the slot's own", function(t)
+		local ONE_LINE = { ["8"] = 24, ["?"] = 24, ["88"] = 20, ["~8"] = 22, ["~88"] = 14 }
+		-- By number of characters: the widest text's.
+		local WIDEST = { 24, 20, 14 }
+		local engine = new_engine(t, { settings = { chordclaw_bleed_display = "time", brittleness_indicator_display = "stacks" } })
+		local Status = engine.Status
+		local st = engine:state()
+		local dot, debuff, centred = engine.index.chordclaw_bleed, engine.index.brittleness, engine.index.damage_taken
+		local int_text = upvalue(upvalue(Status.present, "text_of"), "INT_TEXT")
+		local checked = 0
+
+		local function shown(i, size, numbers_only)
+			engine:set("dot_text_font_size", size)
+			engine:set("debuff_text_font_size", size)
+			engine:set("dot_numbers_only", numbers_only or false)
+			engine:refresh()
+
+			return Status.present(st, i)
+		end
+
+		for size = 10, 24 do
+			for text, largest in pairs(ONE_LINE) do
+				for _, numbers_only in ipairs({ false, true }) do
+					-- The text itself under a time of 7 s, whatever it reads.
+					st.time[dot], int_text[7] = 7, text
+
+					local p = shown(dot, size, numbers_only)
+					local where = text .. " at " .. size
+
+					t.eq(p.text, text)
+					t.eq(p.centered, numbers_only)
+					t.ok(25 * p.font_size / largest <= (p.wide and 29 or 25), where .. ": breaks at " .. p.font_size)
+					t.ok(p.font_size <= size, where)
+					-- Never smaller, and never in the wide box, without need of the widest text of its length.
+					t.ok(p.font_size == size or 25 * (p.font_size + 1) / WIDEST[#text] > 29,
+						where .. ": " .. p.font_size .. " is too small")
+					t.eq(p.wide, size > WIDEST[#text], where .. ": the box")
+					t.ok(not p.wide or #text > 1, where)
+
+					if size <= 14 then
+						t.eq(p.font_size, size, where)
+						t.eq(p.wide, false, where)
+					end
+
+					checked = checked + 1
+				end
+			end
+		end
+
+		t.eq(checked, 15 * 5 * 2)
+
+		-- By length alone: { text, the size setting, the size and the box shown }.
+		for _, case in ipairs({ { 9, 24, 24, false }, { 10, 20, 20, false }, { 10, 21, 21, true }, { 10, 24, 23, true },
+			{ 0.2, 14, 14, false }, { 9.8, 15, 15, true }, { 9.8, 24, 16, true }, { 22.4, 10, 10, false },
+			{ 22.4, 14, 12, true }, { 22.4, 24, 12, true } }) do
+			st.stacks[debuff] = case[1]
+
+			local p = shown(debuff, case[2])
+			local where = p.text .. " at " .. case[2]
+
+			t.eq(p.text, tostring(case[1]))
+			t.eq(p.font_size, case[3], where)
+			t.eq(p.wide, case[4], where)
+		end
+
+		-- Centred percentages keep 11 and 9 and the slot's own box; from 1000% on 8 and the wide one.
+		for _, case in ipairs({ { 8, 11, false }, { 40, 11, false }, { 100, 9, false }, { 999, 9, false }, { 1280, 8, true } }) do
+			st.percent[centred] = case[1]
+
+			for _, size in ipairs({ 10, 14, 24 }) do
+				local p = shown(centred, size)
+
+				t.eq(p.text, case[1] .. "%")
+				t.eq(p.font_size, case[2], p.text)
+				t.eq(p.wide, case[3], p.text)
+				t.eq(p.centered, true)
+			end
+		end
+
+		-- The shared record keeps nothing of the last text.
+		st.stacks[debuff] = 0.2
+		t.eq(shown(debuff, 24).wide, true)
+		st.time[dot] = 9
+		t.eq(shown(dot, 24).wide, false)
+	end },
+
 	{ "before wiring: the engine against the oracle's polls, groups A to H", function(t)
 		local Probe = support(t, "status_probe")
 		local polls, shown = 0, 0

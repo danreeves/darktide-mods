@@ -6880,6 +6880,11 @@ return {
 		t.eq(#reply.rows, 1)
 		t.eq(reply.rows[1].text, "~16")
 
+		-- Another box: the wide one's width, the slot's height.
+		reply = game.exec({ op = "glyphs", from = 23, to = 23, texts = { "88" }, box = 29 })
+		t.near(reply.box, 29 * HUD_SCALE, 1e-9)
+		t.same(calls[#calls - 1].box, { 29 * HUD_SCALE, 25 * HUD_SCALE })
+
 		-- Without a HUD renderer: an error.
 		G.Managers.ui.get_hud = function()
 			return nil

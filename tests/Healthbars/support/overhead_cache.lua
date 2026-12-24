@@ -12,8 +12,8 @@ end
 -- What Layout.write_overhead put into a slot cache (Path R's, a renderer without widgets) against
 -- what Layout.apply_overhead wrote into the widget: the cache's slots in ascending slot order, each
 -- drawing something, with what the widget's passes for that slot draw (the icon, its colour and
--- place; the text, its font size, alignment, colour and place, in the 25 x 25 box; ty for the
--- status yellow), bit for bit, and every slot not in the cache drawing nothing in the widget (no
+-- place; the text, its font size, alignment, colour and place, in the 25 x 25 box, or with wx in the
+-- one of 29 x 25 at that place; ty for the status yellow), bit for bit, and every slot not in the cache drawing nothing in the widget (no
 -- icon and an empty text). The cache's counts of icons, texts and their characters too. A cache of
 -- false is one never written with an indicator: the widget draws no slot.
 function OverheadCache.differs(widget, cache, Layout)
@@ -82,13 +82,13 @@ function OverheadCache.differs(widget, cache, Layout)
 					return where .. "font size " .. s.fs .. " vs " .. tostring(text_style.font_size)
 				elseif text_style.text_horizontal_alignment ~= h or text_style.text_vertical_alignment ~= v then
 					return where .. "alignment"
-				elseif text_style.size[1] ~= 25 or text_style.size[2] ~= 25 then
-					return where .. "text box"
+				elseif text_style.size[1] ~= (s.wx and 29 or 25) or text_style.size[2] ~= 25 then
+					return where .. "text box " .. text_style.size[1] .. " with wx " .. tostring(s.wx)
 				elseif not (s.ta == c[1] and s.tr == c[2] and s.tg == c[3] and s.tb == c[4]) then
 					return where .. "text colour"
 				elseif s.ty ~= (c[1] == 255 and c[2] == 255 and c[3] == 255 and c[4] == 0) then
 					return where .. "yellow flag"
-				elseif not (same_number(s.x, text_style.offset[1]) and same_number(s.y, text_style.offset[2])) then
+				elseif not (same_number(s.wx or s.x, text_style.offset[1]) and same_number(s.y, text_style.offset[2])) then
 					return where .. "text offset"
 				end
 			end

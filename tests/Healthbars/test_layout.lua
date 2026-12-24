@@ -480,6 +480,9 @@ local function headless_boss(cache, st, Status, Layout, row, entries, slots, gri
 				x = x,
 				y = y,
 				size = size,
+				-- The wide text box at the slot's scale (size / 25): 29, 2 further left unless centred.
+				text_x = P.wide and not P.centered and x - 2 * (size / 25) or x,
+				text_w = P.wide and 29 * (size / 25) or size,
 				exact = exact,
 			}
 		end
@@ -530,8 +533,9 @@ local function cache_differs(widget, cache, icon_ids, text_ids, offsets, empty_a
 				return where .. "font size " .. c.font_size .. " vs " .. tostring(text_style.font_size)
 			elseif text_style.text_horizontal_alignment ~= c.h or text_style.text_vertical_alignment ~= c.v then
 				return where .. "alignment " .. c.h .. "/" .. c.v
-			elseif not (near_number(text_style.size[1], size, exact) and near_number(text_style.size[2], size, exact)) then
-				return where .. "text box " .. text_style.size[1] .. " vs " .. size
+			elseif not (near_number(text_style.size[1], c.text_w or size, exact) and
+				near_number(text_style.size[2], size, exact)) then
+				return where .. "text box " .. text_style.size[1] .. " vs " .. (c.text_w or size)
 			elseif c.size and not (near_number(icon_style.size[1], size, exact) and
 				near_number(icon_style.size[2], size, exact)) then
 				return where .. "icon box " .. icon_style.size[1] .. " vs " .. size
@@ -546,7 +550,7 @@ local function cache_differs(widget, cache, icon_ids, text_ids, offsets, empty_a
 			end
 
 			if offsets and not (near_number(icon_style.offset[1], c.x, exact) and
-				near_number(icon_style.offset[2], c.y, exact) and near_number(text_style.offset[1], c.x, exact) and
+				near_number(icon_style.offset[2], c.y, exact) and near_number(text_style.offset[1], c.text_x or c.x, exact) and
 				near_number(text_style.offset[2], c.y, exact)) then
 				return where .. "offset"
 			end
@@ -766,7 +770,7 @@ local function write_side(t, sources, settings)
 end
 
 -- A slot record's fields the renderer reads (HealthbarsDraw.lua).
-local SLOT_FIELDS = { "slot", "x", "y", "mat", "ia", "ir", "ig", "ib", "txt", "fs", "cen", "ty", "ta", "tr", "tg", "tb" }
+local SLOT_FIELDS = { "slot", "x", "y", "mat", "ia", "ir", "ig", "ib", "txt", "fs", "cen", "wx", "ty", "ta", "tr", "tg", "tb" }
 
 -- Two slot caches' drawn contents, bit for bit: the counts and every drawn record's fields. nil when
 -- they are equal.
@@ -1006,7 +1010,7 @@ local function write_cases(t, sources)
 		for j = 1, w.cache and w.cache.n or 0 do
 			local s = w.cache.slots[j]
 
-			drawn[j] = tostring(s.txt) .. ":" .. s.fs
+			drawn[j] = tostring(s.txt) .. ":" .. s.fs .. (s.wx and "w" or "")
 		end
 
 		results[#results + 1] = { name = name, expected = expected, path = path, problem = problem,
@@ -1158,6 +1162,18 @@ local function write_cases(t, sources)
 	end, function()
 		marked_elsewhere()
 		w.st.dirty, w.ref.dirty = true, true
+	end)
+	-- The largest size: another length changes the size and the box, one digit in the slot's own box at
+	-- 24, two in the wide one at 23, and back.
+	case("a DoT at the largest size", "full", function()
+		engine:set("dot_text_font_size", 24)
+		fake:add("bleed", now, 9)
+	end)
+	case("two digits at the largest size, the wide box", "texts", function()
+		fake:add("bleed", now, 1)
+	end)
+	case("one digit again, the slot's own box", "texts", function()
+		fake:remove("bleed", 1)
 	end)
 
 	return results
@@ -1472,7 +1488,8 @@ end
 -- The planted defects of the texts-only rewrite the write tests must catch.
 local WRITE_DEFECTS = {
 	{ "no colour check", "if shown_color[i] ~= s.col then\n\t\t\t\t\t\tbreak\n\t\t\t\t\telseif old then", "if old then" },
-	{ "no font size update", "s.fs = status.present(state, i).font_size\n", "" },
+	{ "no font size update", "\t\t\t\t\t\t\t\ts.fs = p.font_size\n", "" },
+	{ "no box update", "\t\t\t\t\t\t\t\ts.wx = p.wide and (p.centered and s.x or s.x - WIDE_SHIFT) or false\n", "" },
 }
 
 -- The planted defects of the texts-only rewrite's guards and of the full write's marking that only
@@ -2644,7 +2661,7 @@ return {
 		local results = write_cases(t)
 		local by_name = {}
 
-		t.eq(#results, 28, "cases")
+		t.eq(#results, 31, "cases")
 
 		for _, r in ipairs(results) do
 			by_name[r.name] = r
@@ -2662,6 +2679,12 @@ return {
 		-- Stagger's record (slot 1) keeps its icon without a text, then draws one again.
 		t.ok(by_name["a text emptied"].drawn:find("^false:"), by_name["a text emptied"].drawn)
 		t.ok(by_name["an empty text filled"].drawn:find("^1:"), by_name["an empty text filled"].drawn)
+		-- The size and the box follow the length in a texts-only write too.
+		t.ok(by_name["a DoT at the largest size"].drawn:find("9:24$"), by_name["a DoT at the largest size"].drawn)
+		t.ok(by_name["two digits at the largest size, the wide box"].drawn:find("10:23w$"),
+			by_name["two digits at the largest size, the wide box"].drawn)
+		t.ok(by_name["one digit again, the slot's own box"].drawn:find("9:24$"),
+			by_name["one digit again, the slot's own box"].drawn)
 	end },
 
 	{ "Layout.write_overhead's texts-only rewrites leave its cache and state as its full write does (random sequences)",
@@ -2754,7 +2777,7 @@ return {
 		local names = fixture.names
 		local entries, slots = {}, {}
 		local counters = Layout.counters
-		local placed_slots, writes, skipped, moved_up, crowded = 0, 0, 0, 0, 0
+		local placed_slots, writes, skipped, moved_up, crowded, wide_texts = 0, 0, 0, 0, 0, 0
 		local ROW_MODES = { "two", "one", "fits", "moving", "edge", "over" }
 		local xs, ys = oracle_boss(305, 0)
 		local grid = { x = xs, y = ys }
@@ -2793,7 +2816,7 @@ return {
 			-- hidden since, and the layout of its last write (boss_model's: above the name or not, the
 			-- row's first slot and scale; a hide keeps the positions and sizes, and a widget never written
 			-- has the definition's); per state its write count.
-			local model = { { layout = DEFINITION_LAYOUT }, { layout = DEFINITION_LAYOUT } }
+			local model = { { layout = DEFINITION_LAYOUT, boxes = {} }, { layout = DEFINITION_LAYOUT, boxes = {} } }
 			local state_writes = { [states[1]] = 0, [states[2]] = 0 }
 			local now = 0
 
@@ -2829,6 +2852,9 @@ return {
 				if rnd(10) == 0 then
 					env.settings.dot_numbers_only = rnd(2) == 0
 					env.settings.skullcrusher_display = rnd(2) == 0 and "percent" or "stacks"
+					-- At 24 two characters or more take the wide box.
+					env.settings.dot_text_font_size = step % 2 == 0 and 24 or 14
+					env.settings.debuff_text_font_size = step % 3 == 0 and 24 or 14
 					template.on_settings_changed()
 					revision = template.get_settings_revision()
 				end
@@ -2905,6 +2931,14 @@ return {
 							t.eq(counters.boss_writes, before + 1, "writes counted")
 							state_writes[st] = state_writes[st] + 1
 							m.state, m.state_writes, m.key, m.row, m.hidden = st, state_writes[st], key, row, false
+							m.boxes = {}
+
+							for slot = 1, 16 do
+								local c = cache[slot]
+
+								m.boxes[slot] = c and { x = c.text_x, w = c.text_w }
+							end
+
 							m.layout = layout
 							moved_up = moved_up + (layout.above and 1 or 0)
 							crowded = crowded + (layout.f ~= 1 and 1 or 0)
@@ -2923,19 +2957,28 @@ return {
 						t.fail(string.format("seed %d step %d widget %d: %s", seed, step, i, problem))
 					end
 
-					-- Every slot, empty ones included, where the last write's layout puts it, at its size.
+					-- Every slot, empty ones included, where the last write's layout puts it, at its size; a text
+					-- that needs the wide box in that, an empty slot's back in the slot's own.
 					local style = widget.style
 
 					for slot = 1, 16 do
 						local x, y, size, exact = model_slot(m.layout, slot, grid, 305)
+						-- The last write's text boxes: a hide empties the slots and leaves them.
+						local c = m.boxes[slot]
 
-						for _, id in ipairs({ Layout.BOSS_ICON_IDS[slot], Layout.BOSS_TEXT_IDS[slot] }) do
+						for j, id in ipairs({ Layout.BOSS_ICON_IDS[slot], Layout.BOSS_TEXT_IDS[slot] }) do
 							local offset, box = style[id].offset, style[id].size
+							local at, width = x, size
 
-							if not (near_number(offset[1], x, exact) and near_number(offset[2], y, exact) and
-								near_number(box[1], size, exact) and near_number(box[2], size, exact)) then
+							if j == 2 and c then
+								at, width = c.x, c.w
+								wide_texts = wide_texts + (c.w ~= size and 1 or 0)
+							end
+
+							if not (near_number(offset[1], at, exact) and near_number(offset[2], y, exact) and
+								near_number(box[1], width, exact) and near_number(box[2], size, exact)) then
 								t.fail(string.format("seed %d step %d widget %d: %s at %s, %s size %s; expected %s, %s, %s", seed,
-									step, i, id, offset[1], offset[2], box[1], x, y, size))
+									step, i, id, offset[1], offset[2], box[1], at, y, width))
 							end
 						end
 					end
@@ -2948,6 +2991,7 @@ return {
 		t.ok(skipped > 1000, "nothing written: " .. skipped)
 		t.ok(moved_up > 100, "writes above the name: " .. moved_up)
 		t.ok(crowded > 10, "writes with a row of more than fit the bar, shrunk: " .. crowded)
+		t.ok(wide_texts > 1000, "texts in the wide box: " .. wide_texts)
 	end },
 
 	{ "the boss bar writer writes a widget once per change and the hide once, and takes one without content", function(t)

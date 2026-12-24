@@ -59,6 +59,10 @@ local BOSS_NAME_Y, BOSS_ABOVE_Y, NAME_MARGIN
 -- The gap between two slots; the row nearest a boss bar; the row width a boss widget without its
 -- own (content.healthbars_row_width) gets: COLS slots at full size, 228, the row of 8 of 26.10.24.
 local GAP_X, BOSS_NEAR_Y, DEFAULT_ROW_WIDTH
+-- The width of the box of a text that needs more than the slot's (Status.present's wide): the slot and
+-- the gap beside it. A pass is centred on its offset, so a right-aligned text, whose right edge stays
+-- the slot's, sits WIDE_SHIFT further left; a centred one stays centred, half the gap to each side.
+local TEXT_WIDE, WIDE_SHIFT
 -- How much higher a top bar's two rows sit over a captain's Toughness bar, and the two rows' y there.
 local BOSS_LIFT, BOSS_BASE_Y_LIFTED, BOSS_NEAR_Y_LIFTED
 local ICON_IDS, TEXT_IDS, BOSS_ICON_IDS, BOSS_TEXT_IDS
@@ -83,6 +87,11 @@ local PLACE_ENTRY, PLACE_SLOT = {}, {}
 -- Layout.write_overhead's own: its placements, and the entry placed in each slot (0: none), which it
 -- empties again as it reads it.
 local W_ENTRY, W_SLOT, W_BY = {}, {}, {}
+
+-- The boss writer's own, per slot: how far left of the slot's x its text's wide box is centred, at full
+-- size (WIDE_SHIFT, or 0 for a centred text), false for a text in the slot's own box. clear_boss_slots
+-- empties it, Layout.apply_boss fills it and place_boss_slots reads it, all in one write.
+local BOSS_WIDE = {}
 
 -- deps (all optional; the defaults are the layout of 26.10.24):
 --   slots = 16, cols = 8, icon_size = 25 (the icon and its text box), gap_x = 4, gap_y = 4 (between
@@ -110,6 +119,8 @@ function Layout.init(deps)
 	BOSS_ABOVE_Y = BOSS_NAME_Y - STRIDE_Y
 	NAME_MARGIN = deps.name_margin or (deps.gap_x or 4)
 	GAP_X = deps.gap_x or 4
+	TEXT_WIDE = ICON_SIZE + GAP_X
+	WIDE_SHIFT = GAP_X * 0.5
 	-- BOSS_BASE_Y + 1 * STRIDE_Y, the definition's expression for slots 9-16, as one number.
 	BOSS_NEAR_Y = BOSS_BASE_Y + STRIDE_Y
 	BOSS_LIFT = deps.boss_lift or -15.5
@@ -119,6 +130,7 @@ function Layout.init(deps)
 	STATUS = deps.status
 	Layout.BOSS_Z = deps.boss_z or 100
 	Layout.SLOTS, Layout.COLS, Layout.ICON_SIZE = SLOTS, COLS, ICON_SIZE
+	Layout.TEXT_WIDE, Layout.WIDE_SHIFT = TEXT_WIDE, WIDE_SHIFT
 	Layout.BOSS_NAME_Y, Layout.BOSS_ABOVE_Y, Layout.NAME_MARGIN = BOSS_NAME_Y, BOSS_ABOVE_Y, NAME_MARGIN
 	Layout.BOSS_BASE_Y, Layout.BOSS_NEAR_Y, Layout.BOSS_LIFT = BOSS_BASE_Y, BOSS_NEAR_Y, BOSS_LIFT
 
@@ -126,6 +138,7 @@ function Layout.init(deps)
 
 	PLACE_ENTRY, PLACE_SLOT = {}, {}
 	W_ENTRY, W_SLOT, W_BY = {}, {}, {}
+	BOSS_WIDE = {}
 
 	for i = 1, slots do
 		icon_ids[i] = "status_icon_" .. i
@@ -134,6 +147,7 @@ function Layout.init(deps)
 		boss_text_ids[i] = "boss_status_stacks_" .. i
 		PLACE_ENTRY[i], PLACE_SLOT[i] = 0, 0
 		W_ENTRY[i], W_SLOT[i], W_BY[i] = 0, 0, 0
+		BOSS_WIDE[i] = false
 	end
 
 	ICON_IDS, TEXT_IDS, BOSS_ICON_IDS, BOSS_TEXT_IDS = icon_ids, text_ids, boss_icon_ids, boss_text_ids
@@ -344,12 +358,13 @@ local function copy_color(destination, source)
 	destination[1], destination[2], destination[3], destination[4] = source[1], source[2], source[3], source[4]
 end
 
--- A placed slot's text style as 26.10.24 left it: the 25 x 25 box, the alignment (centred, or right
--- and bottom), the font size and the text colour.
+-- A placed slot's text style: the 25 x 25 box, or the wide one of 29 x 25, the alignment (centred, or
+-- right and bottom), the font size and the text colour, as 26.10.24 left them but for the wide box.
+-- The caller places the box.
 local function write_text_style(text_style, p)
 	local size = text_style.size
 
-	size[1], size[2] = ICON_SIZE, ICON_SIZE
+	size[1], size[2] = p.wide and TEXT_WIDE or ICON_SIZE, ICON_SIZE
 
 	if p.centered then
 		text_style.text_horizontal_alignment = "center"
@@ -414,7 +429,7 @@ function Layout.apply_overhead(content, style, state, grid, label_row, revision)
 		if text_style then
 			local offset = text_style.offset
 
-			offset[1], offset[2] = x, y
+			offset[1], offset[2] = p.wide and not p.centered and x - WIDE_SHIFT or x, y
 			write_text_style(text_style, p)
 		end
 
@@ -486,13 +501,14 @@ end
 
 -- A slot record: the slot's index and place (UI units from the bar's centre: grid.x and grid.y or
 -- grid.y_label), its icon (a material, false for none) and the icon's colour, its text (false for
--- none), font size, alignment (cen: centred, else right and bottom) and colour, ARGB, copied as
+-- none), font size, alignment (cen: centred, else right and bottom), wx, the place across of its box
+-- when that is the wide one (else false), and colour, ARGB, copied as
 -- apply_overhead copies them into the styles; ty: the text colour is the status yellow
 -- { 255, 255, 255, 0 }. For the texts-only rewrite: e, the entry it holds, and col, the colour table
 -- (Status.present's color) it was written with. The renderer reads none of these two.
 local function new_slot()
 	return { slot = 0, x = 0, y = 0, mat = false, ia = 0, ir = 0, ig = 0, ib = 0, txt = false, fs = 0, cen = false,
-		ty = false, ta = 0, tr = 0, tg = 0, tb = 0, e = 0, col = false }
+		wx = false, ty = false, ta = 0, tr = 0, tg = 0, tb = 0, e = 0, col = false }
 end
 
 -- Writes a marker's status state as Layout.apply_overhead writes it into a widget, for a renderer
@@ -517,7 +533,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 	-- every drawn record's colour is the table it was written with (a mod colour replaced without a
 	-- revision is caught here) and every text that changed went from one non-empty text to another
 	-- (no record starts or stops drawing a text, no entry without a record gains one), only those
-	-- texts, a centred debuff's font size (with another length) and the characters' count change.
+	-- texts, the font size and the box (with another length) and the characters' count change.
 	-- Any other case breaks to the full write below, which rewrites every record a break left
 	-- patched. The check is against the cache's own records, never the state's baseline alone,
 	-- which another writer (Layout.apply_overhead, a test) may also mark.
@@ -554,9 +570,12 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 
 							local length = #text
 
-							-- Only another length can change the font size (a centred debuff's).
+							-- Only another length can change the font size and the box.
 							if length ~= #old then
-								s.fs = status.present(state, i).font_size
+								local p = status.present(state, i)
+
+								s.fs = p.font_size
+								s.wx = p.wide and (p.centered and s.x or s.x - WIDE_SHIFT) or false
 								gl = gl + length - #old
 							end
 
@@ -655,6 +674,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 					local a, r, g, b = color[1], color[2], color[3], color[4]
 
 					s.txt, s.fs, s.cen = text, p.font_size, p.centered
+					s.wx = p.wide and (p.centered and s.x or s.x - WIDE_SHIFT) or false
 					s.ta, s.tr, s.tg, s.tb = a, r, g, b
 					s.ty = a == 255 and r == 255 and g == 255 and b == 0
 					nt = nt + 1
@@ -702,6 +722,7 @@ local BOSS_WRITTEN = setmetatable({}, { __mode = "k" })
 -- 0. A widget may lack its styles (a stand-in of another HUD).
 local function clear_boss_slots(content, style)
 	local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
+	local boss_wide = BOSS_WIDE
 
 	for slot = 1, SLOTS do
 		local icon_id, text_id = icon_ids[slot], text_ids[slot]
@@ -712,6 +733,7 @@ local function clear_boss_slots(content, style)
 
 		content[icon_id] = nil
 		content[text_id] = ""
+		boss_wide[slot] = false
 
 		if icon_color then
 			icon_color[1] = 0
@@ -728,7 +750,8 @@ end
 -- bit), or with `lift` the same two rows BOSS_LIFT higher. From row_first on: one row, at BOSS_ABOVE_Y
 -- with `above`, else the row nearest the bar (lifted with `lift`); at scale 1 from left_x at the full
 -- stride (the definition's numbers again), else scaled from the bar's left end
--- (Layout.boss_row_scale). Set on every write, so a widget's layout follows from its last write alone.
+-- (Layout.boss_row_scale). A text with a wide box (BOSS_WIDE) gets that at the same scale. Set on
+-- every write, so a widget's layout follows from its last write alone.
 -- left_x: the definition's slot 1 x, which Layout.apply_boss keeps in the widget's content from its
 -- first write on, as a row from slot 1 moves slot 1.
 local function place_boss_slots(style, left_x, above, row_first, scale, lift)
@@ -736,6 +759,7 @@ local function place_boss_slots(style, left_x, above, row_first, scale, lift)
 	local row_y = above and BOSS_ABOVE_Y or lift and BOSS_NEAR_Y_LIFTED or BOSS_NEAR_Y
 	local half = ICON_SIZE * 0.5
 	local row_left, row_size = left_x - half, ICON_SIZE * scale
+	local boss_wide = BOSS_WIDE
 
 	for slot = 1, SLOTS do
 		local x, y, size
@@ -764,11 +788,22 @@ local function place_boss_slots(style, left_x, above, row_first, scale, lift)
 
 		if text_style then
 			local offset, box = text_style.offset, text_style.size
+			local shift = boss_wide[slot]
 
-			offset[1], offset[2] = x, y
+			if shift then
+				local s = slot < row_first and 1 or scale
 
-			if box then
-				box[1], box[2] = size, size
+				offset[1], offset[2] = x - shift * s, y
+
+				if box then
+					box[1], box[2] = TEXT_WIDE * s, size
+				end
+			else
+				offset[1], offset[2] = x, y
+
+				if box then
+					box[1], box[2] = size, size
+				end
 			end
 		end
 	end
@@ -850,6 +885,7 @@ function Layout.apply_boss(widget, state, row, key)
 		local present = status.present
 		local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
 		local width = content.healthbars_row_width
+		local boss_wide = BOSS_WIDE
 		local upper
 
 		placed, upper, row_first = pack_boss(state.list, n, status.IS_DOT, row == true, place_entry, place_slot)
@@ -882,6 +918,10 @@ function Layout.apply_boss(widget, state, row, key)
 
 				if scale ~= 1 and slot >= row_first then
 					text_style.font_size = p.font_size * scale
+				end
+
+				if p.wide then
+					boss_wide[slot] = p.centered and 0 or WIDE_SHIFT
 				end
 			end
 

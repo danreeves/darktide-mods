@@ -187,6 +187,9 @@ local f_gfont = false
 local f_g_rb = false
 local f_g_cc = false
 local f_gsize = false
+-- The box of a slot's text that needs more than the slot's width: made by the frame's first such text;
+-- make_gsize, which every frame with slots runs before any text, empties it.
+local f_gwide = false
 
 -- deps:
 --   template            the core's table (HealthbarsCore.lua): get_bar_style, fade_settings,
@@ -279,8 +282,8 @@ function Draw.new(deps)
 	if status_text_options then
 		local _, Layout = template.get_status()
 
-		-- grid_slots has the slots' size and layers as literal operands.
-		assert(Layout.ICON_SIZE == 25 and Layout.ICON_Z == 10 and Layout.TEXT_Z == 11,
+		-- grid_slots has the slots' size, their texts' wide box and their layers as literal operands.
+		assert(Layout.ICON_SIZE == 25 and Layout.TEXT_WIDE == 29 and Layout.ICON_Z == 10 and Layout.TEXT_Z == 11,
 			"HealthbarsDraw: the status slots' size or layers differ from grid_slots()'s literals")
 
 		local function options_for(horizontal, vertical)
@@ -628,6 +631,7 @@ function Draw.detach(st)
 	f_g_rb = false
 	f_g_cc = false
 	f_gsize = false
+	f_gwide = false
 	f_gui = false
 	f_options = false
 	f_shared = false
@@ -1229,6 +1233,29 @@ local function make_gsize()
 	end
 
 	f_gsize = size
+	-- Last frame's.
+	f_gwide = false
+
+	return size
+end
+
+-- The wide box of a slot's text (Status.present's wide), 29 x 25, scaled as the text pass scales it:
+-- made by the frame's first text that needs it.
+local function make_gwide()
+	local w = 29 * f_P
+	local h = 25 * f_P
+
+	if w < 1 then
+		w = 1
+	end
+
+	if h < 1 then
+		h = 1
+	end
+
+	local size = f_Vector3(w, h, 0)
+
+	f_gwide = size
 
 	return size
 end
@@ -1243,7 +1270,8 @@ end
 -- the slot's offset (times the widget's scale of 1), in UIWidget's float order; the icon sits at
 -- layer z + 10, the text at z + 11, both plus the start layer. Position and size are scaled as
 -- Gui.scale_vector3 scales them (the HUD scale, x and y above 0 at least 1 px, z as it is). A text's
--- font size is its style's times the HUD scale, at least 1 [src ui_passes.lua:781-783]. Each colour
+-- font size is its style's times the HUD scale, at least 1 [src ui_passes.lua:781-783]. A text with a
+-- wide box (s.wx, its offset across) has a pass of 29 x 25, (0 - 29) / 2 = -14.5. Each colour
 -- is its style's with the alpha times A and the RGB times the intensity, as script_draw_bitmap and
 -- script_draw_text make it: a new Color per call. The icon takes the bars' options and material
 -- flags, the text the slot's alignment options with script_draw_text's keys (Draw.begin_frame).
@@ -1298,6 +1326,8 @@ local function grid_slots(e, xb, yb, z, A)
 		if txt and font then
 			local fs = s.fs * P
 			local o = f_g_rb
+			local wx = s.wx
+			local box = size
 
 			if fs < 1 then
 				fs = 1
@@ -1307,8 +1337,19 @@ local function grid_slots(e, xb, yb, z, A)
 				o = f_g_cc
 			end
 
+			if wx then
+				x = xb + -14.5 + wx
+				px = x * P
+
+				if px < 1 and x > 0 then
+					px = 1
+				end
+
+				box = f_gwide or make_gwide()
+			end
+
 			o.color = f_Color_create(s.ta * A, s.tr * I, s.tg * I, s.tb * I)
-			f_slug_text(f_gui, txt, font, fs, f_Vector3(px, py, zt), size, o)
+			f_slug_text(f_gui, txt, font, fs, f_Vector3(px, py, zt), box, o)
 		end
 	end
 end

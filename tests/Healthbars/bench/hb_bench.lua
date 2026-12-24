@@ -5198,9 +5198,10 @@ do
 	local GLYPH_FONT = "proxima_nova_bold"
 	local GLYPH_LINE_BOX = 4096
 
-	-- glyphs: { from = 10, to = 24, texts = { ... } } measures each time text at each text size with
+	-- glyphs: { from = 10, to = 24, texts = { ... }, box = 25 } measures each time text at each text size with
 	-- UIRenderer.text_size (scripts/managers/ui/ui_renderer.lua:1118-1150) as Path R draws a DoT's or
-	-- debuff's number: the font size times the HUD scale, in the slot's 25 x 25 box at the HUD scale,
+	-- debuff's number: the font size times the HUD scale, in the slot's 25 x 25 box at the HUD scale
+	-- (`box`: another width, 29 for the wide one a longer text gets since increment 16),
 	-- with the status texts' options right and bottom (HealthbarsDraw.lua's grid_slots and
 	-- options_for): its width on one line, its height there and in the box, whether that width fits
 	-- the box, and whether it wraps (taller in the box than on one line). The line is measured left
@@ -5219,7 +5220,7 @@ do
 		local UIRenderer = require("scripts/managers/ui/ui_renderer")
 		local text_style = require(DEFAULT_PASS_STYLES).text
 		local scale = require(HUD_UTILITY).hud_scale()
-		local box = 25 * scale
+		local box, box_h = (tonumber(cmd.box) or 25) * scale, 25 * scale
 		local function options_for(horizontal, vertical)
 			return require(UI_FONTS).get_font_options_by_style({
 				line_spacing = text_style.line_spacing,
@@ -5241,7 +5242,7 @@ do
 			for size = math.floor(tonumber(cmd.from) or 10), math.floor(tonumber(cmd.to) or 24) do
 				local font_size = math.max(size * scale, 1)
 				-- In the box only its height counts: a text wider than the box wraps inside it.
-				local ok, boxed, height = pcall(UIRenderer.text_size, ui_renderer, text, GLYPH_FONT, font_size, { box, box },
+				local ok, boxed, height = pcall(UIRenderer.text_size, ui_renderer, text, GLYPH_FONT, font_size, { box, box_h },
 					options)
 				local line_ok, width, line_height = pcall(UIRenderer.text_size, ui_renderer, text, GLYPH_FONT, font_size,
 					line_box, line_options)

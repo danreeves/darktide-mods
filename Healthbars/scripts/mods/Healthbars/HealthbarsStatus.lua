@@ -2984,10 +2984,12 @@ end
 --   text        a cached string; "" draws no text
 --   color       the icon's colour (and the text's with DoT numbers only), ARGB, read only
 --   icon        a material path, or nil when DoT numbers only hides the icon
---   font_size   the text's size
---   centered    true: the text is centred in the 25 x 25 box; false: right and bottom
+--   font_size   the text's size, capped where the text would break into two lines (present)
+--   centered    true: the text is centred in the slot's box; false: right and bottom
+--   wide        true: the text needs more than the slot's 25 units and gets the box 29 wide
+--               (HealthbarsLayout.lua's Layout.TEXT_WIDE)
 --   text_color  ARGB, read only
-local P = { text = "", color = WHITE, icon = false, font_size = DEFAULT_FONT_SIZE, centered = false,
+local P = { text = "", color = WHITE, icon = false, font_size = DEFAULT_FONT_SIZE, centered = false, wide = false,
 	text_color = YELLOW }
 
 local function texture_of(i)
@@ -3032,6 +3034,44 @@ function Status.present(st, i)
 		end
 
 		p.text_color, p.icon = YELLOW, texture_of(i)
+	end
+
+	-- No text breaks into two lines. Per number of characters: the largest size that still fits the
+	-- slot's 25 units, above which the text gets the box of 29, and the largest that fits that one. The
+	-- engine breaks a text a little before the width it measures reaches the box ("88" at 21: 33.10 px in
+	-- 33.33 [runtime, measured]), so the sizes come from those at which the widest texts still stayed on
+	-- one line in the game, "88" at 20 and "~88" at 14: at 23 and 16 they need at most 28.75 and 28.57
+	-- units. Those of four characters ("22.4", "~100") and five ("1000%") are from the glyphs' widths
+	-- [inferred]. One character fits 25 at every size. At the default sizes only four characters in the
+	-- debuffs' size (Brittleness's decimal stacks) and percentages from 1000% on change.
+	local length, size = #text, p.font_size
+
+	if length < 2 then
+		p.wide = false
+	elseif length == 2 then
+		p.wide = size > 20
+
+		if size > 23 then
+			p.font_size = 23
+		end
+	elseif length == 3 then
+		p.wide = size > 14
+
+		if size > 16 then
+			p.font_size = 16
+		end
+	elseif length == 4 then
+		p.wide = size > 10
+
+		if size > 12 then
+			p.font_size = 12
+		end
+	else
+		p.wide = size > 6
+
+		if size > 8 then
+			p.font_size = 8
+		end
 	end
 
 	return p
