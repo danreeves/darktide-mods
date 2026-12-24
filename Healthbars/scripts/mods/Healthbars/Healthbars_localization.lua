@@ -546,6 +546,20 @@ local localization = {
 		ru = "Название врага",
 		fr = "Nom de l'ennemi",
 	},
+	enemy_enabled = {
+		en = "Enabled",
+		de = "Aktiviert",
+		it = "Attivato",
+		es = "Activado",
+		pl = "Włączone",
+		["pt-br"] = "Ativado",
+		ja = "有効",
+		ko = "활성화",
+		["zh-cn"] = "启用",
+		["zh-tw"] = "啟用",
+		ru = "Включено",
+		fr = "Activé",
+	},
 	horde_breeds = {
 		en = "Horde/Roamer",
 		de = "Horde/Streuner",
@@ -1332,41 +1346,17 @@ local localization = {
 	},
 }
 
+-- The enemies' names as the game shows them, in its own language: the headings of their settings. DMF shows the
+-- en entry when the saved language has none.
 for breed_name, breed in pairs(Breeds) do
 	if breed.tags and breed.tags.minion then
 		local display_name = Localize(breed.display_name)
 
 		if not display_name or display_name == "" or string.find(display_name, "<unlocalized") then
-			localization[breed_name] = {
-				en = breed_name .. " display",
-				de = "Gesundheit von " .. breed_name .. " anzeigen",
-				it = "Mostra la salute di " .. breed_name,
-				es = "Mostrar la salud de " .. breed_name,
-				pl = "Pokaż zdrowie: " .. breed_name,
-				["pt-br"] = "Exibir vida de " .. breed_name,
-				ja = breed_name .. "の体力を表示",
-				ko = breed_name .. " 체력 표시",
-				["zh-cn"] = "显示" .. breed_name .. "的血量",
-				["zh-tw"] = "顯示" .. breed_name .. "的血量",
-				ru = "Показать здоровье:\n" .. breed_name,
-				fr = "Affiche la santé de " .. breed_name,
-			}
-		else
-			localization[breed_name] = {
-				en = display_name .. " display",
-				de = "Gesundheit von " .. display_name .. " anzeigen",
-				it = "Mostra la salute di " .. display_name,
-				es = "Mostrar la salud de " .. display_name,
-				pl = "Pokaż zdrowie: " .. display_name,
-				["pt-br"] = "Exibir vida de " .. display_name,
-				ja = display_name .. "の体力を表示",
-				ko = display_name .. " 체력 표시",
-				["zh-cn"] = "显示" .. display_name .. "的血量",
-				["zh-tw"] = "顯示" .. display_name .. "的血量",
-				ru = "Показать здоровье:\n" .. display_name,
-				fr = "Affiche la santé de " .. display_name,
-			}
+			display_name = breed_name
 		end
+
+		localization[breed_name] = { en = display_name }
 	end
 end
 

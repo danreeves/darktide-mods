@@ -44,7 +44,7 @@ Open the Healthbars page in the mod options.
 Healthbars uses the current Darktide Mod Framework settings system and organizes its options into three main sections:
 - **General** - general feature toggles, the healthbars' width, Psykhanium behavior, post-kill timing, and damage-number settings
 - **DoT & Debuffs** - in three groups: **General** (text sizes, **DOT numbers only**, the `~` of estimated times), **DoTs** (each DoT's switch and display mode, and the Warpfire and Sanctification colors) and **Debuffs** (each debuff's switch and, where it has one, its display mode)
-- **Enemies** - per-enemy enable and feature controls
+- **Enemies** - the enemies by group and name, each under its own heading with a switch and its feature controls
 
 The settings use native DMF groups and nested `sub_widgets`, so child settings are shown only when their parent option is enabled where applicable. An enemy's switch for a feature that is turned off in the **General** tab is hidden too (see [Enemy selection and per-enemy features](#enemy-selection-and-per-enemy-features)).
 
@@ -94,7 +94,7 @@ Enemies are organized into these groups:
 
 The Horde/Roamer group includes the Cultist and Renegade Vanguard enemies.
 
-Each enemy has a master checkbox. Disabling it prevents Healthbars UI from being shown for that enemy and hides its child settings. When enabled, the following features can be configured independently. If one of the first four is missing, it is turned off for all enemies in the **General** tab: turn it on there and the enemy's setting comes back with the value it had.
+In each group the enemies are sorted by name, each under its own heading, for example **Enemies** > **Elite** > **Crusher**. The **Enabled** switch below the heading turns Healthbars on or off for that enemy; off, it also hides the enemy's other settings. On, the following features can be configured independently. If one of the first four is missing, it is turned off for all enemies in the **General** tab: turn it on there and the enemy's setting comes back with the value it had.
 
 - **Show health bar**
   - **Own width**: a width for this enemy's healthbar instead of the one set in the **General** tab. Off by default. On, **Width (%)** below it sets it: `50-150`, default `100`, as a percentage of the normal width, not of the one in the **General** tab.
@@ -375,6 +375,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
 - `Time (s)` now counts down until an effect really ends, the wearing off of a DoT's last stacks included. In missions, where your game is not told of every renewal, it shows an estimate (`~8`) that starts again with the hits that renew an effect, instead of a countdown that runs out too early, and `?` only when it cannot tell.
 - Added **Show ~ before estimated times**, on by default: turned off, an estimate shows only its number, without the `~`.
 - Added **Healthbar width (%)**, from 50 to 150, for narrower or wider healthbars above enemies, and **Own width** for single enemies. Damage numbers, labels and indicators keep their size, and boss health bars stay the same.
+- Gave each enemy its own heading in the **Enemies** settings and sorted the enemies of each group by name.
 - Sorted the **DoT & Debuffs** settings into **General**, **DoTs** and **Debuffs**, and hid each enemy's setting for a feature that is turned off for all enemies in the **General** tab.
 - Added support for mods that display more boss health bars, such as **Recolor Boss Health Bars**, including a compact single-row indicator layout for bars that are stacked into additional rows.
 - Overhauled the **Enemies** settings with a master enable switch and independent per-enemy controls for healthbars, damage numbers, DPS reports, info labels, DoTs, and debuffs, including automatic migration from the previous display-mode settings.

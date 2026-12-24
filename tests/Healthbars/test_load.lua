@@ -155,7 +155,7 @@ return {
 
 	-- Sanctification's term (increment 13) asks the game for its language at load
 	-- (Application.user_setting) and, with one saved, for its term (Localize).
-	{ "the localization loads with the saved language unset or set, and every entry has the 12 languages", function(t)
+	{ "the localization loads with the saved language unset or set, and every entry but the enemies' names has the 12 languages", function(t)
 		local languages = { "en", "de", "it", "es", "pl", "pt-br", "ja", "ko", "zh-cn", "zh-tw", "ru", "fr" }
 
 		for _, language in ipairs({ false, "en", "de", "ja", "xx" }) do
@@ -164,9 +164,17 @@ return {
 					localize = { loc_term_glossary_dauntless_holy_debuff = term or nil } })
 				local localization = load_localization(env)
 				local missing = {}
+				-- The enemies' names come from the game, in its language: one entry each, which DMF shows in all.
+				local breeds = dofile(t.root .. "tests/Healthbars/fixtures/breeds.lua")
 
 				for key, entry in pairs(localization) do
-					for _, lang in ipairs(languages) do
+					if breeds[key] then
+						for lang in pairs(entry) do
+							t.eq(lang, "en", key .. ": the name alone")
+						end
+					end
+
+					for _, lang in ipairs(breeds[key] and { "en" } or languages) do
 						if type(entry[lang]) ~= "string" then
 							missing[#missing + 1] = key .. "." .. lang
 						end

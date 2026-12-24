@@ -602,7 +602,7 @@ Built in `32a9119` (Phosphor Burn), `968abc0` (the other DoTs and Empyric Shock)
 - The README lists two presentation-only issues with Alf's tabbed interface (`doc/Healthbars/README.md:52-57`) [source]; this report has not re-checked them.
 - Those dropdown icons come from the same packages as the HUD icons. With §3.4 they stay loaded for the session, also while Healthbars is disabled [expected].
 - New settings use `dropdown_option`, so both menus show their icons [expected].
-- The three groups of the DoT and debuff page carry the page's `tab`, as the enemies' groups do. Alf's extension finds a template's tab by its setting id before its title (`Alfs_DMF_Extensions/scripts/mods/Alfs_DMF_Extensions/modules/load_dmf.lua`), so the page's **General** group does not land in the **General** tab [source]. Its tabs leave out templates that are `hidden` (`modules/mod_tabs.lua`), so the enemies' switches Healthbars hides (§9.2) are hidden there too [source]. Not run in the game.
+- The three groups of the DoT and debuff page carry the page's `tab`, as the enemies' groups and each enemy's heading do. Alf's extension finds a template's tab by its setting id before its title (`Alfs_DMF_Extensions/scripts/mods/Alfs_DMF_Extensions/modules/load_dmf.lua`), so the page's **General** group does not land in the **General** tab [source]. Its tabs leave out templates that are `hidden` (`modules/mod_tabs.lua`), so the enemies' switches Healthbars hides (§9.2) are hidden there too [source]. Not run in the game.
 
 ### 8.3 Recolor Boss Health Bars
 

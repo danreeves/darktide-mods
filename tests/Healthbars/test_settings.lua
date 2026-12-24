@@ -6,7 +6,8 @@
 -- every display default kept, and the setting's text in the 12 languages (UT-20). The checkbox for an
 -- estimate's "~": its place, default and tooltip, and both texts in the 12 languages. The healthbars'
 -- width (#191): its place, range and step, and both texts in the 12 languages. The DoT and debuff page's
--- three groups, and the enemies' switches hidden while their feature is off under General.
+-- three groups, and the enemies' switches hidden while their feature is off under General. Each enemy's
+-- settings under a heading with its name, and the enemies of a group sorted by it.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local LANGUAGES = { "en", "de", "it", "es", "pl", "pt-br", "ja", "ko", "zh-cn", "zh-tw", "ru", "fr" }
@@ -947,6 +948,12 @@ return {
 			end
 		end
 
+		-- Every enemy's heading and its switch stay, also of the one that is off.
+		for i = 1, #breeds do
+			t.eq(template_of(breeds[i] .. "_settings").hidden, false, breeds[i] .. ": the heading")
+			t.eq(template_of(breeds[i] .. "_enabled").hidden, false, breeds[i] .. ": its switch")
+		end
+
 		-- Another mod's page: DMF's own answer, and nothing of Healthbars is touched, also where it would
 		-- have something to hide.
 		original(dmf, options_templates)
@@ -1033,6 +1040,153 @@ return {
 			t.ok(global:find(localization.tab_enemies[lang], 1, true), lang .. ": the Enemies tab")
 			t.ok(enemy:find(localization.tab_general[lang], 1, true), lang .. ": the General tab")
 			t.eq((global .. enemy):find("%", 1, true), nil, lang .. ": a %")
+		end
+	end },
+
+	{ "each enemy's settings stand under a heading with its name, a switch with all the others below it (UT-03, UT-20)",
+		function(t)
+		local Settings, data = load(t)
+		local localization = load_localization(t)
+		local page = widget_of(Settings, data, "enemy_settings")
+		local n, seen = 0, {}
+
+		for _, group in ipairs(page.sub_widgets) do
+			t.eq(group.type, "group")
+			t.ok(#group.sub_widgets > 0, group.setting_id)
+
+			for _, heading in ipairs(group.sub_widgets) do
+				local breed = heading.title
+
+				n = n + 1
+				t.eq(seen[breed], nil, breed .. " twice")
+				seen[breed] = true
+				t.eq(heading.setting_id, breed .. "_settings")
+				t.eq(heading.type, "group")
+				t.eq(heading.default_value, nil, "no value to save")
+				t.eq(heading.tab, page.tab, "the page's tab, for Alf's extension")
+				t.eq(#heading.sub_widgets, 1, breed)
+
+				local switch, ids = heading.sub_widgets[1], {}
+
+				t.same({ switch.setting_id, switch.title, switch.type }, { breed .. "_enabled", "enemy_enabled", "checkbox" })
+
+				for i, widget in ipairs(switch.sub_widgets) do
+					ids[i] = widget.setting_id
+				end
+
+				t.same(ids, { breed .. "_show_healthbar", breed .. "_show_damage_numbers", breed .. "_show_dps",
+					breed .. "_show_info_label", breed .. "_show_dots", breed .. "_show_debuffs" })
+			end
+		end
+
+		t.ok(n >= 7, n .. " enemies")
+
+		for _, lang in ipairs(LANGUAGES) do
+			t.eq(localization.enemy_enabled[lang]:find("%", 1, true), nil, lang .. ": a %")
+		end
+
+		-- The heading is the name alone, as the game shows it; the breed's own name where the game has none.
+		local env = t.Env.new({ language = "de", localize = { loc_breed_display_name_chaos_hound = "Pockenhund",
+			loc_breed_display_name_chaos_poxwalker = "" } })
+
+		env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+		t.eq(env.mod:localize("chaos_hound"), "Pockenhund")
+		t.eq(env.mod:localize("chaos_poxwalker"), "chaos_poxwalker")
+		t.eq(env.mod:localize("renegade_berzerker"), "renegade_berzerker")
+	end },
+
+	{ "the enemies of a group are sorted by their names, whatever the case, the accents and the order of the breeds (UT-03)",
+		function(t)
+		-- The names of a group, in the order the page must have; the breeds are made in other orders.
+		local GROUPS = {
+			-- German, Italian and Spanish: accents, case, and a name that begins another.
+			elite_breeds = { "Ächzer", "Brecher", "Éclair", "Furioso crumiro", "Furioso Feccia", "Ogryn", "Ogryn-Rudelführer",
+				"Verräter-Schläger", "Verräter-Schroter" },
+			-- Polish and Portuguese.
+			special_breeds = { "Caçador Scab", "Cão Pestilento", "Chama", "Łamacz", "Mackowaty", "Mętostrzelec", "Zgniatacz",
+				"Żniwiarz" },
+			-- Scripts without accented Latin letters, after the Latin names, in the order of their codes.
+			monster_breeds = { "Scab Captain", "Бастион", "Жнец", "クラッシャー", "收割者", "방패병" },
+			ritualist_breeds = { "Same", "Same", "Same" },
+		}
+		local TAGS = { elite_breeds = "elite", special_breeds = "special", monster_breeds = "monster",
+			ritualist_breeds = "ritualist", horde_breeds = "horde" }
+
+		-- Every accented letter of the German, French, Italian, Spanish, Polish and Portuguese alphabets, between
+		-- its plain letter's first and last name.
+		local LETTERS = { { "a", "äàâáãąÄÀÂÁÃĄ" }, { "c", "çćÇĆ" }, { "e", "éèêëęÉÈÊËĘ" }, { "i", "îïìíÎÏÌÍ" }, { "l", "łŁ" },
+			{ "n", "ñńÑŃ" }, { "o", "öôòóõÖÔÒÓÕ" }, { "s", "śŚ" }, { "u", "üùûúÜÙÛÚ" }, { "y", "ÿŸ" }, { "z", "źżŹŻ" } }
+
+		GROUPS.horde_breeds = {}
+
+		for _, entry in ipairs(LETTERS) do
+			local plain, names = entry[1], GROUPS.horde_breeds
+			local i = 0
+
+			names[#names + 1] = plain .. "00"
+
+			for letter in entry[2]:gmatch("[\195-\197][\128-\191]") do
+				i = i + 1
+				names[#names + 1] = letter .. ("%02d"):format(i)
+			end
+
+			t.eq(i, #entry[2] / 2, "every letter of " .. plain)
+			names[#names + 1] = plain .. "99"
+		end
+		local seed = 7
+
+		local function random(m)
+			seed = (seed * 16807) % 2147483647
+
+			return seed % m + 1
+		end
+
+		for round = 1, 12 do
+			local breeds, localize, order = {}, {}, {}
+
+			for group, names in pairs(GROUPS) do
+				for i, name in ipairs(names) do
+					order[#order + 1] = { group, i, name }
+				end
+			end
+
+			for i = #order, 2, -1 do
+				local k = random(i)
+
+				order[i], order[k] = order[k], order[i]
+			end
+
+			for i, entry in ipairs(order) do
+				-- The breeds' own names in another order too; only the ones of the same name go by them.
+				local breed = entry[3] == "Same" and "same_" .. i or "breed_" .. (random(9000) + 1000) .. "_" .. i
+
+				breeds[breed] = { name = breed, display_name = "loc_" .. breed, tags = { minion = true, [TAGS[entry[1]]] = true } }
+				localize["loc_" .. breed] = entry[3]
+			end
+
+			local env = t.Env.new({ localize = localize, modules = { ["scripts/settings/breed/breeds"] = breeds } })
+
+			env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+
+			local Settings = dofile(t.root .. "tests/Healthbars/support/settings.lua")
+			local data = env:load(MOD_DIR .. "Healthbars_data.lua")
+
+			for group, names in pairs(GROUPS) do
+				local shown, titles = {}, {}
+
+				for i, heading in ipairs(widget_of(Settings, data, group).sub_widgets) do
+					shown[i], titles[i] = env.mod:localize(heading.title), heading.title
+				end
+
+				t.same(shown, names, group .. ", round " .. round)
+
+				if group == "ritualist_breeds" then
+					local by_breed = { titles[1], titles[2], titles[3] }
+
+					table.sort(by_breed)
+					t.same(titles, by_breed, "enemies of the same name by their breeds' names")
+				end
+			end
 		end
 	end },
 

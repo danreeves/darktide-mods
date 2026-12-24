@@ -1,4 +1,6 @@
 local FEATURE_SETTING_SUFFIXES = {
+	-- The heading of the enemy's settings, which holds no value.
+	heading = "_settings",
 	enabled = "_enabled",
 	show_healthbar = "_show_healthbar",
 	own_width = "_own_healthbar_width",

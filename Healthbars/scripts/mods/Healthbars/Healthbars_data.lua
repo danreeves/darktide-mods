@@ -64,10 +64,11 @@ local function dropdown_option(text, value, icon, icon_colour)
 	}
 end
 
+-- An enemy's settings, under a heading with its name.
 local function add(tbl, breed_name, default_enabled)
-	tbl[#tbl + 1] = {
+	local enabled = {
 		setting_id = enemy_feature_setting_id(breed_name, "enabled"),
-		title = breed_name,
+		title = "enemy_enabled",
 		type = "checkbox",
 		default_value = default_enabled,
 		sub_widgets = {
@@ -145,6 +146,55 @@ local function add(tbl, breed_name, default_enabled)
 			},
 		},
 	}
+
+	tbl[#tbl + 1] = {
+		setting_id = enemy_feature_setting_id(breed_name, "heading"),
+		title = breed_name,
+		type = "group",
+		tab = TAB_ENEMIES,
+		sub_widgets = { enabled },
+	}
+end
+
+-- The accented Latin letters of the names in the game's languages, each with the plain letter it is sorted as.
+local PLAIN_LETTERS = {}
+
+for plain, accented in pairs({
+	a = "ÀÁÂÃÄàáâãäĄą",
+	c = "ÇçĆć",
+	e = "ÈÉÊËèéêëĘę",
+	i = "ÌÍÎÏìíîï",
+	l = "Łł",
+	n = "ÑñŃń",
+	o = "ÒÓÔÕÖòóôõö",
+	s = "Śś",
+	u = "ÙÚÛÜùúûü",
+	y = "Ÿÿ",
+	z = "ŹźŻż",
+}) do
+	for letter in string.gmatch(accented, "[\195-\197][\128-\191]") do
+		PLAIN_LETTERS[letter] = plain
+	end
+end
+
+-- Sorts a group's enemies by the names on the page, whatever the case and the accents. Names in other scripts
+-- stand in the order of their characters' codes.
+local function sort_by_name(tbl)
+	local names = {}
+
+	for i = 1, #tbl do
+		local name = string.gsub(mod:localize(tbl[i].title), "[\195-\197][\128-\191]", PLAIN_LETTERS)
+
+		names[tbl[i]] = string.lower(name)
+	end
+
+	table.sort(tbl, function(a, b)
+		if names[a] == names[b] then
+			return a.title < b.title
+		end
+
+		return names[a] < names[b]
+	end)
 end
 
 for breed_name, breed in pairs(Breeds) do
@@ -167,6 +217,12 @@ for breed_name, breed in pairs(Breeds) do
 		end
 	end
 end
+
+sort_by_name(horde_and_roamers)
+sort_by_name(elites)
+sort_by_name(specials)
+sort_by_name(monsters)
+sort_by_name(ritualists)
 
 local widgets = {
 	{
