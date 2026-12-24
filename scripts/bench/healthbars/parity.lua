@@ -34,8 +34,15 @@
 -- the widget, against Path R's draw of slot caches written from the same states. The last line is
 -- then "parity-grid: ...".
 --
--- Usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid] [--oracle <file>]
---        [--width <percent>]
+-- The oracle's widgets have neither Sanctification's dark edge nor the setting Outlined numbers (issue 158):
+-- --grid and --boss put both into the oracle's calls first (add_additions).
+--
+-- With --boss it runs a boss bar's indicators instead (see "The boss bars' indicators" below): the mod's
+-- widget definition against the oracle's, both drawn by the game's own passes. The last line is then
+-- "parity-boss: ...".
+--
+-- Usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid | --boss] [--oracle <file>]
+--        [--width <percent>] [--outline <soft_shadow | full_edge>]
 --   frames: the number of render-setting cells to run, from the first (default: all)
 --   --oracle: the marker file whose template the world-marker element runs, and whose constants and
 --     status engine Path R's draw is handed (default: the folder's HealthbarMarker.lua, while it
@@ -44,6 +51,8 @@
 --   --width: the healthbars' width (healthbar_width_scale, default 100): the marker file runs with its one
 --     BAR_WIDTH that wide, and Path R's draw with the file's own template and the width as
 --     HealthbarsRecords.lua hands it over (its span)
+--   --outline: the setting Outlined numbers (outlined_numbers, default off), for --grid and --boss; numbers
+--     may then differ by a millionth, as the additions are worked out from the drawn values
 -- The last line is "parity: ..." with the counts; the exit code is 1 on any difference.
 -- HealthbarMarker.lua below is 998ccc2's, the oracle the tests pass, frozen as
 -- tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua.
@@ -51,9 +60,14 @@ local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 local TEXTS = false
 local GRID = false
+local BOSS = false
 local MAX_FRAMES
 local ORACLE
 local WIDTH = 100
+-- Layout.OUTLINE's values.
+local OUTLINES = { soft_shadow = 1, full_edge = 2 }
+local OUTLINE_NAME = "off"
+local OUTLINE = 0
 local BAD_ARGUMENT = false
 
 do
@@ -64,10 +78,17 @@ do
 			TEXTS = true
 		elseif arg[i] == "--grid" then
 			GRID = true
+		elseif arg[i] == "--boss" then
+			BOSS = true
 		elseif arg[i] == "--oracle" then
 			ORACLE = arg[i + 1]
 			BAD_ARGUMENT = BAD_ARGUMENT or ORACLE == nil
 			i = i + 1
+		elseif arg[i] == "--outline" then
+			i = i + 1
+			OUTLINE_NAME = arg[i]
+			OUTLINE = OUTLINES[OUTLINE_NAME]
+			BAD_ARGUMENT = BAD_ARGUMENT or not OUTLINE
 		elseif arg[i] == "--width" then
 			WIDTH = tonumber(arg[i + 1])
 			BAD_ARGUMENT = BAD_ARGUMENT or WIDTH == nil
@@ -80,9 +101,12 @@ do
 	end
 end
 
+-- Only the slots have numbers to outline.
+BAD_ARGUMENT = BAD_ARGUMENT or OUTLINE ~= 0 and not (GRID or BOSS)
+
 if not SOURCE_ROOT or not MOD_ROOT or BAD_ARGUMENT then
-	io.stderr:write("usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid] [--oracle <file>]" ..
-		" [--width <percent>]\n")
+	io.stderr:write("usage: luajit -joff parity.lua <game source> <Healthbars folder> [frames] [--texts | --grid | --boss] [--oracle <file>]" ..
+		" [--width <percent>] [--outline <soft_shadow | full_edge>]\n")
 	os.exit(1)
 end
 
@@ -155,11 +179,144 @@ local function invisible(name, ...)
 	return false
 end
 
+-- What Healthbars draws that the oracle's widgets do not (issue 158), put into the oracle's calls while
+-- `additions` (the frame's render-setting cell) is on, from the oracle's own call:
+--   Sanctification's icon has a dark edge before it: four copies in black, 0.75 units at the HUD scale but at
+--   least 0.75 px towards each corner, one layer lower, at the square of the icon's alpha.
+--   With Outlined numbers every slot's icon, and that edge, are a layer lower. Between the icon and the number
+--   lie: with soft_shadow a black gradient_radial at 220 of 255 of the number's alpha, 0.6 of the font size per
+--   character wide, 0.72 high and 14 units more in both directions, over the middle of the digits; with
+--   full_edge four black copies of the number, moved as the icon's edge, and the number has no shadow itself.
+-- On a boss bar the edges' alphas are not squared, and their measures follow a shrunk row.
+local WREATH = "content/ui/materials/hud/interactions/icons/penances"
+local SOFT = "content/ui/materials/masks/gradient_radial"
+local CAP = "content/ui/materials/bars/simple/end"
+local CORNERS = { { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } }
+local additions = false
+
+-- Whether two serialized calls are the same: exactly, or with Outlined numbers but for a millionth in a number.
+local NUMBER = "%-?%d+%.?%d*e?[%+%-]?%d*"
+
+local function same_call(a, b)
+	if a == b then
+		return true
+	elseif OUTLINE == 0 or not a or not b or a:gsub(NUMBER, "#") ~= b:gsub(NUMBER, "#") then
+		return false
+	end
+
+	local next_b = b:gmatch(NUMBER)
+
+	for number in a:gmatch(NUMBER) do
+		local other = next_b()
+
+		if number ~= other then
+			local x, y = tonumber(number), tonumber(other)
+
+			if not (x and y and math.abs(x - y) <= 1e-6 * math.max(1, math.abs(x))) then
+				return false
+			end
+		end
+	end
+
+	return true
+end
+
+local function with(options, changes)
+	local copy = {}
+
+	for key, value in pairs(options) do
+		copy[key] = value
+	end
+
+	for key, value in pairs(changes) do
+		copy[key] = value
+	end
+
+	return copy
+end
+
+local function add_call(name, ...)
+	local parts = { name }
+
+	for i = 1, select("#", ...) do
+		parts[#parts + 1] = serialize((select(i, ...)))
+	end
+
+	capture[#capture + 1] = concat(parts, " ")
+end
+
+local function add_text(text, font, font_size, position, size, options)
+	local x, y, z = rawget(position, 1), rawget(position, 2), rawget(position, 3)
+	local w, h = rawget(size, 1), rawget(size, 2)
+	local alpha = options.color[1]
+
+	if OUTLINE == 2 then
+		local d = math.max(0.03 * h, 0.75)
+		local copy = with(options, { shadow = false, color = { BOSS and alpha or alpha * alpha / 255, 0, 0, 0 } })
+
+		for _, corner in ipairs(CORNERS) do
+			add_call("slug_text", text, font, font_size, { x + corner[1] * d, y + corner[2] * d, z - 1 }, size, copy)
+		end
+
+		rawset(options, "shadow", false)
+	elseif OUTLINE == 1 then
+		local text_w = #text * font_size * 0.6
+		local pad = 14 * h / 25
+		local box_w, box_h = text_w + pad, 0.72 * font_size + pad
+		local middle_x, middle_y = x + w / 2, y + h / 2
+
+		if rawget(options, "vertical_alignment") ~= Gui.VerticalAlignCenter then
+			middle_x, middle_y = x + w - text_w / 2, y + h - 0.66 * font_size
+		end
+
+		-- A bitmap's flags and options from the text's, as a number may have no icon; a bitmap goes into
+		-- the base render pass's HDR half when there is one (UIRenderer.script_draw_bitmap).
+		local pass = rawget(options, "render_pass")
+
+		add_call("bitmap", SOFT, options.material_flags, { middle_x - box_w / 2, middle_y - box_h / 2, z - 1 },
+			{ box_w, box_h, 0 }, { color = { alpha * 220 / 255, 0, 0, 0 },
+				snap_pixel_positions = options.snap_pixel_positions, render_pass = pass and additions.pass == "rp_hdr" and pass .. "_hdr" or pass })
+	end
+end
+
+local function add_additions(name, ...)
+	if name == "slug_text" then
+		local _, text, font, font_size, position, size, options = ...
+
+		-- The slots' texts are the only ones with an alignment.
+		if rawget(options, "horizontal_alignment") ~= nil then
+			add_text(text, font, font_size, position, size, options)
+		end
+	elseif name == "bitmap" then
+		local _, material, flags, position, size, options = ...
+
+		if OUTLINE ~= 0 and material ~= CAP then
+			rawset(position, 3, rawget(position, 3) - 1)
+		end
+
+		if material == WREATH then
+			local x, y, z = rawget(position, 1), rawget(position, 2), rawget(position, 3)
+			-- 0.03 of the icon: 0.75 units at 25, less in a boss bar's shrunk row.
+			local d = BOSS and math.max(rawget(size, 1) * 0.03, 0.75) or math.max(0.75 * additions.scale, 0.75)
+			local alpha = options.color[1]
+			local edge = with(options, { color = { BOSS and alpha or alpha * alpha / 255, 0, 0, 0 } })
+
+			for _, corner in ipairs(CORNERS) do
+				add_call("bitmap", material, flags, { x + corner[1] * d, y + corner[2] * d, z - 1 }, size, edge)
+			end
+		end
+	end
+end
+
 for _, name in ipairs({ "rect", "bitmap", "bitmap_uv", "slug_text" }) do
 	local original = Gui2[name]
 
 	rawset(Gui2, name, function(...)
 		if capture and not invisible(name, ...) then
+			if additions then
+				add_additions(name, ...)
+			end
+
 			local parts = { name }
 
 			for i = 2, select("#", ...) do
@@ -212,7 +369,7 @@ package.preload["scripts/managers/ui/ui_passes_testify"] = function() return nil
 -- minion's buff extension built from them (tests/Healthbars/fixtures/buff_templates.lua,
 -- tests/Healthbars/support/fake_buff_extension.lua).
 local TESTS_DIR = BENCH_DIR .. "/../../../tests/Healthbars/"
-local BUFF_FIXTURES = GRID and dofile(TESTS_DIR .. "fixtures/buff_templates.lua") or false
+local BUFF_FIXTURES = (GRID or BOSS) and dofile(TESTS_DIR .. "fixtures/buff_templates.lua") or false
 
 -- No buff templates for the bars and the texts: the draws they compare show no DoT or debuff
 -- indicator, so every status source is off. --grid reads the fixtures' templates.
@@ -1226,6 +1383,12 @@ end
 -- marker Path R projects is in view.
 local function run_grid()
 	local Status, Layout = template.get_status()
+
+	-- HealthbarsCore.lua sets it from the setting, and hands the draw the texture once it is loaded.
+	Layout.OUTLINE = OUTLINE
+	draw_state.soft_shadow_material = function()
+		return SOFT
+	end
 	local Fake = dofile(TESTS_DIR .. "support/fake_buff_extension.lua")
 	local templates = BUFF_FIXTURES.templates
 	local grid_geom = Layout.overhead_grid(template.size[1], template.size[2])
@@ -1417,7 +1580,7 @@ local function run_grid()
 	local input_service = setmetatable({}, { __index = function() return function() return false end end })
 	local frames = MAX_FRAMES and math.min(MAX_FRAMES, #cells) or #cells
 	local counts = {
-		frames = 0, icons = 0, texts = 0, centred = 0, numbers_only = 0, label_row = 0, labels = 0, two_rows = 0,
+		frames = 0, icons = 0, edges = 0, outlines = 0, texts = 0, centred = 0, numbers_only = 0, label_row = 0, labels = 0, two_rows = 0,
 		ninth = 0, grid_only = 0, floor = 0, font_floor = 0, dead = 0, transparent = 0, capped = 0, calls = 0,
 		differences = 0, view_differences = 0,
 	}
@@ -1634,8 +1797,9 @@ local function run_grid()
 		if f > 0 then
 			local marker_calls = {}
 
-			capture = marker_calls
+			capture, additions = marker_calls, cell
 			world_markers:draw(DT, t, ui_renderer, render_settings, input_service)
+			additions = false
 
 			local draw_calls = {}
 
@@ -1653,7 +1817,7 @@ local function run_grid()
 			local count = math.max(#marker_calls, #draw_calls)
 
 			for i = 1, count do
-				if marker_calls[i] ~= draw_calls[i] then
+				if not same_call(marker_calls[i], draw_calls[i]) then
 					counts.differences = counts.differences + 1
 					report(format("frame %d (%s) call %d:\n  marker: %s\n  draw:   %s", f, describe(cell, f), i,
 						tostring(marker_calls[i]), tostring(draw_calls[i])))
@@ -1668,7 +1832,11 @@ local function run_grid()
 				local call = marker_calls[i]
 				local slot_call = false
 
-				if call:sub(1, 7) == "bitmap " and not call:find(template.get_bar_style().cap_material, 1, true) then
+				if call:find("^bitmap .*,2=0,3=0,4=0}") and call:find(WREATH, 1, true) then
+					counts.edges = counts.edges + 1
+				elseif call:find(",2=0,3=0,4=0}", 1, true) and (call:find(SOFT, 1, true) or call:sub(1, 10) == "slug_text ") then
+					counts.outlines = counts.outlines + 1
+				elseif call:sub(1, 7) == "bitmap " and not call:find(template.get_bar_style().cap_material, 1, true) then
 					counts.icons = counts.icons + 1
 					slot_call = true
 				elseif call:sub(1, 10) == "slug_text " and call:find("horizontal_alignment=", 1, true) then
@@ -1743,10 +1911,10 @@ local function run_grid()
 	end
 
 	local text = format(
-		"parity-grid: frames=%d icons=%d texts=%d centred=%d numbers_only=%d label_row=%d labels=%d two_rows=%d " ..
+		"parity-grid: frames=%d icons=%d edges=%d outlines=%d texts=%d centred=%d numbers_only=%d label_row=%d labels=%d two_rows=%d " ..
 		"ninth=%d grid_only=%d dead=%d transparent=%d floor=%d font_floor=%d capped_frames=%d calls=%d " ..
 		"differences=%d view_differences=%d",
-		counts.frames, counts.icons, counts.texts, counts.centred, counts.numbers_only, counts.label_row, counts.labels,
+		counts.frames, counts.icons, counts.edges, counts.outlines, counts.texts, counts.centred, counts.numbers_only, counts.label_row, counts.labels,
 		counts.two_rows, counts.ninth, counts.grid_only, counts.dead, counts.transparent, counts.floor,
 		counts.font_floor, counts.capped, counts.calls, counts.differences, counts.view_differences)
 
@@ -1791,6 +1959,139 @@ local function describe(cell)
 		tostring(cell.scale), tostring(cell.rs_alpha), tostring(cell.renderer_alpha), tostring(cell.intensity),
 		tostring(cell.snap), tostring(cell.pass), tostring(cell.start_layer), tostring(cell.flags),
 		tostring(cell.pass_flag))
+end
+
+-- The boss bars' indicators ----------------------------------------------------------------------
+-- With --boss: a boss bar's indicator widget built from HealthbarsCore.lua's definition, which has a logic
+-- pass for the wreath's dark edge and one for Outlined numbers, against one built from the oracle's
+-- (998ccc2's). Both hold the same boss's status, written by the mod's own update, and both are drawn by the
+-- game's UIWidget, UIPasses and UIRenderer. The only calls beyond the oracle's must be the additions (at the
+-- icon's and the number's own alpha: the boss HUD does not fade). The order of the calls is not compared: the
+-- layers decide what is over what, and they are.
+local function run_boss()
+	local Core = dofile(MOD_DIR .. "HealthbarsCore.lua")
+	local Fake = dofile(TESTS_DIR .. "support/fake_buff_extension.lua")
+	local UIRenderer = require("scripts/managers/ui/ui_renderer")
+	local UIWidget = require("scripts/managers/ui/ui_widget")
+	local ext = Fake.new({ templates = BUFF_FIXTURES.templates })
+	local boss_breed = { name = "chaos_plague_ogryn", armor_type = "resistant", trigger_boss_health_bar_on_aggro = true }
+	local unit = { extensions = { buff_system = ext } }
+	local scenegraph = { health_bar = { world_position = { 640, 101, 3 }, size = { 640, 16 } } }
+	local EFFECTS = { "holy", "bleed", "flamer_assault", "warp_fire", "bleed_long", "phosphor_burn", "increase_damage_taken",
+		"shock_effect", "increase_damage_received_while_staggered", "increase_impact_received_while_staggered",
+		"psyker_force_staff_quick_attack_debuff", "ogryn_staggering_damage_taken_increase", "rending_debuff" }
+	local sides = {}
+
+	ALIVE[unit] = true
+	settings.show_vanilla_boss_bar_indicators = true
+	settings.outlined_numbers = OUTLINE_NAME
+	mod.textures = setmetatable({ sanctification = WREATH }, { __index = function(_, id) return "icon_" .. id end })
+	mod.colors = setmetatable({}, { __index = function() return { 255, 196, 195, 108 } end })
+
+	for _, toggle in ipairs({ "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "sanctification", "warpfire",
+		"toxin", "brittleness_indicator", "electrocuted", "weapon_malfunction", "stagger", "skullcrusher",
+		"thunderstrike", "melee_damage_taken", "damage_taken", "empyric_shock" }) do
+		settings[toggle] = true
+	end
+
+	for i, core in ipairs({ template, Core }) do
+		sides[i] = { target = { unit = unit, breed = boss_breed }, widgets = {} }
+
+		for k, bar in ipairs({ { 305, 0 }, { 228, 38.5 } }) do
+			sides[i].widgets[k] = UIWidget.init("indicators_" .. i .. k,
+				core.create_vanilla_boss_indicator_definition(bar[1], bar[2]))
+		end
+	end
+
+	local frames = MAX_FRAMES and math.min(MAX_FRAMES, #CELLS) or #CELLS
+	local counts = { frames = 0, texts = 0, centred = 0, icons = 0, edges = 0, outlines = 0, shrunk = 0, lower = 0, differences = 0 }
+
+	for f = 1, frames do
+		local cell = CELLS[f]
+		local bar = f % 2 + 1
+		local lists = {}
+
+		ext:clear()
+
+		for k = 1, 1 + f * 5 % #EFFECTS do
+			ext:add(EFFECTS[(f + k) % #EFFECTS + 1], 0, 1 + (f * 7 + k * 5) % 16)
+		end
+
+		ext:rebuild_keywords()
+		settings.dot_numbers_only = f % 7 == 0
+		settings.dot_text_font_size = f % 3 == 0 and 24 or 14
+		settings.skullcrusher_display = f % 5 == 0 and "percent" or "stacks"
+		Core.on_settings_changed()
+
+		for i = 1, 2 do
+			local ui_renderer = {
+				name = "ui_hud_renderer", gui = { hud_gui = true }, gui_retained = { hud_gui = true },
+				ui_scenegraph_queue = {}, alpha_multiplier = cell.renderer_alpha, color_intensity_multiplier = 1,
+				base_render_pass = cell.pass and "rp" or nil, render_pass_flag = cell.pass_flag and "render_pass" or nil,
+			}
+			local render_settings = {
+				scale = cell.scale, inverse_scale = 1 / cell.scale, alpha_multiplier = cell.rs_alpha,
+				color_intensity_multiplier = cell.intensity or nil, snap_pixel_positions = cell.snap or nil,
+				material_flags = cell.flags or nil, hdr = cell.pass == "rp_hdr" or nil, start_layer = cell.start_layer,
+			}
+			local widget = sides[i].widgets[bar]
+
+			-- Another mod's lower line: one row, which may shrink.
+			widget.offset[2] = f % 4 == 0 and 55 or 0
+			-- Both widgets by the mod's own writer, each from a target of its own.
+			Core.update_vanilla_boss_indicator(widget, sides[i].target, 0.2)
+			UIRenderer.begin_pass(ui_renderer, scenegraph, nil, 0, render_settings)
+			lists[i] = {}
+			capture, additions = lists[i], i == 1 and cell
+			UIWidget.draw(widget, ui_renderer)
+			capture, additions = false, false
+			UIRenderer.end_pass(ui_renderer)
+		end
+
+		for _, call in ipairs(lists[2]) do
+			local black = call:find(",2=0,3=0,4=0}", 1, true)
+
+			if black and (call:find(SOFT, 1, true) or call:sub(1, 10) == "slug_text ") then
+				counts.outlines = counts.outlines + 1
+			elseif call:sub(1, 10) == "slug_text " then
+				counts.texts = counts.texts + 1
+				counts.centred = counts.centred + (call:find("vertical_alignment=" .. Gui.VerticalAlignCenter .. "}", 1, true) and
+					1 or 0)
+			elseif black then
+				counts.edges = counts.edges + 1
+			else
+				counts.icons = counts.icons + 1
+			end
+		end
+
+		counts.frames = counts.frames + 1
+		counts.shrunk = counts.shrunk + (sides[2].widgets[bar].style.boss_status_icon_16.size[1] < 25 and 1 or 0)
+		counts.lower = counts.lower + (f % 4 == 0 and 1 or 0)
+		sort(lists[1])
+		sort(lists[2])
+
+		for i = 1, math.max(#lists[1], #lists[2]) do
+			if not same_call(lists[1][i], lists[2][i]) then
+				counts.differences = counts.differences + 1
+
+				if counts.differences <= 20 then
+					print(format("frame %d call %d:\n  oracle:  %s\n  current: %s", f, i, tostring(lists[1][i]),
+						tostring(lists[2][i])))
+				end
+
+				break
+			end
+		end
+	end
+
+	print(format("parity-boss: frames=%d icons=%d edges=%d outlines=%d texts=%d centred=%d shrunk=%d lower=%d differences=%d",
+		counts.frames, counts.icons, counts.edges, counts.outlines, counts.texts, counts.centred, counts.shrunk, counts.lower,
+		counts.differences))
+	os.exit((counts.differences == 0 and counts.texts > 0 and counts.edges > 0) and 0 or 1)
+end
+
+if BOSS then
+	run_boss()
 end
 
 local input_service = setmetatable({}, { __index = function() return function() return false end end })

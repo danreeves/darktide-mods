@@ -3650,6 +3650,48 @@ return {
 			"the old load's state is replaced")
 	end },
 
+	{ "Outlined numbers changed on the options page reaches the bars that are shown, with nothing else changed, and outlives a reload (#158)", function(t)
+		local world = world_of(t)
+
+		bosses(world, 2)
+		run(t, world)
+
+		local function frames()
+			for _ = 1, 12 do
+				world:frame()
+			end
+		end
+
+		-- Every shown bar's widget: its setting, its icons' layer, the numbers' own shadow, the numbers' pass.
+		local function check(value, icon_z, shadow, label)
+			local _, Layout = world.Core.get_status()
+
+			t.eq(Layout.OUTLINE, value or 0, label .. ": the drawing above enemies")
+
+			for i, bar in ipairs(world:mapping()) do
+				local widget = world:indicator(bar.group)
+				local style = widget.style
+				local pass = widget.passes[34]
+
+				t.same({ widget.visible, widget.content.healthbars_outline or 0, style[Layout.BOSS_ICON_IDS[1]].offset[3],
+					style[Layout.BOSS_TEXT_IDS[16]].drop_shadow,
+					pass.visibility_function(widget.content, style[pass.style_id]) },
+					{ true, value, icon_z, shadow, value ~= 0 }, label .. ", bar " .. i)
+			end
+		end
+
+		for _, case in ipairs({ { "full_edge", 2, 99, false }, { "soft_shadow", 1, 99, true }, { "off", 0, 100, true },
+			{ "full_edge", 2, 99, false } }) do
+			world:set("outlined_numbers", case[1])
+			frames()
+			check(case[2], case[3], case[4], case[1])
+		end
+
+		world:reload()
+		frames()
+		check(2, 99, false, "after a reload")
+	end },
+
 	-- One engine, one key. A file load of HealthbarsStatus.lua is an engine of its own (its header),
 	-- and mod:io_dofile runs a file again on every call, so a load of Healthbars.lua must run it and
 	-- HealthbarsLayout.lua once, through HealthbarsCore.lua, and the boss bars and Path R must take

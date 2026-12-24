@@ -781,9 +781,9 @@ local function slot_caches_differ(a, b)
 		return "slots " .. na .. " vs " .. nb
 	end
 
-	for _, field in ipairs({ "ni", "nt", "gl" }) do
+	for _, field in ipairs({ "ni", "nt", "gl", "edge" }) do
 		if na > 0 and a[field] ~= b[field] then
-			return field .. " " .. a[field] .. " vs " .. b[field]
+			return field .. " " .. tostring(a[field]) .. " vs " .. tostring(b[field])
 		end
 	end
 
@@ -3733,10 +3733,17 @@ return {
 		-- The boss definitions' one field of their own: the bar's width, which a row of indicators spans
 		-- at most, and which the oracle's file did not have.
 		local row_width = { single = 305, left = 228, right = 228 }
+		local BossAdditions = dofile(t.root .. "tests/Healthbars/support/boss_additions.lua")
 
 		for _, name in ipairs({ "marker", "single", "left", "right" }) do
 			local oracle, current = definitions[1][name], definitions[2][name]
 			local content = {}
+
+			-- Issue 158's two passes, the boss definitions' additions.
+			if name ~= "marker" then
+				t.eq(BossAdditions.definition_problem(current), nil, name)
+				current = BossAdditions.without(current)
+			end
 
 			for k, v in pairs(current.content) do
 				content[k] = v
@@ -3758,6 +3765,219 @@ return {
 		end
 	end },
 
+	{ "Outlined numbers on a boss bar: the layers and the numbers' own shadow follow the setting with each write, back to the definition's, and a widget without the pass keeps them (#158)",
+		function(t)
+		local env = t.Env.new()
+
+		env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
+
+		local definition = env:load(CORE_PATH).create_vanilla_boss_indicator_definition(305, 0)
+		local Layout = load_layout(t)
+		local ENTRIES, DOTS = 14, 7
+
+		Layout.init({ status = stand_in_status(ENTRIES, DOTS) })
+
+		-- The widget's layers and shadows that are not the ones given, and whether its numbers' pass draws.
+		local function problem(widget, icon_z, edge_z, shadow, drawn)
+			local style = widget.style
+
+			for slot = 1, 16 do
+				local icon, text = style[Layout.BOSS_ICON_IDS[slot]], style[Layout.BOSS_TEXT_IDS[slot]]
+
+				if icon.offset[3] ~= icon_z then
+					return "icon " .. slot .. " at " .. icon.offset[3]
+				elseif text.offset[3] ~= 101 then
+					return "number " .. slot .. " at " .. text.offset[3]
+				elseif text.drop_shadow ~= shadow then
+					return "number " .. slot .. "'s shadow: " .. tostring(text.drop_shadow)
+				end
+			end
+
+			local edge, pass = style[Layout.BOSS_EDGE_ID], widget.passes[34]
+
+			if edge and edge.offset[3] ~= edge_z then
+				return "the edge at " .. edge.offset[3]
+			end
+
+			local draws = pass and pass.visibility_function(widget.content, style[Layout.BOSS_OUTLINE_ID] or {}) or false
+
+			return draws ~= drawn and "the numbers' pass draws: " .. tostring(draws) or nil
+		end
+
+		local plain = new_widget(env, definition).style[Layout.BOSS_TEXT_IDS[1]].drop_shadow
+		local widget, st = new_widget(env, definition), {}
+
+		local function write(target, outline)
+			Layout.OUTLINE = outline
+			Layout.apply_boss(target, stand_in_state(DOTS, 3, 4, st), false, 1)
+		end
+
+		-- Off from the start: nothing is touched, and nothing is kept in the content.
+		write(widget, 0)
+		t.eq(problem(widget, 100, 99, plain, false), nil)
+		t.eq(widget.content.healthbars_outline, nil)
+
+		for _, case in ipairs({ { 1, 99, 98, true, true }, { 2, 99, 98, false, true }, { 1, 99, 98, true, true },
+			{ 0, 100, 99, true, false }, { 2, 99, 98, false, true }, { 0, 100, 99, true, false } }) do
+			write(widget, case[1])
+			t.eq(problem(widget, case[2], case[3], case[4], case[5]), nil, "setting " .. case[1])
+		end
+
+		-- Hidden: the numbers' pass draws nothing either.
+		write(widget, 2)
+		Layout.hide_boss(widget)
+		t.eq(widget.passes[34].visibility_function(widget.content, {}), false, "hidden")
+
+		-- A widget from a load before the pass: its layers and shadows stay, and it draws as before.
+		local old = new_widget(env, definition)
+
+		old.style[Layout.BOSS_OUTLINE_ID] = nil
+		write(old, 2)
+		t.eq(problem(old, 100, 99, plain, false), nil, "without the pass")
+	end },
+
+	{ "a boss bar's drawing of the wreath's edge and Outlined numbers: no shadow while its texture is not loaded, one from the frame it is, no table made (#158)",
+		function(t)
+		local SOFT = "content/ui/materials/masks/gradient_radial"
+		local env = t.Env.new({ missing_resources = { [SOFT] = true } })
+		local G = env.G
+		local asked, bitmaps, texts, last = 0, 0, 0, nil
+		local is_loaded = G.Application.can_get_resource
+
+		-- Vectors that reuse their tables, as the engine's own cost Lua nothing.
+		local ring, at = {}, 0
+
+		for i = 1, 64 do
+			ring[i] = { 0, 0, 0 }
+		end
+
+		local function vector(x, y, z)
+			at = at % 64 + 1
+
+			local v = ring[at]
+
+			v[1], v[2], v[3] = x, y, z
+
+			return v
+		end
+
+		G.Vector3 = setmetatable({ to_elements = G.Vector3.to_elements }, { __call = function(_, x, y, z)
+			return vector(x, y, z)
+		end })
+		G.Gui.scale_vector3 = function(v, scale)
+			return vector(v[1] * scale, v[2] * scale, v[3] or 0)
+		end
+		G.Application.can_get_resource = function(kind, name)
+			asked = asked + 1
+			t.eq(kind, "material")
+
+			return is_loaded(kind, name)
+		end
+
+		local UIRenderer = G.require("scripts/managers/ui/ui_renderer")
+
+		UIRenderer.script_draw_bitmap = function(_, material)
+			bitmaps, last = bitmaps + 1, material
+		end
+		UIRenderer.script_draw_text = function()
+			texts = texts + 1
+		end
+		env.mod._localization = env:load("Healthbars/scripts/mods/Healthbars/Healthbars_localization.lua")
+
+		local core = env:load(CORE_PATH)
+		local _, Layout = core.get_status()
+		local widget = new_widget(env, core.create_vanilla_boss_indicator_definition(305, 0))
+		local content, style = widget.content, widget.style
+		local ui_renderer, position, size = { scale = 1 }, { 640, 101, 100 }, { 25, 25 }
+		local edge, outline = style[Layout.BOSS_EDGE_ID], style[Layout.BOSS_OUTLINE_ID]
+
+		-- As UIWidget draws a pass; three numbers, the others' slots empty.
+		edge.parent, outline.parent = style, style
+		content.healthbars_edge_icon, content.healthbars_edge_slot = "wreath", 1
+
+		for slot = 1, 16 do
+			content[Layout.BOSS_TEXT_IDS[slot]] = slot <= 3 and "16" or ""
+		end
+
+		local function draw(value)
+			bitmaps, texts = 0, 0
+			content.healthbars_outline = value
+			content.healthbars_draw_outline(nil, ui_renderer, outline, content, position, size)
+		end
+
+		draw(1)
+		t.same({ bitmaps, texts }, { 0, 0 }, "the texture is not loaded: neither a shadow nor an edge")
+		draw(2)
+		t.same({ bitmaps, texts }, { 0, 12 }, "the edge needs none")
+		t.eq(core.soft_shadow_material(), false)
+
+		-- Loaded: asked for in every frame, so a HUD without the texture never draws it.
+		env.missing_resources[SOFT] = nil
+		asked = 0
+		draw(1)
+		draw(1)
+		t.same({ bitmaps, texts, last, asked }, { 3, 0, SOFT, 2 }, "a shadow per number")
+
+		-- Another mod's hand on a slot after the write: a hidden number or icon takes its shadow or edge with it,
+		-- and a moved icon its edge.
+		local count_bitmap, places = UIRenderer.script_draw_bitmap, {}
+
+		UIRenderer.script_draw_bitmap = function(self, material, place)
+			count_bitmap(self, material)
+			places[bitmaps] = { place[1], place[2], place[3] }
+		end
+		style[Layout.BOSS_TEXT_IDS[2]].visible = false
+		draw(1)
+		t.eq(bitmaps, 2, "a hidden number's shadow")
+		draw(2)
+		t.eq(texts, 8, "a hidden number's edge")
+		style[Layout.BOSS_TEXT_IDS[2]].visible = true
+
+		local icon = style[Layout.BOSS_ICON_IDS[1]]
+
+		local function edges()
+			bitmaps = 0
+			content.healthbars_draw_edge(nil, ui_renderer, edge, content, position, size)
+
+			return bitmaps
+		end
+
+		t.eq(edges(), 4)
+
+		local x, y = places[1][1], places[1][2]
+
+		icon.offset[1], icon.offset[2] = icon.offset[1] + 30, icon.offset[2] - 90
+		t.eq(edges(), 4)
+		t.near(places[1][1], x + 30, 1e-9)
+		t.near(places[1][2], y - 90, 1e-9)
+		icon.visible = false
+		t.eq(edges(), 0, "a hidden icon's edge")
+		icon.visible = true
+		UIRenderer.script_draw_bitmap = count_bitmap
+
+		local function frames(count)
+			for i = 1, count do
+				draw(1 + i % 2)
+				content.healthbars_draw_edge(nil, ui_renderer, edge, content, position, size)
+			end
+		end
+
+		frames(20)
+		collectgarbage("collect")
+		collectgarbage("stop")
+		frames(20)
+
+		local before = collectgarbage("count")
+
+		frames(300)
+
+		local after = collectgarbage("count")
+
+		collectgarbage("restart")
+		t.eq((after - before) * 1024, 0, "bytes allocated in 300 frames")
+		t.eq(bitmaps, 3 + 4, "the last frame drew three shadows and the edge")
+	end },
+
 	{ "the on-demand boss bars' definition: the oracle's 228-wide one, on their node, marked", function(t)
 		local definitions = {}
 
@@ -3773,8 +3993,13 @@ return {
 			t.same(overrides, { healthbars_dynamic = true }, "the caller's overrides as they were")
 		end
 
-		-- Healthbars.lua's arguments for Darktide 1.14's bars 3-6 (the oracle's file takes two).
-		local oracle, current = definitions[1], definitions[2]
+		-- Healthbars.lua's arguments for Darktide 1.14's bars 3-6 (the oracle's file takes two), without
+		-- issue 158's two passes.
+		local BossAdditions = dofile(t.root .. "tests/Healthbars/support/boss_additions.lua")
+
+		t.eq(BossAdditions.definition_problem(definitions[2]), nil)
+
+		local oracle, current = definitions[1], BossAdditions.without(definitions[2])
 		local content = {}
 
 		for k, v in pairs(current.content) do

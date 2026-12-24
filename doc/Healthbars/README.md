@@ -43,7 +43,7 @@ Open the Healthbars page in the mod options.
 
 Healthbars uses the current Darktide Mod Framework settings system and organizes its options into three main sections:
 - **General** - general feature toggles, the healthbars' width, Psykhanium behavior, post-kill timing, and damage-number settings
-- **DoT & Debuffs** - in three groups: **General** (text sizes, **DOT numbers only**, the `~` of estimated times), **DoTs** (each DoT's switch and display mode, and the Warpfire and Sanctification colors) and **Debuffs** (each debuff's switch and, where it has one, its display mode)
+- **DoT & Debuffs** - in three groups: **General** (text sizes, **Outlined numbers**, **DOT numbers only**, the `~` of estimated times), **DoTs** (each DoT's switch and display mode, and the Warpfire and Sanctification colors) and **Debuffs** (each debuff's switch and, where it has one, its display mode)
 - **Enemies** - the enemies by group and name, each under its own heading with a switch and its feature controls
 
 The settings use native DMF groups and nested `sub_widgets`, so child settings are shown only when their parent option is enabled where applicable. An enemy's switch for a feature that is turned off in the **General** tab is hidden too (see [Enemy selection and per-enemy features](#enemy-selection-and-per-enemy-features)).
@@ -165,6 +165,7 @@ Both durations only apply while the enemy unit still exists in the world. Health
 - **Healthbar width (%)**: how wide the healthbars above enemies are, as a percentage of the normal width. Range: `50-150`, default: `100`, in steps of `5`; a typed number may be in between. Only the width changes: damage numbers, info labels, DPS reports and indicators keep their size, start at the healthbar's left end as before, and can reach past the end of a narrow healthbar. To make the display smaller still, turn off the info label or single indicators. The setting is shown below **Show health bar** and does nothing while that is off, except in the Psykhanium's **Full Healthbars debug display**, which always shows the healthbars. The healthbars are hidden while the options are open, so the new width shows once you close them. An enemy can have a width of its own in the **Enemies** tab (**Own width**). Boss health bars at the top of the screen stay the same.
 - **DOT stack number size**: adjusts the font size for Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Sanctification, Warpfire / Soulblaze, and Toxin status text. Range: `10-24`, default: `14`. A number always stays on one line: one that would be too wide for its slot is drawn a little smaller, so three characters such as `~12` are at most size `16`.
 - **Debuff stack/time text size**: adjusts the font size for debuff `Stacks` and `Time (s)` display modes. Range: `10-24`, default: `14`. Numbers stay on one line here too.
+- **Outlined numbers**: makes the numbers on the DoT and debuff indicators easier to read on light icons and in front of bright backgrounds, on healthbars and boss health bars. `Off` (default) leaves them as they are. `Soft shadow` puts a soft dark shadow behind each number and costs little performance. `Full edge` draws a dark edge around each number: the easiest to read, but it can cost noticeable performance in big fights, as every number is drawn five times. Damage numbers, DPS reports and info labels don't change.
 - **DOT numbers only**: hides eligible DOT icons and shows only their number, tinted with the DOT effect color. Effects explicitly configured as `Icon only`, and Phosphor Burn, retain their icon.
 - **Show ~ before estimated times**: in missions on Fatshark's servers, most `Time (s)` values are estimates, shown as `~8`. Turn this off to show only the number, `8`; an estimate then looks like an exact time. `?` stays either way. Default: on.
 
@@ -191,6 +192,7 @@ The vanilla boss indicators reuse the existing status settings:
 - Display modes such as stacks, percent, time, icon-only, and icon + text
 - DOT stack number size
 - Debuff stack/time text size
+- Outlined numbers
 - DOT numbers only
 - Show ~ before estimated times
 - Warpfire and Sanctification colors
@@ -336,7 +338,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
 - **Warpfire** uses a player-selectable icon tint, with **Sanctified Cerulean** as the default option; **Sanctification** too, with **Old Gold** as the default.
 - **Increased damage taken (total)** is a **combined value**, so it can jump between color tiers quickly depending on team debuffs.
 - Vanilla Psykhanium damage indicators are suppressed only in the **Psykhanium**, which avoids duplicate bars there while keeping regular mission behavior intact.
-- Healthbars uses native DMF nested settings and declares four of its icon packages in its `.mod` file; the fifth, the game's world markers package with the Sanctification icon, it loads itself. It holds its own reference to each of these packages for the whole game session, so reloading mods never unloads an icon the HUD may still be drawing. After updating from 26.10.24 or older, restart the game once before reloading mods.
+- Healthbars uses native DMF nested settings and declares four of its icon packages in its `.mod` file; two more it loads itself, the game's world markers package with the Sanctification icon and the compass's with the soft shadow of **Outlined numbers**. It holds its own reference to each of these packages for the whole game session, so reloading mods never unloads an icon the HUD may still be drawing. After updating from 26.10.24 or older, restart the game once before reloading mods.
 - Healthbars places the boss name and grudge marks under the top boss bars while the game draws them, through a small function on the game's boss name. That function stays in place, doing nothing, while Healthbars is disabled, until the game restarts. Boss bars already on screen when a mod reload first brings this layout in keep the earlier layout until the HUD is rebuilt.
 
 ## Known issues
@@ -351,7 +353,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
   - Times count from the last new stack alone on the boss bars while you spectate, and, after you respawn or turn `Time (s)` on during a fight, for effects renewed before that, until the next hit renews them. They then read too low, or show `?`.
   - Rarer: teammates' burns that last longer through Mortis Trials boons or a live event read too low, and hits that land while a menu or the tactical overlay is open are placed in time only roughly.
 - **Armour type** in normal missions may reflect the enemy's default/body armour when exact hit-zone data is unavailable on the client.
-- Percentage text can still be hard to read depending on icon color and background contrast.
+- With **Outlined numbers** off (the default), percentage text can be hard to read depending on icon color and background contrast; `Soft shadow` or `Full edge` helps.
 - Very dense fights can produce a lot of simultaneous information if many status toggles are enabled at once.
 - When another mod stacks the vanilla boss health bars into several rows, indicators on the lower rows can overlap their own boss's name, more of its width the more indicators the row holds, and the grudge marks of the bar above. There is not enough room between the rows for the icons to clear them entirely.
 - With five or six bosses, the indicators of the outer smaller bars can meet a long mission objective list on the right or long kill messages on the left.
@@ -370,6 +372,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
 - With **Literal Blight Marks** and three or more bosses, Literal Blight Marks logs an error of its own in every frame (the mod framework catches it) and places the top bars by its own spacing; Healthbars follows those places. After a mod reload, after Healthbars is disabled and enabled, or after the boss bar indicators are switched off and on, the smaller bars under a top bar (bars 3 and 4, and 5 and 6 with five or six bosses) sit below where the game's grudge marks would be instead of below Literal Blight Marks' lines for one update.
 
 ## Recent additions
+- Added **Outlined numbers**: a soft shadow or a dark edge that makes the numbers on the DoT and debuff indicators easier to read. Off by default.
 - Numbers on the indicators no longer break into two lines at text sizes above the default `14`.
 - Added `Time (s)` to the display options of **Bleed**, **Burn** and **Toxin**, and a display setting for **Warpfire** with `Stacks` (as before) and `Time (s)`.
 - `Time (s)` now counts down until an effect really ends, the wearing off of a DoT's last stacks included. In missions, where your game is not told of every renewal, it shows an estimate (`~8`) that starts again with the hits that renew an effect, instead of a countdown that runs out too early, and `?` only when it cannot tell.

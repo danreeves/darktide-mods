@@ -1517,12 +1517,12 @@ local ICON_2 = "content/ui/materials/icons/presets/preset_04"
 -- A slot cache as HealthbarsLayout.lua's Layout.write_overhead fills it, at the overhead grid's
 -- places (row 1 from slot 1, row 2 from slot 9; `label` for the label's row): each spec's slot,
 -- icon (mat) and colour (ia, ir, ig, ib), text (txt), font size (fs), alignment (cen) and text
--- colour (ta, tr, tg, tb), by name.
+-- colour (ta, tr, tg, tb), and a dark edge (edge), by name.
 local function grid_cache(template, specs, label)
 	local _, Layout = template.get_status()
 	local geom = Layout.overhead_grid(template.size[1], template.size[2])
 	local ys = label and geom.y_label or geom.y
-	local slots, ni, nt, gl = {}, 0, 0, 0
+	local slots, ni, nt, gl, edge = {}, 0, 0, 0, false
 
 	for i = 1, #specs do
 		local s = specs[i]
@@ -1533,12 +1533,13 @@ local function grid_cache(template, specs, label)
 			ig = s.ig or 255, ib = s.ib or 255, txt = s.txt or false, fs = s.fs or 14, cen = s.cen == true,
 			wx = s.wide and (s.cen and geom.x[slot] or geom.x[slot] - 2) or false, ty = false, ta = s.ta or 255, tr = s.tr or 255, tg = s.tg or 255, tb = s.tb or 0,
 		}
+		edge = s.edge and i or edge
 		ni = ni + (s.mat and 1 or 0)
 		nt = nt + (s.txt and 1 or 0)
 		gl = gl + (s.txt and #s.txt or 0)
 	end
 
-	return { slots = slots, made = #specs, n = #specs, ni = ni, nt = nt, gl = gl }
+	return { slots = slots, made = #specs, n = #specs, ni = ni, nt = nt, gl = gl, edge = edge }
 end
 
 -- `rec` with the slot cache of `specs`.
@@ -1809,6 +1810,74 @@ test("the grid's colours: alpha times the record's, the HUD's and the distance f
 	t.eq(st.n_grid_records, 0)
 end)
 
+test("the dark edge: four black copies one layer under the marked icon alone, 0.75 units and at least 0.75 px", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local rec = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), {
+		{ slot = 1, mat = ICON }, { slot = 2, mat = ICON_2, txt = "6", ia = 200, edge = true }, { slot = 3, mat = ICON_2 },
+	})
+
+	for _, case in ipairs({ { 1, 0.75 }, { 2, 1.5 }, { 0.75, 0.75 }, { 0.04, 0.75 } }) do
+		local P, d = case[1], case[2]
+
+		draw_grid(Draw, st, e, { rec }, renderer({ color_intensity_multiplier = 0.5 }),
+			settings({ scale = P, inverse_scale = 1 / P, start_layer = 7 }))
+
+		local at = "scale " .. P
+		local icon, text = e.draws[6], e.draws[7]
+
+		t.eq(#e.draws, 3 + 1 + 4, at)
+		t.eq(e.draws[1].material, ICON, at)
+		t.same({ icon.material, icon.pos[3], text.text, text.pos[3] }, { ICON_2, 7 + 13, "6", 7 + 14 }, at)
+
+		for k, corner in ipairs({ { -d, -d }, { d, -d }, { -d, d }, { d, d } }) do
+			local copy = e.draws[1 + k]
+
+			t.eq(copy.material, ICON_2, at)
+			t.same(copy.pos, { icon.pos[1] + corner[1], icon.pos[2] + corner[2], 7 + 12 }, at .. ", copy " .. k)
+			t.same(copy.size, icon.size, at)
+			t.same(copy.color, { 200 * 200 / 255, 0, 0, 0 }, at)
+			t.eq(copy.flags, icon.flags, at)
+			t.eq(copy.options, st.options, "the bars' options table")
+		end
+
+		-- The icon's own colour after its edge's.
+		t.same(icon.color, { 200, 127.5, 127.5, 127.5 }, at)
+		t.same({ st.n_grid_icons, st.n_grid_texts }, { 3, 1 }, "the copies are not counted as icons")
+	end
+
+	-- Fading, the copies take the square of the icon's alpha; at alpha 0 nothing is drawn.
+	rec.alpha = 0.5
+	draw_grid(Draw, st, e, { rec })
+	t.eq(e.draws[6].color[1], 100)
+	t.eq(e.draws[2].color[1], 100 * 100 / 255)
+	rec.alpha = 0
+	draw_grid(Draw, st, e, { rec })
+	t.eq(#e.draws, 0)
+
+	-- 9 engine calls more per edge: a colour, four positions and four bitmaps.
+	rec.alpha = 1
+
+	local function calls(edge)
+		rec.grid.edge = edge
+
+		for name in pairs(e.counts) do
+			e.counts[name] = nil
+		end
+
+		draw_grid(Draw, st, e, { rec })
+
+		local total = 0
+
+		for _, n in pairs(e.counts) do
+			total = total + n
+		end
+
+		return total
+	end
+
+	t.eq(calls(2) - calls(false), 9)
+end)
+
 test("the grid's options: the bars' for an icon, 8 keys for a text, 9 with a render pass, with the per-frame values", function(t)
 	local Draw, st, e, env, template = new_draw(t)
 	local rec = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), {
@@ -1856,6 +1925,236 @@ test("the grid's options: the bars' for an icon, 8 keys for a text, 9 with a ren
 	draw_grid(Draw, st, e, { rec }, renderer(), settings({ snap_pixel_positions = true, scale = 0.75, inverse_scale = 4 / 3 }))
 	t.eq(e.draws[2].options.snap_pixel_positions, false)
 	t.eq(e.draws[2].options.render_pass, nil)
+end)
+
+-- The setting Outlined numbers (Layout.OUTLINE, issue 158).
+local SOFT = "content/ui/materials/masks/gradient_radial"
+
+test("Outlined numbers: a soft shadow over the digits, or four copies around them, between the icon and the number; off, nothing", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local _, Layout = template.get_status()
+	-- Slot 1's box spans -60 to -35 from the bar's middle, slot 2's -31 to -6.
+	local rec = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), {
+		{ slot = 1, mat = ICON, txt = "16", fs = 14 }, { slot = 2, mat = ICON_2, txt = "35%", fs = 11, cen = true },
+		{ slot = 3, txt = "~88", fs = 16, wide = true },
+	})
+
+	local function draws(outline, render_settings, alpha)
+		Layout.OUTLINE = outline
+		rec.alpha = alpha or 1
+		draw_grid(Draw, st, e, { rec }, nil, render_settings)
+
+		return e.draws
+	end
+
+	local off = draws(0)
+	local places = {}
+
+	t.eq(#off, 5, "two icons and three numbers")
+
+	for i, d in ipairs(off) do
+		places[i] = { d.pos[1], d.pos[2], d.pos[3] }
+	end
+
+	for _, P in ipairs({ 1, 4 / 3, 0.75 }) do
+		local scale = settings({ scale = P, inverse_scale = 1 / P })
+		local plain = draws(0, scale)
+		local base = {}
+
+		for i, d in ipairs(plain) do
+			base[i] = { x = d.pos[1], y = d.pos[2], z = d.pos[3], w = d.size[1], h = d.size[2], fs = d.font_size }
+		end
+
+		-- The soft shadow: icon, shadow, number, per slot.
+		local soft = draws(1, scale)
+
+		t.eq(#soft, 8)
+
+		for i, case in ipairs({ { 1, 2, 3, 2, 14, "right" }, { 4, 5, 6, 3, 11, "centre" }, { false, 7, 8, 3, 16, "right" } }) do
+			local icon, shadow, text = case[1] and soft[case[1]], soft[case[2]], soft[case[3]]
+			local was = base[({ 2, 4, 5 })[i]]
+			local fs = case[5] * P
+			local text_w = 0.6 * fs * case[4]
+
+			t.eq(shadow.kind, "bitmap")
+			t.eq(shadow.material, SOFT)
+			t.same(shadow.color, { 220, 0, 0, 0 })
+			t.near(shadow.size[1], text_w + 14 * P, 1e-9)
+			t.near(shadow.size[2], 0.72 * fs + 14 * P, 1e-9)
+
+			local x, y = shadow.pos[1] + shadow.size[1] / 2, shadow.pos[2] + shadow.size[2] / 2
+
+			-- Over the middle of the digits: at the box's right edge, or in its middle.
+			t.near(x, case[6] == "right" and was.x + was.w - text_w / 2 or was.x + was.w / 2, 1e-9, "across")
+			t.near(y, case[6] == "right" and was.y + was.h - 0.66 * fs or was.y + was.h / 2, 1e-9, "down")
+			-- The number where it was, with its own shadow; the icon a layer lower.
+			t.same({ text.pos[1], text.pos[2], text.pos[3] }, { was.x, was.y, was.z })
+			t.eq(text.options.shadow, true)
+			t.eq(shadow.pos[3], was.z - 1)
+
+			if icon then
+				t.eq(icon.pos[3], was.z - 2)
+			end
+		end
+
+		-- The dark edge: four copies without a shadow, at least 0.75 px away.
+		local full = draws(2, scale)
+		local d = math.max(0.75 * P, 0.75)
+
+		t.eq(#full, 2 + 3 * 5)
+
+		local at = 0
+
+		for i = 1, 3 do
+			local was = base[({ 2, 4, 5 })[i]]
+
+			if i < 3 then
+				at = at + 1
+				t.eq(full[at].pos[3], was.z - 2, "the icon")
+			end
+
+			for corner = 1, 4 do
+				local copy = full[at + corner]
+
+				t.eq(copy.kind, "text")
+				t.eq(copy.text, ({ "16", "35%", "~88" })[i])
+				t.near(copy.pos[1], was.x + (corner % 2 == 0 and d or -d), 1e-9)
+				t.near(copy.pos[2], was.y + (corner > 2 and d or -d), 1e-9)
+				t.eq(copy.pos[3], was.z - 1)
+				t.eq(copy.font_size, was.fs)
+				t.same(copy.size, { was.w, was.h, 0 })
+				t.same(copy.options, slot_options(i == 2, { 255, 0, 0, 0 }, { shadow = false }))
+			end
+
+			at = at + 5
+			t.same({ full[at].pos[1], full[at].pos[2], full[at].pos[3] }, { was.x, was.y, was.z }, "the number")
+			t.same(full[at].options, slot_options(i == 2, { 255, 255, 255, 0 }, { shadow = false }))
+		end
+	end
+
+	-- Fading: the shadow with the number, the overlapping copies with the square.
+	t.near(draws(1, nil, 0.5)[2].color[1], 110, 1e-9)
+	t.near(draws(2, nil, 0.5)[2].options.color[1], 255 * 0.25, 1e-9)
+
+	-- Off again: as if it had never been on.
+	for i, d in ipairs(draws(0)) do
+		t.same({ d.pos[1], d.pos[2], d.pos[3] }, places[i], "off again")
+	end
+
+	t.eq(e.draws[2].options.shadow, true)
+end)
+
+test("Outlined numbers: the wreath's edge stays under its icon; without the texture no soft shadow and today's layers", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local _, Layout = template.get_status()
+	local rec = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), {
+		{ slot = 1, mat = ICON, txt = "6", fs = 14, edge = true },
+	})
+
+	draw_grid(Draw, st, e, { rec })
+
+	local z = e.draws[5].pos[3]
+
+	Layout.OUTLINE = 2
+	draw_grid(Draw, st, e, { rec })
+	t.eq(#e.draws, 4 + 1 + 4 + 1)
+	t.eq(e.draws[1].pos[3], z - 2, "the edge")
+	t.eq(e.draws[5].pos[3], z - 1, "the icon")
+	t.eq(e.draws[6].pos[3], z, "the number's edge")
+	t.eq(e.draws[10].pos[3], z + 1, "the number")
+
+	-- The texture not loaded yet: as off, and with it from the frame it is there.
+	local loaded = false
+
+	Layout.OUTLINE = 1
+	st.soft_shadow_material = function()
+		return loaded and SOFT
+	end
+	draw_grid(Draw, st, e, { rec })
+	t.eq(#e.draws, 6)
+	t.eq(e.draws[5].pos[3], z)
+	loaded = true
+	draw_grid(Draw, st, e, { rec })
+	t.eq(#e.draws, 7)
+	t.eq(e.draws[6].material, SOFT)
+end)
+
+test("Outlined numbers: the soft shadow of a centred number with the wide box (1000%) is over that box's middle", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local _, Layout = template.get_status()
+	local rec = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), {
+		{ slot = 2, txt = "1000%", fs = 9, cen = true, wide = true },
+	})
+
+	Layout.OUTLINE = 1
+
+	for _, P in ipairs({ 1, 4 / 3, 0.75 }) do
+		draw_grid(Draw, st, e, { rec }, nil, settings({ scale = P, inverse_scale = 1 / P }))
+
+		local shadow, text = e.draws[1], e.draws[2]
+
+		t.eq(text.size[1], 29 * P)
+		t.near(shadow.pos[1] + shadow.size[1] / 2, text.pos[1] + text.size[1] / 2, 1e-9, "across at " .. P)
+		t.near(shadow.pos[2] + shadow.size[2] / 2, text.pos[2] + text.size[2] / 2, 1e-9, "down at " .. P)
+	end
+end)
+
+test("Outlined numbers: 3 engine calls more per number for the shadow, 8 for the edge, and one colour per record", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local _, Layout = template.get_status()
+	local rec = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), {
+		{ slot = 1, mat = ICON, txt = "16" }, { slot = 2, txt = "35%", cen = true }, { slot = 3, txt = "~88", wide = true },
+	})
+
+	local function calls(outline)
+		Layout.OUTLINE = outline
+		draw_grid(Draw, st, e, { rec })
+
+		for name in pairs(e.counts) do
+			e.counts[name] = nil
+		end
+
+		draw_grid(Draw, st, e, { rec })
+
+		local total = 0
+
+		for _, n in pairs(e.counts) do
+			total = total + n
+		end
+
+		return total
+	end
+
+	local off = calls(0)
+
+	-- The shadow: its position, size and bitmap; the edge: four positions and four texts.
+	t.eq(calls(1) - off, 3 * 3 + 1, "soft shadow")
+	t.eq(calls(2) - off, 3 * 8 + 1, "full edge")
+	t.eq(calls(0), off, "off again")
+end)
+
+test("a detach lets go of the last frame's colours in every text option table of the slots", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local _, Layout = template.get_status()
+	local rec = give_grid(template, record(env, 0, 10, 2, { bar_on = false }), {
+		{ slot = 1, txt = "16" }, { slot = 2, txt = "35%", cen = true },
+	})
+	local tables = { "g_opts_rb", "g_opts_cc", "g_edge_rb", "g_edge_cc" }
+
+	for _, outline in ipairs({ 0, 2 }) do
+		Layout.OUTLINE = outline
+		draw_grid(Draw, st, e, { rec })
+	end
+
+	for _, name in ipairs(tables) do
+		t.ok(st[name].color, name .. ": used")
+	end
+
+	Draw.detach(st)
+
+	for _, name in ipairs(tables) do
+		t.eq(st[name].color, false, name)
+	end
 end)
 
 test("the grid's layers: the start layer once, 10 per record drawn before, the cap at 300", function(t)
@@ -2005,7 +2304,9 @@ test("Draw.new checks the slots' literals and the text style; the template's slo
 	local _, Layout = template.get_status()
 
 	-- A changed layer or size.
-	for _, case in ipairs({ { "ICON_Z", 9 }, { "TEXT_Z", 12 }, { "ICON_SIZE", 24 }, { "TEXT_WIDE", 30 } }) do
+	for _, case in ipairs({ { "ICON_Z", 9 }, { "TEXT_Z", 12 }, { "ICON_SIZE", 24 }, { "TEXT_WIDE", 30 }, { "EDGE_Z", 8 },
+		{ "EDGE_SHARE", 0.04 }, { "SOFT_ALPHA", 200 }, { "SOFT_CHAR", 0.5 }, { "SOFT_HEIGHT", 0.7 }, { "SOFT_PAD", 12 },
+		{ "SOFT_RISE", 0.6 } }) do
 		local old = Layout[case[1]]
 
 		Layout[case[1]] = case[2]
@@ -2342,6 +2643,30 @@ test("drawing allocates nothing per frame", function(t)
 	t.ok(st.n_grid_records > 20, "records with slots drawn: " .. st.n_grid_records)
 	t.ok(st.n_grid_icons > 100 and st.n_grid_texts > 100, "slots drawn")
 	t.eq((after - before) * 1024, 0, "bytes allocated in 1,000 frames with the grid")
+
+	-- With the wreath's dark edge on every record with slots, and each value of Outlined numbers (#158).
+	local _, Layout = template.get_status()
+
+	for i = 2, 80, 2 do
+		recs[i].grid.edge = 1
+	end
+
+	for outline = 0, 2 do
+		Layout.OUTLINE = outline
+		grid_frames(50)
+		collectgarbage("collect")
+		collectgarbage("stop")
+		grow_stack(200)
+		grid_frames(10)
+		draws = 0
+		before = collectgarbage("count")
+		grid_frames(300)
+		after = collectgarbage("count")
+		collectgarbage("restart")
+		-- The bars and texts, 4 copies per edge, and per number nothing, 1 shadow or 4 copies.
+		t.ok(draws >= 300 * (4 * st.n_grid_records + ({ 0, 1, 4 })[outline + 1] * st.n_grid_texts), "drawn: " .. draws)
+		t.eq((after - before) * 1024, 0, "bytes allocated in 300 frames with Outlined numbers " .. outline)
+	end
 end)
 
 -- ---------------------------------------------------------------------------
@@ -2392,12 +2717,11 @@ test("parity.lua: the bars are the world-marker element's, call for call, over t
 	t.ok(capped > 0, "frames past the last layer: " .. line)
 end)
 
-test("parity.lua --grid: the DoT and debuff slots are the world-marker element's, call for call", function(t)
-	t.need_game_source()
-
+-- parity.lua with `arguments`: its last line, a function that reads a count from it, and the whole output.
+local function run_parity(t, arguments, kind)
 	local source = t.Env.game_source():gsub("[/\\]+$", "")
-	local command = string.format("%s -joff %s %s %s --grid --oracle %s 2>&1", quote(t.interpreter), quote(t.root ..
-		"scripts/bench/healthbars/parity.lua"), quote(source), quote(t.root .. "Healthbars"), quote(oracle(t)))
+	local command = string.format("%s -joff %s %s %s %s --oracle %s 2>&1", quote(t.interpreter), quote(t.root ..
+		"scripts/bench/healthbars/parity.lua"), quote(source), quote(t.root .. "Healthbars"), arguments, quote(oracle(t)))
 
 	-- cmd.exe drops the outer quotes of a command line that starts with one.
 	if package.config:sub(1, 1) == "\\" then
@@ -2409,17 +2733,17 @@ test("parity.lua --grid: the DoT and debuff slots are the world-marker element's
 
 	pipe:close()
 
-	local line = output:match("parity%-grid: [^\n]*")
+	local line = output:match("parity%-" .. kind .. ": [^\n]*")
 
 	t.ok(line, "parity.lua printed no result:\n" .. output)
 
-	local function count(name)
-		return tonumber(line:match(" " .. name .. "=(%d+)")) or tonumber(line:match("^parity%-grid: " .. name .. "=(%d+)"))
-	end
+	return line, function(name)
+		return tonumber(line:match(" " .. name .. "=(%d+)"))
+	end, output
+end
 
-	t.eq(count("differences"), 0, output)
-	t.eq(count("view_differences"), 0, output)
-	t.eq(count("frames"), 300, "every cell and the floor's frames")
+test("parity.lua --grid: the DoT and debuff slots are the world-marker element's, call for call, but for the wreath's edge and Outlined numbers", function(t)
+	t.need_game_source()
 
 	-- The grid is the same every run, so its counts are pinned: they include Sanctification's slots,
 	-- from holy among its DoTs (without holy: 34451 icons, 30142 texts and 93401 calls). Increment 14
@@ -2429,14 +2753,44 @@ test("parity.lua --grid: the DoT and debuff slots are the world-marker element's
 	-- Phosphor Burn of them on a marker that draws. Every other change is a slot's number, not
 	-- whether it draws. parity.lua's engine (998ccc2's frozen marker file's) has no clock, so they
 	-- show the drain's estimate ("~6").
-	t.eq(count("icons"), 35990, "icons drawn: " .. line)
-	t.eq(count("texts"), 32397, "texts drawn: " .. line)
-	t.eq(count("calls"), 97195, "draw calls: " .. line)
+	-- Since issue 158 the oracle's calls get Sanctification's dark edge (four copies per wreath, 2198 of
+	-- them, 8792 more calls than the 97195 before) and what Outlined numbers draw from parity.lua itself
+	-- (its `additions`), worked out from the oracle's own icon and text.
+	for _, case in ipairs({ { "", 0 }, { " --outline soft_shadow", 1 }, { " --outline full_edge", 4 } }) do
+		local line, count, output = run_parity(t, "--grid" .. case[1], "grid")
 
-	-- Every counted state was reached.
-	for _, name in ipairs({ "icons", "texts", "centred", "numbers_only", "label_row", "labels", "two_rows", "ninth",
-		"grid_only", "dead", "transparent", "floor", "font_floor", "capped_frames" }) do
-		t.ok(count(name) > 0, name .. ": " .. line)
+		t.eq(count("differences"), 0, output)
+		t.eq(count("view_differences"), 0, output)
+		t.eq(tonumber(line:match("frames=(%d+)")), 300, "every cell and the floor's frames")
+		t.eq(count("icons"), 35990, "icons drawn: " .. line)
+		t.eq(count("edges"), 8792, "edge copies drawn: " .. line)
+		t.eq(count("texts"), 32397, "texts drawn: " .. line)
+		t.eq(count("outlines"), 32397 * case[2], "shadows or edges behind the numbers: " .. line)
+		t.eq(count("calls"), 105987 + 32397 * case[2], "draw calls: " .. line)
+
+		-- Every counted state was reached.
+		for _, name in ipairs({ "icons", "texts", "centred", "numbers_only", "label_row", "labels", "two_rows", "ninth",
+			"grid_only", "dead", "transparent", "floor", "font_floor", "capped_frames" }) do
+			t.ok(count(name) > 0, name .. ": " .. line)
+		end
+	end
+end)
+
+-- Both widgets are filled by the mod's own writer; what that puts into the slots is compared with the older
+-- file in test_status_parity.lua.
+test("parity.lua --boss: a boss bar's indicator widget is drawn as 998ccc2's definition, call for call, but for the wreath's edge and Outlined numbers", function(t)
+	t.need_game_source()
+
+	for _, case in ipairs({ { "", 0 }, { " --outline soft_shadow", 1 }, { " --outline full_edge", 4 } }) do
+		local line, count, output = run_parity(t, "--boss" .. case[1], "boss")
+
+		t.eq(count("differences"), 0, output)
+		t.eq(tonumber(line:match("frames=(%d+)")), 1152, "every render settings cell")
+		t.eq(count("outlines"), count("texts") * case[2], "shadows or edges behind the numbers: " .. line)
+
+		for _, name in ipairs({ "icons", "edges", "texts", "centred", "shrunk", "lower" }) do
+			t.ok(count(name) > 0, name .. ": " .. line)
+		end
 	end
 end)
 

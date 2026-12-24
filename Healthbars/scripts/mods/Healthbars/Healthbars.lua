@@ -28,8 +28,8 @@ local dev_flags = mod:persistent_table("dev")
 -- read at load, so a change takes effect at the next reload.
 Core.get_status().set_schedule(dev_flags.status_schedule == "legacy" and "legacy" or "staggered")
 
--- The packages declared in Healthbars.mod, held once more for the whole session, and the last one, which the
--- .mod file does not declare, for Sanctification's icon.
+-- The packages declared in Healthbars.mod, held once more for the whole session, and the last two, which the
+-- .mod file does not declare, for Sanctification's icon and the numbers' soft shadow.
 -- The HUD's gui keeps a material for every icon it has drawn by name until the gui itself is
 -- destroyed, and the HUD lives through a DMF hot reload. DMF releases the declared packages on a
 -- reload before it loads them again, so a package that nobody else holds would start to unload
@@ -42,6 +42,9 @@ local HELD_PACKAGES = {
 	"packages/ui/material_sets/circumstances",
 	-- Sanctification's icon, hud/interactions/icons/penances, is in this one only; the spectator HUD doesn't load it.
 	"packages/ui/hud/world_markers/world_markers",
+	-- The soft shadow of Outlined numbers, masks/gradient_radial, is in the compass's; a mission's HUD loads it,
+	-- the Psykhanium's does not.
+	"packages/ui/hud/player_compass/player_compass",
 }
 local held_packages = mod:persistent_table("held_packages")
 

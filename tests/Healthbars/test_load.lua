@@ -251,7 +251,9 @@ return {
 			t.ok(frozen[key] ~= nil, key .. " is the frozen template's")
 		end
 
-		t.same(keys(live), keys(frozen, template_only))
+		-- The soft shadow's texture of Outlined numbers (issue 158) is the core's own.
+		t.eq(type(live.soft_shadow_material), "function")
+		t.same(keys(live, { soft_shadow_material = true }), keys(frozen, template_only))
 	end },
 
 	-- What Path R and the boss bars take from the core (HealthbarsRecords.lua's Records.new,
@@ -320,6 +322,11 @@ return {
 			local label = string.format("boss definition (%s, %s, %s)", args[1], args[2], tostring(args[3]))
 			local a = live.create_vanilla_boss_indicator_definition(args[1], args[2], args[3], args[4])
 			local b = frozen.create_vanilla_boss_indicator_definition(args[1], args[2], args[3], args[4])
+			local BossAdditions = dofile(t.root .. "tests/Healthbars/support/boss_additions.lua")
+
+			-- Issue 158's two passes, which the frozen file has not.
+			t.eq(BossAdditions.definition_problem(a), nil, label)
+			a = BossAdditions.without(a)
 
 			t.eq(differ(a.content, b.content), nil, label .. ".content")
 			t.eq(differ(a.style, b.style), nil, label .. ".style")

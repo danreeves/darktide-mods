@@ -188,6 +188,11 @@ end
 
 Parity.defaults = defaults
 
+-- Issue 158's two passes, which the oracle's boss widgets do not have (boss_additions.lua, loaded by
+-- Parity.new): the edge is checked against the current widget's own icons, and both are left out of the
+-- comparison.
+local BossAdditions
+
 -- Numbers bit for bit (-0 is not 0; NaN equals NaN), tables deep, functions by kind only (each
 -- side has its own closures). Returns nil or the path below `a` where they differ.
 local function differ(a, b, exclude)
@@ -487,6 +492,9 @@ function Parity.new(t, options)
 	local Driver = dofile(t.root .. "tests/Healthbars/support/marker_driver.lua")
 	local Fake = dofile(t.root .. "tests/Healthbars/support/fake_buff_extension.lua")
 	local fixture = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua")
+
+	BossAdditions = BossAdditions or dofile(t.root .. "tests/Healthbars/support/boss_additions.lua")
+
 	local fake_options = merge(options.fake or {}, { templates = fixture.templates })
 	local fake = Fake.new(fake_options)
 
@@ -565,6 +573,8 @@ function Parity.new(t, options)
 		-- Those of them in which the current widget holds an indicator that draws nothing: a
 		-- numbers-only DoT without a value (no icon, text "").
 		boss_overflow_blank_frames = 0,
+		-- Frames in which a boss widget drew Sanctification's dark edge.
+		boss_edge_frames = 0,
 	}, Pair)
 
 	-- A later poll phase for the current marker's state, which takes the next one when it is made.
@@ -1116,6 +1126,16 @@ function Pair:compare()
 		local boss = self.bosses[i]
 		local label = "boss " .. i
 		local active = not self.oracle_layout and boss_overflow(boss, boss.target and self.targets.legacy[boss.target])
+		local edge_problem, edge_drawn = BossAdditions.edge_problem(boss.new)
+		local current = BossAdditions.without(boss.new)
+
+		if not self.oracle_layout then
+			if edge_problem then
+				return label .. ": " .. edge_problem
+			elseif edge_drawn and boss.new.visible then
+				self.boss_edge_frames = self.boss_edge_frames + 1
+			end
+		end
 
 		if active then
 			boss.diverged = true
@@ -1125,11 +1145,11 @@ function Pair:compare()
 				self.boss_overflow_blank_frames = self.boss_overflow_blank_frames + 1
 			end
 
-			problem = overflow_differs(label, boss.legacy, boss.new, active)
+			problem = overflow_differs(label, boss.legacy, current, active)
 		elseif boss.diverged then
-			problem = widget_differs(label, boss.legacy, settled(boss.legacy, boss.new), BOSS_EXCLUDE)
+			problem = widget_differs(label, boss.legacy, settled(boss.legacy, current), BOSS_EXCLUDE)
 		else
-			problem = widget_differs(label, boss.legacy, boss.new, BOSS_EXCLUDE)
+			problem = widget_differs(label, boss.legacy, current, BOSS_EXCLUDE)
 		end
 
 		if problem then

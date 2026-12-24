@@ -4,6 +4,10 @@
 
 local OverheadCache = {}
 
+-- The icon with a dark edge (Healthbars.lua's mod.textures.sanctification), which the cache names
+-- (its `edge`) and the widget, as the frozen marker file has it, has not.
+local WREATH = "content/ui/materials/hud/interactions/icons/penances"
+
 -- Bit for bit: -0 is not 0.
 local function same_number(a, b)
 	return a == b and (a ~= 0 or 1 / a == 1 / b)
@@ -21,6 +25,7 @@ function OverheadCache.differs(widget, cache, Layout)
 	local icon_ids, text_ids = Layout.ICON_IDS, Layout.TEXT_IDS
 	local by_slot, last = {}, 0
 	local n = cache and cache.n or 0
+	local edge = false
 
 	if cache and (cache.made < n or cache.made > 14) then
 		return "slot records made: " .. cache.made .. " for " .. n
@@ -37,6 +42,14 @@ function OverheadCache.differs(widget, cache, Layout)
 
 		last = s.slot
 		by_slot[s.slot] = s
+
+		if s.mat == WREATH then
+			edge = j
+		end
+	end
+
+	if cache and cache.edge ~= edge then
+		return "edge " .. tostring(cache.edge) .. " vs " .. tostring(edge)
 	end
 
 	local ni, nt, gl = 0, 0, 0

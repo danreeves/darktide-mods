@@ -1,7 +1,8 @@
 -- Healthbars holds one more reference to each package its .mod file declares, for the whole game
 -- session, so a DMF hot reload never unloads one while the HUD still uses its icons (GitHub
--- issue #252, PR #361), and one to the world markers' package, the only one with Sanctification's
--- icon (increment 13), which the .mod file does not declare.
+-- issue #252, PR #361), one to the world markers' package, the only one with Sanctification's icon
+-- (increment 13), and one to the compass's, the only one with the soft shadow of Outlined numbers (increment
+-- 16), which the .mod file does not declare.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 
@@ -41,11 +42,15 @@ end
 -- Held by Healthbars alone: Sanctification's icon, content/ui/materials/hud/interactions/icons/penances.
 local WORLD_MARKERS = "packages/ui/hud/world_markers/world_markers"
 
--- Every package Healthbars holds: the declared ones, then the world markers'.
+-- The soft shadow's texture, content/ui/materials/masks/gradient_radial.
+local COMPASS = "packages/ui/hud/player_compass/player_compass"
+
+-- Every package Healthbars holds: the declared ones, then the world markers' and the compass's.
 local function held_packages(t)
 	local list = declared_packages(t)
 
 	list[#list + 1] = WORLD_MARKERS
+	list[#list + 1] = COMPASS
 
 	return list
 end
@@ -58,7 +63,7 @@ return {
 
 		load_healthbars(t, package_manager, persistent)
 
-		t.eq(#declared, 5, "the .mod file's four and the world markers'")
+		t.eq(#declared, 6, "the .mod file's four, the world markers' and the compass's")
 		t.eq(#package_manager.loads, #declared)
 
 		for i = 1, #declared do
@@ -88,7 +93,7 @@ return {
 		t.eq(package_manager:reference_count(WORLD_MARKERS, "Healthbars"), 1)
 	end },
 
-	{ "a reload over the references of a Healthbars before increment 13 takes only the world markers'", function(t)
+	{ "a reload over the references of a Healthbars before increment 13 takes only the world markers' and the compass's", function(t)
 		local package_manager = new_package_manager(t)
 		local declared = declared_packages(t)
 		local held = {}
@@ -101,10 +106,14 @@ return {
 		local before = #package_manager.loads
 
 		load_healthbars(t, package_manager, persistent)
-		t.eq(#package_manager.loads, before + 1, "one load")
-		t.eq(package_manager.loads[before + 1].package_name, WORLD_MARKERS)
-		t.eq(package_manager.loads[before + 1].reference_name, "Healthbars")
-		t.ok(held[WORLD_MARKERS], "kept in the persistent table")
+		t.eq(#package_manager.loads, before + 2, "two loads")
+
+		for i, name in ipairs({ WORLD_MARKERS, COMPASS }) do
+			t.eq(package_manager.loads[before + i].package_name, name)
+			t.eq(package_manager.loads[before + i].reference_name, "Healthbars")
+			t.ok(held[name], "kept in the persistent table")
+		end
+
 		t.eq(package_manager.releases, 0)
 
 		for i = 1, #declared do

@@ -840,6 +840,8 @@ return {
 
 		for i = 1, #IDS do
 			t.eq(Status.IS_DOT[i], i <= 7, IDS[i])
+			-- The one icon with a dark edge, for the layout's writers (Status.present's edge).
+			t.eq(Status.EDGED[i], IDS[i] == "sanctification", IDS[i] .. "'s edge")
 		end
 
 		-- 26.10.24's DOT_ORDER and DEBUFF_ORDER, from the oracle's text, with Sanctification after

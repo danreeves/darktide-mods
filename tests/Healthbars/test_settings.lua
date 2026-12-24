@@ -188,7 +188,7 @@ return {
 		end
 	end },
 
-	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~, the healthbars' width and each enemy's own, with their defaults (UT-03)",
+	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~, the healthbars' width and each enemy's own, and Outlined numbers, with their defaults (UT-03)",
 		function(t)
 		local Settings, data = load(t)
 		local released = {}
@@ -222,7 +222,7 @@ return {
 		t.same(own, { _own_healthbar_width = enemies, _healthbar_width = enemies }, "each enemy has both")
 		t.same(added, { sanctification = true, sanctification_display = "stacks",
 			sanctification_color_option = "sanctification_color_option_one", warpfire_display = "stacks",
-			show_time_estimate_symbol = true, healthbar_width_scale = 100 })
+			show_time_estimate_symbol = true, healthbar_width_scale = 100, outlined_numbers = "off" })
 
 		local features = t.Env.new():load(MOD_DIR .. "HealthbarsEnemyFeatures.lua")
 
@@ -711,7 +711,7 @@ return {
 
 		t.same(groups, {
 			{ "dot_debuff_general_settings", "tab_general",
-				{ "dot_text_font_size", "debuff_text_font_size", "dot_numbers_only", "show_time_estimate_symbol" } },
+				{ "dot_text_font_size", "debuff_text_font_size", "outlined_numbers", "dot_numbers_only", "show_time_estimate_symbol" } },
 			{ "dot_settings", false,
 				{ "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "sanctification", "warpfire", "toxin" } },
 			{ "debuff_settings", false, { "brittleness_indicator", "electrocuted", "weapon_malfunction", "stagger",
@@ -750,6 +750,57 @@ return {
 				t.ok(whole:find((dot:lower():gsub("^dots$", "dot")), 1, true), lang .. ": " .. dot)
 				t.ok(whole:find(debuff:lower(), 1, true), lang .. ": " .. debuff)
 			end
+		end
+	end },
+
+	{ "Outlined numbers: Off by default, Soft shadow and Full edge, their texts in all 12 languages, and what each has the drawing do (UT-03, UT-20, #158)",
+		function(t)
+		local Settings, data = load(t)
+		local localization = load_localization(t)
+		local widget = widget_of(Settings, data, "outlined_numbers")
+
+		t.same({ widget.type, widget.default_value, widget.tooltip, widget.title or false },
+			{ "dropdown", "off", "outlined_numbers_tooltip", false })
+		t.same(widget.options, { { text = "display_outline_off", value = "off" },
+			{ text = "display_outline_soft_shadow", value = "soft_shadow" },
+			{ text = "display_outline_full_edge", value = "full_edge" } })
+
+		for _, lang in ipairs(LANGUAGES) do
+			local tooltip = localization.outlined_numbers_tooltip[lang]
+			local soft, full = localization.display_outline_soft_shadow[lang], localization.display_outline_full_edge[lang]
+
+			t.ok(tooltip:find(soft, 1, true), lang .. ": the tooltip names " .. soft)
+			t.ok(tooltip:find(full, 1, true), lang .. ": the tooltip names " .. full)
+			t.ok(soft ~= full and localization.display_outline_off[lang] ~= full, lang)
+
+			for _, key in ipairs({ "outlined_numbers", "outlined_numbers_tooltip", "display_outline_off",
+				"display_outline_soft_shadow", "display_outline_full_edge" }) do
+				t.eq(localization[key][lang]:find("%", 1, true), nil, lang .. ", " .. key .. ": a %")
+			end
+		end
+
+		for _, word in ipairs({ "数", "阴", "边", "关", "对", "图", "标", "战", "斗", "显", "响" }) do
+			for _, key in ipairs({ "outlined_numbers", "outlined_numbers_tooltip", "display_outline_off",
+				"display_outline_soft_shadow", "display_outline_full_edge" }) do
+				t.eq(localization[key]["zh-tw"]:find(word, 1, true), nil, "zh-tw, " .. key .. ": " .. word)
+			end
+		end
+
+		-- The core hands the value to the drawing with the next refresh, and an unknown one as off.
+		local settings = {}
+		local env = t.Env.new({ settings = settings })
+
+		env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+
+		local core = env:load(MOD_DIR .. "HealthbarsCore.lua")
+		local _, Layout = core.get_status()
+
+		for _, case in ipairs({ { nil, 0 }, { "soft_shadow", 1 }, { "full_edge", 2 }, { "off", 0 }, { "full_edge", 2 },
+			{ "something", 0 }, { true, 0 } }) do
+			settings.outlined_numbers = case[1]
+			core.on_settings_changed()
+			core.refresh_boss_status()
+			t.eq(Layout.OUTLINE, case[2], tostring(case[1]))
 		end
 	end },
 

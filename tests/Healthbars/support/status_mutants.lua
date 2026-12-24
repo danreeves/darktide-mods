@@ -1317,14 +1317,12 @@ Mutants.BOSS = {
 		edits = {
 			{ "\tlocal full_debug_display = mod._psykhanium_full_debug_display == true\n\n" ..
 				"\tif status_revision ~= settings_revision or status_debug ~= full_debug_display then\n" ..
-				"\t\tStatus_refresh(settings_revision, full_debug_display)\n" ..
-				"\t\tstatus_revision, status_debug = settings_revision, full_debug_display\n\tend\n\n" ..
+				"\t\tresolve_settings(full_debug_display)\n\tend\n\n" ..
 				"\t-- A state made by an older load",
 				"\tlocal full_debug_display = mod._psykhanium_full_debug_display == true\n" ..
 				"\tlocal key = STATUS_COUNTERS.resolves\n\n" ..
 				"\tif status_revision ~= settings_revision or status_debug ~= full_debug_display then\n" ..
-				"\t\tStatus_refresh(settings_revision, full_debug_display)\n" ..
-				"\t\tstatus_revision, status_debug = settings_revision, full_debug_display\n\tend\n\n" ..
+				"\t\tresolve_settings(full_debug_display)\n\tend\n\n" ..
 				"\t-- A state made by an older load" },
 			{ "STATUS_COUNTERS.resolves)\nend", "key)\nend" },
 		},

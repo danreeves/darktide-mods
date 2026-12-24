@@ -156,6 +156,8 @@ Status.counters = counters
 --               it without telling a client, below its stack cap (see the timer model); game data
 --               from the appliers' code, not from BuffTemplates. Read for a window, and for a drain with
 --               hits (HealthbarsRenewals.lua)
+--   edge        true: its icon gets a thin dark edge (Status.EDGED, which HealthbarsLayout.lua's writers
+--               read), for a thin icon that a bright background swallows
 --   own_ticks   true: a drain that counts its window on a client to the copy's own next tick (see the
 --               timer model); only for one whose source has no hits (HealthbarsRenewals.lua)
 --   Rule parameters, display constants rather than template values: max_percent,
@@ -199,7 +201,7 @@ local REGISTRY = {
 	{ id = "sanctification", category = "dot", toggle = "sanctification", rule = "stacks", sources = { { "holy" } },
 		mode = { "sanctification_display", "stacks" },
 		text = { stacks = "stacks", time = "time", icon_only = "none", _ = "stacks" },
-		dot_display = { "sanctification_display", "stacks" }, time = "drain", own_ticks = true,
+		dot_display = { "sanctification_display", "stacks" }, time = "drain", own_ticks = true, edge = true,
 		color = "sanctification" },
 	-- Purgatus renews warp_fire at its own maximum and its blessings from 3 stacks
 	-- (weapon_burninating_templates.lua:37-47; burninating_trait_templates.lua:31-46;
@@ -1433,6 +1435,7 @@ local function compile_entry(i, entry, valid, providers)
 	VALID[i] = valid
 	E_ID[i] = type(entry.id) == "string" and entry.id or "invalid_" .. i
 	IS_DOT[i] = entry.category == "dot"
+	Status.EDGED[i] = entry.edge == true
 	E_TOGGLE[i] = entry.toggle or false
 	E_RELEVANCE[i] = RELEVANCES[entry.relevance] or REL_NONE
 	E_RULE[i] = valid and RULES[entry.rule] or R_STACKS
@@ -1771,6 +1774,8 @@ local function compile(registry, providers, buff_settings, templates)
 
 	COUNT = count
 	new_compiled_tables()
+	-- By entry, as IS_DOT: a field, as this file has no local to spare.
+	Status.EDGED = {}
 
 	if type(templates) ~= "table" then
 		templates = nil
@@ -2989,8 +2994,9 @@ end
 --   wide        true: the text needs more than the slot's 25 units and gets the box 29 wide
 --               (HealthbarsLayout.lua's Layout.TEXT_WIDE)
 --   text_color  ARGB, read only
+--   edge        true: the icon gets a thin dark edge (Status.EDGED)
 local P = { text = "", color = WHITE, icon = false, font_size = DEFAULT_FONT_SIZE, centered = false, wide = false,
-	text_color = YELLOW }
+	text_color = YELLOW, edge = false }
 
 local function texture_of(i)
 	local textures = MOD.textures
@@ -3008,7 +3014,7 @@ function Status.present(st, i)
 	local color = color_of(st, i)
 	local p = P
 
-	p.text, p.color = text, color
+	p.text, p.color, p.edge = text, color, Status.EDGED[i]
 
 	if IS_DOT[i] then
 		-- DoT numbers only: the number in the effect's colour instead of the icon, unless the DoT

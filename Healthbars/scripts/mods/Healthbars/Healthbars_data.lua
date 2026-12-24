@@ -347,6 +347,17 @@ local widgets = {
 						step_size_value = 1,
 					},
 					{
+						setting_id = "outlined_numbers",
+						type = "dropdown",
+						default_value = "off",
+						tooltip = "outlined_numbers_tooltip",
+						options = {
+							{ text = "display_outline_off", value = "off" },
+							{ text = "display_outline_soft_shadow", value = "soft_shadow" },
+							{ text = "display_outline_full_edge", value = "full_edge" },
+						},
+					},
+					{
 						setting_id = "dot_numbers_only",
 						type = "checkbox",
 						default_value = false,

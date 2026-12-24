@@ -1,6 +1,7 @@
 local mod = get_mod("Healthbars")
 
 local UIFontSettings = require("scripts/managers/ui/ui_font_settings")
+local UIFonts = require("scripts/managers/ui/ui_fonts")
 local UIHudSettings = require("scripts/settings/ui/ui_hud_settings")
 local UIRenderer = require("scripts/managers/ui/ui_renderer")
 local UIWidget = require("scripts/managers/ui/ui_widget")
@@ -79,6 +80,20 @@ end
 -- and the Psykhanium's full-debug flag, which changes without a revision. Every caller of the
 -- engine passes this same key, so it resolves once per change.
 local status_revision, status_debug = -1, nil
+
+-- Resolves the settings of the indicators: the status engine's, and Outlined numbers, which the drawing
+-- reads (Layout.OUTLINE).
+local function resolve_settings(full_debug_display)
+	Status_refresh(settings_revision, full_debug_display)
+	Layout.OUTLINE = Layout.OUTLINES[_setting("outlined_numbers")] or 0
+	status_revision, status_debug = settings_revision, full_debug_display
+end
+
+-- The soft shadow's texture (Layout.SOFT_MATERIAL) while it is loaded, else false. Asked each time, so that no
+-- HUD without the texture ever draws it, whoever holds its package.
+template.soft_shadow_material = function()
+	return Application.can_get_resource("material", Layout.SOFT_MATERIAL) and Layout.SOFT_MATERIAL or false
+end
 
 -- The status engine, the slot layout and the renewing hits this file loaded, and the settings
 -- revision, for Path R and Healthbars.lua. Handed out by functions, as get_bar_style is (see
@@ -290,6 +305,97 @@ local function _transparent_color(color)
 	return { 0, color[2], color[3], color[4] }
 end
 
+-- The dark edge of a boss bar's icon (Layout.BOSS_EDGE_ID, which Layout.apply_boss puts under it): four
+-- copies of the icon in the style's black, as HealthbarsDraw.lua's icon_edge draws them above an enemy. It
+-- follows the icon's own style, which another mod may move or hide after the write (UIWidget gives every
+-- style its widget's styles as `parent` before it draws the pass).
+-- script_draw_bitmap adds the start layer to the position it gets, so each copy needs its own.
+local function draw_boss_edge(pass, ui_renderer, style, content, position, size)
+	local styles = style.parent
+	local icon_style = styles and styles[BOSS_STATUS_ICON_IDS[content.healthbars_edge_slot]]
+
+	if not icon_style or icon_style.visible == false then
+		return
+	end
+
+	local scale = ui_renderer.scale
+	local icon, color = content.healthbars_edge_icon, style.color
+	local gui_size = Gui.scale_vector3(size, scale)
+	local x, y, z = Vector3.to_elements(position)
+	local offset, own = icon_style.offset, style.offset
+	local d = math.max(gui_size[1] * Layout.EDGE_SHARE, 0.75)
+
+	x, y = (x + (offset[1] - own[1])) * scale, (y + (offset[2] - own[2])) * scale
+
+	UIRenderer.script_draw_bitmap(ui_renderer, icon, Vector3(x - d, y - d, z), gui_size, color)
+	UIRenderer.script_draw_bitmap(ui_renderer, icon, Vector3(x + d, y - d, z), gui_size, color)
+	UIRenderer.script_draw_bitmap(ui_renderer, icon, Vector3(x - d, y + d, z), gui_size, color)
+	UIRenderer.script_draw_bitmap(ui_renderer, icon, Vector3(x + d, y + d, z), gui_size, color)
+end
+
+local BLACK = { 255, 0, 0, 0 }
+local BOSS_EDGE_OPTIONS = Script.new_map(16)
+
+-- The soft shadows or dark edges behind the numbers of a boss bar's indicators (the setting Outlined
+-- numbers, Layout.OUTLINE), as HealthbarsDraw.lua's soft_shadow and number_edge draw them above an enemy: one
+-- pass for all slots, in the middle of the widget's node, that reads the numbers' own styles, and leaves out a
+-- number another mod hid with its style's `visible`.
+local function draw_boss_outline(pass, ui_renderer, style, content, position, size)
+	local styles, outline = style.parent, content.healthbars_outline
+	local soft = outline == 1 and template.soft_shadow_material()
+
+	if not styles or outline == 1 and not soft then
+		return
+	end
+
+	local scale = ui_renderer.scale
+	local x, y, z = Vector3.to_elements(position)
+
+	x, y = x + size[1] * 0.5, y + size[2] * 0.5
+
+	for i = 1, MAX_DEBUFF_SLOTS_ALLOC do
+		local text_id = BOSS_STATUS_TEXT_IDS[i]
+		local text = content[text_id]
+		local text_style = text and text ~= "" and styles[text_id]
+
+		if text_style and text_style.visible ~= false then
+			local offset, box, font_size = text_style.offset, text_style.size, text_style.font_size
+			local w, h = box[1], box[2]
+			local left, top = x + offset[1] - w * 0.5, y + offset[2] - h * 0.5
+
+			if soft then
+				-- Layout.SOFT_PAD is for a slot at full size; a shrunk row's shrinks with its boxes.
+				local pad = Layout.SOFT_PAD * h / ICON_SIZE
+				local text_w = Layout.SOFT_CHAR * font_size * #text
+				local box_w, box_h = text_w + pad, Layout.SOFT_HEIGHT * font_size + pad
+				local centre_x, centre_y
+
+				if text_style.text_horizontal_alignment == "center" then
+					centre_x, centre_y = left + w * 0.5, top + h * 0.5
+				else
+					centre_x, centre_y = left + w - text_w * 0.5, top + h - Layout.SOFT_RISE * font_size
+				end
+
+				UIRenderer.script_draw_bitmap(ui_renderer, soft, Vector3((centre_x - box_w * 0.5) * scale,
+					(centre_y - box_h * 0.5) * scale, z), Vector3(box_w * scale, box_h * scale, 0), style.color)
+			else
+				local options = BOSS_EDGE_OPTIONS
+				local font, px_size = text_style.font_type, math.max(font_size * scale, 1)
+				local gui_size = Vector3(w * scale, h * scale, 0)
+				local px, py = left * scale, top * scale
+				local d = math.max(Layout.EDGE_SHARE * h * scale, 0.75)
+
+				for corner = 1, 4 do
+					table_clear(options)
+					UIFonts.get_font_options_by_style(text_style, options)
+					UIRenderer.script_draw_text(ui_renderer, text, px_size, font,
+						Vector3(px + (corner % 2 == 0 and d or -d), py + (corner > 2 and d or -d), z), gui_size, BLACK, options)
+				end
+			end
+		end
+	end
+end
+
 -- A boss bar's indicator widget for a bar `bar_width` wide whose centre is at `center_x` on the node
 -- `scenegraph_id` (default "health_bar", the static bars' node), with `content_overrides` merged into
 -- its content (UIWidget.create_definition's own argument). Its content's healthbars_row_width is the
@@ -349,6 +455,40 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 			end,
 		}
 	end
+
+	passes[#passes + 1] = {
+		pass_type = "logic",
+		style_id = Layout.BOSS_EDGE_ID,
+		value_id = "healthbars_draw_edge",
+		value = draw_boss_edge,
+		style = {
+			vertical_alignment = "center",
+			horizontal_alignment = "center",
+			offset = { grid.x[1], grid.y[1], icon_z - 1 },
+			size = { ICON_SIZE, ICON_SIZE },
+			color = { 0, 0, 0, 0 },
+		},
+		visibility_function = function(content, style)
+			return content.healthbars_indicator_active == true and content.healthbars_edge_icon ~= nil
+		end,
+	}
+
+	passes[#passes + 1] = {
+		pass_type = "logic",
+		style_id = Layout.BOSS_OUTLINE_ID,
+		value_id = "healthbars_draw_outline",
+		value = draw_boss_outline,
+		style = {
+			vertical_alignment = "center",
+			horizontal_alignment = "center",
+			offset = { 0, 0, icon_z },
+			size = { ICON_SIZE, ICON_SIZE },
+			color = { Layout.SOFT_ALPHA, 0, 0, 0 },
+		},
+		visibility_function = function(content, style)
+			return content.healthbars_indicator_active == true and (content.healthbars_outline or 0) ~= 0
+		end,
+	}
 
 	-- Set on the definition's own content, which create_definition merged the overrides into
 	-- (ui_widget.lua:106-110), so the caller's table stays as it was.
@@ -588,8 +728,7 @@ local function refresh_boss_status()
 	local full_debug_display = mod._psykhanium_full_debug_display == true
 
 	if status_revision ~= settings_revision or status_debug ~= full_debug_display then
-		Status_refresh(settings_revision, full_debug_display)
-		status_revision, status_debug = settings_revision, full_debug_display
+		resolve_settings(full_debug_display)
 	end
 
 	return STATUS_ANY
@@ -730,8 +869,7 @@ template.update_vanilla_boss_indicator = function(widget, target, dt, ui_rendere
 	local full_debug_display = mod._psykhanium_full_debug_display == true
 
 	if status_revision ~= settings_revision or status_debug ~= full_debug_display then
-		Status_refresh(settings_revision, full_debug_display)
-		status_revision, status_debug = settings_revision, full_debug_display
+		resolve_settings(full_debug_display)
 	end
 
 	-- A state made by an older load of this file (a hot reload), or by a version before the status

@@ -78,7 +78,8 @@
 -- runs once per record, and in every frame of a dying one. A text costs 3: its position, its
 -- colour and Gui2.slug_text, 2 with the frame's shared colour; a frame with texts makes their box
 -- once. A slot's icon costs 3 (its position, its colour and Gui2.bitmap) and its text 3 (its
--- position, its colour and Gui2.slug_text); a frame with slots makes their 25 x 25 size once. The
+-- position, its colour and Gui2.slug_text); an icon with a dark edge (Sanctification's, icon_edge)
+-- costs 9 more; a frame with slots makes their 25 x 25 size once. The
 -- world-marker element spends 6 on each: a Vector3, a Vector2, two Gui.scale_vector3, the colour and
 -- the call [src ui_widget.lua:655; ui_passes.lua:132-133, 787-792; ui_renderer.lua:227, 256, 411,
 -- 439]. A numbered candidate costs 2 (its position), 5 within reach and in front of the camera; the
@@ -187,6 +188,10 @@ local f_gfont = false
 local f_g_rb = false
 local f_g_cc = false
 local f_gsize = false
+-- What the numbers of the frame's slots get (Layout.OUTLINE): 0 nothing, 1 a soft shadow, of the texture
+-- f_soft, 2 a dark edge.
+local f_outline = 0
+local f_soft = false
 -- The box of a slot's text that needs more than the slot's width: made by the frame's first such text;
 -- make_gsize, which every frame with slots runs before any text, empties it.
 local f_gwide = false
@@ -278,12 +283,16 @@ function Draw.new(deps)
 	-- five, render_pass taken out again as t_opts's [src ui_renderer.lua:427-431].
 	local status_text_options = deps.status_text_options
 	local g_opts_rb, g_opts_cc = false, false
+	local g_edge_rb, g_edge_cc, g_layout = false, false, false
 
 	if status_text_options then
 		local _, Layout = template.get_status()
 
-		-- grid_slots has the slots' size, their texts' wide box and their layers as literal operands.
-		assert(Layout.ICON_SIZE == 25 and Layout.TEXT_WIDE == 29 and Layout.ICON_Z == 10 and Layout.TEXT_Z == 11,
+		-- grid_slots, icon_edge and soft_shadow have the slots' size, their texts' wide box, their layers and
+		-- the shadow's measures as literal operands.
+		assert(Layout.ICON_SIZE == 25 and Layout.TEXT_WIDE == 29 and Layout.ICON_Z == 10 and Layout.TEXT_Z == 11 and
+			Layout.EDGE_Z == 9 and 25 * Layout.EDGE_SHARE == 0.75 and Layout.SOFT_ALPHA == 220 and
+			Layout.SOFT_CHAR == 0.6 and Layout.SOFT_HEIGHT == 0.72 and Layout.SOFT_PAD == 14 and Layout.SOFT_RISE == 0.66,
 			"HealthbarsDraw: the status slots' size or layers differ from grid_slots()'s literals")
 
 		local function options_for(horizontal, vertical)
@@ -305,6 +314,12 @@ function Draw.new(deps)
 
 		g_opts_rb = options_for("right", "bottom")
 		g_opts_cc = options_for("center", "center")
+		-- The same without the shadow, for the numbers with a dark edge and the edge's copies.
+		g_edge_rb = options_for("right", "bottom")
+		g_edge_cc = options_for("center", "center")
+		g_edge_rb.shadow = false
+		g_edge_cc.shadow = false
+		g_layout = Layout
 	end
 
 	return {
@@ -378,6 +393,12 @@ function Draw.new(deps)
 		-- The status grid's text options (false without the native: no grid).
 		g_opts_rb = g_opts_rb,
 		g_opts_cc = g_opts_cc,
+		g_edge_rb = g_edge_rb,
+		g_edge_cc = g_edge_cc,
+		-- The slot layout, for the setting Outlined numbers (Layout.OUTLINE), and the soft shadow's texture:
+		-- a function that gives it once it is loaded, else false.
+		g_layout = g_layout,
+		soft_shadow_material = template.soft_shadow_material or false,
 		-- This frame's constants (Draw.begin_frame).
 		gui = false,
 		P = 1,
@@ -432,14 +453,27 @@ end
 -- upvalues): script_draw_text's per-frame keys into both text options, and the font, which is the
 -- logic pass's, nameplates (Draw.attach_text) [src HealthbarMarker.lua:208-213, 701, 843].
 local function begin_grid(st, text_flags, font_flags, render_pass, snap)
-	local o = st.g_opts_rb
+	local outline = st.g_layout.OUTLINE
+	local o, centred = st.g_opts_rb, st.g_opts_cc
 
+	if outline == 2 then
+		o, centred = st.g_edge_rb, st.g_edge_cc
+	elseif outline == 1 then
+		-- No shadow while its texture is not loaded.
+		f_soft = st.soft_shadow_material and st.soft_shadow_material() or false
+
+		if not f_soft then
+			outline = 0
+		end
+	end
+
+	f_outline = outline
 	o.material_flags = text_flags
 	o.flags = font_flags
 	o.render_pass = render_pass
 	o.snap_pixel_positions = snap
 	f_g_rb = o
-	o = st.g_opts_cc
+	o = centred
 	o.material_flags = text_flags
 	o.flags = font_flags
 	o.render_pass = render_pass
@@ -625,6 +659,8 @@ function Draw.detach(st)
 	if o then
 		o.color = false
 		st.g_opts_cc.color = false
+		st.g_edge_rb.color = false
+		st.g_edge_cc.color = false
 	end
 
 	f_gfont = false
@@ -1260,6 +1296,67 @@ local function make_gwide()
 	return size
 end
 
+-- The dark edge of an icon that has one (a slot cache's `edge`), under the icon at the pixel (px, py) after
+-- its 1-px floor: four copies of it in black, each 0.75 units, at least 0.75 px, towards one corner, one
+-- layer below the icons (z). `a` is the icon's own alpha; the copies take its square, as they overlap: with
+-- `a` itself the edge, and the icon over it, would stay dark while the bar fades.
+local function icon_edge(mat, a, px, py, z, size)
+	local d = 0.75 * f_P
+	local gui, flags, options, bitmap, vector = f_gui, f_flags, f_options, f_Gui2_bitmap, f_Vector3
+
+	if d < 0.75 then
+		d = 0.75
+	end
+
+	options.color = f_Color_create(a * a / 255, 0, 0, 0)
+	bitmap(gui, mat, flags, vector(px - d, py - d, z), size, options)
+	bitmap(gui, mat, flags, vector(px + d, py - d, z), size, options)
+	bitmap(gui, mat, flags, vector(px - d, py + d, z), size, options)
+	bitmap(gui, mat, flags, vector(px + d, py + d, z), size, options)
+end
+
+-- The soft shadow behind a slot's number (Outlined numbers): the frame's round dark texture in `shade`, over
+-- the number's estimated size and 14 units more (Layout.SOFT_...). `right` is the right edge of the text's
+-- box in pixels, `w` the box's width, py its top, `z` the layer between the icon and the number.
+local function soft_shadow(txt, fs, right, w, py, z, centred, shade)
+	local P = f_P
+	local text_w = 0.6 * fs * #txt
+	local pad = 14 * P
+	local box_w = text_w + pad
+	local box_h = 0.72 * fs + pad
+	local options = f_options
+	local x, y
+
+	if centred then
+		x = right - w * 0.5
+		y = py + 12.5 * P
+	else
+		x = right - text_w * 0.5
+		y = py + 25 * P - 0.66 * fs
+	end
+
+	options.color = shade
+	f_Gui2_bitmap(f_gui, f_soft, f_flags, f_Vector3(x - box_w * 0.5, y - box_h * 0.5, z), f_Vector3(box_w, box_h, 0), options)
+end
+
+-- The dark edge around a slot's number (Outlined numbers): four copies of it in `shade`, moved as
+-- icon_edge's, in the layer between the icon and the number, `z`. By far the dearest thing a slot draws: a
+-- text costs the engine about ten times an icon.
+local function number_edge(txt, font, fs, px, py, z, box, options, shade)
+	local d = 0.75 * f_P
+	local gui, slug_text, vector = f_gui, f_slug_text, f_Vector3
+
+	if d < 0.75 then
+		d = 0.75
+	end
+
+	options.color = shade
+	slug_text(gui, txt, font, fs, vector(px - d, py - d, z), box, options)
+	slug_text(gui, txt, font, fs, vector(px + d, py - d, z), box, options)
+	slug_text(gui, txt, font, fs, vector(px - d, py + d, z), box, options)
+	slug_text(gui, txt, font, fs, vector(px + d, py + d, z), box, options)
+end
+
 -- The status grid of record `e` on its pivot (xb, yb) in UI units at layer z (Draw.draw), at alpha
 -- A > 0: the slots of its slot cache (HealthbarsLayout.lua's Layout.write_overhead), in slot order,
 -- each its icon then its text, as the marker widget's texture and text passes draw them after its
@@ -1276,6 +1373,10 @@ end
 -- script_draw_text make it: a new Color per call. The icon takes the bars' options and material
 -- flags, the text the slot's alignment options with script_draw_text's keys (Draw.begin_frame).
 -- Draw.new checks the literals against the layout.
+--
+-- With Outlined numbers on (f_outline) each text has a soft shadow or a dark edge below it, at layer z + 10,
+-- and the icons go down to z + 9. Both are black at the number's own alpha A, the edge's copies at its
+-- square, as they overlap (icon_edge).
 local function grid_slots(e, xb, yb, z, A)
 	local cache = e.grid
 	local slots = cache.slots
@@ -1287,6 +1388,13 @@ local function grid_slots(e, xb, yb, z, A)
 	local sl = f_start_layer
 	local font = f_gfont
 	local size = f_gsize
+	local edge = cache.edge
+	local outline = f_outline
+	local shade = false
+
+	if outline ~= 0 then
+		zi = z + 9
+	end
 
 	if sl then
 		zi = sl + zi
@@ -1317,6 +1425,10 @@ local function grid_slots(e, xb, yb, z, A)
 		if mat then
 			local options = f_options
 
+			if j == edge then
+				icon_edge(mat, s.ia * A, px, py, zi - 1, size)
+			end
+
 			options.color = f_Color_create(s.ia * A, s.ir * I, s.ig * I, s.ib * I)
 			f_Gui2_bitmap(f_gui, mat, f_flags, f_Vector3(px, py, zi), size, options)
 		end
@@ -1346,6 +1458,19 @@ local function grid_slots(e, xb, yb, z, A)
 				end
 
 				box = f_gwide or make_gwide()
+			end
+
+			if outline ~= 0 then
+				if outline == 1 then
+					shade = shade or f_Color_create(220 * A, 0, 0, 0)
+
+					local w = (wx and 29 or 25) * P
+
+					soft_shadow(txt, fs, px + w, w, py, zt - 1, s.cen, shade)
+				else
+					shade = shade or f_Color_create(255 * A * A, 0, 0, 0)
+					number_edge(txt, font, fs, px, py, zt - 1, box, o, shade)
+				end
 			end
 
 			o.color = f_Color_create(s.ta * A, s.tr * I, s.tg * I, s.tb * I)

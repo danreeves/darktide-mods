@@ -53,6 +53,32 @@ local Layout = {}
 Layout.ICON_Z = 10
 Layout.TEXT_Z = 11
 Layout.BOSS_Z = 100
+-- The dark edge of an icon that has one (Status.EDGED: Sanctification's thin wreath): four copies of it
+-- in black, one layer below the icons, each moved EDGE_SHARE of the icon's size (0.75 units at 25), at
+-- least 0.75 px, towards one of its corners. A boss bar's indicator widget has one pass for it
+-- (BOSS_EDGE_ID), which the writer puts under the icon's slot.
+Layout.EDGE_Z = 9
+Layout.EDGE_SHARE = 0.03
+Layout.BOSS_EDGE_ID = "healthbars_icon_edge"
+
+-- The setting Outlined numbers (outlined_numbers) as the drawing reads it: 0 off, 1 a soft dark shadow
+-- behind each of the indicators' numbers, 2 a dark edge around each. HealthbarsCore.lua sets it with the
+-- settings. With 1 and 2 a slot's icon, and the dark edge under it, sit one layer lower, so that the shadow
+-- or the edge fits between the icon and the number.
+Layout.OUTLINE = 0
+Layout.OUTLINES = { soft_shadow = 1, full_edge = 2 }
+-- The soft shadow: a round dark spot (the one the game's compass draws behind its icons) over the number's
+-- estimated size, SOFT_CHAR of the font size per character and SOFT_HEIGHT of it high, and SOFT_PAD units
+-- more in both directions. The digits of a number at the slot's bottom have their middle SOFT_RISE of the
+-- font size above the slot's lower edge [measured, screenshots]; a centred one's is the slot's.
+Layout.SOFT_MATERIAL = "content/ui/materials/masks/gradient_radial"
+Layout.SOFT_ALPHA = 220
+Layout.SOFT_CHAR = 0.6
+Layout.SOFT_HEIGHT = 0.72
+Layout.SOFT_PAD = 14
+Layout.SOFT_RISE = 0.66
+-- A boss bar's indicator widget has one pass that draws the shadows or edges of all its numbers.
+Layout.BOSS_OUTLINE_ID = "healthbars_number_outline"
 
 local SLOTS, COLS, ICON_SIZE, STRIDE_X, STRIDE_Y, BAR_MARGIN_Y, LABEL_ROW_SHIFT, BOSS_BASE_Y
 local BOSS_NAME_Y, BOSS_ABOVE_Y, NAME_MARGIN
@@ -461,7 +487,8 @@ end
 -- Layout.write_overhead fills: slots[1..n], the placed slots that draw something, in slot order;
 -- made, the slot records made so far, which it keeps (at most the 8 debuffs' slots and one per DoT
 -- kind, the slots that can draw); ni, nt and gl, the icons, the texts and the texts' characters among
--- the n. For the texts-only rewrite, the key of its last full write: cn, the number of active
+-- the n; edge, the index among the n of the icon with a dark edge (Status.EDGED), false for none.
+-- For the texts-only rewrite, the key of its last full write: cn, the number of active
 -- entries it wrote (0: no valid key), list[1..cn], those entries in the state's order, rev, row and
 -- grid, its revision, label row and grid; and at[i], the slot record entry i got at a full write.
 function Layout.new_overhead_cache()
@@ -473,8 +500,8 @@ function Layout.new_overhead_cache()
 		list[i], at[i] = 0, 0
 	end
 
-	return { slots = {}, made = 0, n = 0, ni = 0, nt = 0, gl = 0, cn = 0, list = list, at = at, rev = false, row = false,
-		grid = false }
+	return { slots = {}, made = 0, n = 0, ni = 0, nt = 0, gl = 0, edge = false, cn = 0, list = list, at = at, rev = false,
+		row = false, grid = false }
 end
 
 -- The post-kill hide (with a state) and a release (without) for a slot cache, as clear_overhead is
@@ -490,6 +517,7 @@ function Layout.clear_overhead_cache(cache, state)
 			s.mat, s.txt = false, false
 		end
 
+		cache.edge = false
 		cache.n, cache.ni, cache.nt, cache.gl = 0, 0, 0, 0
 		cache.cn = 0
 	end
@@ -606,6 +634,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 	-- Nothing to place: no slot draws. With nothing shown either, apply_overhead writes nothing.
 	if n == 0 then
 		if cache then
+			cache.edge = false
 			cache.n, cache.ni, cache.nt, cache.gl = 0, 0, 0, 0
 			cache.cn = 0
 		end
@@ -634,6 +663,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 	local xs, ys = grid.x, label_row and grid.y_label or grid.y
 	local slots, made, at = cache.slots, cache.made, cache.at
 	local m, ni, nt, gl = 0, 0, 0, 0
+	local edge = false
 
 	status.unmark(state)
 
@@ -665,6 +695,10 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 
 					s.mat, s.ia, s.ir, s.ig, s.ib = icon, color[1], color[2], color[3], color[4]
 					ni = ni + 1
+
+					if p.edge then
+						edge = m
+					end
 				else
 					s.mat = false
 				end
@@ -688,6 +722,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 	end
 
 	cache.made, cache.n, cache.ni, cache.nt, cache.gl = made, m, ni, nt, gl
+	cache.edge = edge
 
 	-- This write's key and active list, for the texts-only path.
 	local list, c_list = state.list, cache.list
@@ -723,6 +758,14 @@ local BOSS_WRITTEN = setmetatable({}, { __mode = "k" })
 local function clear_boss_slots(content, style)
 	local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
 	local boss_wide = BOSS_WIDE
+
+	local edge_style = style and style[Layout.BOSS_EDGE_ID]
+
+	content.healthbars_edge_icon, content.healthbars_edge_slot = nil, nil
+
+	if edge_style then
+		edge_style.color[1] = 0
+	end
 
 	for slot = 1, SLOTS do
 		local icon_id, text_id = icon_ids[slot], text_ids[slot]
@@ -809,6 +852,61 @@ local function place_boss_slots(style, left_x, above, row_first, scale, lift)
 	end
 end
 
+-- The dark edge under the icon in `slot` (false: no icon of this write has one), after place_boss_slots
+-- put the slots into their places: the edge pass takes the icon's place, size, material and alpha, and
+-- without one slot 1's place and alpha 0, so that it follows from the last write alone, as the slots do.
+-- A widget without the pass (made by a load before it) gets no edge.
+local function place_boss_edge(content, style, slot)
+	local icon_id = BOSS_ICON_IDS[slot or 1]
+	local edge_style, icon_style = style[Layout.BOSS_EDGE_ID], style[icon_id]
+
+	if edge_style and icon_style then
+		local offset, box, from, from_box = edge_style.offset, edge_style.size, icon_style.offset, icon_style.size
+
+		offset[1], offset[2] = from[1], from[2]
+		box[1], box[2] = from_box[1], from_box[2]
+
+		if slot then
+			edge_style.color[1] = icon_style.color[1]
+			content.healthbars_edge_icon = content[icon_id]
+			content.healthbars_edge_slot = slot
+		end
+	end
+end
+
+-- Puts a boss bar's widget into the look of Layout.OUTLINE, when it has another: with a shadow or an edge
+-- behind the numbers the icons and the dark edge go one layer down, and the numbers' own shadow is off under
+-- a dark edge, which replaces it. A widget that never had one keeps its definition's layers and shadows. A
+-- widget without the pass (made by a load before it) gets neither.
+local function set_boss_outline(content, style)
+	local outline = Layout.OUTLINE
+
+	if (content.healthbars_outline or 0) == outline or not style[Layout.BOSS_OUTLINE_ID] then
+		return
+	end
+
+	local icon_z = outline == 0 and Layout.BOSS_Z or Layout.BOSS_Z - 1
+	local edge_style = style[Layout.BOSS_EDGE_ID]
+
+	for slot = 1, SLOTS do
+		local icon_style, text_style = style[BOSS_ICON_IDS[slot]], style[BOSS_TEXT_IDS[slot]]
+
+		if icon_style then
+			icon_style.offset[3] = icon_z
+		end
+
+		if text_style then
+			text_style.drop_shadow = outline ~= 2
+		end
+	end
+
+	if edge_style then
+		edge_style.offset[3] = icon_z - 1
+	end
+
+	content.healthbars_outline = outline
+end
+
 -- Writes a boss target's status state into a boss bar's indicator widget, unless the widget holds
 -- that state's last write with the current settings and row key already. The slots are emptied,
 -- each placed indicator gets its icon, text, colours, font size and alignment, and every slot its
@@ -876,6 +974,8 @@ function Layout.apply_boss(widget, state, row, key)
 	-- The row the placements may shrink in: its first slot (the row nearest the bar's, or the row above
 	-- the name's) and its scale (1: full size, the definition's numbers).
 	local row_first, scale = COLS + 1, 1
+	-- The slot of the icon with a dark edge.
+	local edge_slot = false
 
 	clear_boss_slots(content, style)
 
@@ -931,11 +1031,17 @@ function Layout.apply_boss(widget, state, row, key)
 
 			content[icon_id] = p.icon
 			content[text_id] = p.text
+
+			if p.edge and p.icon then
+				edge_slot = slot
+			end
 		end
 	end
 
 	if left_x then
 		place_boss_slots(style, left_x, above, row_first, scale, lift)
+		place_boss_edge(content, style, edge_slot)
+		set_boss_outline(content, style)
 	end
 
 	local stamp = boss_stamp + 1

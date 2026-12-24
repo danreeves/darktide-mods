@@ -756,10 +756,11 @@ end
 -- Runs every scenario of a group; fails at the first difference. Returns the frames that showed
 -- an indicator, the frames in which a boss widget took the reduced check (the oracle left
 -- indicators out) and those of them in which the current boss widget held an indicator that draws
--- nothing (a numbers-only DoT without a value), per scenario name.
+-- nothing (a numbers-only DoT without a value), and the frames in which one drew Sanctification's dark
+-- edge, per scenario name.
 local function run_all(t, scenarios)
 	local Parity = support(t, "status_parity")
-	local shown, overflow, blank = {}, {}, {}
+	local shown, overflow, blank, edges = {}, {}, {}, {}
 
 	t.ok(#scenarios > 0, "no scenarios")
 
@@ -774,9 +775,10 @@ local function run_all(t, scenarios)
 
 		shown[name], overflow[name], blank[name] = pair.shown_frames, pair.boss_overflow_frames,
 			pair.boss_overflow_blank_frames
+		edges[name] = pair.boss_edge_frames
 	end
 
-	return shown, overflow, blank
+	return shown, overflow, blank, edges
 end
 
 local function scenarios_of(t)
@@ -1886,7 +1888,25 @@ return {
 	end },
 
 	{ "group A: every indicator in every display mode", function(t)
-		all_shown(t, (run_all(t, scenarios_of(t).group_a(t))))
+		local shown, _, _, edges = run_all(t, scenarios_of(t).group_a(t))
+		local with_edge, without = 0, 0
+
+		all_shown(t, shown)
+
+		-- Sanctification's scenarios draw its dark edge on the boss bars, but for its numbers without icons
+		-- (Pair:compare checks that an edge is under its icon and under no other).
+		for name, frames in pairs(edges) do
+			if name:sub(1, 17) == "A sanctification " then
+				if frames > 0 then
+					with_edge = with_edge + 1
+				else
+					t.ok(name:find("numbers_only=true", 1, true), name .. ": no edge")
+					without = without + 1
+				end
+			end
+		end
+
+		t.ok(with_edge > 0 and without > 0, with_edge .. " with, " .. without .. " without")
 	end },
 
 	{ "group B: combinations", function(t)
