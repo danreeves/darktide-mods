@@ -20,34 +20,40 @@ local DEFINITION_PATHS = {
 }
 
 local PORTRAIT_MATERIAL = "content/ui/materials/base/ui_portrait_frame_base"
--- Vanilla's portrait without a render. It still draws a skull placeholder in the middle, so it's no frame layer.
+--- Vanilla's portrait without a render. It still draws a skull placeholder in the middle, so it's no frame layer.
 local NO_RENDER_MATERIAL = "content/ui/materials/base/ui_portrait_frame_base_no_render"
 
--- An older frame's texture is see-through in the middle, so drawn on its own it frames the picture layer below
+--- An older frame's texture is see-through in the middle, so drawn on its own it frames the picture layer below.
 local FRAME_TEXTURE_MATERIAL = "content/ui/materials/base/ui_default_base"
 local DEFAULT_FRAME_TEXTURE = "content/ui/textures/nameplates/portrait_frames/default"
 
--- A profile picture is drawn as a plain texture too, so the whole avatar shows at its own size and with its transparency. The portrait material would only draw its middle.
+--- Draws the whole avatar with its transparency, where the portrait material would only draw its middle.
 local PICTURE_MATERIAL = FRAME_TEXTURE_MATERIAL
 
--- The frame opening, which is also the middle the portrait material draws of its quad: about x 10-80 and y 12-89 of 90x100
+--- The frame opening, about x 10-80 and y 12-89 of 90x100. The portrait material draws the same part of its quad.
 local WINDOW_TOP = 12 / 100
 local WINDOW_HEIGHT = 77 / 100
 local WINDOW_MIDDLE = WINDOW_TOP + WINDOW_HEIGHT * 0.5
 
--- Vanilla draws the frame at 0 and the status icon above it, so the picture and the background square behind it go below
+--- Vanilla draws the frame at 0 and the status icon above it, so the picture and its background square go below.
 local PICTURE_Z = -1
 local BACKGROUND_Z = -2
 
--- Panels whose portrait is split, so a settings change reaches the ones on screen. Weak, so it never keeps a destroyed panel alive.
+--- Panels with a split portrait, for settings changes to reach. Weak, so no destroyed panel is kept alive.
 local split_panels = setmetatable({}, { __mode = "k" })
 
--- Reads nothing but its arguments, so a copy that a previous load left in the cached definitions still works. The square only fills in around a smaller picture inside the frame, so it goes with the frame, whether this mod or HUD Tweaker hides that.
+--- Returns whether the square behind the picture shows: while it isn't transparent and the frame isn't hidden.
+-- It may only read its arguments, as a mods reload leaves an older copy of it in the cached definitions.
+-- tab: _content widget content
+-- tab: style background square's style
+-- treturn: bool
 local function _background_visible(_content, style)
 	return style.color[1] > 0 and style.parent.texture.visible ~= false
 end
 
--- The vanilla pass becomes the frame layer, and these go under it. HUD Tweaker only edits style fields that already exist, so both define their size and offset.
+--- Adds the picture layer and its background square under the vanilla portrait pass, which becomes the frame layer.
+-- HUD Tweaker only edits style fields that already exist, so both define their size and offset.
+-- tab: instance panel definitions
 local function _add_profile_picture_passes(instance)
 	local player_icon = instance.widget_definitions.player_icon
 
@@ -87,17 +93,28 @@ local function _add_profile_picture_passes(instance)
 	})
 end
 
--- Another mod's hook_require can replace player_icon after ours ran, as ShowInsignias does, and DMF runs them all again in no fixed order on every require of the definitions. So the passes go back in right before the panel builds its widgets from them.
+--- Puts the picture passes back if they are missing, right before a panel builds its widgets from the definitions.
+-- Another mod's hook_require, such as ShowInsignias', can replace player_icon after ours ran.
+-- func: func vanilla function
+-- tab: self player panel
+-- tab: definitions panel definitions
+-- ?tab: widgets array to add the widgets to
+-- ?tab: widgets_by_name widgets by name
+-- treturn: tab widgets
+-- treturn: tab widgets by name
 local function _create_widgets(func, self, definitions, widgets, widgets_by_name)
 	_add_profile_picture_passes(definitions)
 
 	return func(self, definitions, widgets, widgets_by_name)
 end
 
--- Panel classes already logged, so a player_icon without the picture layer is only reported once
+--- Panel classes already logged, so a player_icon without the picture layer is only reported once.
 local reported_missing_passes = {}
 
--- The panel's player icon, while the panel is alive and the icon has the picture layer
+--- Returns a panel's player icon while the panel is alive and the icon has the picture layer.
+-- An icon without the layer is logged once per panel class.
+-- tab: self player panel
+-- treturn: ?tab widget
 local function _player_icon_widget(self)
 	if self.__deleted or self.destroyed then
 		return nil
@@ -125,13 +142,18 @@ local function _player_icon_widget(self)
 	return nil
 end
 
--- A character render sits in the portrait material's icon slot, a profile picture in the plain texture's
+--- Returns whether the picture layer holds a character render (`texture_icon`) or a profile picture (`texture_map`).
+-- tab: widget player icon
+-- treturn: bool
 local function _holds_portrait(widget)
 	local picture_values = widget.style.profile_picture.material_values
 
 	return picture_values.texture_icon ~= nil or picture_values.texture_map ~= nil
 end
 
+--- Copies an ARGB colour's channels into another colour.
+-- tab: destination colour to write to
+-- tab: source colour to copy
 local function _copy_color(destination, source)
 	destination[1] = source[1]
 	destination[2] = source[2]
@@ -139,7 +161,9 @@ local function _copy_color(destination, source)
 	destination[4] = source[4]
 end
 
--- Leaves only the frame on the vanilla pass. An older frame and a bot's default frame are drawn from their texture, which is see-through in the middle. A newer frame is a material of its own and only loses the portrait. Vanilla's shading for a downed or dead player only ever darkens the portrait, so the frame keeps its colour.
+--- Leaves only the frame on the vanilla pass, as the picture layer draws the portrait.
+-- An older or default frame is drawn from its texture. A newer one is its own material and only loses the portrait.
+-- tab: widget player icon
 local function _strip_frame_layer(widget)
 	local content = widget.content
 	local material_values = widget.style.texture.material_values
@@ -147,10 +171,10 @@ local function _strip_frame_layer(widget)
 
 	if texture == PORTRAIT_MATERIAL or texture == NO_RENDER_MATERIAL or texture == FRAME_TEXTURE_MATERIAL then
 		content.texture = FRAME_TEXTURE_MATERIAL
-		-- Vanilla keeps writing the frame into portrait_frame_texture, which the plain material doesn't have, so it moves over each time
+		-- Vanilla keeps writing the frame into portrait_frame_texture, which the plain material doesn't have
 		material_values.texture_map = material_values.portrait_frame_texture or material_values.texture_map or DEFAULT_FRAME_TEXTURE
 		material_values.portrait_frame_texture = nil
-		-- Vanilla's shading lives on in the picture layer, so none of it reaches the frame
+		-- Vanilla's shading only ever darkens the portrait, so it stays on the picture layer and off this frame
 		material_values.desaturation = 0
 		material_values.intensity = 1
 	else
@@ -161,7 +185,8 @@ local function _strip_frame_layer(widget)
 	material_values.texture_icon = nil
 end
 
--- Hands the vanilla pass back the portrait material vanilla shows without a render, with the frame where vanilla keeps it
+--- Puts the frame and the shading back where vanilla keeps them, and a plain frame back on the no-render material.
+-- tab: widget player icon
 local function _restore_frame_layer(widget)
 	local content = widget.content
 	local style = widget.style
@@ -183,7 +208,9 @@ local function _restore_frame_layer(widget)
 	end
 end
 
--- A character render keeps the panel's own quad, as vanilla draws it
+--- Gives a character render the panel's own quad, as vanilla draws it.
+-- tab: self player panel
+-- tab: style player icon's style
 local function _set_render_geometry(self, style)
 	local icon_size = self._ui_scenegraph.player_icon.size
 	local picture_style = style.profile_picture
@@ -196,7 +223,10 @@ local function _set_render_geometry(self, style)
 	offset[2] = 0
 end
 
--- A picture gets a square as tall as the frame opening, centred on it and scaled by Profile picture size. The background square is the one a full size picture fills.
+--- Centres a profile picture on the frame opening, in a square as tall as the opening.
+-- `Profile picture size` scales the picture, but not the background square behind it.
+-- tab: self player panel
+-- tab: style player icon's style
 local function _set_picture_geometry(self, style)
 	local icon_size = self._ui_scenegraph.player_icon.size
 	local icon_width = icon_size[1]
@@ -222,7 +252,9 @@ local function _set_picture_geometry(self, style)
 	offset[2] = icon_height * WINDOW_TOP
 end
 
--- A plain texture can't be greyed, so a downed or dead player's picture is only darkened, as far as vanilla darkens the portrait. It starts from white, so the tint of your own mission panel only reaches the frame.
+--- Darkens the picture as far as vanilla darkens the portrait, as a plain texture can't be greyed.
+-- It starts from white, so the tint of your own mission panel only reaches the frame.
+-- tab: style player icon's style
 local function _set_picture_color(style)
 	local picture_style = style.profile_picture
 	local brightness = 255 * (picture_style.material_values.intensity or 1)
@@ -234,7 +266,8 @@ local function _set_picture_color(style)
 	color[4] = brightness
 end
 
--- The chosen colour, darkened along with the picture in front of it for a downed or dead player
+--- Gives the background square the chosen colour, darkened along with the picture in front of it.
+-- tab: style player icon's style
 local function _set_background_color(style)
 	local intensity = style.profile_picture.material_values.intensity or 1
 	local background_color = player_panel_settings.background_color
@@ -246,13 +279,19 @@ local function _set_background_color(style)
 	color[4] = background_color[4] * intensity
 end
 
+--- Applies the `Portrait frames` setting to a split portrait and registers its panel for settings changes.
+-- tab: self player panel
+-- tab: widget player icon
 local function _finish_split(self, widget)
 	widget.style.texture.visible = player_panel_settings.portrait_frames
 	split_panels[self] = true
 	widget.dirty = true
 end
 
--- Moves the character render vanilla just gave the frame layer onto the picture layer, keeping vanilla's quad and tint, so bots and players without a picture look as before
+--- Moves the character render vanilla just gave the frame layer onto the picture layer.
+-- It keeps vanilla's quad and tint, so bots and players without a picture look as before.
+-- tab: self player panel
+-- tab: widget player icon
 local function _show_render(self, widget)
 	local style = widget.style
 	local frame_style = style.texture
@@ -260,7 +299,7 @@ local function _show_render(self, widget)
 	local picture_style = style.profile_picture
 	local picture_values = picture_style.material_values
 
-	-- A profile picture took the frame slot out, and a fresh portrait material draws its default frame there unless it is empty
+	-- The portrait material draws its default frame unless this slot is "", and _show_picture removes the slot
 	picture_values.portrait_frame_texture = ""
 	picture_values.texture_map = nil
 	picture_values.use_placeholder_texture = 0
@@ -277,7 +316,10 @@ local function _show_render(self, widget)
 	_finish_split(self, widget)
 end
 
--- The whole picture is drawn as a plain texture in a square layer of its own, so it is neither cropped nor stretched, and the tint of your own mission panel only reaches the frame
+--- Shows a profile picture on the picture layer, as a plain texture that is neither cropped nor stretched.
+-- tab: self player panel
+-- tab: widget player icon
+-- param: texture profile picture
 local function _show_picture(self, widget, texture)
 	local style = widget.style
 	local picture_values = style.profile_picture.material_values
@@ -295,7 +337,9 @@ local function _show_picture(self, widget, texture)
 	_finish_split(self, widget)
 end
 
--- Switching to the material that skips the portrait gives the pass a fresh material, so no render target or picture stays referenced
+--- Empties the picture layer and hides it and its background square.
+-- Switching materials gives the pass a fresh one, so no render target or picture stays referenced.
+-- tab: widget player icon
 local function _clear_picture_layer(widget)
 	local style = widget.style
 	local picture_style = style.profile_picture
@@ -309,6 +353,8 @@ local function _clear_picture_layer(widget)
 	widget.dirty = true
 end
 
+--- Loads the player's profile picture along with vanilla's portrait and shows it once it has loaded.
+-- tab: self player panel
 local function _load_portrait_icon(self)
 	if not location_enabled.player_hud then
 		return
@@ -332,7 +378,8 @@ local function _load_portrait_icon(self)
 	end, true)
 end
 
--- Vanilla puts the character render on the frame layer once it finishes loading, so split it off again
+--- Splits the portrait again after vanilla put the finished character render on the frame layer.
+-- tab: self player panel
 local function _cb_set_player_icon(self)
 	local widget = _player_icon_widget(self)
 
@@ -349,7 +396,9 @@ local function _cb_set_player_icon(self)
 	end
 end
 
--- Vanilla drops the render and puts its no-render material back on the frame layer. A profile picture stays, so the frame is taken off that material again, anything else goes with the render.
+--- Runs after vanilla dropped the render and put its no-render material back on the frame layer.
+-- A profile picture stays, so only its frame is split off again. Anything else goes with the render.
+-- tab: self player panel
 local function _cb_unset_player_icon(self)
 	local widget = _player_icon_widget(self)
 
@@ -366,7 +415,9 @@ local function _cb_unset_player_icon(self)
 	end
 end
 
--- Runs at the start of every portrait load, so the previous player's picture never carries over. Until the next portrait lands the panel looks as vanilla's does while it loads.
+--- Forgets the picture and gives the panel vanilla's look until the next portrait lands.
+-- Runs at the start of every portrait load, so the previous player's picture never carries over.
+-- tab: self player panel
 local function _unload_portrait_icon(self)
 	self._profile_picture_texture = nil
 
@@ -378,7 +429,9 @@ local function _unload_portrait_icon(self)
 	end
 end
 
--- Vanilla rewrites the frame layer when a frame item loads or unloads, or a new portrait is requested, so take the portrait off it again while the picture layer holds one
+--- Takes the portrait off the frame layer again while the picture layer holds one.
+-- Vanilla rewrites the frame layer when a frame item loads or unloads, or a new portrait is requested.
+-- tab: self player panel
 local function _restrip_frame_layer(self)
 	local widget = _player_icon_widget(self)
 
@@ -388,7 +441,9 @@ local function _restrip_frame_layer(self)
 	end
 end
 
--- Vanilla greys the frame layer for a downed or dead player, so the picture layer and the background square follow it
+--- Passes vanilla's portrait shading on to the picture layer and the background square.
+-- Vanilla shades a dead or disabled player, and one who carries a luggable.
+-- tab: self player panel
 local function _set_shadowing_portrait(self)
 	local widget = _player_icon_widget(self)
 
@@ -416,7 +471,7 @@ local function _set_shadowing_portrait(self)
 	widget.dirty = true
 end
 
--- Portrait frames, Profile picture size and Profile picture background are plain style values here, so they reach the panels on screen straight away
+--- Applies the portrait settings to the split panels on screen, where they are plain style values.
 function mod.refresh_player_panels()
 	local portrait_frames = player_panel_settings.portrait_frames
 
@@ -440,7 +495,7 @@ function mod.refresh_player_panels()
 	end
 end
 
--- The hooks that keep the layers in step stop with the mod, so each split panel goes back to vanilla's single pass
+--- Gives each split panel vanilla's single pass back, as the hooks that keep the layers in step stop with the mod.
 function mod.merge_player_panel_layers()
 	for panel in pairs(split_panels) do
 		local widget = _player_icon_widget(panel)

@@ -1,9 +1,10 @@
 local mod = get_mod("ProfilePictures")
 
--- Every picture the mod holds a url loader reference for, keyed by profile url, size and background colour. The loader refcounts by image url instead, so each entry keeps the url that actually loaded to give its reference back with.
+--- Every picture the mod holds a url loader reference for, keyed by profile url plus size and background, or `#raw`.
+-- The loader refcounts by image url, so each entry keeps the url that loaded to give its reference back with.
 local cache = mod:persistent_table("texture_cache")
 
--- Profile requests in flight, keyed like the texture cache. Deliberately not persistent: a reload leaves the promises behind.
+--- Profile requests in flight, keyed like the texture cache. Not persistent, as a reload leaves the promises behind.
 local pending_requests = {}
 
 local math_clamp = math.clamp
@@ -19,20 +20,20 @@ local DEFAULT_PROXY_PATH = "/avatar?url="
 
 local DEFAULT_STEAM_WORKER_URL = "https://steam-profile-xml-to-json.dnrvs.workers.dev"
 local DEFAULT_XBOX_WORKER_URL = "https://xboxapi-workers.dnrvs.workers.dev"
--- Test deployment of PsnAPI-Workers until its host is decided. The psn_worker_url placeholder shows it too.
+--- Test deployment of PsnAPI-Workers until its host is decided. The psn_worker_url placeholder shows it too.
 local DEFAULT_PSN_WORKER_URL = "https://psnapi-workers.lucleto.workers.dev"
 
--- The resize workers reject anything outside this range
+--- The resize workers reject anything outside this range.
 local PROFILE_PICTURE_SIZE_MIN = 50
 local PROFILE_PICTURE_SIZE_MAX = 90
 
--- The HUD panels draw the avatar as it is in a square layer of their own, so their pictures skip /resize and are cached apart from the resized ones
+--- HUD pictures are drawn as they are, so they skip /resize and are cached apart from the resized ones.
 local RAW_CACHE_SUFFIX = "#raw"
 
--- Xbox serves gamerpics at up to 1080x1080 but scales them on request, so the HUD asks for one close to the size it draws them at
+--- Close to the size the HUD draws gamerpics at. Xbox serves them at up to 1080x1080 and scales them on request.
 local XBOX_HUD_GAMERPIC_QUERY = "w=208&h=208"
 
--- Read whenever a HUD panel lays out its portrait, so keep them out of the settings lookup path. Mutated in place, so PlayerPanel can hold a local reference to it.
+--- Kept out of the settings lookup path. Changed in place, as PlayerPanel holds a reference to it.
 local player_panel_settings = {
 	portrait_frames = true,
 	picture_scale = 1,
@@ -41,9 +42,10 @@ local player_panel_settings = {
 
 mod.player_panel_settings = player_panel_settings
 
--- Part of the texture cache key, which every portrait load builds, so keep it out of the settings lookup path
+--- Part of the texture cache key, which every portrait load builds, so keep it out of the settings lookup path.
 local profile_picture_size, profile_picture_size_cache_suffix
 
+--- Caches `Profile picture size` within the workers' limits, with its cache key suffix and the HUD's scale.
 local function _cache_profile_picture_size()
 	local size = mod:get("profile_picture_size")
 
@@ -61,9 +63,12 @@ local function _cache_profile_picture_size()
 	end
 end
 
--- Part of the /resize url and the texture cache key, which every portrait load builds, so keep it out of the settings lookup path
+--- Part of the /resize url and the texture cache key, so kept out of the settings lookup path as well.
 local profile_picture_background_rgb, profile_picture_background, profile_picture_background_cache_suffix
 
+--- Returns a colour channel as a whole number from 0 to 255, or 0 for anything but a number.
+-- param: value channel from the settings
+-- treturn: int
 local function _color_channel(value)
 	if type(value) ~= "number" then
 		return 0
@@ -72,6 +77,7 @@ local function _color_channel(value)
 	return math_floor(math_clamp(value, 0, 255) + 0.5)
 end
 
+--- Caches `Profile picture background` for the /resize url, the texture cache key and the HUD.
 local function _cache_profile_picture_background()
 	local color = mod:get("profile_picture_background")
 	local red, green, blue = 0, 0, 0
@@ -98,12 +104,17 @@ local function _cache_profile_picture_background()
 	end
 end
 
+--- Caches whether the HUD shows portrait frames.
 local function _cache_portrait_frames()
 	-- A setting that was never written stays enabled, so an update keeps the frames
 	player_panel_settings.portrait_frames = mod:get("portrait_frames") ~= false
 end
 
--- Steam serves the same avatar from several CDN aliases, but `load_texture` fails on the Akamai/Cloudflare ones for some players, so prefer the plain Valve host and keep the url the profile actually returned as a fallback.
+--- Returns a Steam avatar's url on the plain Valve host, with the original as a fallback.
+-- `load_texture` fails on the Akamai and Cloudflare aliases for some players.
+-- string: avatar_url url the profile returned
+-- treturn: string url to try first
+-- treturn: ?string the original url, nil if it is the first one already
 local function _steam_avatar_urls(avatar_url)
 	local preferred_url = string_gsub(avatar_url, "%.cloudflare%.steamstatic%.com", ".steamstatic.com")
 
@@ -116,32 +127,54 @@ local function _steam_avatar_urls(avatar_url)
 	return avatar_url
 end
 
+--- Percent-encodes a single byte.
+-- string: char byte to encode
+-- treturn: string
 local function _encode_char(char)
 	return string_format("%%%02X", string_byte(char))
 end
 
+--- Percent-encodes a url, so it can be passed as a query value.
+-- string: image_url url to encode
+-- treturn: string
 local function _encoded_url(image_url)
 	local encoded_url = string_gsub(image_url, "([^%w%-%_%.%~])", _encode_char)
 
 	return encoded_url
 end
 
+--- Returns the url that loads a picture through the image proxy.
+-- string: proxy_url prefix the picture url is appended to
+-- string: image_url picture url
+-- treturn: string
 local function _proxied_url(proxy_url, image_url)
 	return proxy_url .. _encoded_url(image_url)
 end
 
--- The workers answer with a 90x100 png that has the square picture centred at `size` on `background`, so it fills the portrait slot without being stretched. The frame material draws transparent pixels in whatever colour they store, so the colour is always sent rather than left to each worker's default.
+--- Returns the worker url of a 90x100 png with the square picture centred on a background, so it isn't stretched.
+-- The frame material draws transparent pixels in the colour they store, so the background is always sent.
+-- string: resize_url prefix the picture url is appended to
+-- string: image_url picture url
+-- int: size side of the picture in pixels
+-- string: background colour as six hex digits
+-- treturn: string
 local function _resize_url(resize_url, image_url, size, background)
 	return resize_url .. _encoded_url(image_url) .. "&size=" .. size .. "&background=" .. background
 end
 
+--- Returns a gamerpic url that asks for the size the HUD uses.
+-- string: image_url gamerpic url
+-- treturn: string
 local function _xbox_sized_image_url(image_url)
 	local separator = string_find(image_url, "?", 1, true) and "&" or "?"
 
 	return image_url .. separator .. XBOX_HUD_GAMERPIC_QUERY
 end
 
--- Turns whatever the user typed into a prefix the picture url can be appended to, so that "127.0.0.1:8123" and "http://127.0.0.1:8123/avatar?url=" both work.
+--- Turns a typed proxy address into a prefix the picture url can be appended to.
+-- Both `127.0.0.1:8123` and `http://127.0.0.1:8123/avatar?url=` work.
+-- string: proxy_url typed address
+-- treturn: ?string prefix, nil for a blank address
 local function _proxy_url_prefix(proxy_url)
 	local prefix = string_match(proxy_url, "^%s*(.-)%s*$")
 
@@ -181,6 +214,8 @@ end
 
 local _proxy_url_setting, _proxy_url_prefix_cache
 
+--- Returns the prefix for the `Image proxy URL` setting.
+-- treturn: ?string prefix, nil without a proxy
 local function _image_proxy_prefix()
 	local setting = mod:get("image_proxy_url")
 
@@ -197,11 +232,16 @@ local function _image_proxy_prefix()
 	return _proxy_url_prefix_cache
 end
 
--- The urls to try in turn: the preferred one if there is one, then the picture itself
+--- Returns the urls to try in turn: the preferred one if there is one, then the picture itself.
+-- With an image proxy, both go through it first, and the fallback isn't used.
+-- ?string: preferred_image_url resized or scaled picture
+-- string: image_url picture url
+-- ?string: fallback_image_url another url of the same picture
+-- treturn: tab array of urls
 local function _image_urls(preferred_image_url, image_url, fallback_image_url)
 	local proxy_url = _image_proxy_prefix()
 
-	-- With a proxy configured, try it first and fall back to loading directly. The preferred picture is an https url as well, so it goes through the proxy too.
+	-- Try the proxy first, also for the preferred picture, as that is an https url too, then load directly
 	if proxy_url then
 		if preferred_image_url then
 			return {
@@ -231,7 +271,10 @@ local function _image_urls(preferred_image_url, image_url, fallback_image_url)
 	}
 end
 
--- Turns whatever the user typed into a base the paths are appended to, so that "my-worker.workers.dev" and "https://my-worker.workers.dev/" both work. Nothing left after the scheme means the built-in deployment.
+--- Turns a typed worker address into a base url the paths are appended to.
+-- Both `my-worker.workers.dev` and `https://my-worker.workers.dev/` work.
+-- string: setting typed address
+-- treturn: ?string base url, nil to use the built-in deployment
 local function _worker_base_url(setting)
 	local base_url = string_match(setting, "^%s*(.-)%s*$")
 
@@ -256,7 +299,7 @@ local function _worker_base_url(setting)
 	return base_url
 end
 
--- A platform's profile lookup and /resize both come from the same worker deployment
+--- A platform's profile lookup and /resize both come from the same worker deployment.
 local steam_worker = {
 	setting_id = "steam_worker_url",
 	default_url = DEFAULT_STEAM_WORKER_URL,
@@ -281,7 +324,8 @@ local WORKERS = {
 	psn_worker,
 }
 
--- Part of the texture cache key, which every portrait load builds, so resolve the urls here rather than on each load
+--- Resolves each worker's profile and /resize urls from the settings.
+-- The profile url is part of the texture cache key, which every portrait load builds.
 local function _cache_worker_urls()
 	for i = 1, #WORKERS do
 		local worker = WORKERS[i]
@@ -302,6 +346,10 @@ local function _cache_worker_urls()
 	end
 end
 
+--- Returns the avatar url in a Steam worker's answer.
+-- ?tab: response backend response
+-- treturn: ?string url to try first, nil without an avatar
+-- treturn: ?string fallback url
 local function _steam_image_url(response)
 	local body = response and response.body
 	local profile = body and body.profile
@@ -314,6 +362,9 @@ local function _steam_image_url(response)
 	return _steam_avatar_urls(avatar_url)
 end
 
+--- Returns the gamerpic url in an Xbox worker's answer.
+-- ?tab: response backend response
+-- treturn: ?string url, nil without a gamerpic
 local function _xbox_image_url(response)
 	local body = response and response.body
 	local gamerpic = body and body.gamerpic
@@ -325,6 +376,9 @@ local function _xbox_image_url(response)
 	return gamerpic
 end
 
+--- Returns the avatar url in a PlayStation worker's answer.
+-- ?tab: response backend response
+-- treturn: ?string url, nil without an avatar
 local function _psn_image_url(response)
 	local body = response and response.body
 	local avatar = body and body.avatar
@@ -336,7 +390,12 @@ local function _psn_image_url(response)
 	return avatar
 end
 
--- Tries each url in turn and keeps the first one that loads. The url loader remembers a failed url, so a fallback that is needed once is reached straight away afterwards.
+--- Loads the first url that works, caches its texture and passes it to the callbacks.
+-- The url loader remembers a failed url, so the next load reaches the fallback straight away.
+-- tab: image_urls urls to try in turn
+-- int: index url to start with
+-- string: cache_key texture cache key
+-- tab: callbacks functions to call with the texture
 local function _load_texture(image_urls, index, cache_key, callbacks)
 	local image_url = image_urls[index]
 
@@ -346,7 +405,7 @@ local function _load_texture(image_urls, index, cache_key, callbacks)
 		:next(function(data)
 			local entry = cache[cache_key]
 
-			-- A joined profile request ends when the profile answers, not when its picture lands, so a second load for the same picture can finish while this one downloads. Keep the texture that landed first and give this reference back.
+			-- Another load of the same picture may have landed first. Keep its texture and give this reference back.
 			if entry then
 				Managers.url_loader:unload_texture(image_url)
 			else
@@ -377,7 +436,10 @@ local function _load_texture(image_urls, index, cache_key, callbacks)
 		end)
 end
 
--- Other mods can give a notification a stand-in that only has a profile, as WeaponHunter does, so anything that isn't a Player gets no picture and keeps its portrait
+--- Returns a human player's PlayerInfo.
+-- Other mods can pass a stand-in that only has a profile, as WeaponHunter does. It just keeps its portrait.
+-- ?tab: player player or stand-in
+-- treturn: ?tab PlayerInfo, nil for bots and stand-ins
 function mod.player_info_for_player(player)
 	if not player or type(player.is_human_controlled) ~= "function" or not player:is_human_controlled() then
 		return
@@ -393,7 +455,12 @@ function mod.player_info_for_player(player)
 	return social_service:_get_player_info_for_player(player)
 end
 
--- The platform is resolved lazily through presence, so an account we are the first to ask about reports "" until the stream delivers. Retry once when the first update lands.
+--- Loads a player's profile picture from the texture cache, a running request or their platform's worker.
+-- The platform of an account nobody asked about before only arrives with its first presence update, so retry once then.
+-- tab: player_info player's PlayerInfo
+-- func: cb called with the texture
+-- bool: allow_retry whether to retry after the first presence update
+-- ?bool: raw whether to skip the worker's /resize
 local function _load_profile_image(player_info, cb, allow_retry, raw)
 	local platform = player_info:platform()
 
@@ -413,7 +480,7 @@ local function _load_profile_image(player_info, cb, allow_retry, raw)
 		resize_url = xbox_worker.resize_url
 	end
 
-	-- Darktide keeps PSN ids in decimal, only Steam and Xbox ids are converted to hex. An id that is still empty, or isn't the 1-20 digits the worker accepts, would only come back as an error, so it sends no request.
+	-- PSN ids are already decimal. The worker only accepts 1-20 digits, so any other id sends no request.
 	if platform == "psn" then
 		local psn_account_id = player_info:platform_user_id()
 
@@ -443,7 +510,7 @@ local function _load_profile_image(player_info, cb, allow_retry, raw)
 		return
 	end
 
-	-- Captured together, so the texture that lands under this key is always the one resized to this size and background
+	-- Captured together, so a setting changed during the request can't put another size or background under this key
 	local size = profile_picture_size
 	local background = profile_picture_background
 	local cache_key
@@ -466,7 +533,7 @@ local function _load_profile_image(player_info, cb, allow_retry, raw)
 
 	local pending = pending_requests[cache_key]
 
-	-- Several panels ask for the same player at once, so join a request that is already running. A cancelled promise never runs its handlers, so check that this one is still alive rather than waiting on it forever.
+	-- Join a running request for the same picture. A cancelled one never runs its handlers, so check it is still alive.
 	if pending and pending.promise and pending.promise:is_pending() then
 		local callbacks = pending.callbacks
 
@@ -498,7 +565,7 @@ local function _load_profile_image(player_info, cb, allow_retry, raw)
 			local preferred_image_url
 
 			if not raw then
-				-- The workers only resize pictures from the hosts the profile services hand out, so they get the url the profile actually returned rather than the rewritten Steam one
+				-- The workers only resize from the profile services' own hosts, so send the url the profile returned
 				preferred_image_url = _resize_url(resize_url, fallback_image_url or image_url, size, background)
 			elseif platform == "xbox" then
 				preferred_image_url = _xbox_sized_image_url(image_url)
@@ -513,7 +580,11 @@ local function _load_profile_image(player_info, cb, allow_retry, raw)
 		end)
 end
 
--- Called with whatever the surface holds, and the loader goes straight on to PlayerInfo methods, so anything that is not one has to stop here rather than error inside a hook. `raw` loads the avatar as it is instead of resized into the 90x100 portrait slot.
+--- Loads a player's profile picture and passes the texture to a callback.
+-- Surfaces pass whatever they hold, so anything that isn't a PlayerInfo stops here instead of erroring in a hook.
+-- ?tab: player_info player's PlayerInfo
+-- func: cb called with the texture, right away if it is cached
+-- ?bool: raw whether to load the avatar as it is, not resized into the 90x100 portrait slot
 function mod.load_profile_image(player_info, cb, raw)
 	if not player_info or type(player_info.platform) ~= "function" then
 		return
@@ -522,7 +593,11 @@ function mod.load_profile_image(player_info, cb, raw)
 	_load_profile_image(player_info, cb, true, raw)
 end
 
--- The portrait is a render target fed into the frame material's icon slot, so the picture goes into that same slot instead of being drawn over the panel. The equipped frame keeps rendering around it, and each panel's own tint, shadowing and fades still apply.
+--- Puts a profile picture into a portrait's icon slot, where vanilla feeds the character render.
+-- That keeps the equipped frame around it, and the panel's tint, shadowing and fades.
+-- ?tab: widget portrait widget
+-- string: style_id style id of the portrait pass
+-- param: texture profile picture
 function mod.apply_profile_image(widget, style_id, texture)
 	local style = widget and widget.style[style_id]
 
@@ -540,7 +615,7 @@ function mod.apply_profile_image(widget, style_id, texture)
 	widget.dirty = true
 end
 
--- Read on every portrait load, so keep the toggles out of the settings lookup path. Mutated in place, so the integrations can hold a local reference to it.
+--- Kept out of the settings lookup path. Changed in place, as the integrations hold a reference to it.
 local location_enabled = {}
 
 mod.location_enabled = location_enabled
@@ -554,6 +629,7 @@ local LOCATION_SETTING_IDS = {
 	inventory = "location_inventory",
 }
 
+--- Caches which locations show profile pictures.
 local function _cache_location_settings()
 	for location, setting_id in pairs(LOCATION_SETTING_IDS) do
 		-- A setting that was never written stays enabled, so an update keeps the current behavior
@@ -567,14 +643,15 @@ _cache_profile_picture_background()
 _cache_portrait_frames()
 _cache_worker_urls()
 
--- The settings PlayerPanel lays out the HUD portraits with
 local PLAYER_PANEL_SETTING_IDS = {
 	portrait_frames = true,
 	profile_picture_size = true,
 	profile_picture_background = true,
 }
 
--- A new size or background colour only reaches the other views' portraits as they reload them, the same as the location toggles. On the HUD panels they are plain style values, so the panels on screen take them straight away.
+--- Caches the settings again and applies the portrait settings to the HUD panels on screen.
+-- The other views only pick up a change the next time they load a portrait.
+-- string: setting_id changed setting
 mod.on_setting_changed = function(setting_id)
 	_cache_location_settings()
 	_cache_profile_picture_size()
@@ -587,12 +664,14 @@ mod.on_setting_changed = function(setting_id)
 	end
 end
 
--- The hooks that keep the two HUD portrait layers in step stop with the mod
+--- Merges the HUD portrait layers, as the hooks that keep them in step stop with the mod.
 mod.on_disabled = function()
 	mod.merge_player_panel_layers()
 end
 
--- Constant elements outlive the game state, and the feed only counts a notification down while it is drawn, which it isn't on the loading screen. A portrait notification can so sit out a loading screen and draw its picture again afterwards.
+--- Returns the profile pictures the notification feed still shows.
+-- The feed doesn't count down on the loading screen, so a notification can outlast it and draw its picture again.
+-- treturn: tab set of textures
 local function _notification_textures()
 	local textures = {}
 	local ui_manager = Managers.ui
@@ -616,7 +695,8 @@ local function _notification_textures()
 	return textures
 end
 
--- Releasing the last reference destroys a texture there and then, even with a widget still drawing it. So a picture is only released once nothing asked for it through a whole game state, by when the views and panels of the state it was shown in are gone, including an end screen still fading out under the loading screen.
+--- Releases the pictures nothing asked for since the last loading screen.
+-- Releasing destroys a texture even while a widget draws it, so wait until the views that showed it are gone.
 local function _release_unrequested_textures()
 	local url_loader = Managers.url_loader
 
@@ -633,7 +713,7 @@ local function _release_unrequested_textures()
 			entry.requested = false
 			num_kept = num_kept + 1
 		else
-			-- Dropped before the release, so neither a reload nor an error part way through can give the same reference back twice
+			-- Dropped before the release, so a reload or an error can't give the same reference back twice
 			cache[cache_key] = nil
 
 			url_loader:unload_texture(entry.image_url)
@@ -645,7 +725,9 @@ local function _release_unrequested_textures()
 	mod:info("Released %d unused profile pictures, kept %d", num_released, num_kept)
 end
 
--- Every trip between the hub and a mission goes through loading, and the pre-mission lobby only opens once it has started
+--- Releases unused pictures when a loading screen starts, which is before the pre-mission lobby opens.
+-- string: status `enter` or `exit`
+-- string: state_name game state
 mod.on_game_state_changed = function(status, state_name)
 	if status == "enter" and state_name == "StateLoading" then
 		_release_unrequested_textures()
