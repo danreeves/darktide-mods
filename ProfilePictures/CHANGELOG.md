@@ -3,6 +3,12 @@
 ## 26.12.24
 
 Fixed an error when another mod, such as WeaponHunter, shows a notification with a character's portrait. Reported by SloughMonster.
+Fixed profile pictures being requested over and over in the Party Finder while a member of your group is in the character selection.
+Fixed profile pictures sometimes staying missing until a restart after a connection error.
+Fixed profile pictures that failed to load once staying missing until a restart.
+Fixed a profile picture still appearing in the player HUD if the mod was turned off while it was loading.
+Fixed profile pictures being stretched or missing when the `Image proxy URL` can't be reached.
+Fixed an `Image proxy URL` of only `http://` not counting as empty.
 
 ## 26.10.14
 
