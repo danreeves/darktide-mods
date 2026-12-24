@@ -367,7 +367,8 @@ local function draw_boss_outline(pass, ui_renderer, style, content, position, si
 				-- Layout.SOFT_PAD is for a slot at full size; a shrunk row's shrinks with its boxes.
 				local pad = Layout.SOFT_PAD * h / ICON_SIZE
 				local text_w = Layout.SOFT_CHAR * font_size * #text
-				local box_w, box_h = text_w + pad, Layout.SOFT_HEIGHT * font_size + pad
+				local box_w = Layout.SOFT_SIZE * (text_w + pad)
+				local box_h = Layout.SOFT_SIZE * (Layout.SOFT_HEIGHT * font_size + pad)
 				local centre_x, centre_y
 
 				if text_style.text_horizontal_alignment == "center" then

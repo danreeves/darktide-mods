@@ -184,8 +184,8 @@ end
 --   Sanctification's icon has a dark edge before it: four copies in black, 0.75 units at the HUD scale but at
 --   least 0.75 px towards each corner, one layer lower, at the square of the icon's alpha.
 --   With Outlined numbers every slot's icon, and that edge, are a layer lower. Between the icon and the number
---   lie: with soft_shadow a black gradient_radial at 220 of 255 of the number's alpha, 0.6 of the font size per
---   character wide, 0.72 high and 14 units more in both directions, over the middle of the digits; with
+--   lie: with soft_shadow a black gradient_radial at the number's alpha, 0.6 of the font size per character
+--   wide, 0.72 high and 14 units more in both directions, times 1.4, over the middle of the digits; with
 --   full_edge four black copies of the number, moved as the icon's edge, and the number has no shadow itself.
 -- On a boss bar the edges' alphas are not squared, and their measures follow a shrunk row.
 local WREATH = "content/ui/materials/hud/interactions/icons/penances"
@@ -262,7 +262,7 @@ local function add_text(text, font, font_size, position, size, options)
 	elseif OUTLINE == 1 then
 		local text_w = #text * font_size * 0.6
 		local pad = 14 * h / 25
-		local box_w, box_h = text_w + pad, 0.72 * font_size + pad
+		local box_w, box_h = 1.4 * (text_w + pad), 1.4 * (0.72 * font_size + pad)
 		local middle_x, middle_y = x + w / 2, y + h / 2
 
 		if rawget(options, "vertical_alignment") ~= Gui.VerticalAlignCenter then
@@ -274,7 +274,7 @@ local function add_text(text, font, font_size, position, size, options)
 		local pass = rawget(options, "render_pass")
 
 		add_call("bitmap", SOFT, options.material_flags, { middle_x - box_w / 2, middle_y - box_h / 2, z - 1 },
-			{ box_w, box_h, 0 }, { color = { alpha * 220 / 255, 0, 0, 0 },
+			{ box_w, box_h, 0 }, { color = { alpha, 0, 0, 0 },
 				snap_pixel_positions = options.snap_pixel_positions, render_pass = pass and additions.pass == "rp_hdr" and pass .. "_hdr" or pass })
 	end
 end

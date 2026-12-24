@@ -78,7 +78,7 @@ function BossAdditions.definition_problem(definition)
 		elseif own.offset[1] ~= x or own.offset[2] ~= y or own.offset[3] ~= z or own.size[1] ~= 25 or
 			own.size[2] ~= 25 or own.vertical_alignment ~= "center" or own.horizontal_alignment ~= "center" then
 			return id .. "'s place"
-		elseif own.color[1] ~= (k == 1 and 0 or 220) or own.color[2] ~= 0 or own.color[3] ~= 0 or own.color[4] ~= 0 then
+		elseif own.color[1] ~= (k == 1 and 0 or 255) or own.color[2] ~= 0 or own.color[3] ~= 0 or own.color[4] ~= 0 then
 			return id .. "'s colour"
 		elseif pass.visibility_function(content, own) then
 			return id .. " is drawn before any write"

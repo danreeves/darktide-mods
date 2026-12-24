@@ -69,13 +69,16 @@ Layout.OUTLINE = 0
 Layout.OUTLINES = { soft_shadow = 1, full_edge = 2 }
 -- The soft shadow: a round dark spot (the one the game's compass draws behind its icons) over the number's
 -- estimated size, SOFT_CHAR of the font size per character and SOFT_HEIGHT of it high, and SOFT_PAD units
--- more in both directions. The digits of a number at the slot's bottom have their middle SOFT_RISE of the
--- font size above the slot's lower edge [measured, screenshots]; a centred one's is the slot's.
+-- more in both directions, all of it SOFT_SIZE times as large: the spot fades out towards its rim, so at its
+-- bare size it leaves a number's outer characters without a shadow. The digits of a number at the slot's
+-- bottom have their middle SOFT_RISE of the font size above the slot's lower edge [measured, screenshots]; a
+-- centred one's is the slot's.
 Layout.SOFT_MATERIAL = "content/ui/materials/masks/gradient_radial"
-Layout.SOFT_ALPHA = 220
+Layout.SOFT_ALPHA = 255
 Layout.SOFT_CHAR = 0.6
 Layout.SOFT_HEIGHT = 0.72
 Layout.SOFT_PAD = 14
+Layout.SOFT_SIZE = 1.4
 Layout.SOFT_RISE = 0.66
 -- A boss bar's indicator widget has one pass that draws the shadows or edges of all its numbers.
 Layout.BOSS_OUTLINE_ID = "healthbars_number_outline"

@@ -1978,9 +1978,9 @@ test("Outlined numbers: a soft shadow over the digits, or four copies around the
 
 			t.eq(shadow.kind, "bitmap")
 			t.eq(shadow.material, SOFT)
-			t.same(shadow.color, { 220, 0, 0, 0 })
-			t.near(shadow.size[1], text_w + 14 * P, 1e-9)
-			t.near(shadow.size[2], 0.72 * fs + 14 * P, 1e-9)
+			t.same(shadow.color, { 255, 0, 0, 0 })
+			t.near(shadow.size[1], 1.4 * (text_w + 14 * P), 1e-9)
+			t.near(shadow.size[2], 1.4 * (0.72 * fs + 14 * P), 1e-9)
 
 			local x, y = shadow.pos[1] + shadow.size[1] / 2, shadow.pos[2] + shadow.size[2] / 2
 
@@ -2033,7 +2033,7 @@ test("Outlined numbers: a soft shadow over the digits, or four copies around the
 	end
 
 	-- Fading: the shadow with the number, the overlapping copies with the square.
-	t.near(draws(1, nil, 0.5)[2].color[1], 110, 1e-9)
+	t.near(draws(1, nil, 0.5)[2].color[1], 127.5, 1e-9)
 	t.near(draws(2, nil, 0.5)[2].options.color[1], 255 * 0.25, 1e-9)
 
 	-- Off again: as if it had never been on.
@@ -2306,7 +2306,7 @@ test("Draw.new checks the slots' literals and the text style; the template's slo
 	-- A changed layer or size.
 	for _, case in ipairs({ { "ICON_Z", 9 }, { "TEXT_Z", 12 }, { "ICON_SIZE", 24 }, { "TEXT_WIDE", 30 }, { "EDGE_Z", 8 },
 		{ "EDGE_SHARE", 0.04 }, { "SOFT_ALPHA", 200 }, { "SOFT_CHAR", 0.5 }, { "SOFT_HEIGHT", 0.7 }, { "SOFT_PAD", 12 },
-		{ "SOFT_RISE", 0.6 } }) do
+		{ "SOFT_SIZE", 1.2 }, { "SOFT_RISE", 0.6 } }) do
 		local old = Layout[case[1]]
 
 		Layout[case[1]] = case[2]

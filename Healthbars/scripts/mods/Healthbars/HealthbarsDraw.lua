@@ -291,8 +291,9 @@ function Draw.new(deps)
 		-- grid_slots, icon_edge and soft_shadow have the slots' size, their texts' wide box, their layers and
 		-- the shadow's measures as literal operands.
 		assert(Layout.ICON_SIZE == 25 and Layout.TEXT_WIDE == 29 and Layout.ICON_Z == 10 and Layout.TEXT_Z == 11 and
-			Layout.EDGE_Z == 9 and 25 * Layout.EDGE_SHARE == 0.75 and Layout.SOFT_ALPHA == 220 and
-			Layout.SOFT_CHAR == 0.6 and Layout.SOFT_HEIGHT == 0.72 and Layout.SOFT_PAD == 14 and Layout.SOFT_RISE == 0.66,
+			Layout.EDGE_Z == 9 and 25 * Layout.EDGE_SHARE == 0.75 and Layout.SOFT_ALPHA == 255 and
+			Layout.SOFT_CHAR == 0.6 and Layout.SOFT_HEIGHT == 0.72 and Layout.SOFT_PAD == 14 and Layout.SOFT_SIZE == 1.4 and
+			Layout.SOFT_RISE == 0.66,
 			"HealthbarsDraw: the status slots' size or layers differ from grid_slots()'s literals")
 
 		local function options_for(horizontal, vertical)
@@ -1315,15 +1316,16 @@ local function icon_edge(mat, a, px, py, z, size)
 	bitmap(gui, mat, flags, vector(px + d, py + d, z), size, options)
 end
 
--- The soft shadow behind a slot's number (Outlined numbers): the frame's round dark texture in `shade`, over
--- the number's estimated size and 14 units more (Layout.SOFT_...). `right` is the right edge of the text's
--- box in pixels, `w` the box's width, py its top, `z` the layer between the icon and the number.
+-- The soft shadow behind a slot's number (Outlined numbers): the frame's round dark texture in `shade`, 1.4
+-- times as large as the number's estimated size with 14 units added in both directions (Layout.SOFT_...).
+-- `right` is the right edge of the text's box in pixels, `w` the box's width, py its top, `z` the layer
+-- between the icon and the number.
 local function soft_shadow(txt, fs, right, w, py, z, centred, shade)
 	local P = f_P
 	local text_w = 0.6 * fs * #txt
 	local pad = 14 * P
-	local box_w = text_w + pad
-	local box_h = 0.72 * fs + pad
+	local box_w = 1.4 * (text_w + pad)
+	local box_h = 1.4 * (0.72 * fs + pad)
 	local options = f_options
 	local x, y
 
@@ -1462,7 +1464,7 @@ local function grid_slots(e, xb, yb, z, A)
 
 			if outline ~= 0 then
 				if outline == 1 then
-					shade = shade or f_Color_create(220 * A, 0, 0, 0)
+					shade = shade or f_Color_create(255 * A, 0, 0, 0)
 
 					local w = (wx and 29 or 25) * P
 
