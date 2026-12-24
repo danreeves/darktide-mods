@@ -3,14 +3,21 @@ local mod = get_mod("ProfilePictures")
 local _apply_profile_image = mod.apply_profile_image
 local location_enabled = mod.location_enabled
 
--- The view owns a single portrait widget, and neither vanilla callback passes it, so resolve it here
+--- Puts a profile picture into the view's portrait.
+-- The view has a single portrait widget, and neither vanilla callback passes it.
+-- tab: self inventory background view
+-- param: texture profile picture
 local function _apply_view_profile_image(self, texture)
 	local widgets_by_name = self._widgets_by_name
 
 	_apply_profile_image(widgets_by_name and widgets_by_name.character_portrait, "texture_portrait", texture)
 end
 
--- Vanilla always opens the view with a Player, but the mods that add an inspect button to Party Finder and the social menu pass whatever they hold for the inspected account instead
+--- Returns the PlayerInfo of whatever the view previews.
+-- Vanilla always passes a Player. Mods that add an inspect button to Party Finder or the social menu pass a PlayerInfo
+-- or anything else with an account id.
+-- ?tab: player previewed player
+-- treturn: ?tab PlayerInfo, nil for bots and anything without an account
 local function _preview_player_info(player)
 	if not player then
 		return
@@ -60,7 +67,7 @@ mod:hook_safe("InventoryBackgroundView", "_load_portrait_icon", function(self)
 	end)
 end)
 
--- Vanilla replaces the icon slot with the character render target once it finishes loading
+--- Vanilla replaces the icon slot with the character render target once it finishes loading.
 mod:hook_safe("InventoryBackgroundView", "_cb_set_player_icon", function(self)
 	local texture = self._profile_picture_texture
 
@@ -69,7 +76,7 @@ mod:hook_safe("InventoryBackgroundView", "_cb_set_player_icon", function(self)
 	end
 end)
 
--- Vanilla swaps in a frame material without an icon slot here, so the picture has to go with it
+--- Vanilla swaps in a frame material without an icon slot here, so the picture has to go with it.
 mod:hook_safe("InventoryBackgroundView", "_cb_unset_player_icon", function(self)
 	self._profile_picture_texture = nil
 end)

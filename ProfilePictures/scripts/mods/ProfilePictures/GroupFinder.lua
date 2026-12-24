@@ -10,7 +10,10 @@ local TEAM_MEMBER_WIDGET_NAMES = {
 	"team_member_4",
 }
 
--- Both Party Finder surfaces carry an account id rather than a PlayerInfo, so that is what the picture is keyed to
+--- Loads an account's profile picture into a Party Finder portrait.
+-- Both Party Finder surfaces carry an account id instead of a PlayerInfo, so the picture is keyed to that.
+-- tab: widget grid entry or party slot
+-- ?string: account_id account to show, nil for an empty slot
 local function _load_profile_image(widget, account_id)
 	local widget_content = widget.content
 
@@ -25,7 +28,7 @@ local function _load_profile_image(widget, account_id)
 		return
 	end
 
-	-- Assigned above either way, so the recycled entries and party slots stop asking while the location is off
+	-- Assigned above either way, so the recycled entries stop asking while the location is off
 	if not location_enabled.party_finder then
 		return
 	end
@@ -34,7 +37,7 @@ local function _load_profile_image(widget, account_id)
 	local player_info = social_service_manager and social_service_manager:get_player_info_by_account_id(account_id)
 
 	mod.load_profile_image(player_info, function(texture)
-		-- Grid entries are recycled and party slots reassigned, so a late callback may belong to a player this widget no longer shows
+		-- Widgets are reused, so a late callback may belong to a player this one no longer shows
 		if widget_content.profile_picture_account_id ~= account_id then
 			return
 		end
@@ -45,7 +48,9 @@ local function _load_profile_image(widget, account_id)
 	end)
 end
 
--- Dropping the account id is what keeps a request in flight from reaching the widget it was started for
+--- Forgets a portrait's picture and account.
+-- Without the account id, a request still in flight can't reach the widget any more.
+-- tab: widget grid entry or party slot
 local function _clear_profile_image(widget)
 	local widget_content = widget.content
 
@@ -53,7 +58,9 @@ local function _clear_profile_image(widget)
 	widget_content.profile_picture_account_id = nil
 end
 
--- Vanilla points the icon slot back at its own render, or at the placeholder, without the entry changing player
+--- Puts a grid entry's picture back after vanilla pointed the icon slot at its own render or the placeholder.
+-- Vanilla does that without the entry changing player.
+-- tab: widget grid entry
 local function _restore_profile_image(widget)
 	local texture = widget.content.profile_picture_texture
 
@@ -74,7 +81,7 @@ local function _restore_profile_image(widget)
 	end
 end
 
--- The previewed group's members and the incoming join requests both render through this blueprint
+--- The previewed group's members and the incoming join requests both render through this blueprint.
 mod:hook_require("scripts/ui/views/group_finder_view/group_finder_view_definitions", function(instance)
 	local grid_blueprints = instance.grid_blueprints
 	local blueprint = grid_blueprints and grid_blueprints.player_request_entry
@@ -90,12 +97,12 @@ mod:hook_require("scripts/ui/views/group_finder_view/group_finder_view_definitio
 		if widget.content.profile_picture_account_id ~= account_id then
 			_load_profile_image(widget, account_id)
 		else
-			-- An already rendered portrait lands in the icon slot inside vanilla's call, after this frame's update and before its draw
+			-- A finished render lands inside vanilla's call, after this frame's update and before its draw
 			_restore_profile_image(widget)
 		end
 	end)
 
-	-- Vanilla loads the portrait through a closure instead of a named method, so a render that finishes after load_icon returned only shows up in the entry's own update
+	-- Vanilla loads through a closure, so a render that finishes after load_icon returned only shows up here
 	mod:hook_safe(blueprint, "update", function(_parent, widget)
 		_restore_profile_image(widget)
 	end)
@@ -111,7 +118,7 @@ mod:hook_require("scripts/ui/views/group_finder_view/group_finder_view_definitio
 	end)
 end)
 
--- The own party slots are filled here, and the account ids land on the listed group's members in the same pass
+--- The own party slots are filled here, and the account ids land on the listed group's members in the same pass.
 mod:hook_safe("GroupFinderView", "_update_listed_group", function(self)
 	local widgets_by_name = self._widgets_by_name
 
@@ -129,7 +136,7 @@ mod:hook_safe("GroupFinderView", "_update_listed_group", function(self)
 			local member = members and members[i]
 			local account_id = member and member.account_id
 
-			-- Also runs while a party member's profile is still resolving, so only act once the slot changed player
+			-- Vanilla unloads each filled slot first, which clears its account id, so this only skips the empty ones
 			if widget.content.profile_picture_account_id ~= account_id then
 				_load_profile_image(widget, account_id)
 			end
@@ -137,7 +144,7 @@ mod:hook_safe("GroupFinderView", "_update_listed_group", function(self)
 	end
 end)
 
--- Vanilla replaces the icon slot with the character render target once it finishes loading
+--- Vanilla replaces the icon slot with the character render target once it finishes loading.
 mod:hook_safe("GroupFinderView", "_cb_set_player_icon", function(_self, widget)
 	local texture = widget.content.profile_picture_texture
 
@@ -150,7 +157,7 @@ mod:hook_safe("GroupFinderView", "_cb_unset_player_icon", function(_self, widget
 	widget.content.profile_picture_texture = nil
 end)
 
--- Runs before every refill and when the view closes, so a reused slot never keeps the previous player's picture
+--- Runs before every refill and when the view closes, so a reused slot never keeps the previous player's picture.
 mod:hook_safe("GroupFinderView", "_unload_portrait_icon", function(_self, widget)
 	_clear_profile_image(widget)
 end)

@@ -3,7 +3,7 @@ local mod = get_mod("ProfilePictures")
 local _apply_profile_image = mod.apply_profile_image
 local location_enabled = mod.location_enabled
 
--- Vanilla renders the portrait into the icon slot of the notification's frame material, so the picture goes into that same slot
+--- Vanilla renders the portrait into the icon slot of the frame material, so the picture goes into the same slot.
 mod:hook_safe(
 	"ConstantElementNotificationFeed",
 	"_create_notification_entry",
@@ -18,7 +18,7 @@ mod:hook_safe(
 			return
 		end
 
-		-- The entry is inserted before this returns, and the definition's init has already replaced the icon material values
+		-- Vanilla has inserted the entry by now, and its init has replaced the icon's material values
 		local notification = self:_notification_by_id(notification_id)
 
 		if not notification then
@@ -42,7 +42,7 @@ mod:hook_safe(
 	end
 )
 
--- Vanilla replaces the icon slot with the character render target once it finishes loading
+--- Vanilla replaces the icon slot with the character render target once it finishes loading.
 mod:hook_safe("ConstantElementNotificationFeed", "_on_player_portrait_loaded", function(_self, notification)
 	local texture = notification.profile_picture_texture
 
@@ -51,7 +51,7 @@ mod:hook_safe("ConstantElementNotificationFeed", "_on_player_portrait_loaded", f
 	end
 end)
 
--- Notifications time out and take their widget with them
+--- Notifications time out and take their widget with them.
 mod:hook_safe("ConstantElementNotificationFeed", "_remove_notification", function(_self, notification)
 	notification.profile_picture_player = nil
 	notification.profile_picture_texture = nil

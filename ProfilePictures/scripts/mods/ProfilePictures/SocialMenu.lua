@@ -3,6 +3,9 @@ local mod = get_mod("ProfilePictures")
 local _apply_profile_image = mod.apply_profile_image
 local location_enabled = mod.location_enabled
 
+--- Loads a player's profile picture into a Social Menu portrait.
+-- tab: widget roster entry, player plaque or popup header
+-- ?tab: player_info player's PlayerInfo
 local function _load_profile_image(widget, player_info)
 	local widget_content = widget.content
 
@@ -19,7 +22,7 @@ local function _load_profile_image(widget, player_info)
 	end
 
 	mod.load_profile_image(player_info, function(texture)
-		-- Widgets are reused, so a late callback may belong to a player this widget no longer shows, or to a plaque the popup has torn down since
+		-- Widgets are reused or torn down, so a late callback may belong to a player this one no longer shows
 		if widget_content.profile_picture_player_info ~= player_info then
 			return
 		end
@@ -34,7 +37,7 @@ mod:hook_safe("SocialMenuRosterView", "_load_widget_portrait", function(_self, w
 	_load_profile_image(widget, widget.content.player_info)
 end)
 
--- Vanilla replaces the icon slot with the character render target once it finishes loading
+--- Vanilla replaces the icon slot with the character render target once it finishes loading.
 mod:hook_safe("SocialMenuRosterView", "_cb_set_player_icon", function(_self, widget)
 	local texture = widget.content.profile_picture_texture
 
@@ -43,12 +46,13 @@ mod:hook_safe("SocialMenuRosterView", "_cb_set_player_icon", function(_self, wid
 	end
 end)
 
--- Vanilla queues the superseded frame icon for unload and starts the replacement in the same frame, and a cached icon calls back synchronously, so _cb_set_player_frame lands first. _unload_icons then drops the old icon on the next update, and its unload callback resets the frame texture the replacement just wrote. Keep what was resolved so the stomp can be undone.
+--- Dropping the frame icon a newer one replaced also resets the frame texture the newer one just wrote.
+-- So remember that texture, for the hook below to put back.
 mod:hook_safe("SocialMenuRosterView", "_cb_set_player_frame", function(_self, widget)
 	widget.content.profile_picture_frame_texture = widget.style.portrait.material_values.portrait_frame_texture
 end)
 
--- A frame_load_id means a newer icon already owns this widget, so this is the superseded one being dropped rather than the entry being torn down
+--- A `frame_load_id` means a newer icon already owns the widget, so only the one it replaced is being dropped.
 mod:hook_safe("SocialMenuRosterView", "_cb_unset_player_frame", function(_self, widget)
 	local widget_content = widget.content
 	local frame_texture = widget_content.profile_picture_frame_texture
@@ -58,7 +62,7 @@ mod:hook_safe("SocialMenuRosterView", "_cb_unset_player_frame", function(_self, 
 	end
 end)
 
--- Runs at the start of every portrait load, so a recycled widget never keeps the previous player's picture
+--- Runs whenever a widget drops its portrait, so a recycled one never keeps the previous player's picture.
 mod:hook_safe("SocialMenuRosterView", "_unload_widget_portrait", function(_self, widget)
 	widget.content.profile_picture_texture = nil
 	widget.content.profile_picture_frame_texture = nil
@@ -74,17 +78,17 @@ mod:hook_require("scripts/ui/views/social_menu_roster_view/social_menu_roster_vi
 	)
 end)
 
--- The popup draws its header portrait itself instead of going through the roster view, both for a roster entry and for the Find Player search
+--- The popup draws its header portrait itself, for a roster entry as well as for the Find Player search.
 mod:hook_safe("ViewElementPlayerSocialPopup", "_set_player_info", function(self, _parent, player_info)
 	_load_profile_image(self._widgets_by_name.player_header, player_info)
 end)
 
--- Runs when the shown player's profile changes
+--- Runs when the shown player's profile changes.
 mod:hook_safe("ViewElementPlayerSocialPopup", "_update_portrait", function(self)
 	_load_profile_image(self._widgets_by_name.player_header, self._player_info)
 end)
 
--- Vanilla replaces the icon slot with the character render target once it finishes loading
+--- Vanilla replaces the icon slot with the character render target once it finishes loading.
 mod:hook_safe("ViewElementPlayerSocialPopup", "_cb_set_player_icon", function(_self, widget)
 	local texture = widget.content.profile_picture_texture
 
@@ -97,7 +101,7 @@ mod:hook_safe("ViewElementPlayerSocialPopup", "_cb_unset_player_icon", function(
 	widget.content.profile_picture_texture = nil
 end)
 
--- One plaque serves every search, and the result only arrives once the friend code request comes back, so drop what the previous search was loading
+--- One plaque serves every search, and a result arrives late, so drop what the previous search was loading.
 mod:hook_safe("ViewElementPlayerSocialPopup", "_search_for_player", function(self)
 	local widget = self._widgets_by_name.player_plaque
 
@@ -111,7 +115,7 @@ mod:hook_safe("ViewElementPlayerSocialPopup", "_search_for_player", function(sel
 	widget_content.profile_picture_texture = nil
 end)
 
--- The popup can go away with a request still in flight, so stop it from reaching the widgets it was started for
+--- The popup can go away with a request still in flight, so stop it from reaching the widgets it was started for.
 mod:hook_safe("ViewElementPlayerSocialPopup", "destroy", function(self)
 	local widgets_by_name = self._widgets_by_name
 
@@ -139,7 +143,7 @@ mod:hook_require(
 			local widget_content = widget.content
 			local player_info = widget_content.player_info
 
-			-- The search result is assigned asynchronously, and vanilla only loads a portrait for it when the account resolves to a character profile
+			-- The result arrives late, and vanilla only loads a portrait for an account with a character profile
 			if widget_content.profile_picture_player_info ~= player_info then
 				_load_profile_image(widget, player_info)
 			end
