@@ -2,7 +2,7 @@
 
 ## 26.12.24
 
-Fixed an error when WeaponHunter shows a notification for one of your characters. Reported by SloughMonster.
+Fixed an error when another mod, such as WeaponHunter, shows a notification with a character's portrait. Reported by SloughMonster.
 
 ## 26.10.14
 
