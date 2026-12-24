@@ -377,16 +377,20 @@ local function _load_texture(image_urls, index, cache_key, callbacks)
 		end)
 end
 
+-- Other mods can give a notification a stand-in that only has a profile, as WeaponHunter does, so anything that isn't a Player gets no picture and keeps its portrait
 function mod.player_info_for_player(player)
-	local is_bot = not player:is_human_controlled()
-
-	if is_bot then
+	if not player or type(player.is_human_controlled) ~= "function" or not player:is_human_controlled() then
 		return
 	end
 
-	local player_info = Managers.data_service.social:_get_player_info_for_player(player)
+	local data_service = Managers.data_service
+	local social_service = data_service and data_service.social
 
-	return player_info
+	if not social_service then
+		return
+	end
+
+	return social_service:_get_player_info_for_player(player)
 end
 
 -- The platform is resolved lazily through presence, so an account we are the first to ask about reports "" until the stream delivers. Retry once when the first update lands.
