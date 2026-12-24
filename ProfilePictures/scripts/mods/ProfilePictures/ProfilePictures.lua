@@ -174,7 +174,7 @@ end
 --- Turns a typed proxy address into a prefix the picture url can be appended to.
 -- Both `127.0.0.1:8123` and `http://127.0.0.1:8123/avatar?url=` work.
 -- string: proxy_url typed address
--- treturn: ?string prefix, nil for a blank address
+-- treturn: ?string prefix, nil for a blank address or nothing but a scheme
 local function _proxy_url_prefix(proxy_url)
 	local prefix = string_match(proxy_url, "^%s*(.-)%s*$")
 
@@ -202,6 +202,11 @@ local function _proxy_url_prefix(proxy_url)
 
 	if last_char == "/" then
 		prefix = string_sub(prefix, 1, -2)
+	end
+
+	-- Nothing but a scheme
+	if #prefix <= scheme_end then
+		return nil
 	end
 
 	-- Only a host was given, so assume the endpoint of the shim from issue #208
@@ -233,7 +238,7 @@ local function _image_proxy_prefix()
 end
 
 --- Returns the urls to try in turn: the preferred one if there is one, then the picture itself.
--- With an image proxy, both go through it first, and the fallback isn't used.
+-- With an image proxy, both go through it first.
 -- ?string: preferred_image_url resized or scaled picture
 -- string: image_url picture url
 -- ?string: fallback_image_url another url of the same picture
@@ -247,13 +252,16 @@ local function _image_urls(preferred_image_url, image_url, fallback_image_url)
 			return {
 				_proxied_url(proxy_url, preferred_image_url),
 				_proxied_url(proxy_url, image_url),
+				preferred_image_url,
 				image_url,
+				fallback_image_url,
 			}
 		end
 
 		return {
 			_proxied_url(proxy_url, image_url),
 			image_url,
+			fallback_image_url,
 		}
 	end
 
@@ -391,7 +399,7 @@ local function _psn_image_url(response)
 end
 
 --- Loads the first url that works, caches its texture and passes it to the callbacks.
--- The url loader remembers a failed url, so the next load reaches the fallback straight away.
+-- The url loader remembers a failed url, so the next load skips to the fallback. If all fail, their references go back.
 -- tab: image_urls urls to try in turn
 -- int: index url to start with
 -- string: cache_key texture cache key
@@ -424,8 +432,7 @@ local function _load_texture(image_urls, index, cache_key, callbacks)
 			for i = 1, #callbacks do
 				callbacks[i](texture)
 			end
-		end)
-		:catch(function(_error)
+		end, function(_error)
 			if image_urls[index + 1] then
 				_load_texture(image_urls, index + 1, cache_key, callbacks)
 
@@ -433,6 +440,14 @@ local function _load_texture(image_urls, index, cache_key, callbacks)
 			end
 
 			mod:info("Failed to load profile image '%s'", image_url)
+
+			-- The loader forgets a failed url with its last reference, so give them back for the next load to try again
+			for i = 1, index do
+				Managers.url_loader:unload_texture(image_urls[i])
+			end
+		end)
+		:catch(function(_error)
+			mod:info("Failed to show profile image '%s'", image_url)
 		end)
 end
 
@@ -548,9 +563,13 @@ local function _load_profile_image(player_info, cb, allow_retry, raw)
 		},
 	}
 
+	local promise = Managers.backend:url_request(url)
+
+	-- A logout cancels this promise, but not the ones chained to it, which would then stay pending forever
+	request.promise = promise
 	pending_requests[cache_key] = request
-	request.promise = Managers.backend
-		:url_request(url)
+
+	promise
 		:next(function(profile_res)
 			pending_requests[cache_key] = nil
 

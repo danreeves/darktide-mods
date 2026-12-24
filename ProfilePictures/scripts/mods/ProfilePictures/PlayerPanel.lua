@@ -364,7 +364,8 @@ local function _load_portrait_icon(self)
 	local player_info = mod.player_info_for_player(player)
 
 	mod.load_profile_image(player_info, function(texture)
-		if self.__deleted or self.destroyed or self._player ~= player then
+		-- Disabling the mod merged the layers, and its hooks no longer keep them in step
+		if not mod:is_enabled() or self.__deleted or self.destroyed or self._player ~= player then
 			return
 		end
 
