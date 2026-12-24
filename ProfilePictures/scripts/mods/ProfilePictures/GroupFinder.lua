@@ -23,6 +23,7 @@ local function _load_profile_image(widget, account_id)
 	end
 
 	widget_content.profile_picture_account_id = account_id
+	widget_content.profile_picture_landed = nil
 
 	if not account_id then
 		return
@@ -43,6 +44,7 @@ local function _load_profile_image(widget, account_id)
 		end
 
 		widget_content.profile_picture_texture = texture
+		widget_content.profile_picture_landed = true
 
 		_apply_profile_image(widget, "character_portrait", texture)
 	end)
@@ -50,7 +52,7 @@ end
 
 --- Forgets a portrait's picture and account.
 -- Without the account id, a request still in flight can't reach the widget any more.
--- tab: widget grid entry or party slot
+-- tab: widget grid entry
 local function _clear_profile_image(widget)
 	local widget_content = widget.content
 
@@ -128,6 +130,8 @@ mod:hook_safe("GroupFinderView", "_update_listed_group", function(self)
 
 	local own_group_visualization = self._own_group_visualization
 	local members = own_group_visualization and own_group_visualization.members
+	-- Vanilla repeats this every frame while a member's profile is missing
+	local repeats = self._update_listed_group_on_update
 
 	for i = 1, 4 do
 		local widget = widgets_by_name[TEAM_MEMBER_WIDGET_NAMES[i]]
@@ -135,9 +139,14 @@ mod:hook_safe("GroupFinderView", "_update_listed_group", function(self)
 		if widget then
 			local member = members and members[i]
 			local account_id = member and member.account_id
+			local widget_content = widget.content
 
-			-- Vanilla unloads each filled slot first, which clears its account id, so this only skips the empty ones
-			if widget.content.profile_picture_account_id ~= account_id then
+			-- Vanilla has just reloaded each filled slot and dropped its picture. While that repeats, only put back a
+			-- picture that had landed, and don't start a running or failed request again.
+			if
+				widget_content.profile_picture_account_id ~= account_id
+				or not widget_content.profile_picture_texture and (widget_content.profile_picture_landed or not repeats)
+			then
 				_load_profile_image(widget, account_id)
 			end
 		end
@@ -158,6 +167,7 @@ mod:hook_safe("GroupFinderView", "_cb_unset_player_icon", function(_self, widget
 end)
 
 --- Runs before every refill and when the view closes, so a reused slot never keeps the previous player's picture.
+-- The account id stays, so the refill can tell whether the slot changed player.
 mod:hook_safe("GroupFinderView", "_unload_portrait_icon", function(_self, widget)
-	_clear_profile_image(widget)
+	widget.content.profile_picture_texture = nil
 end)
