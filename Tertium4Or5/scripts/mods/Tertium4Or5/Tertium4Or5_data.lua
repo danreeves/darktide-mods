@@ -1,10 +1,11 @@
 local mod = get_mod("Tertium4Or5")
 local Archetypes = require("scripts/settings/archetype/archetypes")
 
+--- Maximum of the num_bots slider: one bot per class.
 mod.max_bots = table.size(Archetypes)
 
--- Placeholders until fetch_all_profiles lists the operatives; DMF needs at least two options.
--- localize = false, because DMF localizes options in place and every dropdown shares this table.
+--- Options of every bot dropdown: placeholders until fetch_all_profiles lists the operatives.
+-- DMF needs at least two. localize = false, as DMF would localize these finished texts again for every dropdown.
 mod.character_options = {
 	localize = false,
 	{
