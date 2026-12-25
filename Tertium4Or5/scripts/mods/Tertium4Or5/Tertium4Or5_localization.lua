@@ -1,5 +1,6 @@
 local Archetypes = require("scripts/settings/archetype/archetypes")
 
+--- Texts in all 12 game languages.
 -- Bot terms follow the game's loc_bot_tag; Tertium, operative and class their in-game terms.
 -- The name nods to Vermintide 2's "Ubersreik Five".
 local localization = {
