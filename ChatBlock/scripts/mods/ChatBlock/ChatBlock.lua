@@ -11,10 +11,34 @@ mod.auto_melee_swap_blocked = false
 mod.auto_melee_swap_requested = false
 mod.auto_melee_swap_deferred = false
 
+local auto_melee_swap = false
+local auto_melee_swap_wait_for_reload = false
+local auto_melee_swap_missions_only = false
+
+--- Caches the settings at load and whenever one changes, as the input hook needs them several times per frame.
+local function cache_settings()
+	auto_melee_swap = mod:get("auto_melee_swap")
+	auto_melee_swap_wait_for_reload = mod:get("auto_melee_swap_wait_for_reload")
+	auto_melee_swap_missions_only = mod:get("auto_melee_swap_missions_only")
+end
+
+cache_settings()
+mod.on_setting_changed = cache_settings
+
+--- Game modes that aren't missions, besides the hubs, which never swap.
+-- Any other mode counts as a mission: the prologue, mission types added later, and
+-- Mortis Trials (survival), although those are played in the Psykhanium.
+local NON_MISSION_GAME_MODES = {
+	shooting_range = true,
+	training_grounds = true,
+}
+
 local function auto_melee_swap_allowed()
 	local game_mode_manager = Managers.state.game_mode
 
-	return game_mode_manager and game_mode_manager:default_player_orientation() ~= "HubPlayerOrientation"
+	return game_mode_manager
+		and game_mode_manager:default_player_orientation() ~= "HubPlayerOrientation"
+		and not (auto_melee_swap_missions_only and NON_MISSION_GAME_MODES[game_mode_manager:game_mode_name()])
 end
 
 -- You alt tabbed or the Steam overlay is open
@@ -50,7 +74,7 @@ local function auto_melee_swap_on_blocked(blocked)
 		-- The block ended before the swap went through, so don't swap afterwards
 		mod.auto_melee_swap_requested = false
 		mod.auto_melee_swap_deferred = false
-	elseif not mod.auto_melee_swap_blocked and mod:get("auto_melee_swap") then
+	elseif not mod.auto_melee_swap_blocked and auto_melee_swap then
 		local player = Managers.player:local_player(1)
 		if player then
 			local unit = player.player_unit
@@ -60,7 +84,7 @@ local function auto_melee_swap_on_blocked(blocked)
 				local wielded_slot = inventory_component.wielded_slot
 
 				if wielded_slot ~= "slot_primary" then
-					if mod:get("auto_melee_swap_wait_for_reload") and ranged_reload_active(unit_data) then
+					if auto_melee_swap_wait_for_reload and ranged_reload_active(unit_data) then
 						-- The swap would cancel the reload, so hold it until the reload is done
 						mod.auto_melee_swap_deferred = true
 					else
@@ -110,7 +134,7 @@ mod:hook("HumanGameplay", "_input_active", function(func, ...)
 
 	mod.cinematic_active = Managers.state.cinematic:cinematic_active()
 
-	if not mod:get("auto_melee_swap") or not auto_melee_swap_allowed() or mod.cinematic_active then
+	if not auto_melee_swap or not auto_melee_swap_allowed() or mod.cinematic_active then
 		mod.auto_melee_swap_blocked = false
 		mod.auto_melee_swap_requested = false
 		mod.auto_melee_swap_deferred = false

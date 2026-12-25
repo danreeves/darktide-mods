@@ -17,6 +17,12 @@ return {
 						default_value = false,
 						tooltip = "auto_melee_swap_wait_for_reload_tooltip",
 					},
+					{
+						setting_id = "auto_melee_swap_missions_only",
+						type = "checkbox",
+						default_value = false,
+						tooltip = "auto_melee_swap_missions_only_tooltip",
+					},
 				},
 			},
 		},
