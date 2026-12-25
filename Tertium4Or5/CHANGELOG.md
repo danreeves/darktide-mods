@@ -1,5 +1,10 @@
 # Tertium4Or5 Changelog
 
+## 26.12.25
+
+Fixed a crash when starting a SoloPlay mission with 7 or 8 bots. Reported by ilikeheresy.
+Fixed a crash when a bot has a Plasma Gun, and bots now fire it.
+
 ## 26.12.12
 
 Replaced `Enable 4 bots` with `Number of bots`, from 3 up to one bot per class (8 bots), each with its own operative dropdown. If you had `Enable 4 bots` on, it is set to 4.
