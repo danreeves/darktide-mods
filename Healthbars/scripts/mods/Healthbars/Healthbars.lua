@@ -764,6 +764,7 @@ mod._healthbar_breed_features = breed_features_by_breed
 current_psykhanium_behavior()
 
 mod.on_setting_changed = function(setting_id)
+	MarkerTemplate.on_settings_changed()
 	cache_breed_features()
 	refresh_colors()
 	current_psykhanium_behavior()
