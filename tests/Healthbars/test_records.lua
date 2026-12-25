@@ -3924,6 +3924,34 @@ test("a reused entry has the shape of a new one", function(t)
 	t.eq(keys(blank), keys(fresh))
 end)
 
+test("an entry starts its next life with a new one's values, also of what the draw keeps on it", function(t)
+	local w = world(t, { settings = settings() })
+	local fresh, st = {}, w.st
+
+	for k, v in pairs(st.pool[1]) do
+		fresh[k] = v
+	end
+
+	-- The projection's fields, the pivot and alpha of the last draw, the place among the drawn ones and whether it
+	-- waits for one (HealthbarsDraw.lua).
+	local drawn = { node = 7, in_view = true, ax = 1, ay = 2, az = 3, d2 = 14, px = 960, py = 540, pa = 0.5, place = 28, unlisted = true }
+	local unit = w:spawn()
+	local e = w:entry(unit)
+
+	for k, v in pairs(drawn) do
+		t.ok(fresh[k] ~= nil and fresh[k] ~= v, k .. " is a field of a new entry")
+		e[k] = v
+	end
+
+	-- The same handle for another enemy: its entry is released and taken again.
+	w:spawn({ unit = unit })
+	t.eq(w:entry(unit), e, "the same entry")
+
+	for k in pairs(drawn) do
+		t.eq(e[k], fresh[k], k)
+	end
+end)
+
 test("10,000 spawns and deaths keep the pool at 64 plus the peak", function(t)
 	local w = world(t, { settings = settings({ post_kill_display_duration = 0, show_dps = false }) })
 	local alive = {}

@@ -525,7 +525,7 @@ Expected effects are [expected] throughout.
 | 15 | Width scale (#191) | built (modernization plan, "Increment 15 status"): applied on a settings change, by one pass over the tracked enemies; at any width one more bytecode per drawn frame and one per enemy whose texts are drawn, and nothing else [source]. No allocation beyond one slot grid per width, about 0.9 KB each [measured, offline]. With the enemies' own widths after it, every bar reads its left end from its record: the bytecodes per bar, text pass and records pass stay the same, one table read in place of a variable's, and a drawn frame's setup has three fewer, two fewer than before increment 15 [source]. Not measured in the game, increment 15's session included | D2 |
 | 16 | Readability (#158) | built (modernization plan, "Increment 16 status"): **Outlined numbers** is off by default and then one comparison per number above enemies [source]; on a boss bar two more passes to walk per shown indicator widget, about 1 µs a frame [expected]; `Soft shadow` one bitmap per number, 0.44 µs, and `Full edge` four more texts per number, 12.8 µs [measured] (7.29); Sanctification's icon four more bitmaps, about 1.4 µs [expected] | 16's session, D2 |
 | 17 | A warning before effects end (#160) | built (modernization plan, "Increment 17 status"): on by default; off, one test per poll and one per drawn icon [source]; on, about 10 µs a frame with 30 enemies that have four of its effects, and 15 more with all 120 icons pulsing [measured] (7.30); as a client the attack reports are read too (7.28); no engine call more in the draw [source] | 17's session, D2 |
-| 18 | Obstruction fade (#192) | off by default; bounded raycasts, or a written deferral | D2 |
+| 18 | Overlapping healthbars (#192) | the nearest on top: the drawn healthbars sorted by distance and drawn in a second loop: about 1, 3 and 5 µs a frame more with 10, 30 and 80 healthbars, whether the enemies stand or walk (bars only; with texts and indicators the difference is lost in the scatter between runs). At most 8 and 46 µs in a single frame in which the whole order of 30 or 80 turns round, which no fight does; no allocation, no engine call [measured, offline] (modernization plan, "Increment 18 status"); the fade is not decided | 18's session, D2 |
 | 19 | Final reports and README | none | — |
 | 20 | Release preparation | none | — |
 
@@ -766,7 +766,7 @@ The last column records whether the draw-call recording is byte-identical to the
 | 15 Width scale | Pending | Pending | Pending | Pending | Pending | Pending | R4's gate set (7.22) at 100 % byte-identical to `397adb9`'s; at other widths `parity.lua --width` against the marker built that wide (UT-26) |
 | 16 Readability | Pending | Pending | Pending | Pending | Pending | Pending | R4's gate set (7.22) byte-identical to `397adb9`'s with the setting off; it has no Sanctification, so the wreath's edge is `parity.lua --grid` and `--boss`'s to check, as are the setting's other two values (UT-26) |
 | 17 Warning before effects end | Pending | Pending | Pending | Pending | Pending | Pending | R4's gate set (7.22) byte-identical to `397adb9`'s with the setting off (the bench's `warning=off`, as it is on by default) |
-| 18 Obstruction fade | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| 18 Overlapping healthbars | Pending | Pending | Pending | Pending | Pending | Pending | R4's gate set (7.22) byte-identical to `397adb9`'s with the old order (the bench's `order=spawn`, with `warning=off`) |
 
 #### R1 against the world markers (heavy fight)
 

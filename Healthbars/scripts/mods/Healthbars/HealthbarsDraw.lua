@@ -20,14 +20,17 @@
 -- shield line, end cap. Positions follow UIWidget's float order: the pivot (0) plus the pixel times
 -- the inverse HUD scale, plus the alignment, plus the style offset, then times the HUD scale with
 -- Gui.scale_vector3's 1-px floor (x and y above 0 become at least 1; z is not scaled) [runtime: the
--- B0 call-cost probe]. The layer is start_layer + 3 (screen 2 + pivot 1) + 10 per bar drawn before
--- it, at most 300, + the pass's own layer [src hud_element_world_markers.lua:603-606;
+-- B0 call-cost probe]. Without st.nearest the layer is start_layer + 3 (screen 2 + pivot 1) + 10 per
+-- bar drawn before it, at most 300, + the pass's own layer [src hud_element_world_markers.lua:603-606;
 -- hud_element_world_markers_definitions.lua:4-20; ui_workspace_settings.lua:4-15]. The
 -- colour is the pass colour with its alpha times the HUD and renderer alpha, the record's alpha and
 -- the distance fade, in UIWidget's order, and its RGB times the colour intensity. The options table
 -- has UIRenderer's keys: color, snap_pixel_positions (only at a scale of 1 or more) and
 -- render_pass (a base render pass, "_hdr" when the render settings ask for it); the end cap's
 -- material flags are the render settings' plus GUI_RENDER_PASS_LAYER with a render pass flag.
+--
+-- In the game st.nearest is on: the same calls in the same order, on the layers draw_nearest gives them,
+-- so that the nearest enemy's bar lies on top. The layers named in this comment are the ones without it.
 --
 -- Texts, when Draw.draw is given `text` (the settings allow one): a record's damage numbers, newest
 -- first, then its DPS report, then its info label, before its bar, as the marker widget's logic
@@ -97,6 +100,7 @@
 
 local Draw = {}
 
+local math_floor = math.floor
 local math_sqrt = math.sqrt
 
 -- The marker widget's pass layers [src HealthbarMarker.lua:714-786].
@@ -105,6 +109,17 @@ local LAYER_GHOST = 2
 local LAYER_FILL = 3
 local LAYER_SHIELD = 5
 local LAYER_CAP = 4
+
+-- The layers with the nearest on top (st.nearest, draw_nearest): two bands above the pivot's layer 3. The
+-- lower one holds every record's bar, BAR_LAYERS each (LAYER_BACKGROUND to LAYER_SHIELD). The upper one
+-- holds its texts and slots: a slot's dark edge, icon, shadow and number take 4 layers, and each damage
+-- number lies one above the next newer one. So there the records share the layers left under the HUD's
+-- panels, which start at HUD_PANELS [src ui_hud_settings.lua:3], up to TOP_LAYERS each: 12 with up to 16
+-- records, 4 with PLACES. Records beyond PLACES share the lowest place.
+local BAR_LAYERS = 6
+local TOP_LAYERS = 12
+local PLACES = 29
+local HUD_PANELS = 301
 
 -- Slots of the pass colours and of the colours shared per frame.
 local BACKGROUND = 1
@@ -432,6 +447,15 @@ function Draw.new(deps)
 		cz = 0,
 		seen = deps.new_array(128),
 		n_seen = 0,
+		-- Whether overlapping records lie on each other by distance, the nearest on top (draw_nearest). The
+		-- runtime sets it before each draw. Without it they lie in the order of `recs`, as the world markers'
+		-- did, for comparisons with the marker file.
+		nearest = false,
+		-- For draw_nearest: this frame's drawn records, in the order of `recs`; the same, the nearest first,
+		-- kept from frame to frame; and their number.
+		drawn = deps.new_array(128),
+		order = deps.new_array(128),
+		n_order = 0,
 		-- In the last frame: records drawn (each takes a layer), bars, texts and DPS reports drawn,
 		-- the numbered candidates in view, and the records with slots drawn, their icons, their texts
 		-- and the texts' characters.
@@ -661,6 +685,14 @@ end
 function Draw.detach(st)
 	st.gui = false
 	st.camera_position = false
+
+	local drawn, order = st.drawn, st.order
+
+	for i = 1, st.n_order do
+		drawn[i], order[i] = false, false
+	end
+
+	st.n_order = 0
 
 	local o = st.g_opts_rb
 
@@ -1524,6 +1556,123 @@ local function check_frustum(st, camera, anchor, in_view, by_depth)
 	st.n_frustum_mismatches = st.n_frustum_mismatches + 1
 end
 
+-- The m records drawn in this frame (st.drawn) into st.order, the nearest first, and each one's place: the
+-- number of records it lies on, at most PLACES - 1; from the PLACES-th on they share the lowest. The list
+-- starts from the last frame's order, which rarely changes, so the insertion sort takes about one comparison
+-- a record. Equally near ones keep their order. No margin: in a crowd one would leave clearly farther records
+-- on top, through those in between.
+--
+-- Entries are pooled: one in the last frame's list may stand for another enemy now, or for none. Only those
+-- drawn in this frame stay, each once (e.unlisted: drawn, and not in the list yet).
+local function sort_nearest(st, m)
+	local drawn, order, before = st.drawn, st.order, st.n_order
+	local n = 0
+
+	for i = 1, m do
+		drawn[i].unlisted = true
+	end
+
+	for i = 1, before do
+		local e = order[i]
+
+		if e.unlisted then
+			n = n + 1
+			order[n] = e
+			e.unlisted = false
+		end
+	end
+
+	for i = 1, m do
+		local e = drawn[i]
+
+		if e.unlisted then
+			n = n + 1
+			order[n] = e
+			e.unlisted = false
+		end
+	end
+
+	for i = m + 1, before do
+		drawn[i], order[i] = false, false
+	end
+
+	st.n_order = m
+
+	for i = 2, m do
+		local e = order[i]
+		local d2 = e.d2
+		local j = i - 1
+
+		while j > 0 do
+			local other = order[j]
+
+			if other.d2 <= d2 then
+				break
+			end
+
+			order[j + 1] = other
+			j = j - 1
+		end
+
+		order[j + 1] = e
+	end
+
+	local places = m < PLACES and m or PLACES
+
+	for i = 1, m do
+		order[i].place = i < places and places - i or 0
+	end
+
+	return places
+end
+
+-- Draws the m records of st.drawn (Draw.draw projected them: e.px and e.py, the pivot in UI units, and
+-- e.pa, the alpha) so that where they overlap the nearest lies on top, in two bands: all bars below, and
+-- all texts, icons and numbers above every bar, so that no bar covers a number. The calls come in the order
+-- of `recs`, as without it; only the layers differ. Damage numbers beyond a record's share of the upper band
+-- reach into the next nearer one's place.
+-- Returns the bars drawn, and the records with slots drawn, their icons, texts and the texts' characters.
+local function draw_nearest(st, m, dt, text, grid)
+	local drawn = st.drawn
+	local places = sort_nearest(st, m)
+	local top = 3 + BAR_LAYERS * places
+	local share = math_floor((HUD_PANELS - top) / places)
+	local bars, gr, gi, gt, gg = 0, 0, 0, 0, 0
+
+	if share > TOP_LAYERS then
+		share = TOP_LAYERS
+	end
+
+	for i = 1, m do
+		local e = drawn[i]
+		local place, xb, yb, A = e.place, e.px, e.py, e.pa
+		local above = top + share * place
+
+		if text and (e.n_num > 0 or e.dps_text or e.label) then
+			-- texts' first layer is z + 2.
+			texts(e, xb, yb, above - 2, A, dt)
+		end
+
+		if bar(st, e, xb, yb, 3 + BAR_LAYERS * place, A) then
+			bars = bars + 1
+		end
+
+		if grid and e.g_n > 0 then
+			-- grid_slots' lowest layer, a dark edge's with Outlined numbers on, is z + 8.
+			grid_slots(e, xb, yb, above - 8, A)
+
+			local cache = e.grid
+
+			gr = gr + 1
+			gi = gi + cache.ni
+			gt = gt + cache.nt
+			gg = gg + cache.gl
+		end
+	end
+
+	return bars, gr, gi, gt, gg
+end
+
 -- Draws every record in `recs[1..n]` (spawn order) that is in view and visible, from `camera`.
 -- Returns the number of bars drawn. Also lists the records in view with something to show
 -- (st.seen[1..st.n_seen]) and keeps the camera position (st.camera_position, st.cx, st.cy, st.cz)
@@ -1540,6 +1689,8 @@ end
 -- in e.grid) are drawn after its bar, and a record with slots and nothing else to show is drawn
 -- too: it takes a layer and its rays, as a marker that shows only its grid. Without `grid` (R1's
 -- and R2's callers pass none) no grid field of a record is read.
+--
+-- With st.nearest the records are only projected here and drawn after the loop, by draw_nearest.
 --
 -- In view, as the world-marker element decides it for a marker of this template: in reach, not
 -- behind the camera, and inside the frustum [src hud_element_world_markers.lua:339-431]. The
@@ -1588,6 +1739,9 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 	local k = 0
 	local bars = 0
 	local gr, gi, gt, gg = 0, 0, 0, 0
+	-- With the nearest on top: the records to draw after the loop.
+	local drawn = st.nearest and st.drawn
+	local m = 0
 
 	st.camera_position = camera_position
 	st.cx, st.cy, st.cz = cx, cy, cz
@@ -1670,9 +1824,13 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 							end
 						end
 
+						if A > 0 and drawn then
+							m = m + 1
+							drawn[m] = e
+							e.px, e.py, e.pa = X * inv, Y * inv, A
 						-- bar() draws exactly when A > 0 and the bar is on, so without texts and
 						-- slots k counts the bars drawn, as before.
-						if A > 0 then
+						elseif A > 0 then
 							-- The record's pivot in UI units and its layer, for its texts, its bar and
 							-- its slots: 3 (screen 2 + pivot 1) + 10 per record drawn before it, that
 							-- part at most 300; texts(), bar() and grid_slots() add the start layer [src
@@ -1724,6 +1882,11 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 		end
 
 		e.in_view = in_view
+	end
+
+	if m > 0 then
+		k = m
+		bars, gr, gi, gt, gg = draw_nearest(st, m, dt, text, grid)
 	end
 
 	-- Numbered candidates: transparent, so nothing is drawn and they take no ray and no layer; their

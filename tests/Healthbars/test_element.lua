@@ -1532,6 +1532,365 @@ test("the width without bars, back with them, over a HUD rebuild, and a game tha
 end)
 
 -- ---------------------------------------------------------------------------
+-- The nearest on top (HealthbarsDraw.lua's st.nearest, which the runtime turns on)
+-- ---------------------------------------------------------------------------
+
+-- The next frame's records drawn, each with its calls and its squared distance from the camera (from where its
+-- unit stands; support/stacking.lua), and their entries.
+local function drawn_records(t, w, Stacking)
+	local st, camera = w.st, w.camera.pos
+	local _, Layout = w.template.get_status()
+	local records, entries = {}, {}
+	-- The damage numbers that have run out (3 s): this frame draws them once more and lets them go.
+	local run_out = {}
+
+	for i = 1, st.n_recs do
+		local e = st.recs[i]
+		local node = e.num_head
+
+		run_out[e] = 0
+
+		while node do
+			run_out[e] = run_out[e] + (node.time >= 3 and 1 or 0)
+			node = node.next
+		end
+	end
+
+	w:clear_counts()
+	w:frame()
+
+	local options = { text = w.runtime.cfg.text, grid = st.draws_grid and st.n_gdraw > 0, outline = Layout.OUTLINE }
+
+	for i = 1, st.n_recs do
+		local e = st.recs[i]
+
+		if e.in_view and Stacking.shows(e, options, 1) then
+			local p = w.positions[e.unit]
+			local x, y, z = p[1] - camera[1], p[2] - camera[2], p[3] + (w.headless[e.unit] and 0 or 1.6) + 0.4 - camera[3]
+
+			records[#records + 1] = { parts = Stacking.parts_of(e, options, e.n_num + (run_out[e] or 0)), d2 = x * x + y * y + z * z }
+			entries[#entries + 1] = e
+		end
+	end
+
+	return records, entries
+end
+
+test("the runtime draws the nearest on top; dev.spawn_order puts them in the order in which they appeared, and back, each in the very next frame", function(t)
+	local Stacking = dofile(t.root .. "tests/Healthbars/support/stacking.lua")
+	local w = world(t, { is_server = true, buffs = true,
+		settings = { show_damage_numbers = true, show_armour_type = true, bleed = true, skullcrusher = true },
+		localize = { loc_weapon_stats_display_armored = "Flak Armour" },
+		features = { show_dots = true, show_debuffs = true, show_damage_numbers = true, show_info_label = true } })
+	local units = {}
+
+	w:create_hud()
+
+	-- The farthest appears first, the nearest second.
+	for i, y in ipairs({ 14, 6, 10, 8 }) do
+		units[i] = w:spawn({ position = { 0.1 * i, y, 0 }, shield = i == 3 and { 100, 100 } or nil, breed = WIDTH_BREED })
+	end
+
+	t.eq(w.runtime.dev.spawn_order, false, "off by default")
+	w:frame()
+
+	-- Everything a healthbar can show, on each of them, a second later.
+	local function fight()
+		for i = 1, 4 do
+			w:hit(units[i], 50 * i)
+			w:add_buff(units[i], "bleed", i)
+			w:add_buff(units[i], "increase_damage_received_while_staggered", 2)
+		end
+
+		w:run(1)
+	end
+
+	fight()
+
+	-- The layers of the four end caps, by the order in which the enemies appeared.
+	local function caps()
+		local layers = {}
+
+		for _, d in ipairs(w.draws) do
+			if d.material == "content/ui/materials/bars/simple/end" then
+				layers[#layers + 1] = d.pos[3]
+			end
+		end
+
+		return layers
+	end
+
+	-- `scanned`: a HUD that found the enemies already there, in no order of their own.
+	local function check(spawn_order, where, scanned)
+		local records, entries = drawn_records(t, w, Stacking)
+
+		t.eq(#records, 4, where)
+		t.ok(#w.draws >= 4 * 9, where .. ": every part is drawn, " .. #w.draws .. " calls")
+
+		if spawn_order then
+			Stacking.check_spawn_order(t, w.draws, records, 0, where)
+			t.same(caps(), { 7, 17, 27, 37 }, where)
+		else
+			Stacking.check(t, w.draws, records, 0, where)
+			Stacking.check_list(t, w.runtime.drawing, entries, 4, where)
+
+			if not scanned then
+				t.same(caps(), { 7, 25, 13, 19 }, where)
+			end
+		end
+
+		t.eq(w.runtime.n_drawn, 4, where .. ": the counter")
+	end
+
+	check(false, "from the start")
+	w.runtime.dev.spawn_order = true
+	check(true, "turned off")
+	check(true, "the frame after")
+	w.runtime.dev.spawn_order = false
+	check(false, "on again")
+
+	-- The knob outlives the HUD, as the others do, and so does its default.
+	for _, spawn_order in ipairs({ true, false }) do
+		w.runtime.dev.spawn_order = spawn_order
+		w:destroy_hud()
+		w:create_hud()
+		fight()
+		check(spawn_order, "after a HUD rebuild, spawn_order " .. tostring(spawn_order), true)
+	end
+end)
+
+-- The damage numbers an ordinary fight makes, by the mod's own rules: hits less than 0.2 s apart in one number, but
+-- for critical ones, and 3 s each. A DoT that ticks every 0.5 s alone keeps 6 on an enemy, one with melee on top up
+-- to 12. Only an autogun's critical hits, each a number and the next hit another, make more for a moment.
+test("the nearest on top in an ordinary fight with up to 16 healthbars: no farther enemy's damage number lies at or over a nearer one's label, icon or stack number, but for an autogun's 13th and later ones", function(t)
+	local Stacking = dofile(t.root .. "tests/Healthbars/support/stacking.lua")
+	-- By what hits an enemy, over the frames looked at: those with 5 numbers or more, the numbers in all, the most in
+	-- a frame, those with a number at or over a nearer enemy's label, icon or stack number, and those with a critical
+	-- hit's as the newest.
+	local seen = {}
+
+	for _, kind in ipairs({ "DoT", "DoT and melee", "DoT and autogun" }) do
+		seen[kind] = { frames = 0, five = 0, numbers = 0, most = 0, over = 0, crits = 0 }
+	end
+
+	for case, count in ipairs({ 2, 5, 10, 16 }) do
+		local w = world(t, { is_server = case % 2 == 0, buffs = true,
+			settings = { show_damage_numbers = true, show_armour_type = true, bleed = true, skullcrusher = true },
+			localize = { loc_weapon_stats_display_armored = "Flak Armour" },
+			features = { show_dots = true, show_debuffs = true, show_damage_numbers = true, show_info_label = true } })
+		local rng, enemies, kind_of = count * 7331, {}, {}
+
+		local function random(n)
+			rng = rng * 16807 % 2147483647
+
+			return rng % n + 1
+		end
+
+		w:create_hud()
+		w.runtime.dev.los_assume_clear = true
+
+		for i = 1, count do
+			local unit = w:spawn({ position = { 0.4 * (i % 5) - 0.8, 5 + i, 0 }, breed = WIDTH_BREED, max = 1e6 })
+			-- Two in three are hit in melee, 1.5 times a second, or by an autogun, 10 times, a tenth of the hits critical.
+			local kind = i % 3 == 0 and "DoT" or i % 3 == 1 and "DoT and melee" or "DoT and autogun"
+			local enemy = { unit = unit, hits = { { every = 0.5, crit = 0 } } }
+
+			if kind ~= "DoT" then
+				enemy.hits[2] = { every = kind == "DoT and melee" and 0.67 or 0.1, crit = 10 }
+			end
+
+			for _, hit in ipairs(enemy.hits) do
+				hit.due = w.t + hit.every * random(100) / 100
+			end
+
+			enemies[i], kind_of[unit] = enemy, kind
+			w:add_buff(unit, "bleed", 1 + i % 9)
+			w:add_buff(unit, "increase_damage_received_while_staggered", 2)
+		end
+
+		for frame = 1, 40 * 60 do
+			for i, enemy in ipairs(enemies) do
+				-- To and fro past each other.
+				w.positions[enemy.unit][2] = 5 + i + 2 * math.sin(frame / 60 * (0.3 + 0.05 * i) + i)
+
+				for _, hit in ipairs(enemy.hits) do
+					if w.t >= hit.due then
+						hit.due = hit.due + hit.every
+						w:hit(enemy.unit, 5 + random(60), { critical = random(100) <= hit.crit })
+					end
+				end
+
+				-- The effects behind the icons last on.
+				if frame % 60 == 0 then
+					w:add_buff(enemy.unit, "bleed", 1)
+					w:add_buff(enemy.unit, "increase_damage_received_while_staggered", 1)
+				end
+			end
+
+			-- The host's health extension forgets a critical hit after the frame (records_world.lua's set_last_hit).
+			w.n_frames = w.n_frames + 1
+
+			-- After 4 s, every third frame.
+			if frame > 240 and frame % 3 == 0 then
+				local where = string.format("%d enemies, frame %d", count, frame)
+				local records, entries = drawn_records(t, w, Stacking)
+				local ranks, calls = Stacking.check(t, w.draws, records, 0, where)
+				local first = Stacking.first_over(ranks, calls)
+
+				t.eq(#records, count, where .. ": every enemy's healthbar is drawn")
+
+				for k, e in ipairs(entries) do
+					local s = seen[kind_of[e.unit]]
+					local n, groups = 0, {}
+
+					for _, part in ipairs(records[k].parts) do
+						n = n + (part.age and 1 or 0)
+						groups[part.group] = (groups[part.group] or 0) + (part.age and 0 or 1)
+					end
+
+					t.ok(groups.texts >= 1 and groups.slots >= 4, where .. ": a label, two icons and their numbers")
+
+					if first[k] and first[k] <= 12 then
+						t.fail(string.format("%s: number %d of %d of an enemy with a %s lies at or over a nearer one's label, icon or stack number",
+							where, first[k], n, kind_of[e.unit]))
+					end
+
+					s.frames, s.five, s.numbers = s.frames + 1, s.five + (n >= 5 and 1 or 0), s.numbers + n
+					s.most, s.over = math.max(s.most, n), s.over + (first[k] and 1 or 0)
+					s.crits = s.crits + (e.num_head and e.num_head.crit and 1 or 0)
+				end
+			else
+				w:frame()
+			end
+		end
+	end
+
+	for kind, s in pairs(seen) do
+		local what = string.format("%s: %d frames, %.1f numbers on average, most %d, 5 or more in %.0f %%, over a nearer enemy's in %.2f %%, the newest critical in %.0f %%",
+			kind, s.frames, s.numbers / s.frames, s.most, 100 * s.five / s.frames, 100 * s.over / s.frames, 100 * s.crits / s.frames)
+		local autogun = kind == "DoT and autogun"
+
+		-- The fight is as crowded as it should be: 5 numbers and more nearly all the time.
+		t.ok(s.frames > 5000 and s.numbers / s.frames > 6 and s.five / s.frames > (autogun and 0.7 or 0.99), what)
+		t.ok(kind == "DoT" and s.crits == 0 or s.crits / s.frames > 0.03, what)
+		t.ok(autogun and s.over / s.frames < 0.03 or s.over == 0 and s.most <= 12, what)
+	end
+end)
+
+test("the nearest on top through a random fight: enemies that come, walk, hide, die and vanish, entries reused in the same frame, the HUD rebuilt", function(t)
+	local Stacking = dofile(t.root .. "tests/Healthbars/support/stacking.lua")
+	local reused, frames, empty, most, shared, rebuilt = 0, 0, 0, 0, 0, 0
+
+	for seed = 1, 8 do
+		local w = world(t, { is_server = seed % 2 == 0, settings = { post_kill_display_duration = seed % 3, show_armour_type = true },
+			localize = { loc_weapon_stats_display_armored = "Flak Armour" }, features = { show_info_label = seed % 4 < 2 } })
+		local rng, units = seed * 6271, {}
+		local peak = 0
+		-- The enemy each entry stood for when it was last drawn, and in which frame.
+		local enemy_of, drawn_in = {}, {}
+
+		local function random(n)
+			rng = rng * 16807 % 2147483647
+
+			return rng % n + 1
+		end
+
+		local function place()
+			return { (random(120) - 60) / 10, 3 + random(200) / 10, 0 }
+		end
+
+		local function check_detached(where)
+			local drawing = w.runtime.drawing
+
+			t.eq(drawing.n_order, 0, where)
+			Stacking.check_rest(t, drawing, 0, peak, where)
+		end
+
+		w:create_hud()
+		-- Every enemy a record in clear view, from its first frame on.
+		w.runtime.dev.force_visible, w.runtime.dev.los_assume_clear = true, true
+
+		for i = 1, 10 + 5 * seed do
+			units[i] = w:spawn({ position = place(), breed = WIDTH_BREED })
+		end
+
+		for frame = 1, 150 do
+			local where = string.format("fight %d, frame %d", seed, frame)
+
+			for _, unit in ipairs(units) do
+				local p = w.positions[unit]
+
+				p[1], p[2] = p[1] + (random(9) - 5) / 20, math.max(1, p[2] + (random(9) - 5) / 15)
+			end
+
+			local index = random(#units)
+			local unit = units[index]
+			local op = random(14)
+
+			if op <= 2 then
+				units[#units + 1] = w:spawn({ position = place(), breed = WIDTH_BREED })
+			elseif op == 3 and w.G.HEALTH_ALIVE[unit] then
+				w:kill(unit)
+			elseif op == 4 and #units > 1 then
+				-- The body goes, dead or alive.
+				w:delete(unit)
+				table.remove(units, index)
+			elseif op <= 7 then
+				-- Another enemy under the same handle: its entry is released and taken again before the frame.
+				w:spawn({ unit = unit, position = place(), breed = WIDTH_BREED })
+			elseif op == 8 then
+				w.runtime.drop(unit)
+				units[#units + 1] = w:spawn({ position = place(), breed = WIDTH_BREED })
+			elseif op == 9 then
+				w.blocked[unit] = not w.blocked[unit] or nil
+			elseif op == 10 then
+				w.camera.pos[2] = w.camera.pos[2] == 0 and 60 or 0
+			elseif op == 11 then
+				w.camera.pos[1] = (random(40) - 20) / 10
+			elseif op == 12 and random(3) == 1 then
+				-- The other order for a frame.
+				w.runtime.dev.spawn_order = true
+				w:frame()
+				w.runtime.dev.spawn_order = false
+			elseif op == 13 and random(3) == 1 then
+				w:destroy_hud()
+				check_detached(where .. ": the HUD destroyed")
+				w:create_hud()
+				check_detached(where .. ": the next HUD")
+				rebuilt = rebuilt + 1
+			end
+
+			local records, entries = drawn_records(t, w, Stacking)
+
+			peak = math.max(peak, #entries, w.runtime.drawing.n_drawn)
+			Stacking.check(t, w.draws, records, 0, where)
+
+			if entries[1] then
+				Stacking.check_list(t, w.runtime.drawing, entries, peak, where)
+			else
+				t.eq(#w.draws, 0, where)
+				empty = empty + 1
+			end
+
+			for _, e in ipairs(entries) do
+				if enemy_of[e] and enemy_of[e] ~= e.seq and drawn_in[e] == frame - 1 then
+					reused = reused + 1
+				end
+
+				enemy_of[e], drawn_in[e] = e.seq, frame
+			end
+
+			frames, most, shared = frames + 1, math.max(most, #entries), shared + (#entries > 29 and 1 or 0)
+		end
+	end
+
+	-- What the fights reach: entries drawn as one enemy and in the next frame as another among them.
+	t.ok(reused >= 30, "entries drawn as another enemy in the next frame: " .. reused)
+	t.ok(empty >= 50 and most > 31 and shared >= 20 and rebuilt >= 5, string.format("%d of %d frames with nothing drawn, up to %d records, %d frames past the places, %d HUDs",
+		empty, frames, most, shared, rebuilt))
+end)
+
+-- ---------------------------------------------------------------------------
 -- Update and draw
 -- ---------------------------------------------------------------------------
 

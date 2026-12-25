@@ -378,6 +378,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
 - With **Literal Blight Marks** and three or more bosses, Literal Blight Marks logs an error of its own in every frame (the mod framework catches it) and places the top bars by its own spacing; Healthbars follows those places. After a mod reload, after Healthbars is disabled and enabled, or after the boss bar indicators are switched off and on, the smaller bars under a top bar (bars 3 and 4, and 5 and 6 with five or six bosses) sit below where the game's grudge marks would be instead of below Literal Blight Marks' lines for one update.
 
 ## Recent additions
+- Where healthbars overlap, the nearest enemy's now lies on top, and icons and numbers lie above all healthbars, so no healthbar covers a number any more. Before, the enemy that had appeared last lay on top, however far away it was.
 - Added **Warn before effects end**: the icons of Brittleness, Skullcrusher, Thunderstrike, Empyric Shock and Phosphor Burn pulse shortly before the effect ends. On by default.
 - Added **Outlined numbers**: a soft shadow or a dark edge that makes the numbers on the DoT and debuff indicators easier to read. Off by default.
 - Numbers on the indicators no longer break into two lines at text sizes above the default `14`.

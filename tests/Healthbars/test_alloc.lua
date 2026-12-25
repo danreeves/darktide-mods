@@ -11,6 +11,9 @@
 -- with a wall before every third enemy. The engine stand-ins hand out tables from a ring
 -- (support/runtime_world.lua), as the engine's own values are not Lua tables.
 --
+-- Element part, moving: the same fight with every enemy on the walk, so that the healthbars, of which the
+-- nearest lies on top, change places in every frame and are in and out of view.
+--
 -- Churn part, records and element: the paths the steady fight leaves out, as they run frame after
 -- frame in a fight: windows that run out and fade, records that go back to the candidates and come
 -- back, bars that animate and change their geometry, shield changes, and deaths with the post-kill
@@ -127,7 +130,10 @@ local function measure(t, is_server)
 	t.eq(after - before, 0, (is_server and "host" or "client") .. ": bytes allocated in " .. FRAMES .. " frames")
 end
 
-local function measure_element(t, is_server)
+-- `moving`: every enemy walks on an ellipse of its own around a point that goes to and fro in front of the camera,
+-- many of them past its reach or its side, so that the records drawn change their order, their number and with it
+-- their share of the layers (HealthbarsDraw.lua's draw_nearest) from frame to frame.
+local function measure_element(t, is_server, moving)
 	local RWorld = dofile(t.root .. "tests/Healthbars/support/runtime_world.lua")
 	local w = RWorld.new(t, {
 		is_server = is_server,
@@ -157,29 +163,81 @@ local function measure_element(t, is_server)
 		w:entry(units[i]).window = 1e9
 	end
 
-	steady_frames(w, units, 2500)
+	-- Changes of place: over the frames, the drawn records that lie on another number of records than in the
+	-- frame before.
+	local drawing, n_changes, fewest, most = w.runtime.drawing, 0, math.huge, 0
+	local places = {}
+
+	for i = 1, #w.st.recs do
+		places[w.st.recs[i]] = -1
+	end
+
+	-- The steady fight's frames, one by one, each after a step of every enemy.
+	local function moving_frames(frames)
+		for _ = 1, frames do
+			local now = w.t
+			local centre = 15 + 13 * math.sin(2 * now)
+
+			for i = 1, #units do
+				local p = w.positions[units[i]]
+				local angle = now * (1 + i % 7 * 0.4) * (i % 2 == 0 and 1 or -1) + i
+
+				p[1] = (2 + i % 9) * math.cos(angle)
+				p[2] = centre + (3 + i % 11) * math.sin(angle)
+			end
+
+			steady_frames(w, units, 1)
+
+			for i = 1, w.st.n_recs do
+				local e = w.st.recs[i]
+
+				if e.in_view and e.place ~= places[e] then
+					places[e] = e.place
+					n_changes = n_changes + 1
+				end
+			end
+
+			fewest, most = math.min(fewest, drawing.n_drawn), math.max(most, drawing.n_drawn)
+		end
+	end
+
+	local run = moving and moving_frames or function(frames)
+		steady_frames(w, units, frames)
+	end
+
+	run(2500)
 	t.eq(w.st.n_recs, 80)
 	t.eq(w.st.n_cands, 40)
 
 	collectgarbage("collect")
 	collectgarbage("stop")
 	grow_stack(200)
-	steady_frames(w, units, 10)
+	run(10)
+	n_changes, fewest, most = 0, math.huge, 0
 
 	local before = heap_bytes()
 	local gui_calls = w.n_gui
 	local results = w.runtime.sight.n_results
 	local reports = w.st.n_reports
 
-	steady_frames(w, units, FRAMES)
+	run(FRAMES)
 
 	local after = heap_bytes()
 
 	collectgarbage("restart")
 
 	t.eq(w.st.n_recs, 80)
-	t.eq(w.runtime.n_drawn, 80 - 27, "the bars without a wall in front are drawn")
-	t.ok(w.n_gui - gui_calls >= FRAMES * 2 * (80 - 27), "the frames drew")
+	t.eq(drawing.nearest, true, "the nearest on top")
+
+	if moving then
+		t.ok(n_changes >= 5 * FRAMES, "healthbars that changed places over the frames: " .. n_changes)
+		-- From the largest share of the layers, with up to 16 bars, to the smallest, from 28 on.
+		t.ok(fewest <= 16 and most > 29, string.format("%d to %d bars drawn a frame", fewest, most))
+	else
+		t.eq(w.runtime.n_drawn, 80 - 27, "the bars without a wall in front are drawn")
+	end
+
+	t.ok(w.n_gui - gui_calls >= FRAMES * 2 * (moving and fewest or 80 - 27), "the frames drew")
 	t.ok(w.runtime.sight.n_results - results >= FRAMES, "the frames cast rays and took their results")
 	t.eq(w.st.n_reports - reports, 4 * FRAMES, "the frames read reports")
 	t.eq(after - before, 0, (is_server and "host" or "client") .. ": bytes allocated in " .. FRAMES .. " frames")
@@ -905,6 +963,14 @@ return {
 
 	{ "element: 1,000 steady frames of update and draw with 80 records allocate nothing on a client", function(t)
 		measure_element(t, false)
+	end },
+
+	{ "element: 1,000 frames in which the enemies walk and their healthbars change places allocate nothing on the host", function(t)
+		measure_element(t, true, true)
+	end },
+
+	{ "element: 1,000 frames in which the enemies walk and their healthbars change places allocate nothing on a client", function(t)
+		measure_element(t, false, true)
 	end },
 
 	{ "records: windows, fades, demotions, animations and deaths allocate nothing of their own (host)", function(t)

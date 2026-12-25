@@ -26,6 +26,8 @@
 --       on a client leaves only a killing blow's report without its unit (see README.md)
 --     warning=default | off: off turns Warn before effects end off, for comparisons with trees before it
 --       (see README.md)
+--     order=default | spawn: spawn has overlapping bars lie on each other in the order in which the enemies
+--       appeared, for comparisons with trees before the nearest lay on top (see README.md)
 -- The fight is the same in every config: enemies carry debuffs whether or not the mod shows them.
 -- The status configs add tags, debuffs on enemies never hit (see tag_step).
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
@@ -54,10 +56,11 @@ local OCCUPANT = OPTIONS.occupant
 local MARKS = tonumber(OPTIONS.marks or "0")
 local REPORTS = OPTIONS.reports or "default"
 local WARNING = OPTIONS.warning or "default"
+local ORDER = OPTIONS.order or "default"
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 
 if not SOURCE_ROOT or not MOD_ROOT then
-	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy] [boss=N] [occupant=compass] [marks=N] [reports=default|full] [warning=default|off]\n")
+	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy] [boss=N] [occupant=compass] [marks=N] [reports=default|full] [warning=default|off] [order=default|spawn]\n")
 	os.exit(1)
 end
 
@@ -72,7 +75,7 @@ for name in pairs(RENDER_CONFIGS) do
 end
 
 local KNOWN_OPTIONS = { renderer = true, los = true, peer = true, schedule = true, boss = true, occupant = true, marks = true,
-	reports = true, warning = true }
+	reports = true, warning = true, order = true }
 local bad_option
 
 for key in pairs(OPTIONS) do
@@ -88,8 +91,8 @@ if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (
 	or not BOSS or BOSS < 0 or BOSS > 12 or BOSS % 1 ~= 0
 	or (OCCUPANT ~= nil and OCCUPANT ~= "compass") or not MARKS or MARKS < 0 or MARKS > 3 or MARKS % 1 ~= 0
 	or ((OCCUPANT ~= nil or MARKS > 0) and BOSS == 0) or (REPORTS ~= "default" and REPORTS ~= "full")
-	or (WARNING ~= "default" and WARNING ~= "off") then
-	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | text | text_alt | status | status_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12, occupant=compass and marks=0..3 (both with boss=1 or more), reports=default|full, warning=default|off\n")
+	or (WARNING ~= "default" and WARNING ~= "off") or (ORDER ~= "default" and ORDER ~= "spawn") then
+	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | text | text_alt | status | status_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12, occupant=compass and marks=0..3 (both with boss=1 or more), reports=default|full, warning=default|off, order=default|spawn\n")
 	os.exit(1)
 end
 
@@ -1277,6 +1280,11 @@ if WITH_MOD then
 	-- New records start in clear view (los=assume_clear; for the markers see settle_new_markers).
 	if runtime and LOS == "assume_clear" then
 		runtime.dev.los_assume_clear = true
+	end
+
+	-- Trees before the switch have only this order and ignore it.
+	if runtime and ORDER == "spawn" then
+		runtime.dev.spawn_order = true
 	end
 else
 	RENDERER = RENDERER or "markers"

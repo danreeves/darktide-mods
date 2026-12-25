@@ -111,6 +111,9 @@ function Runtime.new(deps)
 		-- and counts the ones on which it and the draw's own test disagree, by direction
 		-- (HealthbarsDraw.lua).
 		frustum_check = false,
+		-- Overlapping bars lie on each other in the order in which the enemies appeared, as up to increment 17,
+		-- instead of by distance, the nearest on top.
+		spawn_order = false,
 	}
 
 	-- Built at the first attach.
@@ -495,6 +498,7 @@ function Runtime.new(deps)
 		end
 
 		drawing.now = t
+		drawing.nearest = not dev.spawn_order
 
 		local drawn = Draw_draw(drawing, records.recs, records.n_recs, camera, ui_renderer, render_settings, dt,
 			cfg.text, records.numc, records.n_numc, records.draws_grid and records.n_gdraw > 0)

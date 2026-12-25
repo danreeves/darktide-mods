@@ -2566,6 +2566,1024 @@ test("Draw.new checks the slots' literals and the text style; the template's slo
 end)
 
 -- ---------------------------------------------------------------------------
+-- The nearest on top (st.nearest, draw_nearest)
+-- ---------------------------------------------------------------------------
+
+local Stacking
+
+local function stacking(t)
+	Stacking = Stacking or dofile(t.root .. "tests/Healthbars/support/stacking.lua")
+
+	return Stacking
+end
+
+-- The squared distance from the camera to a record's anchor, from where its unit stands.
+local function distance_sq(e, template, rec)
+	local unit, camera, offset = rec.unit, e.camera.pos, template.position_offset
+	local x = unit.x + offset[1] - camera[1]
+	local y = unit.y + offset[2] - camera[2]
+	local z = unit.z + (unit.head and 1.6 or 0) + offset[3] - camera[3]
+
+	return x * x + y * y + z * z
+end
+
+local SCENE_COUNTERS = { "n_drawn", "n_bars", "n_texts", "n_dps", "n_nc_view", "n_seen", "n_grid_records", "n_grid_icons",
+	"n_grid_texts", "n_grid_glyphs", "n_frustum_checks", "n_frustum_mismatches" }
+
+-- A fight of random healthbars in a draw state of its own, with the nearest on top or not: the same seed gives
+-- the same enemies, which do the same in every frame. Between two frames each may move, turn transparent or back, get a
+-- damage number, die, lose its body, leave the list, or give its entry to another enemy; others come, back or
+-- new; and the camera moves, now and then to where nothing is in view. The seed also chooses the settings: texts
+-- and slots on or off, a font or none, Outlined numbers, the HUD's scale, alpha (0 too), intensity, render pass
+-- and start layer.
+local function new_scene(t, seed, nearest, most)
+	local Draw, st, e, env, template = new_text_draw(t)
+	local _, Layout = template.get_status()
+	local rng = seed * 7919 + 1
+	local scene = { st = st, e = e, env = env, template = template, recs = {}, numc = {}, gone = {}, frame = 0, peak = 0 }
+	local recs = scene.recs
+
+	local function random(n)
+		rng = rng * 16807 % 2147483647
+
+		return rng % n + 1
+	end
+
+	local function chance(percent)
+		return random(100) <= percent
+	end
+
+	local function between(low, high)
+		return low + (high - low) * random(100000) / 100000
+	end
+
+	for _ = 1, 5 do
+		random(2)
+	end
+
+	local function numbers(rec, count)
+		local specs = {}
+
+		for i = 1, count do
+			specs[i] = { value = random(300), time = between(0, 3), etime = between(0, 0.25), expanding = chance(40), shrink = chance(50),
+				ws = chance(30), crit = chance(20) }
+		end
+
+		return give(e, rec, specs)
+	end
+
+	local function slots(rec)
+		local specs = {}
+
+		for i = 1, random(7) - 1 do
+			specs[i] = { slot = i, mat = chance(80) and (chance(50) and ICON or ICON_2), txt = chance(80) and tostring(random(200)), fs = 8 + random(8),
+				cen = chance(40), wide = chance(20), edge = chance(20), ir = random(255), warn = chance(30) and between(0, 5) }
+		end
+
+		return give_grid(template, rec, specs, chance(20))
+	end
+
+	-- In six of ten fights most enemies carry 5 to 14 damage numbers, as in an ordinary fight; in the others few.
+	local crowded = chance(60)
+
+	-- Another enemy in the entry `rec`, or in a new one.
+	local function enemy(rec)
+		local made = record(env, between(-9, 9), between(-2, 27), between(1, 3))
+		local health = chance(30) and 1 or between(0, 1)
+
+		made.unit.head = chance(90)
+		geometry(made, health, chance(50) and 1 or math.min(1, health + between(0, 0.3)))
+		made.fill_x = chance(20) and -30 or -60
+		made.w_s = chance(25) and (chance(30) and 120 or between(0.5, 119)) or 0
+		made.bar_on = chance(80)
+		made.vis = chance(93) and 1 or 0
+		made.alpha = made.vis > 0 and (chance(50) and 1 or chance(15) and 0 or between(0.02, 1)) or 0
+		made.dying = chance(10)
+		made.dps_text = chance(15) and "123 DPS" or false
+		made.label = chance(30) and "Flak Armour" or false
+		made.unlisted = false
+		numbers(made, crowded and chance(80) and 4 + random(10) or ({ 0, 0, 0, 1, 1, 2, 3, 4, 4, 5, 7, 13 })[random(12)])
+		slots(made)
+
+		if rec then
+			e.Numbers.clear(e.pool, rec)
+
+			for k in pairs(rec) do
+				rec[k] = nil
+			end
+
+			for k, v in pairs(made) do
+				rec[k] = v
+			end
+
+			made = rec
+		end
+
+		return made
+	end
+
+	for i = 1, random(most or 45) do
+		recs[i] = enemy()
+	end
+
+	for i = 1, random(4) - 1 do
+		scene.numc[i] = numbers(record(env, between(-9, 9), between(-2, 27), 2, { vis = 0, alpha = 0, bar_on = false }), random(4))
+	end
+
+	local P = ({ 1, 1, 4 / 3, 0.75, 2 })[random(5)]
+	local options = { text = chance(85), grid = chance(85), no_font = chance(10) }
+	local outline = random(3) - 1
+	local soft = chance(70)
+	local ui_renderer = renderer({ alpha_multiplier = chance(80) and 1 or chance(30) and 0 or 0.5, color_intensity_multiplier = chance(80) and 1 or 0.6,
+		base_render_pass = chance(20) and "rp" or nil, render_pass_flag = chance(20) and "flag" or nil })
+	local render_settings = settings({ scale = P, inverse_scale = 1 / P, snap_pixel_positions = chance(50), hdr = chance(50),
+		material_flags = chance(20) and 4 or nil })
+	local start_layer = ({ 0, 0, 7, 250, false })[random(5)]
+
+	-- false: render settings without a start layer.
+	render_settings.start_layer = start_layer
+
+	if options.no_font then
+		Draw.attach_text(st, nil)
+	end
+
+	Layout.OUTLINE = outline
+	st.nearest = nearest
+	st.dev = { frustum_check = chance(30) }
+	st.soft_shadow_material = function()
+		return soft and "soft"
+	end
+	options.outline = (outline == 1 and not soft) and 0 or outline
+	scene.options, scene.start_layer = options, start_layer or 0
+
+	-- The order in which the frame places its records.
+	local placed = {}
+	local world_position, to_screen = st.Unit_world_position, st.Camera_world_to_screen
+
+	st.Unit_world_position = function(unit, node)
+		placed[#placed + 1] = { unit.x, unit.y, node }
+
+		return world_position(unit, node)
+	end
+	st.Camera_world_to_screen = function(camera, anchor)
+		placed[#placed + 1] = { anchor[1], anchor[2], anchor[3] }
+
+		return to_screen(camera, anchor)
+	end
+
+	-- What happens between two frames.
+	local function change()
+		local i = 1
+
+		while recs[i] do
+			local rec = recs[i]
+			local unit = rec.unit
+
+			unit.x = unit.x + between(-0.4, 0.4)
+			unit.y = unit.y + between(-0.6, 0.6)
+
+			if chance(6) then
+				rec.alpha = chance(40) and 0 or rec.vis > 0 and between(0.02, 1) or 0
+			elseif chance(5) then
+				numbers(rec, random(crowded and 14 or 5))
+			elseif chance(4) then
+				rec.dying = true
+			elseif chance(3) then
+				env.G.ALIVE[unit] = nil
+			elseif chance(3) then
+				slots(rec)
+			end
+
+			if chance(3) then
+				table.remove(recs, i)
+				scene.gone[#scene.gone + 1] = rec
+			elseif chance(4) then
+				-- Released and taken again before the next frame: the entry of another enemy, the last to appear.
+				table.remove(recs, i)
+				recs[#recs + 1] = enemy(rec)
+				i = i + 1
+			else
+				i = i + 1
+			end
+		end
+
+		if chance(30) and scene.gone[1] then
+			recs[#recs + 1] = table.remove(scene.gone, random(#scene.gone))
+		elseif chance(30) then
+			recs[#recs + 1] = enemy(chance(50) and table.remove(scene.gone) or nil)
+		end
+
+		local camera = e.camera.pos
+
+		camera[1], camera[2] = between(-1, 1), chance(6) and 300 or between(-2, 2)
+	end
+
+	-- One frame. Its records' parts are taken before it; those drawn are found after it, from where they are.
+	function scene:draw()
+		if self.frame > 0 then
+			change()
+		end
+
+		self.frame = self.frame + 1
+
+		local parts, shown = {}, {}
+		local hud_alpha = ui_renderer.alpha_multiplier
+
+		for i = 1, #recs do
+			parts[i] = stacking(t).parts_of(recs[i], options)
+			shown[i] = stacking(t).shows(recs[i], options, hud_alpha)
+		end
+
+		for name in pairs(e.counts) do
+			e.counts[name] = nil
+		end
+
+		for i = #placed, 1, -1 do
+			placed[i] = nil
+		end
+
+		e.draws = {}
+		st.now = self.frame / 30
+		st.n_frustum_checks, st.n_frustum_mismatches = 0, 0
+
+		local bars = Draw.draw(st, recs, #recs, e.camera, ui_renderer, render_settings, 1 / 30, options.text, self.numc, #self.numc,
+			options.grid)
+
+		self.bars, self.placed = bars, placed
+		self.records, self.entries = {}, {}
+
+		for i = 1, #recs do
+			local rec = recs[i]
+
+			if rec.in_view and shown[i] then
+				self.records[#self.records + 1] = { parts = parts[i], d2 = distance_sq(e, template, rec) }
+				self.entries[#self.entries + 1] = rec
+			end
+		end
+
+		self.peak = math.max(self.peak, #self.entries)
+	end
+
+	-- What the frame left behind on the records, the numbered candidates, the pool and the state, without the
+	-- fields that only the order keeps.
+	function scene:left_behind()
+		local out = { pool = { e.pool.n_live, e.pool.n_free, e.pool.n_created }, bars = self.bars, seen = {} }
+		local index = {}
+
+		for _, list in ipairs({ recs, self.numc }) do
+			for _, rec in ipairs(list) do
+				local nodes = {}
+
+				for i, node in ipairs(numbers_of(rec)) do
+					nodes[i] = { node.value, node.time, node.etime, node.expanding, node.shrink, node.ws, node.crit }
+				end
+
+				out[#out + 1] = { rec.in_view, rec.node, rec.ax, rec.ay, rec.az, rec.d2, rec.n_num, nodes }
+				index[rec] = #out
+			end
+		end
+
+		for i = 1, st.n_seen do
+			out.seen[i] = index[st.seen[i]]
+		end
+
+		for _, name in ipairs(SCENE_COUNTERS) do
+			out[name] = st[name]
+		end
+
+		out.camera = { st.cx, st.cy, st.cz }
+
+		return out
+	end
+
+	return scene
+end
+
+-- The calls of a frame without their layers, which are taken out.
+local function without_layers(draws)
+	for i = 1, #draws do
+		draws[i].pos[3] = 0
+	end
+
+	return draws
+end
+
+test("the nearest on top: random fights make the same calls in the same order as in the records' order, but for the layers, and leave everything as it does", function(t)
+	local calls, drawn, most = 0, 0, 0
+	local reached = {}
+
+	-- Counts what a frame that drew something had in it.
+	local function reach(scene)
+		local options, first = scene.options, {}
+
+		first["outline " .. options.outline] = true
+		first["scale " .. string.format("%.2f", scene.st.P)] = true
+		first["start layer " .. scene.start_layer] = true
+		first[options.text and "texts" or "no texts"] = true
+		first[options.grid and "slots" or "no slots"] = true
+		first["no font"] = options.no_font
+
+		for i, rec in ipairs(scene.entries) do
+			local groups = {}
+
+			for _, part in ipairs(scene.records[i].parts) do
+				groups[part.group] = true
+				first["shield"] = first["shield"] or part.layer == 5 and part.group == "bar"
+				first["ghost"] = first["ghost"] or part.layer == 2 and part.group == "bar"
+			end
+
+			first["text only"] = first["text only"] or groups.texts and not groups.bar and not groups.slots
+			first["slots only"] = first["slots only"] or groups.slots and not groups.bar and not groups.texts
+			first["dying"] = first["dying"] or rec.dying
+			first["fading"] = first["fading"] or rec.alpha < 1
+			first["more than four numbers"] = first["more than four numbers"] or groups.texts and rec.n_num > 4
+
+			if options.grid and groups.slots then
+				first["the dark edge"] = first["the dark edge"] or rec.grid.edge ~= false
+
+				for j = 1, rec.g_n do
+					first["a pulsing icon"] = first["a pulsing icon"] or rec.grid.slots[j].warn and rec.grid.slots[j].mat and not rec.dying
+				end
+			end
+		end
+
+		for name, yes in pairs(first) do
+			reached[name] = (reached[name] or 0) + (yes and 1 or 0)
+		end
+	end
+
+	for seed = 1, 60 do
+		local records = seed % 3 == 0 and 90 or nil
+		local plain, nearest = new_scene(t, seed, false, records), new_scene(t, seed, true, records)
+
+		for frame = 1, 8 do
+			local where = string.format("fight %d, frame %d", seed, frame)
+
+			plain:draw()
+			nearest:draw()
+
+			-- The records' order, call by call: it also shows which record each call belongs to.
+			stacking(t).check_spawn_order(t, plain.e.draws, plain.records, plain.start_layer, where)
+			t.same(nearest.e.counts, plain.e.counts, where .. ": the engine calls")
+			t.same(nearest.placed, plain.placed, where .. ": the records placed, in their order")
+			t.same(without_layers(nearest.e.draws), without_layers(plain.e.draws), where)
+			t.same(nearest:left_behind(), plain:left_behind(), where .. ": after the frame")
+			t.eq(nearest.st.n_drawn, #nearest.entries, where .. ": records drawn")
+
+			if plain.entries[1] then
+				reach(plain)
+			end
+
+			calls, drawn, most = calls + #plain.e.draws, drawn + #plain.entries, math.max(most, #plain.entries)
+		end
+	end
+
+	t.ok(drawn > 5000 and calls > 40000 and most > 31, string.format("%d records and %d calls drawn, up to %d a frame", drawn, calls, most))
+
+	-- What the fights must reach, each in 15 frames or more.
+	for _, name in ipairs({ "outline 0", "outline 1", "outline 2", "scale 0.75", "scale 1.00", "scale 1.33", "scale 2.00", "start layer 0",
+		"start layer 7", "start layer 250", "texts", "no texts", "slots", "no slots", "no font", "shield", "ghost", "text only", "slots only", "dying", "fading",
+		"more than four numbers", "the dark edge", "a pulsing icon" }) do
+		t.ok((reached[name] or 0) >= 15, name .. ": in " .. tostring(reached[name]) .. " frames")
+	end
+end)
+
+test("the nearest on top: in random fights a farther record's bar, texts and slots lie below the nearer ones', and every bar below every text and slot", function(t)
+	local shared, alone, empty = 0, 0, 0
+	-- Next to each other, the farther one with this many damage numbers and the nearer one with a text or slot to
+	-- cover: such pairs by the farther one's numbers, those where it has all that fit its share or more by the
+	-- share, and those in which both have 5 to 14.
+	local by_numbers, by_share, both = {}, {}, 0
+
+	local function look_at_neighbours(scene, ranks)
+		local m = #ranks
+		local share = stacking(t).share(m)
+
+		for rank = 2, m < 30 and m or 28 do
+			local covers = false
+			local counts = { 0, 0 }
+
+			for i = 0, 1 do
+				for _, part in ipairs(scene.records[ranks[rank - i]].parts) do
+					counts[i + 1] = counts[i + 1] + (part.age and 1 or 0)
+					covers = covers or i == 1 and part.group ~= "bar"
+				end
+			end
+
+			local n, nearer = counts[1], counts[2]
+
+			if covers and n > 0 then
+				by_numbers[n] = (by_numbers[n] or 0) + 1
+				both = both + (n >= 5 and n <= 14 and nearer >= 5 and nearer <= 14 and 1 or 0)
+
+				if n >= share then
+					by_share[share] = (by_share[share] or 0) + 1
+				end
+			end
+		end
+	end
+
+	for seed = 1, 90 do
+		local scene = new_scene(t, 1000 + seed, true, seed % 3 == 0 and 90 or nil)
+
+		for frame = 1, 10 do
+			local where = string.format("fight %d, frame %d", seed, frame)
+			local before = scene.st.n_order
+
+			scene:draw()
+			look_at_neighbours(scene, (stacking(t).check(t, scene.e.draws, scene.records, scene.start_layer, where)))
+
+			if scene.entries[1] then
+				stacking(t).check_list(t, scene.st, scene.entries, scene.peak, where)
+			else
+				-- Nothing drawn: the last list may wait for the next frame, but holds nothing more.
+				t.eq(#scene.e.draws, 0, where)
+				t.ok(scene.st.n_order <= before, where)
+				stacking(t).check_rest(t, scene.st, before, scene.peak, where)
+				empty = empty + 1
+			end
+
+			shared = shared + (#scene.entries > 29 and 1 or 0)
+			alone = alone + (#scene.entries == 1 and 1 or 0)
+		end
+	end
+
+	t.ok(shared > 50 and alone > 0 and empty > 20, string.format("%d frames past the places, %d with one record, %d with none", shared, alone, empty))
+	t.ok(both > 1000, "neighbours with 5 to 14 damage numbers each: " .. both)
+
+	for n = 5, 14 do
+		t.ok((by_numbers[n] or 0) >= 100, string.format("neighbours, the farther one with %d damage numbers: %s", n, tostring(by_numbers[n])))
+	end
+
+	for share = 4, 12 do
+		t.ok((by_share[share] or 0) >= 20, string.format("neighbours, the farther one filling a share of %d: %s", share, tostring(by_share[share])))
+	end
+end)
+
+-- A record with a part of every kind: `count` damage numbers, a DPS report, a label, a bar with a background, a
+-- ghost and a shield line, and two slots, the second with the dark edge.
+local function full_record(e, env, template, x, y, count)
+	local rec = geometry(record(env, x, y, 2, { w_s = 40, dps_text = "5 DPS", label = "Flak Armour" }), 0.5, 0.7)
+	local specs = {}
+
+	for i = 1, count or 1 do
+		specs[i] = { value = i }
+	end
+
+	give(e, rec, specs)
+
+	return give_grid(template, rec, { { mat = ICON, txt = "2" }, { mat = ICON_2, txt = "9", edge = true } })
+end
+
+-- The layers of a frame's calls, per record of `records`.
+local function layers_of(t, e, records, options, start_layer)
+	local list = {}
+
+	for i, rec in ipairs(records) do
+		list[i] = { parts = stacking(t).parts_of(rec, options) }
+	end
+
+	local calls, out = stacking(t).split(t, e.draws, list, start_layer or 0, "layers"), {}
+
+	for i = 1, #list do
+		out[i] = {}
+
+		for k, call in ipairs(calls[i]) do
+			out[i][k] = call.z
+		end
+	end
+
+	return out
+end
+
+test("the nearest on top: the layers of two overlapping healthbars, whichever appeared first; one alone, and Outlined numbers", function(t)
+	local Draw, st, e, env, template = new_text_draw(t)
+	local _, Layout = template.get_status()
+	local near_one, far_one = full_record(e, env, template, 0, 8), full_record(e, env, template, 0.1, 12)
+	local options = { text = true, grid = true }
+
+	st.nearest = true
+
+	-- Two records: bars from layer 3 on, 6 each, up to 14, then from 15 on texts and slots, 12 each. The number,
+	-- the DPS report and the label; background, ghost, fill, shield line and end cap; an icon and its number, the
+	-- dark edge, its icon and its number.
+	local far_layers = { 15, 15, 15, 3, 5, 6, 8, 7, 17, 18, 16, 16, 16, 16, 17, 18 }
+	local near_layers = { 27, 27, 27, 9, 11, 12, 14, 13, 29, 30, 28, 28, 28, 28, 29, 30 }
+
+	draw_grid(Draw, st, e, { near_one, far_one }, nil, nil, true)
+	t.same(layers_of(t, e, { near_one, far_one }, options), { near_layers, far_layers }, "the nearer one appeared first")
+	draw_grid(Draw, st, e, { far_one, near_one }, nil, settings({ start_layer = 7 }), true)
+	t.same(layers_of(t, e, { far_one, near_one }, options, 7), { far_layers, near_layers }, "the farther one first, the start layer once")
+	draw_grid(Draw, st, e, { far_one, near_one }, nil, { scale = 1, inverse_scale = 1 }, true)
+	t.same(layers_of(t, e, { far_one, near_one }, options), { far_layers, near_layers }, "no start layer")
+
+	-- They change places: in that very frame.
+	near_one.unit.y, far_one.unit.y = 12, 8
+	draw_grid(Draw, st, e, { near_one, far_one }, nil, nil, true)
+	t.same(layers_of(t, e, { near_one, far_one }, options), { far_layers, near_layers }, "the other way round now")
+	near_one.unit.y, far_one.unit.y = 8, 12
+
+	-- Outlined numbers: the icons a layer lower, the dark edge below them, and between icon and number the shadow
+	-- or the four copies.
+	Layout.OUTLINE = 1
+	st.soft_shadow_material = function()
+		return "soft"
+	end
+	options.outline = 1
+	draw_grid(Draw, st, e, { far_one, near_one }, nil, nil, true)
+	t.same(layers_of(t, e, { far_one, near_one }, options), {
+		{ 15, 15, 15, 3, 5, 6, 8, 7, 16, 17, 18, 15, 15, 15, 15, 16, 17, 18 },
+		{ 27, 27, 27, 9, 11, 12, 14, 13, 28, 29, 30, 27, 27, 27, 27, 28, 29, 30 },
+	}, "a soft shadow")
+	Layout.OUTLINE = 2
+	options.outline = 2
+	draw_grid(Draw, st, e, { far_one }, nil, nil, true)
+	t.same(layers_of(t, e, { far_one }, options), {
+		{ 9, 9, 9, 3, 5, 6, 8, 7, 10, 11, 11, 11, 11, 12, 9, 9, 9, 9, 10, 11, 11, 11, 11, 12 },
+	}, "a full edge")
+	Layout.OUTLINE = 0
+	options.outline = 0
+
+	-- One alone: its bar where it is without the setting, its texts and slots right above.
+	draw_grid(Draw, st, e, { near_one }, nil, nil, true)
+	t.same(layers_of(t, e, { near_one }, options), { { 9, 9, 9, 3, 5, 6, 8, 7, 11, 12, 10, 10, 10, 10, 11, 12 } }, "one alone")
+
+	-- Off again: the records' order.
+	st.nearest = false
+	draw_grid(Draw, st, e, { near_one, far_one }, nil, nil, true)
+	t.same(layers_of(t, e, { near_one, far_one }, options), {
+		{ 5, 5, 5, 3, 5, 6, 8, 7, 13, 14, 12, 12, 12, 12, 13, 14 },
+		{ 15, 15, 15, 13, 15, 16, 18, 17, 23, 24, 22, 22, 22, 22, 23, 24 },
+	}, "in the records' order")
+end)
+
+-- The layers of a record's texts and slots by the number of records drawn: the 301 the HUD's panels leave, less 3
+-- and 6 a bar, divided among them, at most 12 each. From 29 records on, their number of places, always 4.
+local SHARES = { 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 11, 10, 9, 8, 8, 7, 6, 6, 5, 5, 5, 4, 4 }
+
+test("the nearest on top: 1 to 160 records: 29 have places of their own, beyond that the farthest share the lowest; each gets the layers the bars leave, 12 at most, and with as many damage numbers nothing reaches the HUD's panels", function(t)
+	local Draw, st, e, env, template = new_text_draw(t)
+	local options = { text = true, grid = true }
+	local all, highest = {}, 0
+	local counts, n_numbers = {}, 0
+
+	-- From the farthest to the nearest and back, so that the list has to turn round; every bar on the screen's
+	-- middle.
+	for i = 1, 160 do
+		all[i] = full_record(e, env, template, 0, 24.5 - i * 0.14)
+		counts[i] = i
+	end
+
+	-- And fewer again.
+	for _, count in ipairs({ 129, 30, 29, 28, 17, 16, 3, 1 }) do
+		counts[#counts + 1] = count
+	end
+
+	st.nearest = true
+
+	for _, count in ipairs(counts) do
+		local where = count .. " records"
+		local share = SHARES[math.min(count, 29)]
+		local recs, records = {}, {}
+
+		t.eq(stacking(t).share(count), share, where .. ": the support file's share")
+
+		-- As many damage numbers each as fit its layers.
+		if share ~= n_numbers then
+			local specs = {}
+
+			for i = 1, share do
+				specs[i] = { value = i }
+			end
+
+			for i = 1, 160 do
+				give(e, all[i], specs)
+			end
+
+			n_numbers = share
+		end
+
+		for i = 1, count do
+			-- The farthest first for an even count, the nearest first for an odd one.
+			recs[i] = all[count % 2 == 0 and i or count + 1 - i]
+			records[i] = { parts = stacking(t).parts_of(recs[i], options), d2 = distance_sq(e, template, recs[i]) }
+		end
+
+		draw_grid(Draw, st, e, recs, nil, nil, true)
+
+		local ranks, calls = stacking(t).check(t, e.draws, records, 0, where)
+		local own = math.min(count, 29)
+
+		stacking(t).check_list(t, st, recs, 160, where)
+
+		-- Each record's calls: its numbers from the 1st on, the DPS report, the label, the background, the ghost and
+		-- the fill, and the last number of its slots the last.
+		local function first_number(rank)
+			return calls[ranks[rank]][1].z
+		end
+
+		local function fill(rank)
+			return calls[ranks[rank]][share + 5].z
+		end
+
+		local function last(rank)
+			local own_calls = calls[ranks[rank]]
+
+			return own_calls[#own_calls].z
+		end
+
+		local top = 3 + 6 * own
+
+		t.eq(fill(1), 6 + 6 * (own - 1), where .. ": the nearest one's fill")
+		t.eq(fill(count), 6, where .. ": the farthest one's fill")
+		t.eq(first_number(1), top + share * (own - 1), where .. ": the nearest one's number")
+		t.eq(first_number(count), top, where .. ": the farthest one's number")
+		t.eq(last(1), top + share * (own - 1) + 3, where .. ": the nearest one's stack number")
+
+		-- One layer per place: the 29th and all beyond it share the lowest.
+		for rank = 2, count do
+			local step = rank <= own and 1 or 0
+
+			t.eq(fill(rank - 1) - fill(rank), 6 * step, where .. ": the bar of the " .. rank .. ". nearest")
+			t.eq(first_number(rank - 1) - first_number(rank), share * step, where .. ": the numbers of the " .. rank .. ". nearest")
+		end
+
+		for i = 1, #e.draws do
+			highest = math.max(highest, e.draws[i].pos[3])
+		end
+
+		t.eq(calls[ranks[1]][share].z, top + share * own - 1, where .. ": the nearest one's oldest number, the highest layer")
+	end
+
+	-- 27 records of 6 + 5 layers from layer 3 on.
+	t.eq(highest, 299, "as high as it gets")
+end)
+
+test("the nearest on top: damage numbers beyond a record's share reach into the next nearer one's layers, those within it don't", function(t)
+	local Draw, st, e, env, template = new_text_draw(t)
+	local options = { text = true, grid = true }
+	local specs = {}
+
+	st.nearest = true
+
+	for i = 1, 16 do
+		specs[i] = { value = i }
+	end
+
+	-- Two: the farther one's texts and slots from 15 on, the nearer one's from 27 on (its number, DPS report and
+	-- label), its icons at 29 and its stack numbers at 30. The farther one's 13th number shares the label's layer, the
+	-- 14th lies over it and shares the dark edge's, the 15th shares the icons', and the 16th the stack numbers'.
+	local near_one, far_one = full_record(e, env, template, 0, 8), full_record(e, env, template, 0.1, 12)
+
+	give(e, far_one, specs)
+
+	local parts = { { parts = stacking(t).parts_of(near_one, options), d2 = 1 }, { parts = stacking(t).parts_of(far_one, options), d2 = 2 } }
+
+	draw_grid(Draw, st, e, { near_one, far_one }, nil, nil, true)
+
+	local layers = layers_of(t, e, { near_one, far_one }, options)
+
+	t.same({ unpack(layers[1], 1, 3) }, { 27, 27, 27 }, "the nearer one's number, DPS report and label")
+	t.same({ unpack(layers[1], 9) }, { 29, 30, 28, 28, 28, 28, 29, 30 }, "its slots")
+	t.same({ unpack(layers[2], 1, 16) }, { 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 }, "the farther one's numbers, the newest first")
+
+	-- As the support file finds it, whatever the share.
+	t.same(stacking(t).first_over(stacking(t).check(t, e.draws, parts, 0, "two")), { [2] = 13 }, "the first over the nearer one's label")
+
+	-- One number fewer than reaches it.
+	give(e, far_one, { unpack(specs, 1, 12) })
+	parts[2].parts = stacking(t).parts_of(far_one, options)
+	draw_grid(Draw, st, e, { near_one, far_one }, nil, nil, true)
+	t.same(stacking(t).first_over(stacking(t).check(t, e.draws, parts, 0, "12 numbers")), { [2] = false })
+
+	-- 29 and more: shares of 4, so a fifth number does it, and the nearest one's 13th reaches the HUD's panels.
+	for _, count in ipairs({ 29, 40 }) do
+		local recs, records = {}, {}
+
+		for i = 1, count do
+			recs[i] = full_record(e, env, template, 0, 6 + 0.4 * i)
+			give(e, recs[i], { unpack(specs, 1, i == 1 and 13 or i % 2 == 0 and 4 or 5) })
+			records[i] = { parts = stacking(t).parts_of(recs[i], options), d2 = distance_sq(e, template, recs[i]) }
+		end
+
+		draw_grid(Draw, st, e, recs, nil, nil, true)
+
+		local ranks, calls = stacking(t).check(t, e.draws, records, 0, count .. " records")
+		local first = stacking(t).first_over(ranks, calls)
+
+		for i = 2, count == 29 and 29 or 28 do
+			t.eq(first[i], i % 2 == 1 and 5 or false, count .. " records, the " .. i .. ". nearest")
+		end
+
+		t.same({ calls[1][4].z, calls[1][12].z, calls[1][13].z }, { 292, 300, 301 }, count .. " records: the nearest one's numbers")
+	end
+end)
+
+-- A healthbar with a background, a ghost and one slot, for scenes of many frames: 6 calls, the fill the third.
+local function walker(env, template, x, y)
+	return give_grid(template, geometry(record(env, x, y, 2), 0.5, 0.6), { { mat = ICON, txt = "3" } })
+end
+
+-- One frame of `recs` with the nearest on top, checked: the order of the very frame, and the list. Returns the
+-- layer of each record's fill, by record.
+local function walk_frame(t, Draw, st, e, template, recs, where)
+	local options, records, entries = { grid = true }, {}, {}
+
+	for i = 1, #recs do
+		records[i] = { parts = stacking(t).parts_of(recs[i], options), d2 = distance_sq(e, template, recs[i]) }
+	end
+
+	draw_grid(Draw, st, e, recs)
+
+	for i = 1, #recs do
+		t.ok(recs[i].in_view, where .. ": in view")
+		entries[i] = recs[i]
+	end
+
+	stacking(t).check(t, e.draws, records, 0, where)
+	stacking(t).check_list(t, st, entries, math.huge, where)
+
+	local fills = {}
+
+	for i = 1, #recs do
+		fills[recs[i]] = e.draws[(i - 1) * 6 + 3].pos[3]
+	end
+
+	return fills
+end
+
+test("the nearest on top: enemies that walk past each other are in the right order in every frame", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local recs, changes = {}, 0
+	local before = {}
+
+	st.nearest = true
+
+	-- 24 enemies on ellipses of their own around a point in front of the camera, at speeds of their own (up to
+	-- 7.5 m/s), and a camera that walks among them.
+	for i = 1, 24 do
+		recs[i] = walker(env, template, 0, 12)
+	end
+
+	for frame = 1, 900 do
+		local now = frame / 60
+
+		for i = 1, 24 do
+			local angle = now * (0.3 + 0.05 * i) * (i % 2 == 0 and 1 or -1) + i
+
+			recs[i].unit.x = (1 + i % 5) * math.cos(angle)
+			recs[i].unit.y = 13 + (2 + i % 4) * math.sin(angle)
+		end
+
+		e.camera.pos[1], e.camera.pos[2] = math.sin(now), 1.5 * math.cos(now * 0.7)
+
+		local fills = walk_frame(t, Draw, st, e, template, recs, "frame " .. frame)
+
+		for _, rec in ipairs(recs) do
+			changes = changes + (before[rec] and before[rec] ~= fills[rec] and 1 or 0)
+		end
+
+		before = fills
+	end
+
+	t.ok(changes > 1000, "healthbars that changed their layer: " .. changes)
+end)
+
+test("the nearest on top: equally near enemies keep their order, whoever passes between them, and a tie changes nothing", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local left, right = walker(env, template, -1.5, 10), walker(env, template, 1.5, 10)
+	local others = {}
+
+	st.nearest = true
+
+	for i = 1, 6 do
+		others[i] = walker(env, template, 0, 10)
+	end
+
+	-- Two enemies in one place each, mirrored, so their distances are the same number in every frame, while six
+	-- others walk through between them and in front of and behind them, the camera walks to and fro, and the pair
+	-- stands anywhere among the records.
+	local fills, on_top
+
+	for frame = 1, 600 do
+		local recs = {}
+
+		for i = 1, 6 do
+			others[i].unit.x = 0.4 * i - 1.4
+			others[i].unit.y = 10 + 3 * math.sin(frame * 0.02 * i)
+		end
+
+		e.camera.pos[2] = math.sin(frame * 0.05)
+
+		for i = 1, 3 do
+			recs[i] = others[i]
+		end
+
+		recs[4], recs[5] = left, right
+
+		-- The others come and go.
+		for i = 4, 6 do
+			if (frame + 40 * i) % 120 > 30 then
+				recs[#recs + 1] = others[i]
+			end
+		end
+
+		fills = walk_frame(t, Draw, st, e, template, recs, "frame " .. frame)
+		t.eq(left.d2, right.d2, "frame " .. frame .. ": equally near")
+		on_top = on_top or fills[left] > fills[right] and left or right
+		t.ok(fills[on_top] > fills[on_top == left and right or left], "frame " .. frame .. ": the same one on top")
+	end
+
+	-- Two that are new in the same frame: the one that appeared first.
+	t.eq(on_top, left)
+
+	-- One comes nearer, gets on top and stays there when the other is as near again, and the same the other way,
+	-- whichever appeared first (seq, as the records number their enemies).
+	local pair = { left, right }
+
+	left.seq, right.seq = 1, 2
+
+	for _, case in ipairs({ { right, 9.5, right, "nearer" }, { right, 10, right, "a tie again" }, { left, 9.999, left, "a millimetre nearer" },
+		{ left, 10, left, "and a tie again" }, { left, 10.001, right, "a millimetre farther" } }) do
+		case[1].unit.y = case[2]
+		fills = walk_frame(t, Draw, st, e, template, pair, case[4])
+		t.ok(fills[case[3]] > fills[case[3] == left and right or left], case[4])
+	end
+end)
+
+test("the nearest on top: standing enemies keep every layer from frame to frame, and their order while others come, go and walk", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local standing, walking, all = {}, {}, {}
+
+	st.nearest = true
+
+	-- Some of them equally near: the pairs to the left and right.
+	for i = 1, 14 do
+		standing[i] = walker(env, template, (i % 2 == 0 and 1 or -1) * math.ceil(i / 2) * 0.4, 9 + math.ceil(i / 2) % 4)
+		all[#all + 1] = standing[i]
+
+		if i <= 8 then
+			walking[i] = walker(env, template, 0.3 * i - 1, 8 + i * 0.7)
+			all[#all + 1] = walking[i]
+		end
+	end
+
+	local first = walk_frame(t, Draw, st, e, template, all, "first frame")
+
+	for frame = 1, 60 do
+		t.same(walk_frame(t, Draw, st, e, template, all, "standing, frame " .. frame), first, "nobody moves, frame " .. frame)
+	end
+
+	for frame = 1, 400 do
+		local recs = {}
+
+		for i, rec in ipairs(all) do
+			local walks = false
+
+			for k = 1, 8 do
+				walks = walks or rec == walking[k] and k
+			end
+
+			if walks then
+				rec.unit.y = 11 + 3 * math.cos(frame * 0.03 + walks)
+			end
+
+			-- A walker is gone for a while now and then.
+			if not walks or (frame + 31 * walks) % 150 > 40 then
+				recs[#recs + 1] = rec
+			end
+		end
+
+		local fills = walk_frame(t, Draw, st, e, template, recs, "frame " .. frame)
+
+		for a = 1, 13 do
+			for b = a + 1, 14 do
+				if (fills[standing[a]] > fills[standing[b]]) ~= (first[standing[a]] > first[standing[b]]) then
+					t.fail(string.format("frame %d: the standing enemies %d and %d changed places", frame, a, b))
+				end
+			end
+		end
+	end
+end)
+
+test("the nearest on top: the list holds the records drawn, each once, as they appear, vanish, die, leave the view and come back, over a detach", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local a, b, c, d = walker(env, template, 0, 10), walker(env, template, 0.2, 12), walker(env, template, -0.2, 14), walker(env, template, 0.4, 16)
+	local peak = 0
+
+	st.nearest = true
+
+	local function frame(recs, drawn, where)
+		peak = math.max(peak, #drawn)
+		draw_grid(Draw, st, e, recs)
+		t.eq(st.n_drawn, #drawn, where)
+		t.eq(#e.draws, 6 * #drawn, where .. ": the calls")
+
+		if drawn[1] then
+			stacking(t).check_list(t, st, drawn, peak, where)
+		else
+			stacking(t).check_rest(t, st, peak, peak, where)
+		end
+
+		local fills = {}
+
+		for i = 1, #drawn do
+			fills[i] = e.draws[(i - 1) * 6 + 3].pos[3]
+		end
+
+		return fills
+	end
+
+	-- Layers: the fill of the farthest at 6, each nearer one's 6 higher.
+	t.same(frame({ a, b, c }, { a, b, c }, "three"), { 18, 12, 6 })
+	t.same(frame({ a, b, c, d }, { a, b, c, d }, "a fourth, behind"), { 24, 18, 12, 6 })
+	b.alpha = 0
+	t.same(frame({ a, b, c, d }, { a, c, d }, "one transparent"), { 18, 12, 6 })
+	b.alpha = 0.1
+	t.same(frame({ a, b, c, d }, { a, b, c, d }, "back in sight"), { 24, 18, 12, 6 })
+	a.unit.y = -5
+	t.same(frame({ a, b, c, d }, { b, c, d }, "behind the camera"), { 18, 12, 6 })
+	a.unit.y = 13
+	t.same(frame({ a, b, c, d }, { a, b, c, d }, "in view again, elsewhere"), { 18, 24, 12, 6 })
+	c.dying = true
+	env.G.ALIVE[c.unit] = nil
+	t.same(frame({ a, b, c, d }, { a, b, d }, "a dead one's body gone"), { 12, 18, 6 })
+	t.same(frame({ a, b, d }, { a, b, d }, "and its record"), { 12, 18, 6 })
+
+	-- Released and taken for another enemy between two frames, at the end of the records: the same table.
+	local reused = walker(env, template, 0, 9)
+
+	for k, v in pairs(reused) do
+		d[k] = v
+	end
+
+	t.same(frame({ a, b, d }, { a, b, d }, "an entry reused for another enemy"), { 6, 12, 18 })
+
+	-- Nobody in view, nobody at all: the list holds nothing twice when they are back.
+	e.camera.pos[2] = 200
+	t.same(frame({ a, b, d }, {}, "looking away"), {})
+	t.same(frame({}, {}, "no records"), {})
+	e.camera.pos[2] = 0
+	t.same(frame({ b, d }, { b, d }, "two are back"), { 6, 12 })
+	t.same(frame({ b }, { b }, "one"), { 6 })
+
+	-- In the records' order for a frame, in which one comes and one goes: the list is left alone, and right in
+	-- the first frame after it.
+	t.same(frame({ a, b, d }, { a, b, d }, "three again"), { 6, 12, 18 })
+	st.nearest = false
+	draw_grid(Draw, st, e, { c, a, d })
+	t.same({ e.draws[3].pos[3], e.draws[9].pos[3] }, { 6, 16 }, "in the records' order: 10 layers each, the dead one none")
+	st.nearest = true
+	t.same(frame({ a, d }, { a, d }, "the nearest on top again"), { 6, 12 })
+
+	-- A detach (the HUD is destroyed) lets go of every entry; the next HUD's first frame starts afresh, with other
+	-- records and with the same.
+	Draw.detach(st)
+	t.eq(st.n_order, 0)
+	stacking(t).check_rest(t, st, 0, peak, "detached")
+	t.same(frame({ b, d, a }, { b, d, a }, "the next HUD"), { 12, 18, 6 })
+	Draw.detach(st)
+	Draw.detach(st)
+	stacking(t).check_rest(t, st, 0, peak, "detached twice")
+	t.same(frame({ b }, { b }, "and the one after"), { 6 })
+end)
+
+test("the nearest on top: every record's numbers advance once a frame, drawn, transparent or a candidate's", function(t)
+	local Draw, st, e, env = new_text_draw(t)
+	local specs = { { value = 5, time = 0.4 }, { value = 6, time = 0.1, etime = 0.02, expanding = true } }
+	local drawn = give(e, record(env, 0, 10, 2), specs)
+	local text_only = give(e, record(env, 0.5, 11, 2, { bar_on = false }), specs)
+	local transparent = give(e, record(env, 1, 12, 2, { alpha = 0 }), specs)
+	local away = give(e, record(env, 0, -10, 2), specs)
+	local candidate = member(e, env, -1, 9, 2, specs)
+
+	st.nearest = true
+
+	for frame = 1, 5 do
+		draw_texts(Draw, st, e, { away, drawn, transparent, text_only }, 0.01, { candidate })
+		t.eq(st.n_texts, 4)
+
+		for name, rec in pairs({ drawn = drawn, text_only = text_only, transparent = transparent, candidate = candidate }) do
+			local newest, older = numbers_of(rec)[1], numbers_of(rec)[2]
+
+			t.near(newest.time, 0.1 + 0.01 * frame, 1e-12, name .. ", frame " .. frame)
+			t.near(newest.etime, 0.02 + 0.01 * frame, 1e-12, name .. ": its growth, frame " .. frame)
+			t.near(older.time, 0.4 + 0.01 * frame, 1e-12, name .. ": the older one, frame " .. frame)
+		end
+
+		t.eq(numbers_of(away)[1].time, 0.1, "out of view")
+	end
+
+	-- Run out: drawn once more, then gone.
+	numbers_of(drawn)[2].time = 3
+	draw_texts(Draw, st, e, { drawn }, 0.01)
+	t.eq(#calls_of(e, "text"), 2)
+	draw_texts(Draw, st, e, { drawn }, 0.01)
+	t.eq(#calls_of(e, "text"), 1)
+	t.eq(drawn.n_num, 1)
+end)
+
+-- ---------------------------------------------------------------------------
 -- Engine calls and allocation
 -- ---------------------------------------------------------------------------
 
@@ -3087,6 +4105,97 @@ end)
 -- world-marker template. The mod's folder has none since its core became HealthbarsCore.lua, so it
 -- is refused as a folder without that file is (the bench's stand-in tree), and so is an --oracle
 -- file without the template.
+-- The offline bench draws as the game does, the nearest on top; its option order=spawn is the runtime's
+-- development knob, for recordings that are compared with a tree or the world markers from before (compare.lua
+-- and the bench's README).
+test("the offline bench: order=spawn records the layers in the order in which the enemies appeared, the default the same calls with the nearest on top", function(t)
+	t.need_game_source()
+
+	local source = t.Env.game_source():gsub("[/\\]+$", "")
+	local folder = (os.getenv("TMPDIR") or os.getenv("TEMP") or os.getenv("TMP") or "/tmp"):gsub("[/\\]+$", "")
+	-- A name of its own, also when two runs of the tests start in the same second.
+	local path = string.format("%s/hb_order_%d_%s.txt", folder, os.time(), tostring({}):match("%x+$"))
+
+	local function bench(script, arguments)
+		local command = string.format("%s -joff %s %s 2>&1", quote(t.interpreter), quote(t.root .. "scripts/bench/healthbars/" .. script), arguments)
+
+		-- cmd.exe drops the outer quotes of a command line that starts with one.
+		if package.config:sub(1, 1) == "\\" then
+			command = '"' .. command .. '"'
+		end
+
+		local pipe = assert(io.popen(command, "r"))
+		local output = pipe:read("*a")
+
+		pipe:close()
+
+		return output
+	end
+
+	-- 60 frames after the bench's warm-up, each a list of calls: { the call without its layer, its layer }.
+	local function record_frames(order)
+		local output = bench("record.lua", string.format("--compare %s %s %s heavy status 60 renderer=r los=assume_clear %s", quote(path), quote(source),
+			quote(t.root .. "Healthbars"), order))
+		local file = t.ok(io.open(path, "rb"), "record.lua wrote nothing:\n" .. output)
+		local frames = {}
+
+		for line in file:lines() do
+			if line:find("^# frame") then
+				frames[#frames + 1] = {}
+			elseif frames[1] then
+				local head, layer, tail = line:match("^(.-{1=[^,}]+,2=[^,}]+,3=)([^}]+)(}.*)$")
+
+				t.ok(head, "a call without a position: " .. line)
+
+				local calls = frames[#frames]
+
+				calls[#calls + 1] = { head .. tail, tonumber(layer) }
+			end
+		end
+
+		file:close()
+		os.remove(path)
+
+		return frames
+	end
+
+	local spawn, nearest = record_frames("order=spawn"), record_frames("")
+	local calls, moved = 0, 0
+	local capped = 0
+
+	t.eq(#nearest, #spawn)
+
+	for f = 1, #spawn do
+		t.eq(#nearest[f], #spawn[f], "frame " .. f)
+
+		local bar = 0
+
+		for i = 1, #spawn[f] do
+			local was, now = spawn[f][i], nearest[f][i]
+
+			t.eq(now[1], was[1], "frame " .. f .. ", call " .. i)
+			calls = calls + 1
+			moved = moved + (now[2] ~= was[2] and 1 or 0)
+			t.ok(now[2] >= 3 and now[2] < 301, "frame " .. f .. ": layer " .. now[2])
+
+			-- The end caps, one a bar: with order=spawn 10 layers further for each, or more after a record without
+			-- one.
+			if was[1]:find("^bitmap content/ui/materials/bars/simple/end ") then
+				t.ok(was[2] % 10 == 7 and was[2] >= bar + 10 or bar == 307 and was[2] == 307 or bar == 0 and was[2] == 7,
+					"frame " .. f .. ": an end cap at layer " .. was[2] .. " after one at " .. bar)
+				bar = was[2]
+				capped = capped + 1
+			end
+		end
+	end
+
+	t.ok(#spawn >= 60 and capped > 300 and moved > calls / 2, string.format("%d frames, %d end caps, %d of %d calls at another layer", #spawn, capped, moved, calls))
+
+	local refused = bench("bench.lua", string.format("%s %s heavy bars 5 count order=nearest", quote(source), quote(t.root .. "Healthbars")))
+
+	t.ok(refused:find("order=default|spawn", 1, true) and not refused:find("mean_us", 1, true), "an unknown order is refused:\n" .. refused)
+end)
+
 test("parity.lua refuses the mod's folder (its core is HealthbarsCore.lua, no marker file), a folder without one and --oracle without a template", function(t)
 	t.need_game_source()
 

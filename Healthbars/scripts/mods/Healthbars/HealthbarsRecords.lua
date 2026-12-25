@@ -226,6 +226,11 @@ local function reset_entry(e)
 	e.ay = 0
 	e.az = 0
 	e.d2 = 0
+	e.px = 0
+	e.py = 0
+	e.pa = 0
+	e.place = 0
+	e.unlisted = false
 	-- A client's colours for the next damage number, from the attack reports with damage since the
 	-- last health change (on_report): the last one's weak spot, the critical hits of its poll OR'd,
 	-- and that poll's time (-1 = none). The host keeps none: hit_colour reads its health extension.
@@ -281,7 +286,7 @@ local function new_entry(st)
 		quiet_t = 0,
 		los = 0, los_on = false, los_blocked = false, los_age = 0, los_pend = false, los_pend_t = 0, los_t = -1,
 		los_stale = false,
-		node = 0, in_view = false, ax = 0, ay = 0, az = 0, d2 = 0,
+		node = 0, in_view = false, ax = 0, ay = 0, az = 0, d2 = 0, px = 0, py = 0, pa = 0, place = 0, unlisted = false,
 		hit_ws = false, hit_crit = false, hit_t = -1,
 		nums_on = false, num_head = false, n_num = 0, num_next = false,
 		label = false, label_zoned = false, zone = false, trev = -1, dps_text = false,
@@ -441,8 +446,9 @@ local function remove_numc(st, e)
 	e.ni = 0
 end
 
--- Inserts a record in seq order: bars overlap in spawn order, as markers overlap in their
--- insertion order [src hud_element_world_markers.lua:543-548]. O(records), at event rate.
+-- Inserts a record in seq order: the order of the draw calls and of the first rays, and without the draw's
+-- st.nearest also the one in which bars overlap, as markers overlap in their insertion order [src
+-- hud_element_world_markers.lua:543-548]. O(records), at event rate.
 local function insert_rec(st, e)
 	local recs = st.recs
 	local seq = e.seq
