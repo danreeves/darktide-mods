@@ -5658,7 +5658,7 @@ return {
 		t.ok(totals.unknown >= 5 and totals.off >= 5 and totals.joins >= 5, "ended by ? and by the setting: " .. counts)
 	end },
 
-	{ "Warn before effects end off, the default: no time of the five is read in any other display mode, no clock and no hit; turned off again it costs what it did before it was on (#160)",
+	{ "Warn before effects end off: no time of the five is read in any other display mode, no clock and no hit; turned off again it costs what it did before it was on (#160)",
 		function(t)
 		local Mutants, Settings = support(t, "status_mutants"), support(t, "settings")
 		local clock_reads = 0
@@ -5671,7 +5671,7 @@ return {
 		local Status = engine.Status
 		local displays = {}
 
-		t.eq(engine.env.settings.expiry_warning, false, "the default")
+		t.eq(engine.env.settings.expiry_warning, false, "off in these worlds")
 		t.eq(engine.env.settings.expiry_warning_seconds, 2, "the default")
 
 		for _, d in ipairs(Settings.describe(Settings.load(t.Env))) do

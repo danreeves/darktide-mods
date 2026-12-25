@@ -166,7 +166,9 @@ local DEFAULT_FEATURES = {
 	show_debuffs = true,
 }
 
--- The mod's settings with their defaults (DMF saves every default on first load), read once.
+-- The mod's settings with their defaults (DMF saves every default on first load), read once. But for Warn
+-- before effects end, which is on by default: off here, as in the oracles and the older engines these worlds
+-- are compared with, which have no such warning. The tests of the warning turn it on.
 local DEFAULTS
 
 local function defaults(t)
@@ -181,6 +183,8 @@ local function defaults(t)
 				DEFAULTS[d.id] = d.default
 			end
 		end
+
+		DEFAULTS.expiry_warning = false
 	end
 
 	return DEFAULTS

@@ -224,7 +224,7 @@ return {
 		t.same(added, { sanctification = true, sanctification_display = "stacks",
 			sanctification_color_option = "sanctification_color_option_one", warpfire_display = "stacks",
 			show_time_estimate_symbol = true, healthbar_width_scale = 100, outlined_numbers = "off",
-			expiry_warning = false, expiry_warning_seconds = 2 })
+			expiry_warning = true, expiry_warning_seconds = 2 })
 
 		local features = t.Env.new():load(MOD_DIR .. "HealthbarsEnemyFeatures.lua")
 
@@ -630,7 +630,7 @@ return {
 		end
 	end },
 
-	{ "Warn before effects end: a checkbox, off by default, the last of the page's General group, and under it a slider of 2 to 4 whole seconds, 2 by default (UT-03, #160)",
+	{ "Warn before effects end: a checkbox, on by default, the last of the page's General group, and under it a slider of 2 to 4 seconds in steps of 0.1, 2 by default (UT-03, #160)",
 		function(t)
 		local Settings, data = load(t)
 		local localization = load_localization(t)
@@ -641,10 +641,10 @@ return {
 		t.eq(group.setting_id, "dot_debuff_general_settings")
 		t.ok(group.sub_widgets[#group.sub_widgets] == checkbox, "the last of its group")
 		t.ok(parent == checkbox, "the slider is under the switch")
-		t.same(checkbox, { setting_id = "expiry_warning", type = "checkbox", default_value = false,
+		t.same(checkbox, { setting_id = "expiry_warning", type = "checkbox", default_value = true,
 			tooltip = "expiry_warning_tooltip", sub_widgets = { slider } })
 		t.same(slider, { setting_id = "expiry_warning_seconds", type = "numeric", default_value = 2, range = { 2, 4 },
-			step_size_value = 1, tooltip = "expiry_warning_seconds_tooltip" })
+			decimals_number = 1, step_size_value = 0.1, tooltip = "expiry_warning_seconds_tooltip" })
 
 		-- Every effect that can warn lasts longer than the slider's highest value, so none warns from its start on.
 		local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")

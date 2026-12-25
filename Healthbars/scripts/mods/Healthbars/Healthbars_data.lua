@@ -371,7 +371,7 @@ local widgets = {
 					{
 						setting_id = "expiry_warning",
 						type = "checkbox",
-						default_value = false,
+						default_value = true,
 						tooltip = "expiry_warning_tooltip",
 						sub_widgets = {
 							{
@@ -379,7 +379,8 @@ local widgets = {
 								type = "numeric",
 								default_value = 2,
 								range = { 2, 4 },
-								step_size_value = 1,
+								decimals_number = 1,
+								step_size_value = 0.1,
 								tooltip = "expiry_warning_seconds_tooltip",
 							},
 						},

@@ -1481,10 +1481,14 @@ function Mutants.warning_check(t, sources)
 			engine:set("expiry_warning_seconds", 3)
 			at(31.7, "the slider at 3", "", true)
 			at(32.1, "2.9 s left", "skullcrusher", true, "skullcrusher", 5032.1)
+			-- Its steps are 0.1 s; the page saves 2 + 7 x 0.1, not quite 2.7.
+			engine:set("expiry_warning_seconds", 2 + 7 * 0.1)
+			at(32.25, "2.75 s left, the slider at 2.7", "", true)
+			at(32.35, "2.65 s left, the slider at 2.7", "skullcrusher", true, "skullcrusher", 5032.35)
 			engine:set("expiry_warning_seconds", engine.UNSET)
-			at(32.2, "the slider without a saved value", "", true)
+			at(32.4, "the slider without a saved value", "", true)
 			engine:set("expiry_warning_seconds", "4")
-			at(32.3, "a damaged saved value", "", false)
+			at(32.5, "a damaged saved value", "", false)
 			at(33, "2 s left without a saved value", "skullcrusher", true, "skullcrusher", 5033)
 		end
 
@@ -1774,6 +1778,8 @@ Mutants.WARNING = {
 			"if want and S_SLOT[s] and ENABLED[i] and TEXT_KIND[i] == K_TIME then" } } },
 	{ name = "warning: the times are read without the buffs' progress",
 		edits = { { "\t\tif within and not PROGRESS_OFF then\n", "\t\tif within then\n" } } },
+	{ name = "warning: the slider's decimals are dropped",
+		edits = { { '(type(seconds) == "number" and seconds or 2)', '(type(seconds) == "number" and math_floor(seconds) or 2)' } } },
 	{ name = "warning: the slider is not read",
 		edits = { { '(type(seconds) == "number" and seconds or 2)', "2" } } },
 	{ name = "warning: on without a saved value",
