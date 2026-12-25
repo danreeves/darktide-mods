@@ -5,9 +5,10 @@
 -- (UT-20). Increment 14's (#159): Time (s) for Bleed, Burn and Toxin, Warpfire's display setting,
 -- every display default kept, and the setting's text in the 12 languages (UT-20). The checkbox for an
 -- estimate's "~": its place, default and tooltip, and both texts in the 12 languages. The healthbars'
--- width (#191): its place, range and step, and both texts in the 12 languages. The DoT and debuff page's
--- three groups, and the enemies' switches hidden while their feature is off under General. Each enemy's
--- settings under a heading with its name, and the enemies of a group sorted by it.
+-- width (#191): its place, range and step, and both texts in the 12 languages. The warning before an
+-- effect's end (#160): its switch and slider, and their texts in the 12 languages with each effect's name. The
+-- DoT and debuff page's three groups, and the enemies' switches hidden while their feature is off under
+-- General. Each enemy's settings under a heading with its name, and the enemies of a group sorted by it.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local LANGUAGES = { "en", "de", "it", "es", "pl", "pt-br", "ja", "ko", "zh-cn", "zh-tw", "ru", "fr" }
@@ -188,7 +189,7 @@ return {
 		end
 	end },
 
-	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~, the healthbars' width and each enemy's own, and Outlined numbers, with their defaults (UT-03)",
+	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~, the healthbars' width and each enemy's own, Outlined numbers, and the warning before an effect's end with its seconds, with their defaults (UT-03)",
 		function(t)
 		local Settings, data = load(t)
 		local released = {}
@@ -222,7 +223,8 @@ return {
 		t.same(own, { _own_healthbar_width = enemies, _healthbar_width = enemies }, "each enemy has both")
 		t.same(added, { sanctification = true, sanctification_display = "stacks",
 			sanctification_color_option = "sanctification_color_option_one", warpfire_display = "stacks",
-			show_time_estimate_symbol = true, healthbar_width_scale = 100, outlined_numbers = "off" })
+			show_time_estimate_symbol = true, healthbar_width_scale = 100, outlined_numbers = "off",
+			expiry_warning = false, expiry_warning_seconds = 2 })
 
 		local features = t.Env.new():load(MOD_DIR .. "HealthbarsEnemyFeatures.lua")
 
@@ -569,7 +571,7 @@ return {
 		end
 	end },
 
-	{ "the estimates' ~: a checkbox after DOT numbers only, the last of the page's General group, on by default, its title and tooltip in all 12 languages with each one's Time (s) and word for estimated (UT-03, UT-20)",
+	{ "the estimates' ~: a checkbox after DOT numbers only and before the warning's switch in the page's General group, on by default, its title and tooltip in all 12 languages with each one's Time (s) and word for estimated (UT-03, UT-20)",
 		function(t)
 		local Settings, data = load(t)
 		local localization = load_localization(t)
@@ -584,7 +586,7 @@ return {
 
 		t.eq(group.tab, localization.tab_dot_debuffs.en)
 		t.eq(siblings[at - 1].setting_id, "dot_numbers_only")
-		t.eq(siblings[at + 1], nil)
+		t.eq(siblings[at + 1].setting_id, "expiry_warning")
 		t.eq(group.setting_id, "dot_debuff_general_settings")
 		t.eq(checkbox.type, "checkbox")
 		t.eq(checkbox.default_value, true)
@@ -625,6 +627,132 @@ return {
 		-- Taiwan's own characters and words, not the mainland's.
 		for _, word in ipairs({ "时", "间", "显", "务", "标", "关", "闭", "项", "后", "数", "仅", "服务器", "服務器" }) do
 			t.eq((titles["zh-tw"] .. tooltips["zh-tw"]):find(word, 1, true), nil, "zh-tw: " .. word)
+		end
+	end },
+
+	{ "Warn before effects end: a checkbox, off by default, the last of the page's General group, and under it a slider of 2 to 4 whole seconds, 2 by default (UT-03, #160)",
+		function(t)
+		local Settings, data = load(t)
+		local localization = load_localization(t)
+		local checkbox, group = widget_of(Settings, data, "expiry_warning")
+		local slider, parent = widget_of(Settings, data, "expiry_warning_seconds")
+
+		t.eq(group.tab, localization.tab_dot_debuffs.en)
+		t.eq(group.setting_id, "dot_debuff_general_settings")
+		t.ok(group.sub_widgets[#group.sub_widgets] == checkbox, "the last of its group")
+		t.ok(parent == checkbox, "the slider is under the switch")
+		t.same(checkbox, { setting_id = "expiry_warning", type = "checkbox", default_value = false,
+			tooltip = "expiry_warning_tooltip", sub_widgets = { slider } })
+		t.same(slider, { setting_id = "expiry_warning_seconds", type = "numeric", default_value = 2, range = { 2, 4 },
+			step_size_value = 1, tooltip = "expiry_warning_seconds_tooltip" })
+
+		-- Every effect that can warn lasts longer than the slider's highest value, so none warns from its start on.
+		local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+		local templates = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua").templates
+		local sources = 0
+
+		for _, entry in ipairs(Engine.new(t).Status.REGISTRY) do
+			for _, source in ipairs(entry.warn and entry.sources or {}) do
+				local duration = templates[source[1]].duration
+
+				t.ok(duration == nil or duration > slider.range[2], source[1])
+				sources = sources + 1
+			end
+		end
+
+		t.eq(sources, 13, "the sources of the five effects")
+	end },
+
+	{ "Warn before effects end: the titles and tooltips of the switch and its slider in all 12 languages, no %, each effect that can warn named in the tooltip as in its display setting's title (UT-20, #160)",
+		function(t)
+		local localization = load_localization(t)
+		local TITLES_AS_WRITTEN = {
+			expiry_warning = {
+				en = "Warn before effects end", de = "Vor dem Ende von Effekten warnen",
+				it = "Avvisa prima della fine degli effetti", es = "Avisar antes de que terminen los efectos",
+				pl = "Ostrzegaj przed końcem efektów", ["pt-br"] = "Avisar antes do fim dos efeitos",
+				ja = "効果が切れる前に知らせる", ko = "효과가 끝나기 전에 알림", ["zh-cn"] = "效果结束前提醒",
+				["zh-tw"] = "效果結束前提醒", ru = "Предупреждать перед окончанием эффектов", fr = "Avertir avant la fin des effets",
+			},
+			expiry_warning_seconds = {
+				en = "Seconds before the end", de = "Sekunden vor dem Ende", it = "Secondi prima della fine",
+				es = "Segundos antes del final", pl = "Sekundy przed końcem", ["pt-br"] = "Segundos antes do fim",
+				ja = "終了までの秒数", ko = "끝나기 전 시간(초)", ["zh-cn"] = "提前秒数", ["zh-tw"] = "提前秒數",
+				ru = "Секунд до окончания", fr = "Secondes avant la fin",
+			},
+		}
+		-- The names that stay English in most languages.
+		local SKULL, THUNDER, SHOCK = "skullcrusher", "thunderstrike", "empyric shock"
+		-- Each effect's name, as both its display setting's title and the tooltip have it (the case and the
+		-- hyphens of German compounds aside).
+		local NAMES = {
+			en = { "brittleness", SKULL, THUNDER, SHOCK, "phosphor burn" },
+			de = { "sprödigkeit", SKULL, THUNDER, SHOCK, "phosphorbrand" },
+			it = { "fragilità", SKULL, THUNDER, SHOCK, "bruciatura al fosforo" },
+			es = { "fragilidad", SKULL, THUNDER, SHOCK, "quemadura de fósforo" },
+			pl = { "kruchości", SKULL, THUNDER, SHOCK, "podpalenia fosforowego" },
+			["pt-br"] = { "fragilidade", SKULL, THUNDER, SHOCK, "queimadura de fósforo" },
+			ja = { "脆弱性", "スカルクラッシャー", "サンダーストライク", "エンピリック・ショック", "燐光炎上" },
+			ko = { "취약성", "스컬크러셔", "썬더스트라이크", "엠피릭 쇼크", "인 화상" },
+			["zh-cn"] = { "脆弱", "碎颅者", "雷击", "亚空间震击", "磷火燃烧" },
+			["zh-tw"] = { "脆弱", "碎顱者", "雷擊", "亞空間震波", "磷火燃燒" },
+			ru = { "хрупкости", SKULL, THUNDER, SHOCK, "фосфорного горения" },
+			fr = { "fragilité", SKULL, THUNDER, SHOCK, "brûlure au phosphore" },
+		}
+		local ORDER = { "brittleness", "skullcrusher", "thunderstrike", "empyric_shock", "phosphor_burn" }
+		local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+		local displays, warning = {}, 0
+
+		-- The effects of the status engine's registry that can warn are the ones above.
+		for _, entry in ipairs(Engine.new(t).Status.REGISTRY) do
+			if entry.warn then
+				displays[entry.id] = entry.mode[1]
+				warning = warning + 1
+			end
+		end
+
+		t.eq(warning, #ORDER, "effects that can warn")
+
+		local function plain(text)
+			return (text:lower():gsub("%-", " "))
+		end
+
+		for _, lang in ipairs(LANGUAGES) do
+			for key, titles in pairs(TITLES_AS_WRITTEN) do
+				local title, tooltip = localization[key][lang], localization[key .. "_tooltip"][lang]
+
+				t.eq(title, titles[lang], key .. " " .. lang)
+				t.ok(type(tooltip) == "string" and #tooltip > #title, key .. " " .. lang .. ": the tooltip")
+				t.eq((title .. tooltip):find("%", 1, true), nil, key .. " " .. lang .. ": a %")
+
+				for other = 1, #LANGUAGES do
+					t.ok(LANGUAGES[other] == lang or localization[key .. "_tooltip"][LANGUAGES[other]] ~= tooltip,
+						key .. ": the same tooltip in " .. lang .. " and " .. LANGUAGES[other])
+				end
+			end
+
+			local tooltip = plain(localization.expiry_warning_tooltip[lang])
+
+			for k, id in ipairs(ORDER) do
+				local name = NAMES[lang][k]
+
+				t.ok(displays[id], id .. " can warn")
+				t.ok(tooltip:find(name, 1, true), lang .. ": the tooltip names " .. name)
+				t.ok(plain(localization[displays[id]][lang]):find(name, 1, true), lang .. ": " .. displays[id] .. " has " ..
+					name)
+			end
+
+			-- How long most of them last (the buff templates' 5 s), in the slider's tooltip.
+			t.ok(localization.expiry_warning_seconds_tooltip[lang]:find("5", 1, true), lang .. ": the 5 seconds")
+		end
+
+		-- Taiwan's own characters, not the mainland's.
+		for _, word in ipairs({ "时", "图", "标", "会", "让", "适", "显", "条", "领", "续", "伤", "层", "减", "数", "较", "击",
+			"结", "没", "动", "闪", "亚", "颅", "烧", "间", "从", "随", "几" }) do
+			for key in pairs(TITLES_AS_WRITTEN) do
+				t.eq((localization[key]["zh-tw"] .. localization[key .. "_tooltip"]["zh-tw"]):find(word, 1, true), nil,
+					"zh-tw, " .. key .. ": " .. word)
+			end
 		end
 	end },
 
@@ -711,7 +839,8 @@ return {
 
 		t.same(groups, {
 			{ "dot_debuff_general_settings", "tab_general",
-				{ "dot_text_font_size", "debuff_text_font_size", "outlined_numbers", "dot_numbers_only", "show_time_estimate_symbol" } },
+				{ "dot_text_font_size", "debuff_text_font_size", "outlined_numbers", "dot_numbers_only",
+					"show_time_estimate_symbol", "expiry_warning" } },
 			{ "dot_settings", false,
 				{ "bleed", "chordclaw_bleed", "burn", "phosphor_burn", "sanctification", "warpfire", "toxin" } },
 			{ "debuff_settings", false, { "brittleness_indicator", "electrocuted", "weapon_malfunction", "stagger",

@@ -43,7 +43,7 @@ Open the Healthbars page in the mod options.
 
 Healthbars uses the current Darktide Mod Framework settings system and organizes its options into three main sections:
 - **General** - general feature toggles, the healthbars' width, Psykhanium behavior, post-kill timing, and damage-number settings
-- **DoT & Debuffs** - in three groups: **General** (text sizes, **Outlined numbers**, **DOT numbers only**, the `~` of estimated times), **DoTs** (each DoT's switch and display mode, and the Warpfire and Sanctification colors) and **Debuffs** (each debuff's switch and, where it has one, its display mode)
+- **DoT & Debuffs** - in three groups: **General** (text sizes, **Outlined numbers**, **DOT numbers only**, the `~` of estimated times, **Warn before effects end**), **DoTs** (each DoT's switch and display mode, and the Warpfire and Sanctification colors) and **Debuffs** (each debuff's switch and, where it has one, its display mode)
 - **Enemies** - the enemies by group and name, each under its own heading with a switch and its feature controls
 
 The settings use native DMF groups and nested `sub_widgets`, so child settings are shown only when their parent option is enabled where applicable. An enemy's switch for a feature that is turned off in the **General** tab is hidden too (see [Enemy selection and per-enemy features](#enemy-selection-and-per-enemy-features)).
@@ -168,6 +168,11 @@ Both durations only apply while the enemy unit still exists in the world. Health
 - **Outlined numbers**: makes the numbers on the DoT and debuff indicators easier to read on light icons and in front of bright backgrounds, on healthbars and boss health bars. `Off` (default) leaves them as they are. `Soft shadow` puts a soft dark shadow behind each number and costs little performance. `Full edge` draws a dark edge around each number: the easiest to read, but it can cost noticeable performance in big fights, as every number is drawn five times. Damage numbers, DPS reports and info labels don't change.
 - **DOT numbers only**: hides eligible DOT icons and shows only their number, tinted with the DOT effect color. Effects explicitly configured as `Icon only`, and Phosphor Burn, retain their icon.
 - **Show ~ before estimated times**: in missions on Fatshark's servers, most `Time (s)` values are estimates, shown as `~8`. Turn this off to show only the number, `8`; an estimate then looks like an exact time. `?` stays either way. Default: on.
+- **Warn before effects end**: the icons of **Brittleness**, **Skullcrusher**, **Thunderstrike**, **Empyric Shock** and **Phosphor Burn** pulse, darker and brighter once a second, shortly before the effect ends, on healthbars and boss health bars. These effects lose everything at once, and a number of stacks or a percentage doesn't tell when. It works with every display option, `Icon only` included, and the number stays as it is. Default: off.
+  - **Seconds before the end**: how early the icons start to pulse. Range: `2-4`, default: `2`. Most of these effects last 5 seconds after the last hit, so with a high value the icons also pulse while you keep attacking.
+  - Other DoTs lose their stacks one by one, which their number shows, and don't get the warning. The other debuffs don't get it either: **Electrocuted**, **Weapon Malfunction**, **Increased damage taken** and **Melee damage taken** have no `Time (s)`, and **Stagger** has one only in the Psykhanium, solo play and games you host.
+  - Brittleness from several sources gives the warning only when at least half of the shown percentage is about to go.
+  - In missions the warning follows the same estimates as `Time (s)`, whatever the setting for `~`, so it can come too early, late or not at all where an estimate is off (see [Known issues](#known-issues)). The most common case: Skullcrusher and Thunderstrike at 8 stacks on large enemies such as Crushers, which not every hit staggers. There is no warning while the time is unknown (`?`).
 
 ### Stagger indicator
 
@@ -195,6 +200,7 @@ The vanilla boss indicators reuse the existing status settings:
 - Outlined numbers
 - DOT numbers only
 - Show ~ before estimated times
+- Warn before effects end
 - Warpfire and Sanctification colors
 
 ### Display modes (per effect)
@@ -372,6 +378,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
 - With **Literal Blight Marks** and three or more bosses, Literal Blight Marks logs an error of its own in every frame (the mod framework catches it) and places the top bars by its own spacing; Healthbars follows those places. After a mod reload, after Healthbars is disabled and enabled, or after the boss bar indicators are switched off and on, the smaller bars under a top bar (bars 3 and 4, and 5 and 6 with five or six bosses) sit below where the game's grudge marks would be instead of below Literal Blight Marks' lines for one update.
 
 ## Recent additions
+- Added **Warn before effects end**: the icons of Brittleness, Skullcrusher, Thunderstrike, Empyric Shock and Phosphor Burn pulse shortly before the effect ends. Off by default.
 - Added **Outlined numbers**: a soft shadow or a dark edge that makes the numbers on the DoT and debuff indicators easier to read. Off by default.
 - Numbers on the indicators no longer break into two lines at text sizes above the default `14`.
 - Added `Time (s)` to the display options of **Bleed**, **Burn** and **Toxin**, and a display setting for **Warpfire** with `Stacks` (as before) and `Time (s)`.
@@ -409,5 +416,4 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
 - Added a resync path so healthbars can recover more reliably for already-existing enemies when settings or marker state change.
 
 ## Future features
-- Optional visual "about to expire" cue, for example blinking or alpha fade, when remaining time is low.
 - Additional layout and readability options for players who prefer a cleaner or denser HUD.

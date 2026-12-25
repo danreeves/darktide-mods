@@ -19,7 +19,8 @@
 -- catches them on the engine alone (test_status.lua), the twin those marked `twin` on both
 -- renderers (test_r_parity.lua). Mutants.CLIENT change the timer model's client rules
 -- (increment 14), which the pair's host rules never run: client_check catches them on the engine
--- alone (test_status.lua).
+-- alone (test_status.lua). Mutants.WARNING change the warning before an effect's end (#160), which no
+-- scenario turns on: warning_check catches them on the engine alone (test_status.lua).
 
 local Mutants = {}
 
@@ -1214,6 +1215,584 @@ for _, mutant in ipairs(Mutants.QUIET) do
 	mutant.path, mutant.engine, mutant.check = STATUS, true, Mutants.quiet_check
 end
 
+-- The five effects the setting Warn before effects end is for (#160): the entry, a source of it with a stack
+-- count below its silent point (false: it has none) and at it, and the setting that turns it off.
+Mutants.WARNED = {
+	{ id = "phosphor_burn", name = "phosphor_burn", few = false, many = 1, toggle = "phosphor_burn" },
+	{ id = "brittleness", name = "rending_debuff", few = 4, many = 16, toggle = "brittleness_indicator" },
+	{ id = "skullcrusher", name = "increase_damage_received_while_staggered", few = 3, many = 8, toggle = "skullcrusher" },
+	{ id = "thunderstrike", name = "increase_impact_received_while_staggered", few = 3, many = 8,
+		toggle = "thunderstrike" },
+	{ id = "empyric_shock", name = "psyker_force_staff_quick_attack_debuff", few = 2, many = 5,
+		toggle = "empyric_shock" },
+}
+
+-- Brittleness from several sources, `within` the slider's seconds: { what, within, { { source, stacks, seconds
+-- left }, ... }, whether it warns }. The percent of a stack (fixtures/buff_templates.lua): rending_debuff and the
+-- saw's 2.5, rending_debuff_medium 10, rending_burn_debuff 1, the phosphor pistol's 15, the shotgun's 25, the Mortis
+-- grenade's 75 without an end.
+do
+	local REND, MEDIUM, FLAME, SAW = "rending_debuff", "rending_debuff_medium", "rending_burn_debuff", "saw_rending_debuff"
+	local PHOSPHOR, SHELL = "phosphor_rending_debuff", "shotgun_special_rending_debuff"
+	local GRENADE = "hordes_buff_grenade_explosion_applies_rending_debuff_effect"
+
+	Mutants.SHARES = {
+		{ "40 % that end beside 15 % that last", 2, { { REND, 16, 1 }, { PHOSPHOR, 1, 15 } }, true },
+		{ "1 % that ends beside 40 % that last", 2, { { FLAME, 1, 1 }, { REND, 16, 4.5 } }, false },
+		{ "40 % in their last frame beside 1 % that ends after them", 2, { { REND, 16, 0 }, { FLAME, 1, 1 } }, true },
+		{ "15 % that end beside 40 % that last", 2, { { REND, 16, 4.5 }, { PHOSPHOR, 1, 1 } }, false },
+		{ "exactly half, 20 of 40 %", 2, { { REND, 8, 1 }, { MEDIUM, 2, 4 } }, true },
+		{ "a little less than half, 17.5 of 37.5 %", 2, { { REND, 7, 1 }, { MEDIUM, 2, 4 } }, false },
+		{ "a little more than half, 22.5 of 42.5 %", 2, { { REND, 9, 1 }, { MEDIUM, 2, 4 } }, true },
+		-- Untimed: the Mortis grenade's 75 % stay.
+		{ "20 % that end beside the grenade's 75 %", 2, { { REND, 8, 1 }, { GRENADE, 1 } }, false },
+		{ "the grenade's 75 % alone", 4, { { GRENADE, 1 } }, false },
+		-- Above 100 % in sum, of which 100 show: 177.5 % that show as 100 and then as 75, 137.5 % that go down to 35
+		-- and to 55, 170 % of which 100 stay.
+		{ "102.5 % that end beside the grenade's 75 %", 2, { { REND, 16, 1 }, { SAW, 15, 1.5 }, { SHELL, 1, 0.5 },
+			{ GRENADE, 1 } }, false },
+		{ "102.5 % that end beside 35 % that last", 2, { { REND, 16, 1 }, { SAW, 15, 1.5 }, { SHELL, 1, 0.5 },
+			{ PHOSPHOR, 1, 9 }, { MEDIUM, 2, 4 } }, true },
+		{ "82.5 % that end beside 55 % that last", 2, { { REND, 16, 4.5 }, { PHOSPHOR, 1, 9 }, { SAW, 15, 1.5 },
+			{ SHELL, 1, 0.5 }, { MEDIUM, 2, 1 } }, false },
+		{ "20 % that end beside the grenade's 150 %", 2, { { MEDIUM, 2, 1 }, { GRENADE, 2 } }, false },
+		-- Stacks past the most that count (20 of the flame's).
+		{ "20 % of 40 stacks that end beside 30 % that last", 2, { { FLAME, 40, 1 }, { REND, 12, 4 } }, false },
+		{ "20 % that end beside 20 % of 40 stacks that last", 2, { { REND, 8, 1 }, { FLAME, 40, 4 } }, true },
+		-- Several that end, one after another.
+		{ "40 of 65 % within 2 s", 2, { { REND, 8, 1 }, { MEDIUM, 2, 1.9 }, { SHELL, 1, 2.5 } }, true },
+		{ "20 of 45 % within 2 s", 2, { { REND, 4, 1 }, { SAW, 4, 1.9 }, { SHELL, 1, 2.5 } }, false },
+		{ "all 45 % within 3 s", 3, { { REND, 4, 1 }, { SAW, 4, 1.9 }, { SHELL, 1, 2.5 } }, true },
+		{ "20 of 60 % within 3 s", 3, { { MEDIUM, 2, 2.9 }, { REND, 16, 3.1 } }, false },
+		{ "all 60 % within 4 s", 4, { { MEDIUM, 2, 2.9 }, { REND, 16, 3.1 } }, true },
+	}
+end
+
+-- One step of state `st` as the callers make it (HealthbarsRecords.lua's poll_due): Status.step, then
+-- Status.warn_step at the HUD's time `hud` (default: 5,000 s after the engine's) while the setting is on or a warning
+-- is. The slots are written after each. Returns whether warn_step marked them.
+function Mutants.warn_step(engine, st, fake, combo, hud)
+	local Status = engine.Status
+
+	engine:refresh()
+	Status.step(st, fake, "unit", combo or 3)
+	Status.mark_shown(st)
+
+	if Status.warn_within or st.warned then
+		Status.warn_step(st, hud or engine.env.t + 5000)
+	end
+
+	local marked = st.dirty
+
+	Status.mark_shown(st)
+
+	return marked
+end
+
+-- The ids of the entries of `st` that warn, in registry order.
+function Mutants.warnings(engine, st)
+	local ids = {}
+
+	for i = 1, engine.Status.COUNT do
+		if st.warn[i] then
+			ids[#ids + 1] = engine.Status.IDS[i]
+		end
+	end
+
+	return table.concat(ids, ",")
+end
+
+-- `stacks` stacks of `name` on `fake` with `left` seconds until they are gone at the engine's time (nil: a
+-- template without a duration; below 0: over for so long, on a client), in the fake's own timing: a drain with one
+-- stack goes with its first tick after the window.
+function Mutants.set_left(engine, fake, name, stacks, left)
+	local now, template = engine.env.t, engine.fixture.templates[name]
+
+	fake:set_stacks(name, stacks, now)
+
+	local buff = fake:instance(name)
+	local lasts = template.duration
+
+	if lasts then
+		if template.interval_stack_removal then
+			lasts = math.ceil(lasts / template.interval) * template.interval
+		end
+
+		buff.__d.start = now - (lasts - left)
+	end
+
+	fake:update(now)
+end
+
+-- The warning before an effect's end (the setting Warn before effects end, #160) of an engine loaded with `sources`
+-- (nil: the real one), worked out by hand: which effects have it, the seconds (exactly at them it is on), its start,
+-- what ends it and which of it marks the slots, a client's estimates and unknown times, Brittleness from several
+-- sources (Mutants.SHARES), the setting turned on, off and moved, whose hits a client reads for it, a state reused.
+-- Returns nil or the first problem; an error is a problem too.
+function Mutants.warning_check(t, sources)
+	local Engine = dofile(t.root .. "tests/Healthbars/support/status_engine.lua")
+	local put = Mutants.set_left
+	local SKULL = "increase_damage_received_while_staggered"
+	local problem
+
+	local function new(settings, options)
+		options = options or {}
+		options.sources, options.settings = sources, settings or { expiry_warning = true }
+
+		return Engine.new(t, options)
+	end
+
+	local function expect(what, actual, expected)
+		if problem == nil and actual ~= expected then
+			problem = string.format("%s: expected %s, got %s", what, tostring(expected), tostring(actual))
+		end
+	end
+
+	-- One step: the effects that warn after it, whether warn_step marked the slots and, for one of them (`id`), the
+	-- HUD's time its warning began.
+	local function step(engine, st, fake, what, warned, marked, id, since)
+		local did = Mutants.warn_step(engine, st, fake)
+
+		expect(what .. ": warns", Mutants.warnings(engine, st), warned)
+		expect(what .. ": st.warned", st.warned, warned ~= "")
+		expect(what .. ": marks the slots", did, marked)
+
+		if id then
+			expect(what .. ": since", st.warn[engine.index[id]], since)
+		end
+	end
+
+	local function run()
+		-- 1. Which effects have it, and each at 2, 3 and 4 s: on with exactly so many seconds left, off with a little
+		-- more, on a host.
+		do
+			local engine = new()
+			local ids = {}
+
+			for _, entry in ipairs(engine.Status.REGISTRY) do
+				ids[#ids + 1] = entry.warn and entry.id or nil
+			end
+
+			expect("the effects with a warning", table.concat(ids, ","),
+				"phosphor_burn,brittleness,skullcrusher,thunderstrike,empyric_shock")
+
+			for _, case in ipairs(Mutants.WARNED) do
+				for within = 2, 4 do
+					local fake, st = engine:fake({ expire = false }), engine:state()
+					local what = case.id .. " at " .. within .. " s"
+
+					engine:set("expiry_warning_seconds", within)
+					put(engine, fake, case.name, case.many, within + 0.01)
+					step(engine, st, fake, what .. ", a little more left", "", false)
+					-- Phosphor Burn's ticks are no exact binary fractions.
+					put(engine, fake, case.name, case.many, case.id == "phosphor_burn" and within - 0.01 or within)
+					step(engine, st, fake, what .. ", as much left", case.id, true, case.id, 5000)
+					put(engine, fake, case.name, case.many, 0.05)
+					step(engine, st, fake, what .. ", nearly over", case.id, false, case.id, 5000)
+				end
+			end
+		end
+
+		-- 2. Skullcrusher on a host, second by second: its start stays, a renewal, the end, a clear, its category or
+		-- its indicator off and the setting off end it, each once; a step without a change marks nothing.
+		do
+			local engine = new()
+			local fake, st = engine:fake(), engine:state()
+
+			local function at(now, what, ...)
+				engine:at(now, fake)
+				step(engine, st, fake, what .. " (" .. now .. " s)", ...)
+			end
+
+			for _, key in ipairs({ "warn", "warn_slot" }) do
+				expect("a new state's " .. key, #st[key], engine.Status.COUNT)
+			end
+
+			expect("a new state's warned", st.warned, false)
+			at(0, "nothing on the enemy", "", false)
+			fake:add(SKULL, 0, 3)
+			at(0, "just applied", "", false)
+			at(2.9, "2.1 s left", "", false)
+			at(3, "2 s left", "skullcrusher", true, "skullcrusher", 5003)
+			at(3.1, "still on", "skullcrusher", false, "skullcrusher", 5003)
+			at(4.9, "to the end", "skullcrusher", false, "skullcrusher", 5003)
+			fake:refresh(SKULL, 4.9)
+			at(5, "renewed", "", true)
+			at(5.1, "still renewed", "", false)
+			at(8, "again", "skullcrusher", true, "skullcrusher", 5008)
+			fake:add(SKULL, 8)
+			at(8.1, "a stack gained", "", true)
+			at(11.5, "again", "skullcrusher", true, "skullcrusher", 5011.5)
+			at(13.1, "over", "", true)
+			at(13.2, "still over", "", false)
+			fake:add(SKULL, 20, 2)
+			at(23.5, "another", "skullcrusher", true, "skullcrusher", 5023.5)
+
+			-- Beside another indicator, so the list does not empty.
+			fake:add("bleed", 23.5, 3)
+			at(23.6, "Bleed with it", "skullcrusher", false, "skullcrusher", 5023.5)
+			fake:remove(SKULL, 2)
+			at(23.7, "Bleed alone", "", true)
+			fake:add(SKULL, 20, 2)
+
+			-- The categories: none shown (Status.step clears), the DoTs alone, both.
+			at(23.8, "back", "skullcrusher", true, "skullcrusher", 5023.8)
+			engine:at(23.9, fake)
+			expect("no category marks the slots", Mutants.warn_step(engine, st, fake, 0), true)
+			expect("no category", Mutants.warnings(engine, st) .. tostring(st.warned), "false")
+			expect("still no category marks nothing", Mutants.warn_step(engine, st, fake, 0), false)
+			at(24, "both categories", "skullcrusher", true, "skullcrusher", 5024)
+			expect("the DoTs alone mark the slots", Mutants.warn_step(engine, st, fake, 2), true)
+			expect("the DoTs alone", Mutants.warnings(engine, st) .. tostring(st.warned), "false")
+			at(24.1, "both again", "skullcrusher", true, "skullcrusher", 5024.1)
+
+			-- Its indicator off and on.
+			engine:set("skullcrusher", false)
+			at(24.2, "its indicator off", "", true)
+			at(24.3, "still off", "", false)
+			engine:set("skullcrusher", true)
+			at(24.4, "its indicator on", "skullcrusher", true, "skullcrusher", 5024.4)
+
+			-- The setting off while it warns: st.warned stays until the next step, which ends it.
+			engine:set("expiry_warning", false)
+			engine:refresh()
+			expect("the setting off: within", engine.Status.warn_within, false)
+			expect("the setting off, before a step", st.warned, true)
+			at(24.5, "the setting off", "", true)
+			at(24.6, "still off", "", false)
+			expect("no time read", st.time[engine.index.skullcrusher], false)
+			engine:set("expiry_warning", engine.UNSET)
+			at(24.7, "without a saved value", "", false)
+			engine:set("expiry_warning", true)
+			at(24.8, "the setting on", "skullcrusher", true, "skullcrusher", 5024.8)
+
+			-- A state reused is as new.
+			st.warn_slot[engine.index.skullcrusher] = 9
+			engine.Status.reset_state(st, engine.BREEDS.executor, 0)
+			expect("a state reused", Mutants.warnings(engine, st) .. tostring(st.warned), "false")
+			expect("a state reused: its slot", st.warn_slot[engine.index.skullcrusher], false)
+			at(24.9, "another enemy", "skullcrusher", true, "skullcrusher", 5024.9)
+
+			-- The slider, and its default without a saved value.
+			fake:refresh(SKULL, 30)
+			at(31.5, "3.5 s left, the slider at 2", "", true)
+			engine:set("expiry_warning_seconds", 4)
+			at(31.6, "the slider at 4", "skullcrusher", true, "skullcrusher", 5031.6)
+			engine:set("expiry_warning_seconds", 3)
+			at(31.7, "the slider at 3", "", true)
+			at(32.1, "2.9 s left", "skullcrusher", true, "skullcrusher", 5032.1)
+			engine:set("expiry_warning_seconds", engine.UNSET)
+			at(32.2, "the slider without a saved value", "", true)
+			engine:set("expiry_warning_seconds", "4")
+			at(32.3, "a damaged saved value", "", false)
+			at(33, "2 s left without a saved value", "skullcrusher", true, "skullcrusher", 5033)
+		end
+
+		-- 3. On a client: an estimate counts, at the cap from the copy and from a hit, which renews it; a copy just
+		-- run out is about to end; a time that turned to "?" ends it, and so does a copy that came with a hot join.
+		do
+			local engine = new()
+			local fake, st = engine:fake({ expire = false, is_server = false }), engine:state()
+			local skullcrusher, phosphor = engine.index.skullcrusher, engine.index.phosphor_burn
+			local AXE = Engine.wielding(Engine.item("skull"))
+
+			engine:at(10, fake)
+			put(engine, fake, SKULL, 8, 2.5)
+			step(engine, st, fake, "an estimate of 2.5 s", "", false)
+			expect("an estimate", st.time[skullcrusher], -2.5)
+			engine:at(11, fake)
+			step(engine, st, fake, "an estimate of 1.5 s", "skullcrusher", true, "skullcrusher", 5011)
+			engine:note(st, { profile = "light_combatsword", damage = 40, type = "melee", attacker = AXE }, 11.5)
+			step(engine, st, fake, "renewed by a hit", "", true)
+			engine:at(15, fake)
+			step(engine, st, fake, "1.5 s of the hit's 5", "skullcrusher", true, "skullcrusher", 5015)
+			engine:at(17, fake)
+			step(engine, st, fake, "over for 0.5 s", "skullcrusher", false, "skullcrusher", 5015)
+			engine:at(17.2, fake)
+			step(engine, st, fake, "over for 0.7 s, unknown", "", true)
+			expect("unknown", st.time[skullcrusher], true)
+			fake:clear()
+			engine:poll(st, fake)
+
+			-- Below its cap the copy's own window.
+			put(engine, fake, SKULL, 3, 1)
+			step(engine, st, fake, "3 stacks with 1 s left", "skullcrusher", true, "skullcrusher", 5017.2)
+			engine.Status.set_join_anchor(engine.env.t)
+			step(engine, st, fake, "from a hot join", "", true)
+			engine.Status.set_join_anchor(false)
+			fake:clear()
+			engine:poll(st, fake)
+
+			-- Phosphor Burn: its window and an interval of 0.55 s, then 0.55 s for up to 0.95 s.
+			fake:add("phosphor_burn", 81.4)
+			engine:at(100, fake)
+			step(engine, st, fake, "Phosphor Burn, 1.4 s of its window left", "phosphor_burn", true, "phosphor_burn", 5100)
+			expect("Phosphor Burn's estimate", math.abs(st.time[phosphor] + 1.95) < 1e-9, true)
+			engine:at(102.2, fake)
+			step(engine, st, fake, "Phosphor Burn, over for 0.8 s", "phosphor_burn", false, "phosphor_burn", 5100)
+			engine:at(102.4, fake)
+			step(engine, st, fake, "Phosphor Burn, unknown", "", true)
+		end
+
+		-- 4. Brittleness from several sources (Mutants.SHARES), on a host and on a client; each on an enemy of its
+		-- own, polled after another whose 40 % have 4.5 s left.
+		for _, is_server in ipairs({ true, false }) do
+			local engine = new()
+			local other, other_st = engine:fake({ expire = false, is_server = is_server }), engine:state()
+
+			put(engine, other, "rending_debuff", 15, 4.5)
+
+			for _, case in ipairs(Mutants.SHARES) do
+				local fake, st = engine:fake({ expire = false, is_server = is_server }), engine:state()
+
+				engine:set("expiry_warning_seconds", case[2])
+
+				for _, source in ipairs(case[3]) do
+					put(engine, fake, source[1], source[2], source[3])
+				end
+
+				step(engine, other_st, other, "the other enemy", "", false)
+				step(engine, st, fake, case[1] .. (is_server and ", host" or ", client"), case[4] and "brittleness" or "",
+					case[4])
+			end
+
+			-- What the enemy no longer has counts for nothing.
+			local fake, st = engine:fake({ expire = false, is_server = is_server }), engine:state()
+
+			engine:set("expiry_warning_seconds", 2)
+			put(engine, fake, "rending_burn_debuff", 1, 1)
+			put(engine, fake, "rending_debuff", 15, 4)
+			step(engine, st, fake, "1 % beside 37.5 %", "", false)
+			fake:remove("rending_debuff", 15)
+			step(engine, st, fake, "1 % alone", "brittleness", true)
+		end
+
+		-- 5. A client reads the hits for it, a host none; only for an indicator that is on.
+		do
+			local engine = new({})
+			local Status = engine.Status
+
+			engine.env.t = 70
+
+			for _, case in ipairs({ { "off", false, nil }, { "on", true, 70 }, { "off again", false, nil } }) do
+				engine:set("expiry_warning", case[2])
+				engine:refresh()
+				expect("the hits with the setting " .. case[1], Status.report_time(false), case[3])
+				expect("a host's hits with the setting " .. case[1], Status.report_time(true), nil)
+			end
+
+			engine:set("expiry_warning", true)
+
+			for _, case in ipairs(Mutants.WARNED) do
+				engine:set(case.toggle, false)
+			end
+
+			engine:refresh()
+			expect("the hits with the five off", Status.report_time(false), nil)
+
+			for _, case in ipairs(Mutants.WARNED) do
+				engine:set(case.toggle, true)
+				engine:refresh()
+				expect("the hits with " .. case.id .. " alone", Status.report_time(false), 70)
+				engine:set(case.toggle, false)
+			end
+		end
+
+		-- The Psykhanium's full debug display shows effects whose indicators are off: they warn too, and need the hits.
+		do
+			local settings = { expiry_warning = true }
+
+			for _, case in ipairs(Mutants.WARNED) do
+				settings[case.toggle] = false
+			end
+
+			for _, full_debug in ipairs({ true, false }) do
+				local engine = new(settings, { full_debug = full_debug })
+				local fake, st = engine:fake({ expire = false }), engine:state()
+				local what = full_debug and "full debug" or "every indicator off"
+
+				for _, case in ipairs(Mutants.WARNED) do
+					put(engine, fake, case.name, case.many, 1)
+				end
+
+				step(engine, st, fake, what, full_debug and "phosphor_burn,brittleness,skullcrusher,thunderstrike,empyric_shock" or
+					"", full_debug)
+				expect(what .. ": the hits", engine.Status.report_time(false), full_debug and 0 or nil)
+			end
+		end
+
+		-- 6. Every other effect with half a second left, in Time (s), never warns; nor does a registry's entry that
+		-- asks for a warning without a time of the timer model's (Stagger, a keyword, Increased damage taken).
+		do
+			local default = new().Status.DEFAULT_REGISTRY
+			local asking = {}
+
+			for i, entry in ipairs(default) do
+				asking[i] = entry
+
+				if not entry.time then
+					asking[i] = setmetatable({}, { __index = entry })
+
+					for key, value in pairs(entry) do
+						asking[i][key] = value
+					end
+
+					asking[i].warn = true
+				end
+			end
+
+			local settings = { expiry_warning = true, expiry_warning_seconds = 4, stagger = true, bleed_display = "time",
+				chordclaw_bleed_display = "time", burn_display = "time", sanctification_display = "time",
+				warpfire_display = "time", toxin_display = "time" }
+
+			for _, registry in ipairs({ default, asking }) do
+				local engine = new(settings, { registry = registry })
+				local fake, st = engine:fake({ expire = false }), engine:state(engine.BREEDS.gunner)
+				local own, timed = {}, 0
+
+				for _, case in ipairs(Mutants.WARNED) do
+					for _, source in ipairs(engine.Status.REGISTRY[engine.index[case.id]].sources) do
+						own[source[1]] = true
+					end
+				end
+
+				for _, name in ipairs(engine.fixture.names) do
+					if not own[name] then
+						fake:add(name, 0)
+
+						if engine.fixture.templates[name].duration then
+							fake:set_progress(name, 0.5 / engine.fixture.templates[name].duration, 0)
+						end
+					end
+				end
+
+				fake:update(0)
+				engine.stagger_active, engine.stagger_left = true, 0.5
+				step(engine, st, fake, "every other effect", "", false)
+
+				for i = 1, engine.Status.COUNT do
+					local time = st.on[i] and st.time[i]
+
+					timed = timed + (type(time) == "number" and math.abs(time) <= 4 and 1 or 0)
+				end
+
+				-- Bleed, Chordclaw Bleed, Burn, Sanctification, Warpfire, Toxin and Stagger.
+				expect("other effects about to end", timed, 7)
+				expect("other effects shown", st.n, 11)
+			end
+		end
+
+		-- 7. Without the buffs' progress (the field check) no time is known, so nothing warns.
+		do
+			local engine = new()
+			local fake, st = engine:fake({ expire = false }), engine:state()
+
+			put(engine, fake, SKULL, 3, 1)
+			put(engine, fake, "phosphor_burn", 1, 1)
+
+			for _, buff in ipairs(fake._buffs) do
+				local class = getmetatable(buff)
+
+				buff._duration_progress = nil
+				setmetatable(buff, { __index = function(_, key)
+					return key ~= "duration_progress" and class[key] or nil
+				end })
+			end
+
+			step(engine, st, fake, "without the progress", "", false)
+			expect("without the progress: shown", st.n, 2)
+			expect("without the progress: the setting stays on", engine.Status.warn_within, 2)
+		end
+	end
+
+	local ok, err = pcall(run)
+
+	if problem == nil and not ok then
+		return "error: " .. tostring(err)
+	end
+
+	return problem
+end
+
+-- Mutants of the warning before an effect's end (#160): Mutants.warning_check catches them on the engine alone.
+Mutants.WARNING = {
+	{ name = "warning: off with exactly the slider's seconds left",
+		edits = { { "left ~= true and left <= within and", "left ~= true and left < within and" } } },
+	{ name = "warning: a client's estimates do not count",
+		edits = { { "left <= within and left >= -within and", "left <= within and left > 0 and" } } },
+	{ name = "warning: every estimate is about to end",
+		edits = { { "left <= within and left >= -within and", "left <= within and" } } },
+	{ name = "warning: an unknown time is about to end",
+		edits = { { "local left = active and on[i] and time[i]\n",
+			"local left = active and on[i] and (time[i] == true and 0.001 or time[i])\n" } } },
+	{ name = "warning: its start moves on",
+		edits = { { "\t\t\t\tif not warn[i] then\n\t\t\t\t\twarn[i] = t\n",
+			"\t\t\t\tif warn[i] ~= t then\n\t\t\t\t\twarn[i] = t\n" } } },
+	{ name = "warning: its start does not mark the slots",
+		edits = { { "\t\t\t\t\twarn[i] = t\n\t\t\t\t\tst.dirty = true\n", "\t\t\t\t\twarn[i] = t\n" } } },
+	{ name = "warning: its end does not mark the slots",
+		edits = { { "\t\t\t\twarn[i] = false\n\t\t\t\tst.dirty = true\n", "\t\t\t\twarn[i] = false\n" } } },
+	{ name = "warning: every step marks the slots",
+		edits = { { "\t\tst.warned = warned\n", "\t\tst.warned, st.dirty = warned, st.dirty or warned\n" } } },
+	{ name = "warning: a clear leaves it on",
+		edits = { { "local active = within and st.n > 0\n", "local active = within\n" } } },
+	{ name = "warning: an effect that is gone leaves it on",
+		edits = { { "local left = active and on[i] and time[i]\n", "local left = active and time[i]\n" } } },
+	{ name = "warning: the setting turned off leaves it on",
+		edits = { { "\t\tlocal active = within and st.n > 0\n", "\t\tif not within then\n\t\t\treturn\n\t\tend\n\n" ..
+			"\t\tlocal active = st.n > 0\n" } } },
+	{ name = "warning: st.warned stays",
+		edits = { { "\t\tst.warned = warned\n", "\t\tst.warned = st.warned or warned\n" } } },
+	{ name = "warning: Brittleness warns for its soonest source, whatever it holds",
+		edits = { { "(E_SOLO[i] or half_ends(i, within))", "true" } } },
+	{ name = "warning: exactly half of Brittleness is too little",
+		edits = { { "math_min(stays, most) * 2 <= math_min(all, most)", "math_min(stays, most) * 2 < math_min(all, most)" } } },
+	{ name = "warning: Brittleness's share of the sum above 100 %",
+		edits = { { "math_min(stays, most) * 2 <= math_min(all, most)", "stays * 2 <= all" } } },
+	{ name = "warning: what stays of Brittleness above 100 %",
+		edits = { { "math_min(stays, most) * 2 <= math_min(all, most)", "math_min(stays, most) * 2 <= all" } } },
+	{ name = "warning: Brittleness's stacks past the most that count",
+		edits = { { "local percent = (stacks > cap and cap or stacks) * S_PER[s]\n",
+			"local percent = stacks * S_PER[s]\n" } } },
+	{ name = "warning: Brittleness's sources of an earlier poll count",
+		edits = { { "\t\tfor s = E_FIRST[i], E_LAST[i] do\n\t\t\tif S_GEN[s] == gen then\n\t\t\t\tlocal stacks = S_STACKS[s]\n",
+			"\t\tfor s = E_FIRST[i], E_LAST[i] do\n\t\t\tif gen then\n\t\t\t\tlocal stacks = S_STACKS[s]\n" } } },
+	{ name = "warning: the grenade's Brittleness ends",
+		edits = { { "if not (S_KIND[s] > 0 and (S_Q[s] == 0 or S_LEFT[s] <= within)) then",
+			"if not (S_LEFT[s] <= within) then" } } },
+	{ name = "warning: Brittleness's sources that end after the slider's seconds go too",
+		edits = { { "if not (S_KIND[s] > 0 and (S_Q[s] == 0 or S_LEFT[s] <= within)) then",
+			"if not (S_KIND[s] > 0) then" } } },
+	{ name = "warning: the times are read in Time (s) alone",
+		edits = { { "\t\t\t\tif ENABLED[i] then\n\t\t\t\t\tWANT_TIME[i] = true\n",
+			"\t\t\t\tif false then\n\t\t\t\t\tWANT_TIME[i] = true\n" } } },
+	{ name = "warning: an effect that only the full debug display shows never warns",
+		edits = { { "\t\t\t\tif ENABLED[i] then\n\t\t\t\t\tWANT_TIME[i] = true\n",
+			"\t\t\t\tif SETTING(E_TOGGLE[i]) == true then\n\t\t\t\t\tWANT_TIME[i] = true\n" } } },
+	{ name = "warning: a client's hits are read for Time (s) alone",
+		edits = { { "if want and S_SLOT[s] and ENABLED[i] then",
+			"if want and S_SLOT[s] and ENABLED[i] and TEXT_KIND[i] == K_TIME then" } } },
+	{ name = "warning: the times are read without the buffs' progress",
+		edits = { { "\t\tif within and not PROGRESS_OFF then\n", "\t\tif within then\n" } } },
+	{ name = "warning: the slider is not read",
+		edits = { { '(type(seconds) == "number" and seconds or 2)', "2" } } },
+	{ name = "warning: on without a saved value",
+		edits = { { 'SETTING("expiry_warning") == true and', 'SETTING("expiry_warning") ~= false and' } } },
+	{ name = "warning: an entry without a time can warn",
+		edits = { { "if E_WARN[i] and E_TIME_KIND[i] > 0 then", "if E_WARN[i] then" } } },
+	{ name = "warning: Bleed has it",
+		edits = { { 'dot_display = { "bleed_display", "stacks" }, time = "drain", color = "bleed" }',
+			'dot_display = { "bleed_display", "stacks" }, time = "drain", warn = true, color = "bleed" }' } } },
+	{ name = "warning: a state reused keeps it",
+		edits = { { "\t\twarn[i], warn_slot[i] = false, false\n", "" } } },
+	{ name = "warning: a state reused keeps st.warned",
+		edits = { { "st.dirty, st.warned = false, false", "st.dirty = false" } } },
+}
+
+for _, mutant in ipairs(Mutants.WARNING) do
+	mutant.path, mutant.check = STATUS, Mutants.warning_check
+end
+
 -- Mutants of the marker file's use of the engine and the writers: the slots of a new marker, the
 -- rewrite when the info label moves the rows, the poll gate that reports a stale signature as gone,
 -- and the post-kill hide. In the current side's marker, 998ccc2's marker file (frozen).
@@ -1324,14 +1903,15 @@ Mutants.BOSS = {
 				"\tif status_revision ~= settings_revision or status_debug ~= full_debug_display then\n" ..
 				"\t\tresolve_settings(full_debug_display)\n\tend\n\n" ..
 				"\t-- A state made by an older load" },
-			{ "STATUS_COUNTERS.resolves)\nend", "key)\nend" },
+			{ "Layout_apply_boss(widget, state, row, STATUS_COUNTERS.resolves)", "Layout_apply_boss(widget, state, row, key)" },
 		},
 		scenarios = named("H settings and full debug while the boss bars resolve them"),
 	},
 	{
 		name = "marker: the boss bars' settings key is a constant",
 		path = LIVE,
-		edits = { { "STATUS_COUNTERS.resolves)\nend", "0)\nend" } },
+		edits = { { "Layout_apply_boss(widget, state, row, STATUS_COUNTERS.resolves)",
+			"Layout_apply_boss(widget, state, row, 0)" } },
 		scenarios = named("H settings and full debug while the boss bars resolve them"),
 	},
 }

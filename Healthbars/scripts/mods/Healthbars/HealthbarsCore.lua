@@ -626,7 +626,7 @@ end
 -- gameplay_init_step_timer.lua:28-40;
 -- scripts/managers/player/player_game_states/utilities/adaptive_clock_handler_client.lua:59-73).
 -- TimeManager.time has no guard (scripts/foundation/managers/time/time_manager.lua:40-42, 82-84).
--- Read at most once per poll with a Time (s) that needs it, and once per frame with new attack
+-- Read at most once per poll with a time that needs it, and once per frame with new attack
 -- reports while a client counts from hits (Status.report_time), so straight from the timer: the time
 -- manager keeps its timers by name in _timers, and Timer.time returns the timer's _t
 -- (time_manager.lua:40-42, 82-84; timer.lua:37-39), the number TimeManager.time("gameplay") gives.
@@ -843,7 +843,9 @@ end
 -- the rules below decide: bars 3-6's, another mod's lower line, or the fallback's name rule.
 -- health: the bar's health widget (the group's), whose name the fallback's rows keep clear of;
 -- ui_renderer: the boss element's update renderer, which measures the name once in the fallback.
-template.update_vanilla_boss_indicator = function(widget, target, dt, ui_renderer, health, top_key)
+-- t: the HUD's time, from which the icons of effects about to end pulse (Layout.pulse_boss); without it
+-- (a direct call of the hook's handler) none does.
+template.update_vanilla_boss_indicator = function(widget, target, dt, ui_renderer, health, top_key, t)
 	if not widget or not target or not boss_indicators_shown() then
 		Layout_hide_boss(widget)
 
@@ -898,6 +900,10 @@ template.update_vanilla_boss_indicator = function(widget, target, dt, ui_rendere
 			-- At every poll, so a bar that outlives a reset of the records takes its hits again.
 			BOSS_STATES[unit] = state
 			Status_poll(state, buff_extension, unit, 3)
+
+			if t and (Status.warn_within or state.warned) then
+				Status.warn_step(state, t)
+			end
 		end
 	end
 
@@ -935,6 +941,10 @@ template.update_vanilla_boss_indicator = function(widget, target, dt, ui_rendere
 	-- flag flipped without one, the field check's from inside a poll) and the widget is written again
 	-- with the current settings.
 	Layout_apply_boss(widget, state, row, STATUS_COUNTERS.resolves)
+
+	if t and state.warned then
+		Layout.pulse_boss(widget, state, t, HEALTH_ALIVE[unit])
+	end
 end
 
 return template

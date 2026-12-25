@@ -368,6 +368,22 @@ local widgets = {
 						default_value = true,
 						tooltip = "show_time_estimate_symbol_tooltip",
 					},
+					{
+						setting_id = "expiry_warning",
+						type = "checkbox",
+						default_value = false,
+						tooltip = "expiry_warning_tooltip",
+						sub_widgets = {
+							{
+								setting_id = "expiry_warning_seconds",
+								type = "numeric",
+								default_value = 2,
+								range = { 2, 4 },
+								step_size_value = 1,
+								tooltip = "expiry_warning_seconds_tooltip",
+							},
+						},
+					},
 				},
 			},
 			{

@@ -2647,7 +2647,7 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt, t, ui_rendere
 		if widget then
 			-- The update's renderer (hud_element_boss_health.lua:259, from UIHud.update) measures a top
 			-- bar's boss name once in the fallback; the group's health widget holds the name.
-			update_vanilla_boss_indicator(widget, target, dt, ui_renderer, widget_group.health, top_key)
+			update_vanilla_boss_indicator(widget, target, dt, ui_renderer, widget_group.health, top_key, t)
 			-- After the write, before vanilla's draw: in the group if it shows something, parked if not.
 			place_boss_indicator(widget_group, widget)
 		end

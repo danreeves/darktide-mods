@@ -30,6 +30,9 @@
 -- The element's records make a DPS report's text at each death (the runtime's draws_dps), and so do
 -- the records alone in the churn with numbers: a string per death, at event rate, also counted
 -- apart; the deaths in the measured frames must have made some.
+--
+-- The churn with the indicators runs once more with the setting Warn before effects end on (#160), so that the
+-- polls also start and end the warnings of Skullcrusher and Phosphor Burn, and the element's icons pulse.
 
 local FRAMES = 1000
 
@@ -290,11 +293,16 @@ local function new_churn(w, units, shielded, revive, look_away, status)
 		-- instances made when they come back.
 		off = {},
 		buff_bytes = 0,
+		-- With the warnings: the records with one over the frames, and how often one's first or last came.
+		warned = 0,
+		warnings = 0,
+		was_warned = {},
 	}
 
 	for i = 1, #units do
 		churn.dead_at[i] = false
 		churn.off[i] = false
+		churn.was_warned[units[i]] = false
 	end
 
 	return churn
@@ -457,6 +465,17 @@ local function churn_frame(churn)
 		fading = fading or e.fade >= 0
 		dying = dying or e.dying
 		animating = animating or not e.settled
+
+		if e.status then
+			local warned = e.status.warned
+
+			churn.warned = churn.warned + (warned and 1 or 0)
+
+			if warned ~= churn.was_warned[e.unit] then
+				churn.was_warned[e.unit] = warned
+				churn.warnings = churn.warnings + 1
+			end
+		end
 	end
 
 	churn.fading = churn.fading + (fading and 1 or 0)
@@ -481,8 +500,9 @@ end
 
 -- Spawns 60 enemies (every 10th with a shield) and builds the churn. `element` runs the whole
 -- element through a HUD (support/runtime_world.lua) instead of the records alone; `numbers` turns
--- the damage numbers on; `status` the DoT and debuff indicators (new_churn).
-local function churn_world(t, is_server, element, numbers, status)
+-- the damage numbers on; `status` the DoT and debuff indicators (new_churn); `warn` the warnings before
+-- their effects end, 3 s before.
+local function churn_world(t, is_server, element, numbers, status, warn)
 	local options = {
 		is_server = is_server,
 		settings = {
@@ -509,6 +529,8 @@ local function churn_world(t, is_server, element, numbers, status)
 		options.settings.sanctification_display = "time"
 		options.settings.chordclaw_bleed_display = "time"
 		options.settings.phosphor_burn_display = "time"
+		options.settings.expiry_warning = warn == true
+		options.settings.expiry_warning_seconds = 3
 		options.features = { show_dots = true, show_debuffs = true }
 	end
 	local w
@@ -715,8 +737,8 @@ local function measure_width_drag(t, is_server)
 	t.ok(first_pass > 0 and first_pass < 32 * 1024, where .. ": the first pass made " .. first_pass .. " bytes")
 end
 
-local function measure_churn(t, is_server, element, numbers, status)
-	local w, churn = churn_world(t, is_server, element, numbers, status)
+local function measure_churn(t, is_server, element, numbers, status, warn)
+	local w, churn = churn_world(t, is_server, element, numbers, status, warn)
 	local st = w.st
 	local bar_logic, restore = count_bar_logic_bytes(st.HudHealthBarLogic)
 	local number_bytes, restore_numbers = count_number_bytes(st.Numbers)
@@ -743,6 +765,7 @@ local function measure_churn(t, is_server, element, numbers, status)
 	local numbered, nc_view, bars, texts, slots = st.n_numbered, churn.nc_view, churn.bars, churn.texts, churn.slots
 	local polls, repacks, states, created_entries = st.n_sticks, st.n_repacks, st.n_states, st.n_created
 	local poll_promotions, poll_windows, buff_bytes = st.n_spromotions, st.n_swindows, churn.buff_bytes
+	local warned, warnings = churn.warned, churn.warnings
 
 	churn_frames(churn, FRAMES)
 
@@ -760,7 +783,14 @@ local function measure_churn(t, is_server, element, numbers, status)
 	restore_slots()
 
 	local where = (element and "element, " or "records, ") .. (is_server and "host" or "client") ..
-		(numbers and ", numbers" or "")
+		(numbers and ", numbers" or "") .. (warn and ", warnings" or "")
+
+	if warn then
+		t.ok(churn.warned - warned >= FRAMES, where .. ": records with a warning over the frames: " .. churn.warned - warned)
+		t.ok(churn.warnings - warnings >= 200, where .. ": warnings that began or ended: " .. churn.warnings - warnings)
+	else
+		t.eq(churn.warned, 0, where .. ": no warning")
+	end
 
 	if numbers then
 		-- Every label the churn shows was localized in the warm-up: no cache miss in the measured
@@ -923,6 +953,22 @@ return {
 
 	{ "element: the churn with R3's polls and drawn slots allocates nothing of its own (client)", function(t)
 		measure_churn(t, false, true, false, true)
+	end },
+
+	{ "records: the churn with R3's polls and the warnings before effects end allocates nothing (host, #160)", function(t)
+		measure_churn(t, true, false, false, true, true)
+	end },
+
+	{ "records: the churn with R3's polls and the warnings before effects end allocates nothing (client, #160)", function(t)
+		measure_churn(t, false, false, false, true, true)
+	end },
+
+	{ "element: the churn with R3's polls and pulsing icons allocates nothing of its own (host, #160)", function(t)
+		measure_churn(t, true, true, false, true, true)
+	end },
+
+	{ "element: the churn with R3's polls and pulsing icons allocates nothing of its own (client, #160)", function(t)
+		measure_churn(t, false, true, false, true, true)
 	end },
 
 	{ "element: a drag of the width slider makes one slot grid a step and then nothing (host)", function(t)

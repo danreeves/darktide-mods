@@ -80,6 +80,13 @@ Layout.SOFT_HEIGHT = 0.72
 Layout.SOFT_PAD = 14
 Layout.SOFT_SIZE = 1.4
 Layout.SOFT_RISE = 0.66
+-- The brightness of the icon of an effect that is about to end (the setting Warn before effects end), `age`
+-- seconds after its warning began: once a second down to 45 % and back, from full brightness on, so a
+-- warning of a poll or two is not seen. The icon's RGB, never its alpha: a fading healthbar's icons look
+-- different, and the dark point is as clear before a bright wall as before a dark one.
+Layout.pulse = function(age)
+	return 0.725 + 0.275 * math.cos(age * 6.283185307179586)
+end
 -- A boss bar's indicator widget has one pass that draws the shadows or edges of all its numbers.
 Layout.BOSS_OUTLINE_ID = "healthbars_number_outline"
 
@@ -535,11 +542,12 @@ end
 -- none), font size, alignment (cen: centred, else right and bottom), wx, the place across of its box
 -- when that is the wide one (else false), and colour, ARGB, copied as
 -- apply_overhead copies them into the styles; ty: the text colour is the status yellow
--- { 255, 255, 255, 0 }. For the texts-only rewrite: e, the entry it holds, and col, the colour table
+-- { 255, 255, 255, 0 }; warn: the HUD's time from which the icon pulses, or false (Status.warn_step). For
+-- the texts-only rewrite: e, the entry it holds, and col, the colour table
 -- (Status.present's color) it was written with. The renderer reads none of these two.
 local function new_slot()
 	return { slot = 0, x = 0, y = 0, mat = false, ia = 0, ir = 0, ig = 0, ib = 0, txt = false, fs = 0, cen = false,
-		wx = false, ty = false, ta = 0, tr = 0, tg = 0, tb = 0, e = 0, col = false }
+		wx = false, ty = false, ta = 0, tr = 0, tg = 0, tb = 0, warn = false, e = 0, col = false }
 end
 
 -- Writes a marker's status state as Layout.apply_overhead writes it into a widget, for a renderer
@@ -564,7 +572,8 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 	-- every drawn record's colour is the table it was written with (a mod colour replaced without a
 	-- revision is caught here) and every text that changed went from one non-empty text to another
 	-- (no record starts or stops drawing a text, no entry without a record gains one), only those
-	-- texts, the font size and the box (with another length) and the characters' count change.
+	-- texts, the font size and the box (with another length), the characters' count and the warnings
+	-- (Status.warn_step) change.
 	-- Any other case breaks to the full write below, which rewrites every record a break left
 	-- patched. The check is against the cache's own records, never the state's baseline alone,
 	-- which another writer (Layout.apply_overhead, a test) may also mark.
@@ -578,6 +587,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 
 		if k > n and status.remark_shown(state) then
 			local slots, at, shown_text, shown_color = cache.slots, cache.at, state.shown_text, state.shown_color
+			local warn = state.warn
 			local m, gl = cache.n, cache.gl
 
 			for k2 = 1, n do
@@ -590,6 +600,8 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 
 				if s and j <= m and s.e == i then
 					local old = s.txt
+
+					s.warn = warn[i]
 
 					if shown_color[i] ~= s.col then
 						break
@@ -664,7 +676,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 	-- Status.unmark); Status.mark_unplaced marks the others at the end.
 	local present_marked = status.present_marked
 	local xs, ys = grid.x, label_row and grid.y_label or grid.y
-	local slots, made, at = cache.slots, cache.made, cache.at
+	local slots, made, at, warn = cache.slots, cache.made, cache.at, state.warn
 	local m, ni, nt, gl = 0, 0, 0, 0
 	local edge = false
 
@@ -690,7 +702,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 
 				local s = slots[m]
 
-				s.slot, s.x, s.y, s.e, s.col = slot, xs[slot], ys[slot], i, p.color
+				s.slot, s.x, s.y, s.e, s.col, s.warn = slot, xs[slot], ys[slot], i, p.color, warn[i]
 				at[i] = m
 
 				if icon then
@@ -988,7 +1000,7 @@ function Layout.apply_boss(widget, state, row, key)
 		local present = status.present
 		local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
 		local width = content.healthbars_row_width
-		local boss_wide = BOSS_WIDE
+		local boss_wide, warn_slot = BOSS_WIDE, state.warn_slot
 		local upper
 
 		placed, upper, row_first = pack_boss(state.list, n, status.IS_DOT, row == true, place_entry, place_slot)
@@ -1011,10 +1023,12 @@ function Layout.apply_boss(widget, state, row, key)
 		end
 
 		for k = 1, placed do
-			local slot = place_slot[k]
-			local p = present(state, place_entry[k])
+			local slot, i = place_slot[k], place_entry[k]
+			local p = present(state, i)
 			local icon_id, text_id = icon_ids[slot], text_ids[slot]
 			local icon_style, text_style = style[icon_id], style[text_id]
+
+			warn_slot[i] = slot
 
 			if text_style then
 				write_text_style(text_style, p)
@@ -1058,6 +1072,29 @@ function Layout.apply_boss(widget, state, row, key)
 	counters.boss_writes = counters.boss_writes + 1
 
 	return placed
+end
+
+-- The icons of a boss bar's effects that are about to end (state.warned) at their brightness at the HUD's
+-- time `t` (Layout.pulse), from the colours of the state's last write, which widget holds: call it after
+-- Layout.apply_boss, in every frame. Without `alive`, a dying boss, at full brightness, as nobody renews
+-- its effects. When a warning ends, the write it causes gives the icon its colour back.
+function Layout.pulse_boss(widget, state, t, alive)
+	local style, list, warn, warn_slot, colors = widget.style, state.list, state.warn, state.warn_slot, state.shown_color
+
+	for k = 1, state.n do
+		local i = list[k]
+		local since = warn[i]
+
+		if since then
+			local icon_style, base = style[BOSS_ICON_IDS[warn_slot[i]]], colors[i]
+
+			if icon_style and base then
+				local color, light = icon_style.color, alive and Layout.pulse(t - since) or 1
+
+				color[2], color[3], color[4] = base[2] * light, base[3] * light, base[4] * light
+			end
+		end
+	end
 end
 
 -- Hides a boss bar's indicator widget and empties its slots; nil, or a widget without content, is

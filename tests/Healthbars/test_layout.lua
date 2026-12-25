@@ -6,7 +6,9 @@
 -- (HealthbarsCore.lua), the marker's slots through 998ccc2's marker file, frozen
 -- (fixtures/legacy/), the last with the world-marker template. Path R's slot cache
 -- (Layout.write_overhead) is checked against the widget writer, its texts-only rewrite against its
--- own full write, and the shown baseline a write leaves against Status.mark_shown's.
+-- own full write, and the shown baseline a write leaves against Status.mark_shown's. The warning before an
+-- effect's end (#160): its way into the slot records on every path of that write, the icon's brightness
+-- (Layout.pulse), and a boss bar's icons at it (Layout.pulse_boss).
 
 local LAYOUT_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsLayout.lua"
 local STATUS_PATH = "Healthbars/scripts/mods/Healthbars/HealthbarsStatus.lua"
@@ -255,6 +257,7 @@ end
 local function stand_in_state(dots, d, b, st)
 	st = st or {}
 	st.n, st.list, st.dirty, st.boss_stamp, st.applied_revision = 0, st.list or {}, true, 0, -1
+	st.warn, st.warn_slot, st.warned = st.warn or {}, st.warn_slot or {}, false
 
 	for id = 1, d do
 		st.n = st.n + 1
@@ -770,7 +773,8 @@ local function write_side(t, sources, settings)
 end
 
 -- A slot record's fields the renderer reads (HealthbarsDraw.lua).
-local SLOT_FIELDS = { "slot", "x", "y", "mat", "ia", "ir", "ig", "ib", "txt", "fs", "cen", "wx", "ty", "ta", "tr", "tg", "tb" }
+local SLOT_FIELDS = { "slot", "x", "y", "mat", "ia", "ir", "ig", "ib", "txt", "fs", "cen", "wx", "ty", "ta", "tr", "tg", "tb",
+	"warn" }
 
 -- Two slot caches' drawn contents, bit for bit: the counts and every drawn record's fields. nil when
 -- they are equal.
@@ -903,8 +907,8 @@ end
 -- One write of a tested cache and its twin under the writer's condition: the tested one as Path R
 -- writes it, the twin in full (its key emptied first, so the texts-only rewrite cannot run). Returns
 -- the tested cache's path ("texts", "full" or "none" for nothing active) and the first difference
--- between the two caches or the two states, or of a full write's marking from watch_marking's rule
--- (nil for none). The caller polled both states alike.
+-- between the two caches or the two states, of a full write's marking from watch_marking's rule, or of a
+-- record's warning from its entry's (nil for none). The caller polled both states alike.
 local function write_twins(Layout, Status, w, rev)
 	local st, ref = w.st, w.ref
 
@@ -948,7 +952,28 @@ local function write_twins(Layout, Status, w, rev)
 		return path, "mark_unplaced ran in a " .. path .. " write"
 	end
 
+	for j = 1, m do
+		local s = w.cache.slots[j]
+
+		if s.warn ~= st.warn[s.e] then
+			return path, string.format("record %d's warning: %s, %s's: %s", j, tostring(s.warn), Status.IDS[s.e],
+				tostring(st.warn[s.e]))
+		end
+	end
+
 	return path, slot_caches_differ(w.cache, w.ref_cache) or baselines_differ(st, ref, Status.COUNT)
+end
+
+-- One poll of a state at the HUD's time `now` with its warnings, as the records poll (poll_due of
+-- HealthbarsRecords.lua). Returns whether the signature changed.
+local function poll_warned(Status, st, fake, combo, now)
+	local changed = Status.step(st, fake, "unit", combo)
+
+	if Status.warn_within or st.warned then
+		Status.warn_step(st, now)
+	end
+
+	return changed
 end
 
 -- Layout.write_overhead's paths, one change at a time on one enemy (twin states on the same buffs,
@@ -1298,24 +1323,165 @@ local function ninth_debuff(t, sources)
 	return result
 end
 
+-- Layout.write_overhead with the setting Warn before effects end on, one change at a time as in
+-- write_cases: which records hold a warning, and from when, after each poll and write. Phosphor Burn and
+-- Skullcrusher are icons alone (Icon only), so their warning is all that ever changes on them; Bleed and
+-- Thunderstrike have stacks. 2 s and less warn, which set_progress brings on: Skullcrusher and
+-- Thunderstrike last 5 s, Phosphor Burn 20 s and a tick of 0.55 s. The cases are 0.1 s apart. Returns
+-- write_cases' results, each with `warns`: the records with a warning as "id@start", in slot order (the
+-- debuffs' row first).
+local function warning_cases(t, sources)
+	local engine, Status, Layout = write_side(t, sources, { expiry_warning = true, phosphor_burn_display = "icon_only",
+		skullcrusher_display = "icon_only", thunderstrike_display = "stacks", empyric_shock_display = "stacks" })
+	local fake = engine:fake({ expire = false })
+	local w = { st = engine:state(), ref = engine:state(), cache = false, ref_cache = false,
+		grid = Layout.overhead_grid(120, 6), row = false, fulls = count_full_writes(Status), marking = false }
+	local SKULLCRUSHER, THUNDERSTRIKE = "increase_damage_received_while_staggered", "increase_impact_received_while_staggered"
+	local results = {}
+	local now = 0
+
+	w.marking = watch_marking(Status)
+
+	local function case(name, expected, warns, change)
+		now = now + 0.1
+		engine.env.t = now
+
+		if change then
+			change()
+		end
+
+		engine:refresh()
+		fake:update(now)
+		poll_warned(Status, w.st, fake, 3, now)
+		poll_warned(Status, w.ref, fake, 3, now)
+
+		local rev, st = engine.revision, w.st
+		local path, problem = "none", nil
+
+		if st.dirty or st.applied_revision ~= rev or st.applied_label_row ~= w.row then
+			path, problem = write_twins(Layout, Status, w, rev)
+		end
+
+		local shown, drawn = {}, {}
+
+		for j = 1, w.cache and w.cache.n or 0 do
+			local s = w.cache.slots[j]
+
+			drawn[j] = Status.IDS[s.e] .. ":" .. tostring(s.txt)
+
+			if s.warn then
+				shown[#shown + 1] = string.format("%s@%.1f", Status.IDS[s.e], s.warn)
+			end
+		end
+
+		results[#results + 1] = { name = name, expected = expected, path = path, problem = problem,
+			warns = table.concat(shown, " "), expected_warns = warns, drawn = table.concat(drawn, " ") }
+	end
+
+	-- `seconds` of a buff's `duration` left.
+	local function left(name, seconds, duration)
+		fake:set_progress(name, seconds / duration, now)
+	end
+
+	case("the first write", "full", "", function()
+		fake:add("bleed", now, 3)
+		fake:add("phosphor_burn", now, 1)
+		fake:add(SKULLCRUSHER, now, 8)
+		fake:add(THUNDERSTRIKE, now, 3)
+	end)
+	case("an icon alone about to end", "texts", "skullcrusher@0.2", function()
+		left(SKULLCRUSHER, 1.9, 5)
+	end)
+	case("nothing changed", "none", "skullcrusher@0.2")
+	case("a text beside it", "texts", "skullcrusher@0.2", function()
+		fake:add("bleed", now, 1)
+	end)
+	case("renewed at its maximum, only its warning changes", "texts", "", function()
+		fake:add(SKULLCRUSHER, now, 1)
+	end)
+	case("two icons alone about to end", "texts", "skullcrusher@0.6 phosphor_burn@0.6", function()
+		left(SKULLCRUSHER, 1.9, 5)
+		left("phosphor_burn", 1.4, 20)
+	end)
+	case("one of the two renewed", "texts", "skullcrusher@0.6", function()
+		fake:add("phosphor_burn", now, 1)
+	end)
+	-- The texts-only path visits the DoTs first: it has written Phosphor Burn's warning when
+	-- Thunderstrike's colour sends it to the full write.
+	case("a warning, then a colour further on", "full", "skullcrusher@0.6 phosphor_burn@0.8", function()
+		left("phosphor_burn", 1.4, 20)
+		fake:add(THUNDERSTRIKE, now, 5)
+	end)
+	case("a warning's end, then a colour further on", "full", "skullcrusher@0.6", function()
+		fake:add("phosphor_burn", now, 1)
+		fake:remove(THUNDERSTRIKE, 5)
+	end)
+	case("a DoT more: other records", "full", "skullcrusher@0.6", function()
+		fake:add("flamer_assault", now, 2)
+	end)
+	case("the label row", "full", "skullcrusher@0.6", function()
+		w.row = true
+	end)
+	case("a number about to end", "texts", "skullcrusher@0.6 thunderstrike@1.2", function()
+		left(THUNDERSTRIKE, 1.9, 5)
+	end)
+	case("its record taken by another effect", "full", "thunderstrike@1.2", function()
+		fake:remove(SKULLCRUSHER, 9)
+		fake:add("psyker_force_staff_quick_attack_debuff", now, 2)
+	end)
+	case("the setting off", "full", "", function()
+		engine:set("expiry_warning", false)
+	end)
+	case("the setting off, a text", "texts", "", function()
+		fake:add("bleed", now, 1)
+	end)
+	case("the setting on again", "full", "thunderstrike@1.6", function()
+		engine:set("expiry_warning", true)
+	end)
+	case("nothing active", "none", "", function()
+		fake:clear()
+	end)
+	case("an effect again", "full", "", function()
+		fake:add(THUNDERSTRIKE, now, 3)
+	end)
+
+	return results
+end
+
+-- What is wrong with the results of write_cases or warning_cases: the names of the cases with another path,
+-- warning or content than they must have.
+local function wrong_cases(results)
+	local names = {}
+
+	for _, r in ipairs(results) do
+		if r.problem or r.path ~= r.expected or r.warns ~= r.expected_warns then
+			names[#names + 1] = r.name
+		end
+	end
+
+	return names
+end
+
 -- Random sequences on four enemies, each with twin states polled from the same buffs and written by
 -- write_twins whenever the writer's condition holds or after another writer marked both: buffs
 -- added (now and then many stacks, so centred percents reach four characters), removed and their
--- progress set; the display, font, colour and numbers-only settings and Stagger; the peer; the label
--- row, the grid and the categories shown; post-kill hides, releases and reuse; mod colours replaced
--- without a revision. Returns the first difference (nil for none), then the counts of the tested
--- caches' texts-only and full writes, and of their texts-only writes in which a text changed length.
+-- progress set; the display, font, colour and numbers-only settings, the warning before effects end and
+-- Stagger; the peer; the label row, the grid and the categories shown; post-kill hides, releases and
+-- reuse; mod colours replaced without a revision. Returns the first difference (nil for none), then the
+-- counts of the tested caches' texts-only and full writes, of their texts-only writes in which a text
+-- changed length, and of those after a poll that turned the state's first warning on or its last off.
 local function write_fuzz(t, sources, seed, steps)
 	local Settings = dofile(t.root .. "tests/Healthbars/support/settings.lua")
 	local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
-	local engine, Status, Layout = write_side(t, sources, { phosphor_burn_display = "time" })
+	local engine, Status, Layout = write_side(t, sources, { phosphor_burn_display = "time", expiry_warning = true })
 	local rnd = lcg(seed)
 	local names = engine.fixture.names
 	local fulls = count_full_writes(Status)
 	local marking = watch_marking(Status)
 	local grids = { Layout.overhead_grid(120, 6), Layout.overhead_grid(200, 10) }
 	local choices = { { "dot_numbers_only", { true, false } }, { "dot_text_font_size", { 10, 14, 24 } },
-		{ "debuff_text_font_size", { 10, 14, 24 } }, { "stagger", { true, false } } }
+		{ "debuff_text_font_size", { 10, 14, 24 } }, { "stagger", { true, false } },
+		{ "expiry_warning", { true, true, false } }, { "expiry_warning_seconds", { 2, 3, 4 } } }
 
 	for _, d in ipairs(Settings.describe(Settings.load(t.Env))) do
 		if d.options and (d.id:find("_display$") or d.id:find("_color_option$")) then
@@ -1326,7 +1492,7 @@ local function write_fuzz(t, sources, seed, steps)
 	local breeds = { Parity.BREEDS.executor, Parity.BREEDS.gunner, Parity.BREEDS.poxwalker, Parity.BREEDS.crusher }
 	local peers = { false, "host", "client" }
 	local enemies = {}
-	local texts, full, lengths = 0, 0, 0
+	local texts, full, lengths, warnings = 0, 0, 0, 0
 	local now = 0
 
 	for k = 1, 4 do
@@ -1426,8 +1592,12 @@ local function write_fuzz(t, sources, seed, steps)
 
 			w.fake:update(now)
 
-			if rnd(10) < 8 and Status.step(w.st, w.fake, "unit", w.combo) ~= Status.step(w.ref, w.fake, "unit", w.combo) then
-				return string.format("seed %d step %d enemy %d: the polls' results", seed, step, k), texts, full, lengths
+			local warned = w.st.warned
+
+			if rnd(10) < 8 and poll_warned(Status, w.st, w.fake, w.combo, now) ~=
+				poll_warned(Status, w.ref, w.fake, w.combo, now) then
+				return string.format("seed %d step %d enemy %d: the polls' results", seed, step, k), texts, full, lengths,
+					warnings
 			end
 
 			local rev, st = engine.revision, w.st
@@ -1454,6 +1624,10 @@ local function write_fuzz(t, sources, seed, steps)
 					if gl ~= w.cache.gl then
 						lengths = lengths + 1
 					end
+
+					if st.warned ~= warned then
+						warnings = warnings + 1
+					end
 				elseif path == "full" then
 					full = full + 1
 				end
@@ -1462,12 +1636,12 @@ local function write_fuzz(t, sources, seed, steps)
 			end
 
 			if problem then
-				return string.format("seed %d step %d enemy %d: %s", seed, step, k, problem), texts, full, lengths
+				return string.format("seed %d step %d enemy %d: %s", seed, step, k, problem), texts, full, lengths, warnings
 			end
 		end
 	end
 
-	return nil, texts, full, lengths
+	return nil, texts, full, lengths, warnings
 end
 
 -- A planted defect for write_side: the file at `path` (the layout or the status engine) with `find`
@@ -1490,6 +1664,8 @@ local WRITE_DEFECTS = {
 	{ "no colour check", "if shown_color[i] ~= s.col then\n\t\t\t\t\t\tbreak\n\t\t\t\t\telseif old then", "if old then" },
 	{ "no font size update", "\t\t\t\t\t\t\t\ts.fs = p.font_size\n", "" },
 	{ "no box update", "\t\t\t\t\t\t\t\ts.wx = p.wide and (p.centered and s.x or s.x - WIDE_SHIFT) or false\n", "" },
+	{ "no warning update", "\t\t\t\t\ts.warn = warn[i]\n\n", "" },
+	{ "the warnings left out of the full write", "i, p.color, warn[i]", "i, p.color, false" },
 }
 
 -- The planted defects of the texts-only rewrite's guards and of the full write's marking that only
@@ -1868,6 +2044,11 @@ return {
 
 						for slot = 1, 16 do
 							local id = m.slot_of[slot]
+
+							-- The slot Layout.pulse_boss finds the entry's icon in.
+							if id then
+								t.eq(st.warn_slot[id], slot, label .. ": the slot kept for " .. id)
+							end
 							local icon_style, text_style = style[icon_ids[slot]], style[text_ids[slot]]
 							local x, y, size, exact = model_slot(m, slot, grid, width)
 							local where = label .. ", slot " .. slot
@@ -2689,17 +2870,18 @@ return {
 
 	{ "Layout.write_overhead's texts-only rewrites leave its cache and state as its full write does (random sequences)",
 		function(t)
-		local texts, full, lengths = 0, 0, 0
+		local texts, full, lengths, warnings = 0, 0, 0, 0
 
 		for seed = 1, 3 do
-			local problem, a, b, c = write_fuzz(t, nil, seed * 977, 2000)
+			local problem, a, b, c, d = write_fuzz(t, nil, seed * 977, 2000)
 
 			t.eq(problem, nil, "seed " .. seed)
-			texts, full, lengths = texts + a, full + b, lengths + c
+			texts, full, lengths, warnings = texts + a, full + b, lengths + c, warnings + d
 		end
 
-		t.ok(texts > 1000 and full > 2000 and lengths > 100, string.format(
-			"texts-only writes %d (a text of another length in %d), full writes %d", texts, lengths, full))
+		t.ok(texts > 1000 and full > 2000 and lengths > 100 and warnings > 50, string.format(
+			"texts-only writes %d (a text of another length in %d, the warnings on or off in %d), full writes %d", texts,
+			lengths, warnings, full))
 	end },
 
 	{ "Layout.write_overhead leaves a ninth debuff, which gets no slot, shown as Status.mark_shown does", function(t)
@@ -2725,17 +2907,119 @@ return {
 		t.ok(r.stale, "the ninth debuff's last record holds another entry")
 	end },
 
-	{ "the write tests catch a texts-only rewrite without its colour check or without its font size update",
+	{ "a warning before an effect's end reaches its slot record, and its end too, on the texts-only path and in a full write (#160)",
+		function(t)
+		local results = warning_cases(t)
+		local by_name = {}
+
+		t.eq(#results, 18, "cases")
+
+		for _, r in ipairs(results) do
+			by_name[r.name] = r
+			t.eq(r.problem, nil, r.name .. ": the cache and the state against a full write")
+			t.eq(r.path, r.expected, r.name .. ": the path")
+			t.eq(r.warns, r.expected_warns, r.name .. ": the records with a warning")
+		end
+
+		-- Skullcrusher and Phosphor Burn were icons alone all along, so their texts told the writer nothing.
+		t.eq(by_name["an icon alone about to end"].drawn, "skullcrusher:false thunderstrike:3 bleed:3 phosphor_burn:false")
+		t.eq(by_name["two icons alone about to end"].drawn,
+			"skullcrusher:false thunderstrike:3 bleed:4 phosphor_burn:false")
+	end },
+
+	{ "a warning and its end change nothing else in the slot cache, and writing them allocates nothing (#160)", function(t)
+		local engine, Status, Layout = write_side(t, nil, { expiry_warning = true, skullcrusher_display = "icon_only" })
+		local fake = engine:fake({ expire = false })
+		local st, cache, grid = engine:state(), Layout.new_overhead_cache(), Layout.overhead_grid(120, 6)
+		local fulls = count_full_writes(Status)
+		local skullcrusher, rev = engine.index.skullcrusher, engine.revision
+
+		fake:add("bleed", 0, 3)
+		fake:add("flamer_assault", 0, 12)
+		fake:add("increase_damage_received_while_staggered", 0, 8)
+		fake:add("increase_impact_received_while_staggered", 0, 2)
+		engine:refresh()
+		fake:update(0)
+		Status.step(st, fake, "unit", 3)
+		t.eq(Layout.write_overhead(cache, st, grid, false, rev), 4, "slots")
+
+		local j = cache.at[skullcrusher]
+
+		local function snapshot()
+			local copy = engine.env.deep_clone(cache)
+
+			copy.slots[j].warn = nil
+
+			return copy
+		end
+
+		local without = snapshot()
+
+		-- Skullcrusher's time in the state set by hand, so every step is a warning or its end.
+		local function flip(i)
+			st.time[skullcrusher] = i % 2 == 0 and 5 or 1.5
+			Status.warn_step(st, i)
+			t.ok(st.dirty, "due a write")
+			Layout.write_overhead(cache, st, grid, false, rev)
+		end
+
+		fulls[st] = 0
+
+		for i = 1, 4 do
+			flip(i)
+			t.eq(cache.slots[j].warn, i % 2 == 1 and i, "flip " .. i)
+			t.eq(st.dirty, false, "written")
+			t.same(snapshot(), without, "everything else, flip " .. i)
+		end
+
+		collectgarbage("collect")
+		collectgarbage("stop")
+		flip(1)
+		flip(2)
+
+		local before = collectgarbage("count")
+
+		for i = 1, 1000 do
+			flip(i)
+		end
+
+		local after = collectgarbage("count")
+
+		collectgarbage("restart")
+		t.eq((after - before) * 1024, 0, "bytes allocated in 1,000 rewrites")
+		t.eq(fulls[st], 0, "full writes")
+	end },
+
+	{ "the icon of an effect about to end pulses from full brightness down to 45 % and back once a second (#160)", function(t)
+		local pulse = load_layout(t).pulse
+
+		t.eq(pulse(0), 1, "at its start, exactly")
+		t.near(pulse(0.25), 0.725, 1e-12)
+		t.near(pulse(0.5), 0.45, 1e-12, "the darkest")
+		t.near(pulse(0.75), 0.725, 1e-12)
+		t.near(pulse(1), 1, 1e-12)
+		-- Barely seen at the first poll after its start, 0.1 s on, when a hit may already have ended it.
+		t.ok(pulse(0.05) > 0.98 and pulse(0.1) > 0.94, "the first 0.1 s: " .. pulse(0.1))
+
+		local before = 1
+
+		for i = 1, 40000 do
+			local age = i / 1000
+			local light = pulse(age)
+
+			t.ok(light >= 0.45 - 1e-12 and light <= 1, "at " .. age .. ": " .. light)
+			-- No jump: a frame at 30 fps changes it by 6 % at most.
+			t.ok(math.abs(light - before) < 0.06 / 33, "a jump at " .. age)
+			t.near(light, pulse(age + 1), 1e-9, "a second later")
+			before = light
+		end
+	end },
+
+	{ "the write tests catch a texts-only rewrite without its colour check, its font size update or its warnings",
 		function(t)
 		for _, defect in ipairs(WRITE_DEFECTS) do
 			local sources = planted(t, LAYOUT_PATH, defect[2], defect[3])
-			local caught = false
-
-			for _, r in ipairs(write_cases(t, sources)) do
-				if r.problem or r.path ~= r.expected then
-					caught = true
-				end
-			end
+			local caught = #wrong_cases(write_cases(t, sources)) + #wrong_cases(warning_cases(t, sources)) > 0
 
 			t.ok(caught, "the step-by-step cases catch " .. defect[1])
 			t.ok(write_fuzz(t, sources, 977, 2000) ~= nil, "the random sequences catch " .. defect[1])
@@ -2745,14 +3029,7 @@ return {
 	{ "the write tests catch each texts-only guard removed alone, and a full write leaving entries unmarked", function(t)
 		for _, defect in ipairs(GUARD_DEFECTS) do
 			local sources = planted(t, defect[2], defect[3], defect[4])
-			local caught = {}
-
-			for _, r in ipairs(write_cases(t, sources)) do
-				if r.problem or r.path ~= r.expected then
-					caught[#caught + 1] = r.name
-				end
-			end
-
+			local caught = wrong_cases(write_cases(t, sources))
 			local ninth = ninth_debuff(t, sources)
 
 			for _, s in ipairs(ninth.steps) do
@@ -3976,6 +4253,105 @@ return {
 		collectgarbage("restart")
 		t.eq((after - before) * 1024, 0, "bytes allocated in 300 frames")
 		t.eq(bitmaps, 3 + 4, "the last frame drew three shadows and the edge")
+	end },
+
+	-- test_boss.lua has the same through the game's boss element.
+	{ "Layout.pulse_boss puts the icons of the effects about to end at their brightness, in the slots of the last write, and nothing else (#160)",
+		function(t)
+		local Layout = load_layout(t)
+
+		Layout.init({ status = stand_in_status(ENTRIES, DOTS) })
+
+		local icon_ids = Layout.BOSS_ICON_IDS
+		local st = {}
+
+		-- Each entry's own colour, as the write would leave it in the shown baseline.
+		st.shown_color = {}
+
+		for id = 1, ENTRIES do
+			st.shown_color[id] = { 255, 10 * id, 200 - 10 * id, 5 * id }
+		end
+
+		-- The row by the bar and the two rows at full size, a shrunk row, and the row above the name.
+		for _, case in ipairs({ { 640, true }, { 305, false }, { 228, true }, { 228, false }, { 305, -1e9 } }) do
+			local width, row = case[1], case[2]
+			local label = "bar " .. width .. ", row " .. tostring(row)
+			local widget = stand_in_boss_widget(Layout, width, 0)
+
+			t.eq(Layout.apply_boss(widget, stand_in_state(DOTS, 6, 6, st), row, 1), 12, label)
+
+			local slots, from = {}, copy_boss_widget(widget)
+
+			for slot = 1, 16 do
+				local icon = widget.content[icon_ids[slot]]
+
+				if icon then
+					slots[tonumber(icon:match("%d+$"))] = slot
+				end
+			end
+
+			-- A DoT's and a debuff's, 0.3 s apart.
+			st.warn[4], st.warn[DOTS + 3], st.warned = 20, 20.3, true
+
+			for _, age in ipairs({ 0, 0.3, 0.55, 0.8, 1, 7.4 }) do
+				for _, alive in ipairs({ true, false }) do
+					local expected = copy_boss_widget(from)
+
+					for id, start in pairs({ [4] = 20, [DOTS + 3] = 20.3 }) do
+						local base = st.shown_color[id]
+						local light = alive and 0.725 + 0.275 * math.cos(2 * math.pi * (20 + age - start)) or 1
+						local color = expected.style[icon_ids[slots[id]]].color
+						local actual = widget.style[icon_ids[slots[id]]].color
+
+						Layout.pulse_boss(widget, st, 20 + age, alive)
+
+						for c = 2, 4 do
+							t.near(actual[c], base[c] * light, 1e-9, string.format("%s, entry %d, %.2f s, alive %s", label, id, age,
+								tostring(alive)))
+							color[c] = actual[c]
+						end
+					end
+
+					t.same(copy_boss_widget(widget), expected, label .. ": everything else at " .. age)
+				end
+			end
+
+			-- One of them over: its icon stays as it is (the write that follows gives it its colour back).
+			st.warn[4] = false
+
+			local before = copy_boss_widget(widget)
+
+			Layout.pulse_boss(widget, st, 20.7, true)
+			t.same(widget.style[icon_ids[slots[4]]], before.style[icon_ids[slots[4]]], label .. ": no warning any more")
+
+			-- A widget without that icon's style (another HUD's stand-in): the others still pulse.
+			st.warn[4] = 20
+			widget.style[icon_ids[slots[4]]] = nil
+			Layout.pulse_boss(widget, st, 20.8, true)
+			t.near(widget.style[icon_ids[slots[DOTS + 3]]].color[2], st.shown_color[DOTS + 3][2] * 0.45, 1e-9, label)
+			t.eq(widget.style[icon_ids[slots[4]]], nil)
+			st.warn[4], st.warn[DOTS + 3], st.warned = false, false, false
+		end
+
+		-- In every frame, so without a table.
+		local widget = stand_in_boss_widget(Layout, 305, 0)
+
+		Layout.apply_boss(widget, stand_in_state(DOTS, 6, 6, st), false, 1)
+		st.warn[4], st.warn[DOTS + 3] = 1, 2
+		collectgarbage("collect")
+		collectgarbage("stop")
+		Layout.pulse_boss(widget, st, 3, true)
+
+		local before = collectgarbage("count")
+
+		for i = 1, 1000 do
+			Layout.pulse_boss(widget, st, 3 + i / 60, i % 10 ~= 0)
+		end
+
+		local after = collectgarbage("count")
+
+		collectgarbage("restart")
+		t.eq((after - before) * 1024, 0, "bytes allocated in 1,000 frames")
 	end },
 
 	{ "the on-demand boss bars' definition: the oracle's 228-wide one, on their node, marked", function(t)

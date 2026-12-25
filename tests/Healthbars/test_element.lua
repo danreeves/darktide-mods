@@ -1,7 +1,8 @@
 -- Path R's HUD element (HudElementHealthbarsOverhead.lua) and its runtime (HealthbarsRuntime.lua):
 -- the registration, in which HUDs the element exists, attach and detach, a client's hot-join mark
--- (increment 14), the forwarding of the element's update, draw and unit_died, the intake, the
--- settings snapshot, the development knobs and the HUD-created check. They run in support/runtime_world.lua's small game with the stand-in of
+-- (increment 14), the warning before effects end (#160) from the poll to the drawn icon, the forwarding of
+-- the element's update, draw and unit_died, the intake, the settings snapshot, the development knobs and the
+-- HUD-created check. They run in support/runtime_world.lua's small game with the stand-in of
 -- HudHealthBarLogic, so they need no copy of the game's source.
 
 local tests = {}
@@ -814,6 +815,427 @@ test("an estimate's ~ turned off and on changes a healthbar's texts in the next 
 			set(value)
 			t.same({ drawn() }, { value and ON or OFF, 2 }, where .. ", change " .. k)
 			t.same({ drawn() }, { value and ON or OFF, 0 }, where .. ", the frame after change " .. k)
+		end
+	end
+end)
+
+-- The setting Warn before effects end (#160) on healthbars, as they are drawn: from the poll that finds at
+-- most the slider's seconds left, the effect's icon pulses (0.725 + 0.275 cos of a turn per second), until a
+-- hit renews the effect, the effect ends or the enemy dies. test_boss.lua has the boss bars.
+local SKULLCRUSHER, THUNDERSTRIKE = "increase_damage_received_while_staggered", "increase_impact_received_while_staggered"
+-- Flak, so Brittleness applies.
+local FLAK_BREED = { name = "renegade_berzerker", armor_type = "armored", hit_zone_weakspot_types = {} }
+
+-- A small game with one enemy, hit once, whose Skullcrusher and Thunderstrike a test adds. options: settings
+-- over these; is_server; dt = the frames'. On the host its buffs keep the game's time and maxima; a client's
+-- are the host's copies, which it adds as they come. The gameplay clock the buffs run on is far from the HUD's
+-- time, which the pulse runs on.
+local function warn_world(t, options)
+	options = options or {}
+
+	local settings = { skullcrusher = true, thunderstrike = true, post_kill_display_duration = 0,
+		expiry_warning = true, expiry_warning_seconds = 2 }
+
+	for k, v in pairs(options.settings or {}) do
+		settings[k] = v
+	end
+
+	local client = options.is_server == false
+	local w = world(t, { is_server = not client, buffs = true, buffs_on_gameplay_time = true, settings = settings,
+		features = { show_dots = true, show_debuffs = true } })
+
+	w.env:set_gameplay_clock({ offset = 100.37 })
+
+	local unit = w:spawn({ breed = FLAK_BREED,
+		buff_options = client and { is_server = false } or { timing = "game" } })
+
+	w:create_hud()
+	-- Past the 2 s in which a client takes an effect for one from before its HUD (a hot join).
+	w:run(2.2, options.dt)
+	w:hit(unit, 100)
+
+	return w, unit
+end
+
+-- The brightness of the icon of effect `id` in the last frame: its RGB over `base` (its colour without a
+-- warning; nil for one of the ladder's colours, which all have a channel at 255), nil when it was not drawn. A
+-- black copy is Sanctification's dark edge.
+local function icon_light(t, w, id, base)
+	local material, light = w.env.mod.textures[id], nil
+
+	for _, d in ipairs(w.draws) do
+		if d.kind == "bitmap" and d.material == material and d.color[2] + d.color[3] + d.color[4] > 0 then
+			t.eq(light, nil, id .. " is drawn once")
+
+			if not base then
+				light = math.max(d.color[2], d.color[3], d.color[4]) / 255
+			end
+
+			for c = 2, 4 do
+				if base and base[c] > 0 then
+					light = light or d.color[c] / base[c]
+					t.near(d.color[c], base[c] * light, 1e-9, id .. ": its colour, only darker")
+				end
+			end
+
+			t.eq(d.color[1], 255, id .. ": its alpha")
+		end
+	end
+
+	return light
+end
+
+-- The brightness `age` seconds after an icon began to pulse.
+local function pulse_at(age)
+	return 0.725 + 0.275 * math.cos(2 * math.pi * age)
+end
+
+-- The text drawn right after an effect's icon (its slot's number).
+local function icon_number(w, id)
+	for i, d in ipairs(w.draws) do
+		if d.kind == "bitmap" and d.material == w.env.mod.textures[id] then
+			local text = w.draws[i + 1]
+
+			return text and text.kind == "text" and text.text or nil
+		end
+	end
+end
+
+-- Runs frames of `dt` until time `stop`, checking Skullcrusher's icon in each. `from`: the time from which it
+-- may pulse, by which it must a poll and a frame later (nil: never); its first frame must be as bright as
+-- without a warning, and every later one at the brightness of its age. Returns when it began to pulse.
+local function check_pulse(t, w, dt, stop, from, where)
+	local start
+
+	while w.t < stop - 1e-9 do
+		w:clear_counts()
+		w:frame(dt)
+
+		local light = icon_light(t, w, "skullcrusher", { 255, 255, 0, 0 })
+
+		t.ok(light, where .. ": the icon is drawn at " .. w.t)
+		t.eq(icon_number(w, "skullcrusher"), "8", where .. ": its stacks")
+		t.eq(icon_light(t, w, "thunderstrike", { 255, 255, 255, 255 }), 1, where .. ": Thunderstrike's icon")
+
+		if not start and light < 1 - 1e-7 then
+			-- The frame before was its first, at full brightness.
+			start = w.t - dt
+			t.ok(from and start >= from - 1e-6 and start <= from + 0.1 + dt + 1e-6, string.format(
+				"%s: pulses from %.4f, expected from %s, a poll and a frame later at most", where, start, tostring(from)))
+		end
+
+		t.near(light, start and pulse_at(w.t - start) or 1, 1e-6, where .. ": brightness at " .. w.t)
+	end
+
+	t.eq(start ~= nil, from ~= nil, where .. ": whether it pulsed")
+
+	return start
+end
+
+test("Skullcrusher shown as stacks: 2 s before its end the icon starts to pulse, the next hit stops it at the next poll, and it goes with the effect (#160)",
+	function(t)
+	for _, case in ipairs({ { 30, true }, { 60, true }, { 144, true }, { 60, false } }) do
+		local fps, host = case[1], case[2]
+		local dt = 1 / fps
+		local where = (host and "host" or "client") .. " at " .. fps .. " fps"
+		local w, unit = warn_world(t, { is_server = host, dt = dt })
+		local out = {}
+
+		-- 8 stacks, the most: on the host no later hit changes the number. A client counts its Skullcrusher at 8
+		-- from the hits it sees (an estimate) and is told of every stack below.
+		w:add_buff(unit, SKULLCRUSHER, 8)
+		w:add_buff(unit, THUNDERSTRIKE, 2)
+
+		local added = w.t
+
+		-- The first poll finds them.
+		w:run(0.1 + dt, dt)
+		w.runtime.dev_snapshot(out)
+
+		local windows, repacks = out.status_windows, out.status_repacks
+
+		-- Thunderstrike is renewed all along, so its icon never pulses.
+		local function renew_other()
+			w:buff_ext(unit):refresh(THUNDERSTRIKE, w.env:gameplay_time())
+		end
+
+		check_pulse(t, w, dt, added + 1.5, nil, where .. ", early")
+		renew_other()
+
+		local start = check_pulse(t, w, dt, added + 4.4, added + 3, where .. ", 2 s before the end")
+
+		-- The warning's start alone was written into the slots, and it opened no visibility window.
+		w.runtime.dev_snapshot(out)
+		t.eq(out.status_repacks - repacks, 1, where .. ": slot writes")
+		t.eq(out.status_windows, windows, where .. ": the bar's windows")
+
+		-- A new hit renews it: from the next poll on the icon is as bright as before, the number the same.
+		local renewed = w.t
+
+		w:buff_ext(unit):refresh(SKULLCRUSHER, w.env:gameplay_time())
+		renew_other()
+
+		repeat
+			w:clear_counts()
+			w:frame(dt)
+
+			local light = icon_light(t, w, "skullcrusher", { 255, 255, 0, 0 })
+
+			t.ok(light == 1 or math.abs(light - pulse_at(w.t - start)) < 1e-6, where .. ": still pulsing or over")
+			t.ok(w.t <= renewed + 0.1 + dt + 1e-6, where .. ": still pulsing a poll and a frame after the hit")
+		until light == 1
+
+		check_pulse(t, w, dt, renewed + 2.9, nil, where .. ", after the hit")
+		renew_other()
+		check_pulse(t, w, dt, renewed + 5 - dt, renewed + 3, where .. ", 2 s before the new end")
+
+		-- Its end takes it away, at the next poll.
+		repeat
+			w:clear_counts()
+			w:frame(dt)
+
+			local light = icon_light(t, w, "skullcrusher", { 255, 255, 0, 0 })
+
+			t.ok(w.t <= renewed + 5 + 0.1 + 2 * dt + 1e-6, where .. ": the icon outlives the effect")
+		until not light
+
+		-- A new one starts without a warning.
+		w:run(0.3, dt)
+		added = w.t
+		w:add_buff(unit, SKULLCRUSHER, 8)
+		renew_other()
+		w:run(0.1 + dt, dt)
+		check_pulse(t, w, dt, added + 2.9, nil, where .. ", applied anew")
+	end
+end)
+
+test("an enemy killed while an icon pulses: at full brightness from that frame on, as long as its bar is shown (#160)", function(t)
+	-- The host's event names the death; without it the records find it.
+	for _, options in ipairs({ {}, { no_event = true } }) do
+		local where = options.no_event and "without unit_died" or "unit_died"
+		local w, unit = warn_world(t, { settings = { post_kill_display_duration = 3 } })
+
+		w:add_buff(unit, SKULLCRUSHER, 8)
+		w:add_buff(unit, THUNDERSTRIKE, 2)
+		w:run(3.5)
+		w:clear_counts()
+		w:frame()
+		t.ok(icon_light(t, w, "skullcrusher", { 255, 255, 0, 0 }) < 0.8, where .. ": pulsing")
+		w:kill(unit, options)
+
+		local shown = 0
+
+		for frame = 1, 80 do
+			w:clear_counts()
+			w:frame()
+
+			local light = icon_light(t, w, "skullcrusher", { 255, 255, 0, 0 })
+
+			if light then
+				t.eq(light, 1, where .. ", frame " .. frame .. " after the death")
+				shown = shown + 1
+			end
+		end
+
+		-- The buffs run on after the death, the 1.5 s they had left.
+		t.ok(shown > 75, where .. ": frames with the icon " .. shown)
+	end
+end)
+
+test("Warn before effects end turned off, on, or to other seconds while an effect runs: the icon follows at the next poll (#160)", function(t)
+	local w, unit = warn_world(t)
+	local base = { 255, 255, 0, 0 }
+	local dt = 1 / 60
+
+	-- As Healthbars.lua's on_setting_changed.
+	local function set(id, value)
+		w.env.settings[id] = value
+		w.template.on_settings_changed()
+		w.runtime.refresh_cfg()
+	end
+
+	-- The icon's brightness after the poll that follows, which it keeps for `seconds` (false: it pulses, from
+	-- full brightness at that poll on).
+	local function follows(steady, seconds, where)
+		local changed, start = w.t, nil
+		local dimmest = 1
+
+		w:run(0.1, dt)
+
+		while w.t < changed + seconds do
+			w:clear_counts()
+			w:frame(dt)
+
+			local light = icon_light(t, w, "skullcrusher", base)
+
+			dimmest = math.min(dimmest, light)
+
+			if not steady then
+				start = start or w.t - math.acos(math.min((light - 0.725) / 0.275, 1)) / (2 * math.pi)
+				t.near(light, pulse_at(w.t - start), 1e-6, where .. " at " .. w.t)
+			end
+		end
+
+		if steady then
+			t.eq(dimmest, 1, where .. ": full brightness")
+		else
+			t.ok(start >= changed - 1e-6 and start <= changed + 0.1 + dt + 1e-6, where .. ": from the next poll on, " ..
+				start - changed)
+			t.near(dimmest, 0.45, 0.01, where .. ": its darkest")
+		end
+	end
+
+	w:add_buff(unit, SKULLCRUSHER, 8)
+	w:run(1.2)
+	-- 3.8 s left: within 4, not within 3 or 2.
+	set("expiry_warning_seconds", 4)
+	follows(false, 0.7, "4 s")
+	set("expiry_warning_seconds", 2)
+	follows(true, 0.4, "2 s")
+	w:run(1.1)
+	w:clear_counts()
+	w:frame()
+	-- 1.6 s left.
+	t.ok(icon_light(t, w, "skullcrusher", base) < 0.8, "2 s before its end")
+	set("expiry_warning", false)
+	follows(true, 0.3, "off")
+	set("expiry_warning", true)
+	follows(false, 0.7, "on again")
+end)
+
+test("each display option of the five effects warns at the same time, and no other effect does (#160)", function(t)
+	-- Each effect's buff, the stacks given (Brittleness: 25 %) and its colour with them.
+	local EFFECTS = {
+		brittleness = { "rending_debuff", 10, { 255, 255, 255, 0 } },
+		skullcrusher = { SKULLCRUSHER, 8, { 255, 255, 0, 0 } },
+		thunderstrike = { THUNDERSTRIKE, 2, { 255, 255, 255, 255 } },
+		empyric_shock = { "psyker_force_staff_quick_attack_debuff", 3, { 255, 255, 255, 0 } },
+		phosphor_burn = { "phosphor_burn", 1, { 255, 255, 130, 20 } },
+	}
+	local OTHERS = { bleed = "bleed", chordclaw_bleed = "bleed_long", burn = "flamer_assault", warpfire = "warp_fire",
+		toxin = "neurotoxin_interval_buff", sanctification = "holy", damage_taken = "increase_damage_taken",
+		electrocuted = "shock_effect" }
+	local dt = 1 / 30
+
+	for _, display in ipairs({ "stacks", "percent", "icon_only", "time" }) do
+		-- An effect without that option shows its default; Brittleness's setting has a name of its own.
+		local settings = { brittleness_indicator = true, brittleness_indicator_display = display == "percent" and
+			"icon_text" or display, phosphor_burn = true, empyric_shock = true }
+
+		for id in pairs(EFFECTS) do
+			settings[id .. "_display"] = display
+		end
+
+		for id in pairs(OTHERS) do
+			settings[id] = true
+			settings[id .. "_display"] = display
+		end
+
+		local w, unit = warn_world(t, { settings = settings, dt = dt })
+		local colors, starts, ends, others = w.env.mod.colors, {}, {}, {}
+
+		for _, effect in pairs(EFFECTS) do
+			w:add_buff(unit, effect[1], effect[2])
+		end
+
+		for _, name in pairs(OTHERS) do
+			w:add_buff(unit, name, 4)
+		end
+
+		local added = w.t
+
+		w:run(0.1 + dt, dt)
+
+		while w.t < added + 21 do
+			w:clear_counts()
+			w:frame(dt)
+
+			for id, effect in pairs(EFFECTS) do
+				local light = icon_light(t, w, id, effect[3])
+
+				if light then
+					ends[id] = w.t - added
+
+					if light < 1 - 1e-7 then
+						starts[id] = starts[id] or w.t - dt - added
+					end
+				end
+			end
+
+			for id in pairs(OTHERS) do
+				local light = icon_light(t, w, id, colors[id])
+
+				if light then
+					t.near(light, 1, 1e-9, display .. ": " .. id .. " at " .. w.t - added)
+					others[id] = true
+				end
+			end
+		end
+
+		-- Two seconds, give or take a poll and a frame at each end.
+		for id in pairs(EFFECTS) do
+			t.near(starts[id] and ends[id] - starts[id], 2, 0.1 + 2 * dt, display .. ", " .. id .. ": how long it pulsed")
+		end
+
+		t.ok(ends.skullcrusher > 4.9 and ends.phosphor_burn > 20 and ends.phosphor_burn < 20.8, "the ends seen")
+
+		for id in pairs(OTHERS) do
+			t.ok(others[id], display .. ": " .. id .. " was drawn")
+		end
+	end
+end)
+
+test("with Warn before effects end off nothing of it runs: no step, no pulse; on, one step per poll (#160)", function(t)
+	for _, on in ipairs({ false, true }) do
+		local w, unit = warn_world(t, { settings = { expiry_warning = on } })
+		local Status, Layout = w.runtime.get_status()
+		local warn_step, pulse = Status.warn_step, Layout.pulse
+		local steps, pulses = 0, 0
+
+		Status.warn_step = function(st, now)
+			steps = steps + 1
+			t.eq(now, w.t, "the HUD's time")
+
+			return warn_step(st, now)
+		end
+		Layout.pulse = function(age)
+			pulses = pulses + 1
+
+			return pulse(age)
+		end
+		w:add_buff(unit, SKULLCRUSHER, 8)
+
+		local polls = Status.counters.polls
+		local dimmest = 1
+
+		for _ = 1, 60 * 6 do
+			w:clear_counts()
+			w:frame()
+
+			local light = icon_light(t, w, "skullcrusher", { 255, 255, 0, 0 })
+
+			if light then
+				dimmest = math.min(dimmest, light)
+				t.eq(w.runtime.drawing.now, w.t, "the draw has the HUD's time")
+			end
+		end
+
+		polls = Status.counters.polls - polls
+
+		local st = w.st.by_unit[unit].status
+
+		t.ok(polls > 40, "polls: " .. polls)
+		t.eq(st.warned, false, "over after the effect's end")
+
+		if on then
+			t.eq(steps, polls, "a step per poll")
+			-- The last 2 s of the effect, a frame at a time.
+			t.ok(pulses > 110 and pulses < 130, "frames with a pulsing icon: " .. pulses)
+			t.near(dimmest, 0.45, 0.01, "the darkest")
+		else
+			t.eq(steps, 0, "steps")
+			t.eq(pulses, 0, "pulses")
+			t.eq(dimmest, 1, "full brightness")
 		end
 	end
 end)

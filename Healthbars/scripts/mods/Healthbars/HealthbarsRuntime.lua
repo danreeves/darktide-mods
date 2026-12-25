@@ -494,6 +494,8 @@ function Runtime.new(deps)
 			return drew_nothing()
 		end
 
+		drawing.now = t
+
 		local drawn = Draw_draw(drawing, records.recs, records.n_recs, camera, ui_renderer, render_settings, dt,
 			cfg.text, records.numc, records.n_numc, records.draws_grid and records.n_gdraw > 0)
 

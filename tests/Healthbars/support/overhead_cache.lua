@@ -19,7 +19,8 @@ end
 -- place; the text, its font size, alignment, colour and place, in the 25 x 25 box, or with wx in the
 -- one of 29 x 25 at that place; ty for the status yellow), bit for bit, and every slot not in the cache drawing nothing in the widget (no
 -- icon and an empty text). The cache's counts of icons, texts and their characters too. A cache of
--- false is one never written with an indicator: the widget draws no slot.
+-- false is one never written with an indicator: the widget draws no slot. The warning before an effect's
+-- end (`warn`, #160), which the widget has not, is only checked to be a time or false in every record.
 function OverheadCache.differs(widget, cache, Layout)
 	local content, style = widget.content, widget.style
 	local icon_ids, text_ids = Layout.ICON_IDS, Layout.TEXT_IDS
@@ -38,6 +39,8 @@ function OverheadCache.differs(widget, cache, Layout)
 			return "slot record " .. j .. " out of slot order"
 		elseif not s.mat and not s.txt then
 			return "slot record " .. j .. " draws nothing"
+		elseif s.warn ~= false and type(s.warn) ~= "number" then
+			return "slot record " .. j .. "'s warning is " .. tostring(s.warn)
 		end
 
 		last = s.slot

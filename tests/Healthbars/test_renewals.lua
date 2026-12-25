@@ -3,7 +3,7 @@
 -- The scripted checks and their planted defects are in support/renewal_checks.lua; here: those, a
 -- burn from its first hit to its end value by value, a client beside its server with reports of their
 -- own latency, jitter and losses, against the reference model (support/timer_reference.lua), and the
--- cost.
+-- cost. And the same hits for the warning before an effect's end (#160), which needs no Time (s).
 
 local function support(t, name)
 	return dofile(t.root .. "tests/Healthbars/support/" .. name .. ".lua")
@@ -155,6 +155,156 @@ return {
 		end
 	end },
 
+	-- The pistol again, with Phosphor Burn in Icon only, its default: no timer is shown, and the setting Warn before
+	-- effects end alone has the client count from the hits (#160). Hits at 0, 19 and 30 s, 50 ms on their way; a stack
+	-- goes with the first tick after its 20 s, for a client within 20.55 s. So the icon warns from 18.6 s until the
+	-- second hit is heard at 19.05 s, not in the third's place, and from 48.6 s to the end. Without the third hit's
+	-- report from 37.6 s on, until the removal that does not come leaves the time unknown at 40 s.
+	{ "the warning before a burn's end counts from the hits a client sees, without Time (s), and a host's from its buff (#160)",
+		function(t)
+		local Fake, Checks = support(t, "fake_buff_extension"), support(t, "renewal_checks")
+		local Engine, Mutants = support(t, "status_engine"), support(t, "status_mutants")
+		local templates = dofile(t.root .. "tests/Healthbars/fixtures/buff_templates.lua").templates
+		local DT = 1 / 60
+		-- Frames.
+		local HITS = { [0] = true, [19 * 60] = true, [30 * 60] = true }
+
+		for _, case in ipairs({ { "heard", false, { { 18.6, 19.05 }, { 48.6, 50.6 } } },
+			{ "the last report lost", true, { { 18.6, 19.05 }, { 37.6, 40 } } } }) do
+			local where = case[1]
+			local pair = Fake.pair({ templates = templates, latency = 0.05 })
+			local sides = {}
+
+			for _, peer in ipairs({ "client", "host" }) do
+				local engine = Engine.new(t, { settings = { expiry_warning = true } })
+
+				engine:refresh()
+				t.eq(engine:present(engine:state(), "phosphor_burn").text, "", "Icon only")
+				sides[peer] = { engine = engine, st = engine:state(), on = false, times = {} }
+			end
+
+			local client, host = sides.client, sides.host
+
+			pair.on_report = function(report, t_)
+				t.eq(client.engine.Status.report_time(false), t_, where .. ": the client reads the hits")
+				t.eq(host.engine.Status.report_time(true), nil, where .. ": a host does not")
+				client.engine:note(client.st, report, t_)
+			end
+
+			for frame = 0, 52 * 60 do
+				local now = frame * DT
+
+				client.engine.env.t, host.engine.env.t = now, now
+
+				if HITS[frame] then
+					pair:add("phosphor_burn", now)
+					pair:report(Checks.BLAST, now, 0, "damaged", case[2] and frame == 30 * 60)
+				end
+
+				pair:update(now, DT)
+
+				if frame % 6 == 0 then
+					for peer, side in pairs(sides) do
+						Mutants.warn_step(side.engine, side.st, peer == "host" and pair.server or pair.client)
+
+						if side.st.warned ~= side.on then
+							side.on = side.st.warned
+							side.times[#side.times + 1] = now
+						end
+					end
+				end
+			end
+
+			-- Each change within a poll, a frame and, at the end, the ticks' drift.
+			local function check(peer, expected)
+				local times = sides[peer].times
+
+				t.eq(#times, 2 * #expected, where .. ", " .. peer .. ": changes at " .. table.concat(times, ", "))
+
+				for k = 1, #times do
+					t.near(times[k], expected[math.ceil(k / 2)][2 - k % 2], k == #times and 0.65 or 0.15,
+						where .. ", " .. peer .. ": change " .. k)
+				end
+			end
+
+			check("client", case[3])
+			-- A host knows each renewal: 2 s before the tick at 20.35 s, and before the first one after 50 s, by when
+			-- they have drifted.
+			check("host", { { 18.4, 19 }, { 48.3, 50.4 } })
+		end
+	end },
+
+	-- The same through the records: the ring poll reads the hits, the enemy's poll makes the warning, and its slot has
+	-- it, though no text changes. Phosphor Burn in Icon only and 3 stacks of Skullcrusher as stacks, their defaults.
+	{ "a client's hit ends the warning on the healthbar, through the ring poll, the enemy's poll and its slot; the setting turned off ends one too (#160)",
+		function(t)
+		local Checks, World = support(t, "renewal_checks"), support(t, "records_world")
+		local w = World.new(t, { logic = "stand_in", is_server = false, buffs = true, polls_status = true, draws_status = true,
+			draws_grid = true, features = { show_dots = true, show_debuffs = true },
+			settings = { phosphor_burn = true, skullcrusher = true, expiry_warning = true } })
+		local Status = w.st.Status
+		local unit = w:spawn({ buff_options = { expire = false, is_server = false } })
+		local start, index = w.t, {}
+
+		for i = 1, Status.COUNT do
+			index[Status.IDS[i]] = i
+		end
+
+		-- Runs to `seconds` after the start and checks since when each of the two warns there (false: it does not; a
+		-- poll and a frame at most after the time given), in the state and in its slot.
+		local function at(seconds, burn, skullcrusher)
+			w:run(start + seconds - w.t)
+
+			local e = w:entry(unit)
+			local where = "at " .. seconds .. " s"
+			local slots = 0
+
+			for id, since in pairs({ phosphor_burn = burn, skullcrusher = skullcrusher }) do
+				local i = index[id]
+				local warn = e.status.warn[i]
+
+				if since then
+					t.near(warn, start + since + 0.06, 0.07, where .. ": " .. id .. " since")
+				else
+					t.eq(warn, false, where .. ": " .. id)
+				end
+
+				for j = 1, e.g_n do
+					if e.grid.slots[j].e == i then
+						slots = slots + 1
+						t.eq(e.grid.slots[j].warn, warn, where .. ": the slot of " .. id)
+					end
+				end
+			end
+
+			t.eq(slots, 2, where .. ": slots")
+			t.eq(e.status.warned, burn ~= false or skullcrusher ~= false, where .. ": st.warned")
+		end
+
+		w:add_buff(unit, "phosphor_burn")
+		w:report(unit, { profile = Checks.BLAST })
+		w:run(15)
+		w:add_buff(unit, "increase_damage_received_while_staggered", 3)
+		at(17.9, false, false)
+		-- Skullcrusher's 5 s end at 20 s, Phosphor Burn's within 20.55 s.
+		at(18.3, false, 18)
+		at(18.9, 18.55, 18)
+		w:report(unit, { profile = Checks.BLAST })
+		at(19.1, false, 18)
+		w:add_buff(unit, "increase_damage_received_while_staggered")
+		at(19.3, false, false)
+		-- 18.9 and 20.55 s, less 2; then the setting off and on.
+		w:remove_buff(unit, "increase_damage_received_while_staggered", 4)
+		w:add_buff(unit, "increase_damage_received_while_staggered", 3)
+		at(22.6, false, 22.3)
+		w:set("expiry_warning", false)
+		at(22.8, false, false)
+		w:set("expiry_warning", true)
+		at(23, false, 22.8)
+		w:add_buff(unit, "increase_damage_received_while_staggered")
+		at(23.2, false, false)
+	end },
+
 	{ "a noted report allocates nothing, a profile the game no longer has turns its row off with one log line", function(t)
 		local Checks = support(t, "renewal_checks")
 		local Engine, SETTINGS = support(t, "status_engine"), support(t, "timed_registry").SETTINGS
@@ -273,13 +423,16 @@ return {
 				"psyker_force_staff_quick_attack_debuff" })
 	end },
 
-	{ "1,000 frames of the ring poll allocate nothing: a client that counts from hits, one without such a timer, a host",
+	{ "1,000 frames of the ring poll allocate nothing: a client that counts from hits for Time (s) or for a warning, one without either, a host",
 		function(t)
 		local Checks, World = support(t, "renewal_checks"), support(t, "records_world")
 		local TIME = { phosphor_burn = true, phosphor_burn_display = "time" }
 
-		for _, case in ipairs({ { "a client", false, TIME }, { "no Time (s)", false, { phosphor_burn = true } },
-			{ "a host", true, TIME } }) do
+		local WARN = { phosphor_burn = true, expiry_warning = true }
+
+		-- { what, a host, its settings, whether the hits are noted }.
+		for _, case in ipairs({ { "a client", false, TIME, true }, { "no Time (s)", false, { phosphor_burn = true }, false },
+			{ "a host", true, TIME, false }, { "a client's warning", false, WARN, true }, { "a host's warning", true, WARN, false } }) do
 			local w = World.new(t, { logic = "stand_in", is_server = case[2], buffs = true, polls_status = true,
 				features = { show_dots = true, show_debuffs = true }, settings = case[3] })
 			local Renewals = select(3, w.template.get_status())
@@ -324,7 +477,7 @@ return {
 
 			collectgarbage("restart")
 			t.eq(w.st.n_reports - reports, 4000, case[1] .. ": reports read")
-			t.eq(w:entry(units[1]).status.hits[1] ~= false, case[1] == "a client", case[1] .. ": hits noted")
+			t.eq(w:entry(units[1]).status.hits[1] ~= false, case[4], case[1] .. ": hits noted")
 			t.eq(after - before, 0, case[1] .. ": KB allocated")
 		end
 	end },

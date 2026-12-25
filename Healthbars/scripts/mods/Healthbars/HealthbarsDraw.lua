@@ -192,6 +192,9 @@ local f_gsize = false
 -- f_soft, 2 a dark edge.
 local f_outline = 0
 local f_soft = false
+-- The HUD's time of the frame, and the brightness of an icon that pulses since a time (Layout.pulse).
+local f_now = 0
+local f_pulse = false
 -- The box of a slot's text that needs more than the slot's width: made by the frame's first such text;
 -- make_gsize, which every frame with slots runs before any text, empties it.
 local f_gwide = false
@@ -408,6 +411,9 @@ function Draw.new(deps)
 		I = 1,
 		flags = 0,
 		start_layer = false,
+		-- The HUD's time of this frame (HealthbarsRuntime.lua sets it before each draw), for the icons that
+		-- pulse.
+		now = 0,
 		options = options,
 		render_pass = false,
 		render_pass_hdr = false,
@@ -469,6 +475,7 @@ local function begin_grid(st, text_flags, font_flags, render_pass, snap)
 	end
 
 	f_outline = outline
+	f_now, f_pulse = st.now, st.g_layout.pulse
 	o.material_flags = text_flags
 	o.flags = font_flags
 	o.render_pass = render_pass
@@ -1379,6 +1386,9 @@ end
 -- With Outlined numbers on (f_outline) each text has a soft shadow or a dark edge below it, at layer z + 10,
 -- and the icons go down to z + 9. Both are black at the number's own alpha A, the edge's copies at its
 -- square, as they overlap (icon_edge).
+--
+-- The icon of an effect that is about to end (s.warn, the setting Warn before effects end) has its RGB times
+-- its pulse (Layout.pulse) too, but not on a dying enemy, whose effects run on and end unrenewed.
 local function grid_slots(e, xb, yb, z, A)
 	local cache = e.grid
 	local slots = cache.slots
@@ -1426,12 +1436,18 @@ local function grid_slots(e, xb, yb, z, A)
 
 		if mat then
 			local options = f_options
+			local warn = s.warn
+			local light = I
 
 			if j == edge then
 				icon_edge(mat, s.ia * A, px, py, zi - 1, size)
 			end
 
-			options.color = f_Color_create(s.ia * A, s.ir * I, s.ig * I, s.ib * I)
+			if warn and not e.dying then
+				light = I * f_pulse(f_now - warn)
+			end
+
+			options.color = f_Color_create(s.ia * A, s.ir * light, s.ig * light, s.ib * light)
 			f_Gui2_bitmap(f_gui, mat, f_flags, f_Vector3(px, py, zi), size, options)
 		end
 

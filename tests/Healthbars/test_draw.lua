@@ -1517,7 +1517,7 @@ local ICON_2 = "content/ui/materials/icons/presets/preset_04"
 -- A slot cache as HealthbarsLayout.lua's Layout.write_overhead fills it, at the overhead grid's
 -- places (row 1 from slot 1, row 2 from slot 9; `label` for the label's row): each spec's slot,
 -- icon (mat) and colour (ia, ir, ig, ib), text (txt), font size (fs), alignment (cen) and text
--- colour (ta, tr, tg, tb), and a dark edge (edge), by name.
+-- colour (ta, tr, tg, tb), a dark edge (edge), and since when its icon pulses (warn), by name.
 local function grid_cache(template, specs, label)
 	local _, Layout = template.get_status()
 	local geom = Layout.overhead_grid(template.size[1], template.size[2])
@@ -1532,6 +1532,7 @@ local function grid_cache(template, specs, label)
 			slot = slot, x = geom.x[slot], y = ys[slot], mat = s.mat or false, ia = s.ia or 255, ir = s.ir or 255,
 			ig = s.ig or 255, ib = s.ib or 255, txt = s.txt or false, fs = s.fs or 14, cen = s.cen == true,
 			wx = s.wide and (s.cen and geom.x[slot] or geom.x[slot] - 2) or false, ty = false, ta = s.ta or 255, tr = s.tr or 255, tg = s.tg or 255, tb = s.tb or 0,
+			warn = s.warn or false,
 		}
 		edge = s.edge and i or edge
 		ni = ni + (s.mat and 1 or 0)
@@ -2133,6 +2134,206 @@ test("Outlined numbers: 3 engine calls more per number for the shadow, 8 for the
 	t.eq(calls(0), off, "off again")
 end)
 
+-- The setting Warn before effects end (#160): a slot record's `warn` is the HUD's time from which its icon
+-- pulses (Status.warn_step), and drawing.now the HUD's time of the frame (test_element.lua has the way both
+-- take through the mod).
+
+-- Two healthbars with slots, the first of them at half alpha: icons with and without a number, one with the
+-- dark edge, and a number alone. The second's are the first's again.
+local function warned_records(env, template)
+	local recs = {}
+
+	for i = 1, 2 do
+		recs[i] = give_grid(template, record(env, i - 1, 10, 2, { alpha = i == 1 and 0.5 or 1 }), {
+			{ slot = 1, mat = ICON, ia = 200, ir = 100, ig = 50, ib = 25, txt = "16", fs = 14 },
+			{ slot = 2, mat = ICON_2, ir = 255, ig = 165, ib = 0, txt = "35%", fs = 11, cen = true, edge = true },
+			{ slot = 9, mat = ICON, ir = 80, ig = 160, ib = 240 },
+			{ slot = 10, txt = "~88", fs = 16, wide = true },
+		})
+	end
+
+	return recs
+end
+
+-- One frame at the HUD's time `now`, at another HUD scale and with colour intensities: the calls it drew, and
+-- how many engine calls of each kind it made.
+local function warned_frame(Draw, st, e, recs, now)
+	for name in pairs(e.counts) do
+		e.counts[name] = nil
+	end
+
+	st.now = now
+	draw_grid(Draw, st, e, recs, renderer({ color_intensity_multiplier = 0.5 }),
+		settings({ scale = 4 / 3, inverse_scale = 3 / 4, color_intensity_multiplier = 0.8 }))
+
+	local counts = {}
+
+	for name, n in pairs(e.counts) do
+		counts[name] = n
+	end
+
+	return e.draws, counts
+end
+
+-- The slots' icons among a frame's calls, by their place in it, record after record: neither the bars' end
+-- caps nor the dark edge's copies nor a shadow.
+local function icon_calls(draws)
+	local at = {}
+
+	for i, d in ipairs(draws) do
+		if (d.material == ICON or d.material == ICON_2) and d.color[2] + d.color[3] + d.color[4] > 0 then
+			at[#at + 1] = i
+		end
+	end
+
+	return at
+end
+
+test("an effect about to end: its icon's RGB is its pulse times what it was, and nothing else of the frame changes (#160)", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local _, Layout = template.get_status()
+	local recs = warned_records(env, template)
+	local slots = recs[1].grid.slots
+	local NOW = 50
+
+	-- The records look their head nodes up in their first frame.
+	warned_frame(Draw, st, e, recs, NOW)
+
+	-- Each value of Outlined numbers: none, the soft shadow, the dark edge.
+	for outline = 0, 2 do
+		Layout.OUTLINE = outline
+
+		local plain, plain_counts = warned_frame(Draw, st, e, recs, NOW)
+		local icons = icon_calls(plain)
+
+		t.eq(#icons, 6, "three icons a bar")
+
+		-- An icon with a number, one with the dark edge too, an icon alone, and all three, each with its own start.
+		for _, warned in ipairs({ { 1 }, { 2 }, { 3 }, { 1, 2, 3 } }) do
+			for _, age in ipairs({ 0, 0.25, 0.5, 0.8, 1, 12.6 }) do
+				local where = string.format("outline %d, %d warned from slot %d on, %.2f s", outline, #warned, warned[1], age)
+				local light = {}
+
+				for k, j in ipairs(warned) do
+					local own = age + 0.15 * (k - 1)
+
+					slots[j].warn = NOW - own
+					light[icons[j]] = 0.725 + 0.275 * math.cos(2 * math.pi * own)
+				end
+
+				local draws, counts = warned_frame(Draw, st, e, recs, NOW)
+
+				t.same(counts, plain_counts, where .. ": the engine calls")
+				t.eq(#draws, #plain, where)
+
+				for i, d in ipairs(draws) do
+					local was = plain[i]
+
+					if light[i] then
+						for c = 2, 4 do
+							t.near(d.color[c], was.color[c] * light[i], 1e-9, where .. ", colour " .. c)
+						end
+
+						-- The rest of that call: alpha, place, layer, size, material, flags, options.
+						d.color = { d.color[1], was.color[2], was.color[3], was.color[4] }
+					end
+
+					t.same(d, was, where .. ", call " .. i)
+				end
+
+				for _, j in ipairs(warned) do
+					slots[j].warn = false
+				end
+			end
+		end
+
+		-- Over: as before.
+		t.same(warned_frame(Draw, st, e, recs, NOW), plain, "outline " .. outline .. ", no warning any more")
+	end
+
+	-- In numbers, at the darkest: the bar's alpha and the intensities 0.5 and 0.8 on it as on every icon.
+	Layout.OUTLINE = 0
+	slots[1].warn = NOW - 0.5
+
+	local draws = warned_frame(Draw, st, e, recs, NOW)
+	local color = draws[icon_calls(draws)[1]].color
+
+	near(t, color, { 200 * 0.5, 100 * 0.4 * 0.45, 50 * 0.4 * 0.45, 25 * 0.4 * 0.45 }, "the colour")
+
+	-- Faded out, or the healthbar hidden: nothing is drawn of it.
+	recs[1].alpha = 0
+	draws = warned_frame(Draw, st, e, recs, NOW)
+	t.eq(#icon_calls(draws), 3, "the other bar's icons alone")
+end)
+
+test("an icon's pulse starts at full brightness at its own start, whatever the clock says, and has no jump from there (#160)", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local recs = warned_records(env, template)
+	local plain = warned_frame(Draw, st, e, recs, 0)
+	local at = icon_calls(plain)[1]
+	local base = plain[at].color[2]
+
+	for _, start in ipairs({ 0, 0.5, 1234.37, 99999.75 }) do
+		local before = 1
+		local darkest = 1
+
+		recs[1].grid.slots[1].warn = start
+
+		for frame = 0, 90 do
+			local light = warned_frame(Draw, st, e, recs, start + frame / 60)[at].color[2] / base
+
+			if frame == 0 then
+				t.near(light, 1, 1e-12, "at its start " .. start)
+			end
+
+			t.ok(math.abs(light - before) < 0.03, "a jump from " .. before .. " to " .. light)
+			before, darkest = light, math.min(darkest, light)
+		end
+
+		t.near(darkest, 0.45, 1e-6, "the darkest, half a second on")
+		t.near(before, 0.45, 1e-6, "again at 1.5 s")
+	end
+end)
+
+test("a dying enemy's icons don't pulse: full brightness from its first dying frame on (#160)", function(t)
+	local Draw, st, e, env, template = new_draw(t)
+	local _, Layout = template.get_status()
+	local recs = warned_records(env, template)
+
+	for outline = 0, 2 do
+		Layout.OUTLINE = outline
+
+		for _, rec in ipairs(recs) do
+			rec.dying = false
+
+			for j = 1, 3 do
+				rec.grid.slots[j].warn = false
+			end
+		end
+
+		local plain = warned_frame(Draw, st, e, recs, 7)
+		local icons = icon_calls(plain)
+
+		for _, rec in ipairs(recs) do
+			for j = 1, 3 do
+				rec.grid.slots[j].warn = 6.5
+			end
+		end
+
+		recs[1].dying = true
+
+		local draws = warned_frame(Draw, st, e, recs, 7)
+
+		for k, at in ipairs(icons) do
+			t.near(draws[at].color[3], plain[at].color[3] * (k <= 3 and 1 or 0.45), 1e-9,
+				"icon " .. k .. (k <= 3 and " of the dying enemy" or " of the other"))
+		end
+
+		recs[2].dying = true
+		t.same(warned_frame(Draw, st, e, recs, 7), plain, "both dying: as without a warning")
+	end
+end)
+
 test("a detach lets go of the last frame's colours in every text option table of the slots", function(t)
 	local Draw, st, e, env, template = new_draw(t)
 	local _, Layout = template.get_status()
@@ -2644,15 +2845,25 @@ test("drawing allocates nothing per frame", function(t)
 	t.ok(st.n_grid_icons > 100 and st.n_grid_texts > 100, "slots drawn")
 	t.eq((after - before) * 1024, 0, "bytes allocated in 1,000 frames with the grid")
 
-	-- With the wreath's dark edge on every record with slots, and each value of Outlined numbers (#158).
+	-- With the wreath's dark edge and a pulsing icon (#160) on every record with slots, and each value of
+	-- Outlined numbers (#158).
 	local _, Layout = template.get_status()
+	local pulses, pulse = 0, Layout.pulse
 
 	for i = 2, 80, 2 do
 		recs[i].grid.edge = 1
+		recs[i].grid.slots[1].warn = i / 80
+	end
+
+	Layout.pulse = function(age)
+		pulses = pulses + 1
+
+		return pulse(age)
 	end
 
 	for outline = 0, 2 do
 		Layout.OUTLINE = outline
+		st.now = 10 + outline / 7
 		grid_frames(50)
 		collectgarbage("collect")
 		collectgarbage("stop")
@@ -2665,6 +2876,7 @@ test("drawing allocates nothing per frame", function(t)
 		collectgarbage("restart")
 		-- The bars and texts, 4 copies per edge, and per number nothing, 1 shadow or 4 copies.
 		t.ok(draws >= 300 * (4 * st.n_grid_records + ({ 0, 1, 4 })[outline + 1] * st.n_grid_texts), "drawn: " .. draws)
+		t.eq(pulses, (outline + 1) * 360 * st.n_grid_records, "a pulsing icon per record with slots and frame")
 		t.eq((after - before) * 1024, 0, "bytes allocated in 300 frames with Outlined numbers " .. outline)
 	end
 end)

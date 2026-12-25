@@ -420,7 +420,7 @@ return {
 		end
 
 		local template = env:load(MOD_DIR .. "HealthbarsCore.lua")
-		local _, Layout = template.get_status()
+		local Status, Layout = template.get_status()
 		-- The top bars' name and mark mover and the trampoline that calls it from vanilla's draw, through
 		-- the persistent table the update hook's functions share (increment 8i).
 		local boss_marks = env.persistent.Healthbars and env.persistent.Healthbars.boss_marks or {}
@@ -437,7 +437,8 @@ return {
 
 		-- The update hook, the boss bar's update with its first gate, a top bar's row key, the move of
 		-- bars 3 and 4 below grudge marks (a group, and each of its widgets), and the writer, whose early
-		-- return is the quiet frame's path, with its packing, name rule, row scale and slot positions;
+		-- return is the quiet frame's path, with its packing, name rule, row scale and slot positions; the
+		-- warnings before an effect's end after a poll, Brittleness's share and the icons' pulse (#160);
 		-- the top bars' layout decisions, the move of the boss HUD and its readers and writers, the
 		-- restores, and the draw-time mover with its trampoline (8i). Each with a count its code is
 		-- above, so that a stub fails the check.
@@ -453,6 +454,10 @@ return {
 			{ "Layout.boss_name_mode", Layout.boss_name_mode, 20 },
 			{ "Layout.boss_row_scale", Layout.boss_row_scale, 6 },
 			{ "place_boss_slots", upvalue(Layout.apply_boss, "place_boss_slots"), 20 },
+			{ "Status.warn_step", Status.warn_step, 30 },
+			{ "half_ends", upvalue(Status.warn_step, "half_ends"), 30 },
+			{ "Layout.pulse_boss", Layout.pulse_boss, 30 },
+			{ "Layout.pulse", Layout.pulse, 4 },
 			{ "template.refresh_boss_status", template.refresh_boss_status, 8 },
 			{ "the hook's refresh_boss_status", upvalue(update, "refresh_boss_status"), 8 },
 			{ "boss_top_mode", upvalue(update, "boss_top_mode"), 40 },

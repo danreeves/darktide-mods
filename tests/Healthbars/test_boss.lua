@@ -50,6 +50,10 @@
 -- never from Healthbars' fields. expected_push follows the stand-ins' geometry: a bar of 3-6 under
 -- every top bar whose ink spans it.
 --
+-- The warning before effects end (#160): after a frame, the icons of the effects a boss's state warns of are
+-- as bright as their pulse at the time of the element's last update, and at full brightness while the boss is
+-- dying (pulse_fresh); everything else of the widget is what a fresh write gives.
+--
 -- The 8e and 8h tests that pin the fallback run with the world's mark_mover = false (the name pass
 -- without Healthbars' change function, as with a definition another mod replaced); several run in
 -- both layouts, the classic layout and the fallback.
@@ -985,6 +989,54 @@ local function check_rows(t, world, widget, where, group)
 	end
 end
 
+-- The brightness of an icon `age` seconds after its warning began: full, 45 % half a second later, and back.
+local function pulse_at(age)
+	return 0.725 + 0.275 * math.cos(2 * math.pi * age)
+end
+
+-- The slot of a boss indicator widget that shows effect `id`'s icon, or nil.
+local function slot_of(world, widget, id)
+	local material = world.mod.textures[id]
+
+	for slot = 1, 16 do
+		if widget.content["boss_status_icon_" .. slot] == material then
+			return slot
+		end
+	end
+
+	return nil
+end
+
+-- A fresh write with the icons that pulse in `widget` (its boss's `state`, `unit`): each effect the state warns
+-- of, in the slot of its icon, at its brightness at the element's last update, or at full brightness when
+-- the boss's health was gone by then. Checked within float error, and then taken from the widget, so that the
+-- comparison that follows is exact for everything else.
+local function pulse_fresh(t, world, element, widget, state, unit, fresh, where)
+	local Status = world:status()
+	local now, alive = world.updated_at[element], world.G.HEALTH_ALIVE[unit]
+
+	for i = 1, Status.COUNT do
+		local since = state.warn[i]
+
+		if since then
+			local id = Status.IDS[i]
+			local slot = slot_of(world, fresh, id)
+
+			t.ok(slot, where .. ": no icon for the warning of " .. id)
+
+			local color = fresh.style["boss_status_icon_" .. slot].color
+			local shown = widget.style["boss_status_icon_" .. slot].color
+			local light = alive and pulse_at(now - since) or 1
+
+			for c = 2, 4 do
+				t.near(shown[c], color[c] * light, 1e-9, string.format("%s: %s's icon in slot %d, %.3f s after its warning",
+					where, id, slot, now - since))
+				color[c] = shown[c]
+			end
+		end
+	end
+end
+
 -- After a frame: see the header. Each bar shows its boss's Bleed as the boss's fake counts it, unless
 -- `unsettled` (a test changed the effects since the last poll, which the state shows until the next).
 local function check_bars(t, world, element, label, unsettled)
@@ -1076,6 +1128,7 @@ local function check_bars(t, world, element, label, unsettled)
 
 				local fresh, placed = world:fresh_write(world.definition_of[widget], state, row)
 
+				pulse_fresh(t, world, element, widget, state, target.unit, fresh, where)
 				t.eq(placed, state and state.n, where .. ": every indicator placed")
 				t.eq(widget.visible, fresh.visible, where .. ": visible")
 				t.same(widget.content, fresh.content, where .. ": content")
@@ -1649,9 +1702,10 @@ local MARK_TEXTS = { "mark one", "mark two", "mark three" }
 -- handler gets the renderer, so in the fallback the top bars' name rule runs: the Plague Ogryns' name
 -- is too wide for the rows of a double bar, the twin's and the captain's are not. The Expedition
 -- compass and the objective progress bar come and go, and a captain is among the bosses, so the boss
--- HUD's move eases (the scenegraph recomputes in the handler) and a top bar's rows lift.
+-- HUD's move eases (the scenegraph recomputes in the handler) and a top bar's rows lift. Two bosses'
+-- Skullcrusher runs down to its end again and again, so its icon's warning (#160) begins, pulses and ends too.
 local function allocation_test(t, classic)
-	local options = { settings = { brittleness_indicator_display = "time" },
+	local options = { settings = { brittleness_indicator_display = "time", expiry_warning = true },
 		name_width = widths({ chaos_plague_ogryn = WIDE, renegade_twin_captain = NARROW, renegade_captain = NARROW }),
 		compass = true, progress = true }
 
@@ -1764,6 +1818,15 @@ local function allocation_test(t, classic)
 	end
 
 	local bytes, creations, moved, differed, recomputes = 0, 0, 0, 0, 0
+	-- The measured frames in which a boss warned of its Skullcrusher, and in which it did not.
+	local pulsing, steady = 0, 0
+	local skullcrusher
+
+	for i = 1, Status.COUNT do
+		if Status.IDS[i] == "skullcrusher" then
+			skullcrusher = i
+		end
+	end
 
 	-- The window: the bars move only through BossHealthFix-style removals and re-inserts of the
 	-- six target tables (down to one bar and back, re-sorted), the effects' stacks and Time (s)
@@ -1806,6 +1869,11 @@ local function allocation_test(t, classic)
 				local rending = rendings[k]
 
 				rending.__d.progress, rending._duration_progress = progress, progress
+			end
+
+			for k = 1, 4, 3 do
+				world:fake(units[k]):set_progress("increase_damage_received_while_staggered", 1 - (f + 37 * k) % 300 / 300,
+					world.now)
 			end
 
 			if f % 400 == 200 then
@@ -1884,8 +1952,14 @@ local function allocation_test(t, classic)
 				end
 
 				for i = 1, #targets do
-					if (targets[i].healthbars_vanilla_boss_indicator_state or false) ~= states[i] then
+					local state = targets[i].healthbars_vanilla_boss_indicator_state or false
+
+					if state ~= states[i] then
 						creations = creations + 1
+					elseif state.warn[skullcrusher] then
+						pulsing = pulsing + 1
+					elseif state.on[skullcrusher] then
+						steady = steady + 1
 					end
 				end
 			end
@@ -1968,6 +2042,7 @@ local function allocation_test(t, classic)
 	t.eq(#array, 6)
 	t.ok(Layout.counters.boss_writes - writes > 50, "writes: " .. Layout.counters.boss_writes - writes)
 	t.ok(Status.counters.polls - polls > 150, "polls: " .. Status.counters.polls - polls)
+	t.ok(pulsing > 100 and steady > 100, string.format("frames with a warning %d, without %d", pulsing, steady))
 
 	if classic then
 		-- Bars 3 and 4 always at least 12 below vanilla's place under a top bar's moved name, more under
@@ -3365,7 +3440,8 @@ local function left_end_test(t, recolor)
 
 	-- A row of 16 written into `widget` with the row key `row`, through the stand-in.
 	local function write16(widget, row)
-		local state = { n = 16, list = list, dirty = true, boss_stamp = 0, applied_revision = -1 }
+		local state = { n = 16, list = list, dirty = true, boss_stamp = 0, applied_revision = -1, warn = {},
+			warn_slot = {}, warned = false }
 
 		debug.setupvalue(apply_boss, index, stand_in)
 
@@ -7490,6 +7566,434 @@ return {
 		t.eq(writes, changes + 1, "writes: one per changed text, after the first")
 		t.ok(seen["5"] and seen["~5"] and seen["~21"] and seen["?"], "the texts: a number, estimates and ?")
 		t.ok(seen["?"] > 200, "frames with ?: " .. tostring(seen["?"]))
+	end },
+
+	-- The setting Warn before effects end (#160): check_frame (pulse_fresh) holds every frame of these tests
+	-- against the pulse; what they check besides is when it begins and ends, and that its frames write nothing.
+	{ "an effect about to end pulses its icon on a boss bar in every frame, also when a write moves it to another slot, and is as before from the poll after a hit (#160)",
+		function(t)
+		local SKULLCRUSHER = "increase_damage_received_while_staggered"
+		-- The buffs run on the gameplay clock, far from the HUD's time, which the pulse runs on.
+		local world = world_of(t, { settings = { expiry_warning = true }, buffs_on_gameplay_time = true })
+		local env = world.env
+
+		env:set_gameplay_clock({ offset = 50.37 })
+
+		local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+		local dt = 1 / 60
+
+		fake:add("bleed", env:gameplay_time(), 2)
+		fake:add(SKULLCRUSHER, env:gameplay_time(), 8)
+		world:start(unit)
+
+		local added = world.now
+
+		-- Skullcrusher's slot, its icon's red (its colour at 8 stacks is 255, 0, 0) and its number, on the bar now.
+		local function shown()
+			local widget = world:indicator(world:mapping()[1].group)
+			local slot = slot_of(world, widget, "skullcrusher")
+			local color = widget.style["boss_status_icon_" .. slot].color
+
+			t.same({ color[1], color[3], color[4] }, { 255, 0, 0 }, "its alpha, and no other colour")
+			t.ok(world:was_drawn(widget), "drawn")
+
+			return slot, color[2] / 255, widget.content["boss_status_stacks_" .. slot]
+		end
+
+		-- Frames until the icon is darker than before, from which it follows when it began: the frame before.
+		local function until_pulse(label)
+			for _ = 1, 600 do
+				world:frame()
+				check_frame(t, world, nil, label .. ": ")
+
+				if select(2, shown()) < 1 - 1e-7 then
+					return world.now - dt
+				end
+			end
+
+			t.fail(label .. ": no pulse")
+		end
+
+		-- `count` frames, none of which writes the bar, with the icon at its age's brightness since `start` (nil:
+		-- full) in `slot`. Returns the darkest.
+		local function steady(count, start, slot, label)
+			local darkest = 1
+
+			for f = 1, count do
+				expect_writes(t, world, {}, label .. ", frame " .. f)
+
+				local at, light, text = shown()
+
+				t.eq(at, slot, label .. ": its slot")
+				t.near(light, start and pulse_at(world.now - start) or 1, 1e-6, label .. ": its brightness")
+				t.eq(text, "8", label .. ": its number")
+				darkest = math.min(darkest, light)
+			end
+
+			return darkest
+		end
+
+		run(t, world, 12, "applied")
+
+		local slot = shown()
+		local start = until_pulse("3 s after the hit")
+
+		t.ok(start >= added + 3 - 1e-6 and start <= added + 3.1 + dt + 1e-6, "began " .. start - added .. " s after the hit")
+		t.near(steady(65, start, slot, "about to end"), 0.45, 0.01, "its darkest")
+
+		-- Another debuff before it moves it one slot on: the pulse goes on there, and its old slot has the new
+		-- one's colour.
+		fake:add("increase_damage_taken", env:gameplay_time(), 1)
+		t.eq(writes_over(t, world, 9, "a debuff more"), 1, "a debuff more: writes")
+
+		local widget = world:indicator(world:mapping()[1].group)
+
+		t.eq(shown(), slot + 1, "the next slot")
+		t.eq(slot_of(world, widget, "damage_taken"), slot, "the new one before it")
+		steady(12, start, slot + 1, "in its new slot")
+
+		-- A hit: from the next poll on the icon has its colour back, with one write, and nothing more is written
+		-- until the warning's next start.
+		local hit = world.now
+
+		fake:refresh(SKULLCRUSHER, env:gameplay_time())
+		t.eq(writes_over(t, world, 7, "a hit"), 1, "a hit: writes")
+		t.eq(select(2, shown()), 1, "full brightness again")
+		steady(60, nil, slot + 1, "renewed")
+		start = until_pulse("3 s after the second hit")
+		t.ok(start >= hit + 3 - 1e-6 and start <= hit + 3.1 + dt + 1e-6, "began " .. start - hit .. " s after the hit")
+		steady(40, start, slot + 1, "about to end again")
+
+		-- The effect's end: its slot is empty, and another effect in it later has its own colour.
+		fake:remove(SKULLCRUSHER, 8)
+		writes_over(t, world, 9, "its end")
+		t.eq(slot_of(world, widget, "skullcrusher"), nil, "its end")
+		fake:add("increase_impact_received_while_staggered", env:gameplay_time(), 8)
+		run(t, world, 12, "another effect")
+		t.eq(slot_of(world, widget, "thunderstrike"), slot + 1)
+		t.same(widget.style["boss_status_icon_" .. slot + 1].color, { 255, 255, 0, 0 }, "another effect in its slot")
+	end },
+
+	{ "a boss that dies while an icon pulses: full brightness from that frame on, also when its effects are written again (#160)",
+		function(t)
+		local world = world_of(t, { settings = { expiry_warning = true, expiry_warning_seconds = 4 } })
+		local units = {}
+
+		-- Two bosses, so the dying one's bar stays beside another's.
+		for k = 1, 2 do
+			local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+
+			world:add_buff(unit, "increase_damage_received_while_staggered", 8)
+			world:add_buff(unit, "phosphor_burn", 1)
+			fake:set_progress("increase_damage_received_while_staggered", 0.79 - k / 100, world.now)
+			world:start(unit)
+			units[k] = unit
+		end
+
+		-- The brightness of a boss's Skullcrusher.
+		local function light(k)
+			for _, bar in ipairs(world:mapping()) do
+				if bar.target.unit == units[k] then
+					local widget = world:indicator(bar.group)
+
+					return widget.style["boss_status_icon_" .. slot_of(world, widget, "skullcrusher")].color[2] / 255
+				end
+			end
+		end
+
+		run(t, world, 40, "both alive")
+		t.ok(light(1) < 0.6 and light(2) < 0.6, "both pulse")
+		world:kill(units[1])
+
+		local darkest = 1
+
+		for f = 1, 70 do
+			world:frame()
+			check_frame(t, world, nil, "dying, frame " .. f .. ": ")
+			t.eq(light(1), 1, "the dying boss, frame " .. f)
+			darkest = math.min(darkest, light(2))
+
+			if f == 30 then
+				-- A change of its effects while it dies: written again.
+				world:add_buff(units[1], "increase_damage_taken", 1)
+			end
+		end
+
+		t.near(darkest, 0.45, 0.01, "the other pulses on")
+		world:despawn(units[1])
+		world:finish(units[1])
+		run(t, world, 20, "the other alone")
+		t.ok(light(2) < 0.95, "the other still pulses, on the single bar")
+	end },
+
+	{ "every bar of three and of two bosses pulses its own icons, in full-size and in shrunk rows, across an end, a hidden HUD, the setting for boss bars and a reload (#160)",
+		function(t)
+		local world = world_of(t, { settings = { stagger = true, expiry_warning = true, expiry_warning_seconds = 4 } })
+		local _, Layout = world:status()
+		local WARNED = { { "rending_debuff", 5 }, { "increase_damage_received_while_staggered", 5 },
+			{ "increase_impact_received_while_staggered", 5 }, { "psyker_force_staff_quick_attack_debuff", 10 },
+			{ "phosphor_burn", 20 } }
+		local units, fakes = {}, {}
+
+		world.G.BLACKBOARDS = rawget(world.G, "BLACKBOARDS") or {}
+
+		-- Every effect there is on each, so bar 3 (228 wide) shrinks its row of nine debuffs.
+		for k = 1, 3 do
+			local unit, fake = world:add_boss(BossWorld.BREEDS.jammed_gunner, { expire = false })
+
+			for _, name in ipairs(ALL_EFFECTS) do
+				world:add_buff(unit, name, name == "bleed" and k or 2)
+			end
+
+			world:add_buff(unit, "holy", 2)
+			world:add_buff(unit, "rending_debuff", 2)
+			world:add_buff(unit, "minion_weapon_malfunction", 1)
+			world.G.BLACKBOARDS[unit] = { stagger = { num_triggered_staggers = 1 } }
+			world:start(unit)
+			units[k], fakes[k] = unit, fake
+		end
+
+		local shrinks = Layout.counters.boss_shrinks
+
+		run(t, world, 6, "three bosses")
+		t.ok(Layout.counters.boss_shrinks > shrinks, "a shrunk row")
+
+		-- The icons that pulse on each bar, in bar order.
+		local function pulsing()
+			local counts = {}
+
+			for i, bar in ipairs(world:mapping()) do
+				local state = bar.target.healthbars_vanilla_boss_indicator_state
+				local n = 0
+
+				for k = 1, state.n do
+					n = n + (state.warn[state.list[k]] and 1 or 0)
+				end
+
+				counts[i] = n
+			end
+
+			return counts
+		end
+
+		t.same(pulsing(), { 0, 0, 0 }, "nothing about to end")
+
+		-- Each boss's five effects come to their last 4 s 0.05 s apart, each boss 0.3 s after the one before.
+		for k = 1, 3 do
+			for j, effect in ipairs(WARNED) do
+				local left = 4 + 0.05 * j + 0.3 * (k - 1) - (effect[1] == "phosphor_burn" and 0.55 or 0)
+
+				fakes[k]:set_progress(effect[1], left / effect[2], world.now)
+			end
+		end
+
+		run(t, world, 40, "their ends come")
+		run(t, world, 70, "about to end")
+		t.same(pulsing(), { 5, 5, 5 }, "five effects on each bar")
+
+		-- The first boss goes: its bar's place is taken by the second's, whose icons pulse on there.
+		world:despawn(units[1])
+		world:finish(units[1])
+		run(t, world, 20, "two bosses")
+		t.same(pulsing(), { 5, 5 }, "two bosses")
+
+		-- The HUD hidden for a second (Tab), then back at the brightness of its time.
+		world:frames(60, 1 / 60, { hidden = { world.element } })
+		run(t, world, 3, "back from hidden")
+
+		-- The boss bars' own setting off and on.
+		world:set("show_vanilla_boss_bar_indicators", false)
+		run(t, world, 10, "the indicators off")
+		world:set("show_vanilla_boss_bar_indicators", true)
+		run(t, world, 10, "the indicators on")
+		t.same(pulsing(), { 5, 5 }, "the indicators on again")
+
+		-- A reload: new states, which warn from their first poll on.
+		world:reload()
+		run(t, world, 12, "after a reload")
+		t.same(pulsing(), { 5, 5 }, "after a reload")
+	end },
+
+	{ "Warn before effects end turned off while a boss's icon pulses: full brightness at the next poll; while off no step and no pulse runs, on again it starts anew (#160)",
+		function(t)
+		local world = world_of(t, { settings = { expiry_warning = true } })
+		local Status, Layout = world:status()
+		local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+		local warn_step, pulse_boss, pulse = Status.warn_step, Layout.pulse_boss, Layout.pulse
+		local steps, frames, pulses = 0, 0, 0
+
+		Status.warn_step = function(state, now)
+			steps = steps + 1
+			t.eq(now, world.now, "the HUD's time at a poll")
+
+			return warn_step(state, now)
+		end
+		Layout.pulse_boss = function(widget, state, now, alive)
+			frames = frames + 1
+			t.eq(now, world.now, "the HUD's time in a frame")
+
+			return pulse_boss(widget, state, now, alive)
+		end
+		Layout.pulse = function(age)
+			pulses = pulses + 1
+
+			return pulse(age)
+		end
+
+		world:add_buff(unit, "increase_damage_received_while_staggered", 8)
+		world:start(unit)
+
+		local function color()
+			local widget = world:indicator(world:mapping()[1].group)
+
+			return widget.style["boss_status_icon_" .. slot_of(world, widget, "skullcrusher")].color
+		end
+
+		run(t, world, 30, "just applied")
+		t.ok(steps >= 5, "a step per poll: " .. steps)
+		t.eq(frames, 0, "nothing pulses yet")
+		fake:set_progress("increase_damage_received_while_staggered", 0.39, world.now)
+		run(t, world, 40, "about to end")
+		t.ok(frames > 30 and pulses >= frames, "a pulse per frame")
+		t.ok(color()[2] < 200, "pulsing")
+
+		-- A direct call of the handler without a time, due a poll: no step, no pulse and no error.
+		local element, counts, held = world.element, { steps, frames }, color()[2]
+
+		world:handler("update")(element, 0.1, nil, world.ui_renderer, world.render_settings)
+		t.same({ steps, frames }, counts, "a direct call without a time")
+		t.eq(color()[2], held)
+		world:set("expiry_warning", false)
+		run(t, world, 7, "turned off")
+		t.same(color(), { 255, 255, 0, 0 }, "its colour back")
+		steps, frames, pulses = 0, 0, 0
+		expect_quiet(t, world, 60, "off")
+		t.same({ steps, frames, pulses }, { 0, 0, 0 }, "nothing of it runs while it is off")
+		t.same(color(), { 255, 255, 0, 0 }, "its colour")
+		world:set("expiry_warning", true)
+		-- At the next poll, from full brightness.
+		world:frame()
+
+		local before = color()[2]
+
+		for f = 1, 12 do
+			world:frame()
+			check_frame(t, world, nil, "on again, frame " .. f .. ": ")
+			t.ok(color()[2] <= before + 1e-9, "darker by the frame")
+			before = color()[2]
+		end
+
+		t.ok(before < 255 and before > 150, "just begun: " .. before)
+
+		-- Never on: from the first frame to past the effect's end.
+		world = world_of(t)
+		Status, Layout = world:status()
+		steps, frames = 0, 0
+		Status.warn_step = function()
+			steps = steps + 1
+		end
+		Layout.pulse_boss = function()
+			frames = frames + 1
+		end
+		unit = world:add_boss(BossWorld.BREEDS.plague_ogryn)
+		world:add_buff(unit, "increase_damage_received_while_staggered", 8)
+		world:start(unit)
+		run(t, world, 60 * 5 + 20, "never on")
+		t.same({ steps, frames }, { 0, 0 }, "nothing of it runs with the setting off")
+	end },
+
+	{ "under an update interval (UIThrottle) a boss bar's icons pulse at its updates, and a hit ends it there (#160)", function(t)
+		local world = world_of(t, { throttle = 3, settings = { expiry_warning = true } })
+		local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+		local darkest, values, last = 255, 0, nil
+
+		world:add_buff(unit, "increase_damage_received_while_staggered", 8)
+		world:start(unit)
+		-- The bar has nothing of it before the first update.
+		world:frames(3)
+		run(t, world, 12, "applied")
+		fake:set_progress("increase_damage_received_while_staggered", 0.39, world.now)
+
+		local function red()
+			local widget = world:indicator(world:mapping()[1].group)
+
+			return widget.style["boss_status_icon_" .. slot_of(world, widget, "skullcrusher")].color[2]
+		end
+
+		for f = 1, 66 do
+			run(t, world, 1, "about to end, frame " .. f)
+
+			local value = red()
+
+			values = values + (value ~= last and 1 or 0)
+			darkest, last = math.min(darkest, value), value
+		end
+
+		t.ok(darkest < 0.46 * 255, "pulsed down to " .. darkest)
+		t.ok(values >= 18 and values <= 23, "a brightness per update: " .. values)
+		fake:refresh("increase_damage_received_while_staggered", world.now)
+		run(t, world, 9, "a hit")
+		t.eq(red(), 255, "full brightness after the hit")
+	end },
+
+	{ "a pulsing icon on a boss bar leaves the wreath's edge, the numbers and their shadow or edge as they are (#160)",
+		function(t)
+		local Additions = support(t, "boss_additions")
+
+		for _, outline in ipairs({ "off", "soft_shadow", "full_edge" }) do
+			local world = world_of(t, { settings = { expiry_warning = true, outlined_numbers = outline } })
+			local clone = world.env.deep_clone
+			local unit, fake = world:add_boss(BossWorld.BREEDS.plague_ogryn, { expire = false })
+
+			world:add_buff(unit, "holy", 5)
+			world:add_buff(unit, "phosphor_burn", 1)
+			world:add_buff(unit, "increase_damage_received_while_staggered", 8)
+			world:add_buff(unit, "increase_impact_received_while_staggered", 3)
+			world:start(unit)
+			run(t, world, 12, outline)
+
+			local widget = world:indicator(world:mapping()[1].group)
+			local passes = BossWorld.drawn_passes(widget)
+			local before = { content = clone(widget.content), style = clone(widget.style) }
+			local icons = {}
+
+			for _, id in ipairs({ "phosphor_burn", "skullcrusher" }) do
+				icons["boss_status_icon_" .. slot_of(world, widget, id)] = true
+			end
+
+			fake:set_progress("increase_damage_received_while_staggered", 0.39, world.now)
+			fake:set_progress("phosphor_burn", 0.05, world.now)
+			run(t, world, 7, outline .. ", the warnings begin")
+
+			local darkest = 255
+
+			for f = 1, 60 do
+				world:frame()
+
+				local where = outline .. ", frame " .. f
+
+				for id in pairs(icons) do
+					local color, was = widget.style[id].color, before.style[id].color
+
+					darkest = math.min(darkest, color[2])
+					t.eq(color[1], was[1], where .. ": the icon's alpha")
+					t.ok(color[2] < was[2] + 1e-9, where .. ": the icon's brightness")
+				end
+
+				-- Everything else as before the warnings: the other icons, the texts' styles, the edge, the numbers' pass.
+				local now = { content = clone(widget.content), style = clone(widget.style) }
+
+				for id in pairs(icons) do
+					now.style[id].color = before.style[id].color
+				end
+
+				t.same(now, before, where)
+				t.same(BossWorld.drawn_passes(widget), passes, where .. ": the passes drawn")
+				t.eq(Additions.edge_problem(widget), nil, where .. ": the wreath's edge")
+			end
+
+			t.ok(darkest < 0.46 * 255, outline .. ": pulsed down to " .. darkest)
+		end
 	end },
 
 	{ "an estimate's ~ turned off and on changes a boss bar's texts in the next frame, with one write; ? and exact times stay",

@@ -1893,7 +1893,7 @@ end
 -- [src attack_report_manager.lua:211-226]; unit_died and the sweep cover those. A new manager (a new
 -- game session under the same HUD) is read from its write index on.
 --
--- On a client that shows a Time (s) counting from hits, each report also goes to the status states of
+-- On a client with a time counting from hits, for Time (s) or the warning before an effect's end, each report also goes to the status states of
 -- its enemy, the entry's and a boss bar's (HealthbarsRenewals.lua). The reports of a frame are dated
 -- half-way between the last update and this one: they came some time since, so after a pause (a menu,
 -- the tactical overlay) the error is at most half of it, either way. The spectator HUD has no
@@ -2124,9 +2124,15 @@ local function poll_due(st, e, t, rev)
 		return
 	end
 
-	local status, combo = e.status, e.combo
-	local changed = st.Status.step(status, combo > 0 and st.has_extension(unit, "buff_system") or nil, unit, combo)
+	local Status, status, combo = st.Status, e.status, e.combo
+	local ext = combo > 0 and st.has_extension(unit, "buff_system") or nil
+	local changed = Status.step(status, ext, unit, combo)
 	local act = status.n > 0
+
+	-- Only after a poll or a clear: without the extension nothing was read.
+	if (Status.warn_within or status.warned) and (ext or combo == 0) then
+		Status.warn_step(status, t)
+	end
 
 	e.g_act = act
 

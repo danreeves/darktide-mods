@@ -3627,6 +3627,120 @@ test("a reused entry takes its spare state and slot cache again; a detach trims 
 	w:check_invariants(t)
 end)
 
+-- The setting Warn before effects end (#160): the step after each poll (Status.warn_step). test_element.lua has
+-- the icons it makes pulse.
+test("a warning before an effect's end is decided after each poll or clear alone: kept without the buff extension, gone with the categories and in the entry's next life (#160)",
+	function(t)
+	local w = status_world(t, { settings = { expiry_warning = true, expiry_warning_seconds = 2 } })
+	local Status = w.st.Status
+	local units, steps = {}, 0
+	local warn_step = Status.warn_step
+	local skullcrusher
+
+	for i = 1, Status.COUNT do
+		if Status.IDS[i] == "skullcrusher" then
+			skullcrusher = i
+		end
+	end
+
+	Status.warn_step = function(status, now)
+		steps = steps + 1
+
+		return warn_step(status, now)
+	end
+
+	for i = 1, 3 do
+		units[i] = w:spawn()
+	end
+
+	w:frame()
+
+	for i = 1, 3 do
+		w:add_buff(units[i], "increase_damage_received_while_staggered", 3)
+		w:add_buff(units[i], "increase_damage_taken", 1)
+	end
+
+	-- `unit`'s entry, its state's warning for Skullcrusher and the one in its slot record.
+	local function warning_of(unit)
+		local e = w:entry(unit)
+		local j = e.grid.at[skullcrusher]
+		local s = j <= e.grid.n and e.grid.slots[j]
+
+		return e.status.warn[skullcrusher], s and s.e == skullcrusher and s.warn, e
+	end
+
+	w:run(2.8)
+	t.same({ warning_of(units[1]) }, { false, false, w:entry(units[1]) }, "2.2 s left")
+	t.ok(steps > 60, "a step after each poll: " .. steps)
+	w:run(0.5)
+
+	for i = 1, 3 do
+		local since, drawn, e = warning_of(units[i])
+
+		t.ok(type(since) == "number" and since >= 3 - 1e-6 and since < 3.15, "enemy " .. i .. " warned from " .. tostring(since))
+		t.eq(drawn, since, "in its slot record")
+		t.eq(e.status.warned, true)
+	end
+
+	w:check_invariants(t, { after_update = true })
+
+	-- The first loses its buff extension: its polls read nothing, so its warning stays with its last result.
+	-- The others' polls go on.
+	local since = warning_of(units[1])
+
+	w:remove_buff_extension(units[1])
+	steps = 0
+
+	local before = w:entry(units[1]).status.polls + w:entry(units[2]).status.polls + w:entry(units[3]).status.polls
+
+	w:run(0.5)
+	t.eq(warning_of(units[1]), since, "without its buff extension")
+	t.eq(w:entry(units[1]).status.warned, true)
+
+	local polls = w:entry(units[1]).status.polls + w:entry(units[2]).status.polls + w:entry(units[3]).status.polls - before
+
+	t.ok(steps > 0 and steps < polls, steps .. " steps in " .. polls .. " ticks: none for the enemy without one")
+
+	-- The categories off: the clear, which needs no extension, ends it.
+	w.features.show_dots, w.features.show_debuffs = false, false
+	w:set("show_bar", true)
+	w:run(0.12)
+
+	for i = 1, 3 do
+		local status = w:entry(units[i]).status
+
+		t.same({ status.n, status.warned, status.warn[skullcrusher] }, { 0, false, false }, "enemy " .. i .. ", cleared")
+		t.eq(w:entry(units[i]).grid.n, 0)
+	end
+
+	w:check_invariants(t, { after_update = true })
+
+	-- An enemy goes while it warns: the entry's next enemy starts with nothing of it.
+	w.features.show_debuffs = true
+	w:set("show_bar", true)
+	w:add_buff(units[2], "increase_damage_received_while_staggered", 1)
+	w:run(3.3)
+
+	local _, _, e = warning_of(units[2])
+	local status = e.status
+
+	t.eq(status.warned, true, "warns again")
+	w:delete(units[2])
+	w:run(0.3)
+	t.eq(e.spare, status, "let go")
+
+	local again = w:spawn()
+
+	w:frame()
+	t.eq(w:entry(again), e, "the same entry")
+	t.eq(e.status, status, "the same state")
+	t.eq(status.warned, false)
+	w:add_buff(again, "increase_damage_received_while_staggered", 3)
+	w:run(0.15)
+	t.same({ warning_of(again) }, { false, false, e }, "its own effect, just applied")
+	w:check_invariants(t, { after_update = true })
+end)
+
 test("the slider storm: a revision every frame resolves the engine once a frame and rewrites the lane's slots", function(t)
 	local w = status_world(t)
 	local units = {}
@@ -4010,24 +4124,65 @@ test("a candidate killed with only its indicators to show is kept for the post-k
 	end
 end)
 
+-- The warnings before effects end (#160) in a random fight's records, after a frame: a state's flag says whether
+-- one is on, a drawn slot record has its effect's (so an effect with one is active), and a state kept for an
+-- entry's next life has none. Returns how many slots' icons pulse.
+local function check_warnings(t, w)
+	local Status, count = w.st.Status, 0
+
+	for _, e in pairs(w.st.by_unit) do
+		local status, grid = e.status, e.grid
+
+		if status then
+			local any = false
+
+			for i = 1, Status.COUNT do
+				any = any or status.warn[i] ~= false
+			end
+
+			t.eq(status.warned, any, "a state's flag for its warnings")
+
+			for j = 1, grid and grid.n or 0 do
+				local s = grid.slots[j]
+
+				t.eq(s.warn, status.warn[s.e], "a slot record's warning, " .. Status.IDS[s.e])
+				count = count + (s.warn and 1 or 0)
+			end
+		end
+	end
+
+	for i = 1, w.st.n_pool do
+		local spare = w.st.pool[i].spare
+
+		for k = 1, spare and Status.COUNT or 0 do
+			t.eq(spare.warn[k], false, "a spare state's warning")
+		end
+
+		t.ok(not spare or spare.warned == false, "a spare state's flag")
+	end
+
+	return count
+end
+
 -- Random spawns, hits, heals, shield changes, deaths, deletions, HUD rebuilds, setting changes
 -- and reloads, with damage numbers on; the container invariants after every frame (numbered
 -- candidates and the numbers' pool included), every candidate visited within 0.25 s and every host
 -- record read every frame. The world's extensions fail the test on a health read after
 -- HEALTH_ALIVE was cleared, and on any read of a removed extension.
 -- With `status`, the DoT and debuff indicators are polled too (R3), every enemy has a buff
--- extension, and the fight also adds and removes buffs, switches the categories per breed, a kind
--- and the label, turns full debug on and off, and on a client takes a unit's buff extension away
--- before its death; the indicators keep records visible (draws_status); R3's invariants
--- (records_world's check_status, G9 among them) hold after every frame, and no removed buff
--- extension is read.
+-- extension, and the fight also adds and removes buffs, switches the categories per breed, a kind,
+-- the label and the warning before effects end, turns full debug on and off, and on a client takes a
+-- unit's buff extension away before its death; the indicators keep records visible (draws_status); R3's
+-- invariants (records_world's check_status, G9 among them, and check_warnings) hold after every frame,
+-- and no removed buff extension is read. Returns how many pulsing icons its frames had together.
 local BUFF_NAMES = { "bleed", "flamer_assault", "rending_debuff", "increase_damage_received_while_staggered",
 	"psyker_force_staff_quick_attack_debuff", "veteran_improved_tag_debuff", "warp_fire", "neurotoxin_interval_buff",
 	"ogryn_staggering_damage_taken_increase" }
 
 local function property_run(t, seed, dt, is_server, status)
 	local w = world(t, { settings = settings({ show_damage_numbers = true, bleed = status, brittleness_indicator = status, skullcrusher = status, empyric_shock = status, damage_taken = status, burn = status,
-		warpfire = status, toxin = status, melee_damage_taken = status, show_armour_type = status }),
+		warpfire = status, toxin = status, melee_damage_taken = status, show_armour_type = status,
+		expiry_warning = status, expiry_warning_seconds = 4 }),
 		features = { show_damage_numbers = true, show_dots = status, show_debuffs = status, show_info_label = status },
 		is_server = is_server, draws_numbers = true, polls_status = status, draws_status = status, buffs = status })
 	local rng = seed
@@ -4073,6 +4228,8 @@ local function property_run(t, seed, dt, is_server, status)
 		seen.states, seen.ticks, seen.repacks, seen.buffs, seen.extensions_removed = 0, 0, 0, 0, 0
 		seen.poll_promotions, seen.poll_windows, seen.status_only = 0, 0, 0
 	end
+
+	local pulsing = 0
 
 	local function count_status()
 		if status then
@@ -4228,13 +4385,23 @@ local function property_run(t, seed, dt, is_server, status)
 			w:set("healthbar_width_scale", 45 + 5 * (step / 40 % 21 + 1))
 		end
 
+		-- The warning before effects end goes off for a while now and then, and through its slider's values.
+		if status and step % 150 == 0 then
+			w:set("expiry_warning", step % 600 ~= 0)
+			w:set("expiry_warning_seconds", 2 + step / 150 % 3)
+		end
+
 		w:frame(dt)
 
 		local live = w:check_invariants(t, { after_update = true })
 		local st = w.st
 
-		if status and st.n_gonly > 0 then
-			seen.status_only = seen.status_only + 1
+		if status then
+			if st.n_gonly > 0 then
+				seen.status_only = seen.status_only + 1
+			end
+
+			pulsing = pulsing + check_warnings(t, w)
 		end
 
 		t.eq(live + st.n_pool, st.n_created, "every entry is live or pooled")
@@ -4267,6 +4434,8 @@ local function property_run(t, seed, dt, is_server, status)
 	for name, count in pairs(seen) do
 		t.ok(count > 0, "the run had " .. name)
 	end
+
+	return pulsing
 end
 
 -- R2's fields of an entry: what the texts add, with the client's hit colours.
@@ -4502,10 +4671,10 @@ test("property: the containers stay consistent through a random fight (client, 3
 end)
 
 test("property: R3's states, poll lane and slots stay consistent through a random fight with buffs", function(t)
-	property_run(t, 41, 1 / 30, true, true)
-	property_run(t, 43, 1 / 144, true, true)
-	property_run(t, 47, 1 / 60, false, true)
-	property_run(t, 53, 1 / 144, false, true)
+	local host = property_run(t, 41, 1 / 30, true, true) + property_run(t, 43, 1 / 144, true, true)
+	local client = property_run(t, 47, 1 / 60, false, true) + property_run(t, 53, 1 / 144, false, true)
+
+	t.ok(host > 100 and client > 30, string.format("pulsing icons: %d on the host, %d on a client", host, client))
 end)
 
 return tests

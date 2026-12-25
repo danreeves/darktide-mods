@@ -34,6 +34,10 @@
 -- peer with every event and hot joins, the hot-join mark (copies that came with a join unknown until
 -- a stack add after it, with the pair and in a fuzz), one load hosting and then joining, a client's
 -- polls allocating nothing, and the client mutants (Mutants.CLIENT).
+--
+-- The warning before an effect's end (#160): worked out by hand with its planted defects (Mutants.warning_check and
+-- WARNING), each of its five effects in each display mode against what Time (s) gives, on against off in random
+-- fights with the reference's times, off by default at no cost, and no allocation.
 
 local ORACLE_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
 
@@ -325,6 +329,29 @@ local BY_ENTRY = { "relevance", "on", "stacks", "name", "sig_percent", "percent"
 -- report writes, and what a client's polls keep of its copies.
 local BY_SLOT = { hits = true, seen_n = true, seen_start = true, hit_wait = true }
 
+-- The warnings before an effect's end (Status.warn_step), and the slots a boss bar write gave the entries: no poll
+-- writes them, and db47550's engine had none.
+local WARNINGS = { warn = true, warned = true, warn_slot = true }
+
+-- The first of a state's warning fields that is not as a new state has it, or nil.
+local function warning_left(st)
+	for key in pairs(WARNINGS) do
+		local value = st[key]
+
+		for i = 1, type(value) == "table" and #value or 0 do
+			if value[i] ~= false then
+				return string.format("%s[%d]: %s", key, i, tostring(value[i]))
+			end
+		end
+
+		if value and type(value) ~= "table" then
+			return key .. ": " .. tostring(value)
+		end
+	end
+
+	return nil
+end
+
 local function value_differs(x, y)
 	if type(x) == "table" and type(y) == "table" then
 		for k = 1, math.max(#x, #y) do
@@ -342,7 +369,8 @@ end
 -- The difference between state `a` of engine `ea` and state `b` of engine `eb`, whose registry has a
 -- subset of ea's entries: each of b's entries against a's entry of the same id (colours by value), a's
 -- other entries as a new state of `breed` has them, the active list and the signature by id, the
--- rest as it is. a's hits are as a new state has them, as no poll writes them. Nil when there is none.
+-- rest as it is. a's hits and both sides' warnings are as a new state has them, as no poll writes them. Nil when
+-- there is none.
 local function states_differ_by_id(ea, a, eb, b, breed)
 	local ids_a, ids_b, index_a = ea.Status.IDS, eb.Status.IDS, ea.index
 	local fresh = ea.Status.new_state(breed, 0)
@@ -387,8 +415,15 @@ local function states_differ_by_id(ea, a, eb, b, breed)
 		return "a poll wrote hits"
 	end
 
+	local warning = warning_left(a) or warning_left(b)
+
+	if warning then
+		return "a poll wrote " .. warning
+	end
+
 	for key, value in pairs(a) do
-		if not by_entry[key] and key ~= "list" and key ~= "version" and not BY_SLOT[key] and value ~= b[key] then
+		if not by_entry[key] and key ~= "list" and key ~= "version" and not BY_SLOT[key] and not WARNINGS[key] and
+			value ~= b[key] then
 			return string.format("%s: %s vs %s", key, tostring(value), tostring(b[key]))
 		end
 	end
@@ -417,8 +452,10 @@ end
 -- the engine must give each active entry whose display is Time (s), at gameplay time `now` (default:
 -- the engine's), with a client's hot-join mark `join_until` (false or nil: none; Status.set_join_anchor's
 -- time plus Ref.JOIN_GRACE). model.note(st, report, t) gives the model an attack report on the enemy of
--- `st` (Ref.note), or on one without a state (st = false).
-local function timer_model(t, engine)
+-- `st` (Ref.note), or on one without a state (st = false). With `warned` (a set of ids), the effects of the setting
+-- Warn before effects end, and `every` given to model.poll, those are read in every display mode, as the engine does
+-- with the setting on. model.poll's second result: id -> { { facts, reading }, ... }, the sources of each.
+local function timer_model(t, engine, warned)
 	local Ref = support(t, "timer_reference")
 	local Status = engine.Status
 	local facts = {}
@@ -427,7 +464,7 @@ local function timer_model(t, engine)
 		facts[name] = Ref.facts(template)
 	end
 
-	local model = { Ref = Ref, facts = facts }
+	local model = { Ref = Ref, facts = facts, templates = engine.fixture.templates }
 	local hits = setmetatable({}, { __mode = "k" })
 
 	function model.note(st, report, t_report)
@@ -438,8 +475,8 @@ local function timer_model(t, engine)
 		Ref.note(st and hits[st] or nil, report, t_report)
 	end
 
-	function model.poll(st, fake, peer, now, join_until)
-		local expected, active = {}, {}
+	function model.poll(st, fake, peer, now, join_until, every)
+		local expected, active, read = {}, {}, {}
 		local seen = hits[st] or Ref.memory()
 
 		-- now = false: no clock.
@@ -460,8 +497,10 @@ local function timer_model(t, engine)
 				local id = entry.id
 				local mode = entry.mode and (engine.mod:get(entry.mode[1]) or entry.mode[2])
 
-				if active[i] and (mode and entry.text[mode] or entry.text._) == "time" then
+				if active[i] and (every and warned[id] or (mode and entry.text[mode] or entry.text._) == "time") then
 					local sources = {}
+
+					read[id] = sources
 
 					for _, source in ipairs(entry.sources) do
 						local buff = fake:instance(source[1])
@@ -483,10 +522,41 @@ local function timer_model(t, engine)
 			end
 		end
 
-		return expected
+		return expected, read
 	end
 
 	return model
+end
+
+-- Whether the icon of entry `id` pulses with the setting Warn before effects end at `within` seconds, after a poll in
+-- which the reference `model` (timer_model) gave it the time `time` from `sources` (model.poll's results): at most so
+-- many seconds are left and, for Brittleness, at least half of the percentage it shows goes with the sources that end
+-- by then: each template's percent, of at most max_stacks stacks, and 100 % in all.
+local function must_warn(model, id, time, sources, peer, join_until, within)
+	if type(time) ~= "number" or math.abs(time) > within then
+		return false
+	elseif id ~= "brittleness" then
+		return true
+	end
+
+	local Ref, all, stays = model.Ref, 0, 0
+
+	for _, source in ipairs(sources) do
+		local facts, reading = source[1], source[2]
+		local template = model.templates[facts.name]
+		local percent = math.min(reading.stacks, template.max_stacks) * template.stat_buffs.rending_multiplier * 100
+		local class, seconds = Ref.source(facts, reading, peer, join_until)
+
+		all = all + percent
+
+		if class == Ref.NONE or seconds > within then
+			stays = stays + percent
+		end
+	end
+
+	local shown = math.min(all, 100)
+
+	return shown - math.min(stays, 100) >= shown / 2 - 1e-9
 end
 
 -- How many entries a poll walks in each combo (1 to 3): HealthbarsStatus.lua's LIST_N, read through
@@ -5097,6 +5167,654 @@ return {
 		t.ok(counts.after > 200, "entries with a time while a mark holds: " .. counts.after)
 	end },
 
+	-- #160, the setting Warn before effects end: the icons of five effects pulse from Status.warn_step's st.warn on.
+	{ "Warn before effects end, worked out by hand: which effects, the seconds, its start and what ends it, a client's estimates, Brittleness from several sources, the setting, the hits a client reads, a state reused; and every planted defect caught (#160)",
+		function(t)
+		local Mutants = support(t, "status_mutants")
+
+		t.eq(Mutants.warning_check(t), nil, "the engine")
+		t.ok(#Mutants.SHARES >= 19 and #Mutants.WARNING >= 30)
+
+		for _, mutant in ipairs(Mutants.WARNING) do
+			local problem = mutant.check(t, Mutants.sources(t, mutant))
+
+			t.ok(problem, "survived: " .. mutant.name)
+			t.eq(problem:find("^error: "), nil, mutant.name .. ": " .. problem)
+		end
+	end },
+
+	-- `clock` is an engine with every timed effect in Time (s) and the setting off, on the same buffs: what Time (s)
+	-- would show. Each effect runs down once, is renewed when it has warned for a while, and runs to its end: on a
+	-- host in the game's timing, on a client below its silent point (its copy's own time) and at it (an estimate, which
+	-- a hit renews), where the removal comes late or, at the silent point, so late that the time turns to "?" first.
+	{ "Warn before effects end, each of the five in each of its display modes: on exactly while Time (s) would give at most 2, 3 or 4 s, from the first step of that on, and each change marks the slots once, on a host and a client (#160)",
+		function(t)
+		local Mutants, Settings, E = support(t, "status_mutants"), support(t, "settings"), support(t, "status_engine")
+		local HITS = {
+			phosphor_burn = { profile = "phosphor_pistol_m1_m1_dmg", damage = 60, type = "ranged" },
+			brittleness = { profile = "light_combatsword", damage = 40, type = "melee", attacker = E.wielding(E.item("rend")) },
+			skullcrusher = { profile = "light_combatsword", damage = 40, type = "melee", attacker = E.wielding(E.item("skull")) },
+			thunderstrike = { profile = "light_combatsword", damage = 40, type = "melee",
+				attacker = E.wielding(E.item("thunder")) },
+			empyric_shock = { profile = "force_staff_ball", damage = 40, type = "ranged",
+				attacker = { talents = { psyker_force_staff_quick_attack_bonus = 1 } } },
+		}
+		local engine = new_engine(t, { settings = { expiry_warning = true } })
+		local clock = new_engine(t, { settings = all_timed(t) })
+		local Status = engine.Status
+		local modes, runs, polls = {}, 0, 0
+
+		for _, d in ipairs(Settings.describe(Settings.load(t.Env))) do
+			modes[d.id] = d.options
+		end
+
+		local function run(case, mode_setting, mode, within, peer)
+			local i, name = engine.index[case.id], case.name
+			local where = string.format("%s, %s, %d s, %s", case.id, mode, within, peer)
+			local fake = engine:fake({ timing = "game", is_server = peer == "host" })
+			local st, clock_st = engine:state(), clock:state()
+			local stacks = peer == "client" and case.few or case.many
+			local lasts = engine.fixture.templates[name].duration
+			local since, warned_polls, starts, renewed_at, over_at = false, 0, 0, false, false
+			local by_unknown, gone = false, false
+
+			engine:set(mode_setting, mode)
+			engine:set("expiry_warning_seconds", within)
+
+			for frame = 0, 1000 do
+				local now = frame / 20
+
+				if frame == 0 then
+					if peer == "host" then
+						fake:add(name, now, stacks)
+					else
+						fake:rpc_add_buff_with_stacks(name, stacks, now)
+					end
+				elseif not renewed_at and warned_polls == 5 then
+					renewed_at = now
+
+					if peer == "host" then
+						fake:refresh(name, now)
+					elseif peer == "client" then
+						fake:rpc_add_buff(name, now)
+					else
+						engine:note(st, HITS[case.id], now)
+						clock:note(clock_st, HITS[case.id], now)
+					end
+				end
+
+				-- The server's removal, late.
+				local copy = fake:instance(name)
+
+				if copy and peer ~= "host" and copy._duration_progress == 0 and
+					(peer == "client" or type(clock_st.time[i]) == "boolean") then
+					over_at = over_at or now
+
+					if now - over_at > 0.25 then
+						for _ = 1, copy.__d.stacks do
+							fake:rpc_remove_buff(copy)
+						end
+					end
+				end
+
+				fake:update(now)
+				engine.env.t, clock.env.t = now, now
+
+				if frame % 2 == 1 then
+					local hud = 5000 + now
+
+					clock:poll(clock_st, fake)
+
+					local left = clock_st.n > 0 and clock_st.time[i]
+					local on = type(left) == "number" and math.abs(left) <= within
+					local before = since
+
+					since = on and (since or hud)
+					starts = starts + (since and not before and 1 or 0)
+					warned_polls = on and warned_polls + 1 or 0
+					by_unknown = by_unknown or before and left == true
+
+					local marked = Mutants.warn_step(engine, st, fake, 3, hud)
+
+					t.eq(st.n > 0 and st.time[i], left, where .. ": the time at " .. now)
+					t.eq(st.warn[i], since, where .. ": since when at " .. now .. " with " .. tostring(left))
+					t.eq(st.warned, on, where .. ": st.warned at " .. now)
+					t.eq(marked, since ~= before, where .. ": the slots marked at " .. now)
+					t.eq(Mutants.warnings(engine, st), on and case.id or "", where .. ": the effects at " .. now)
+					-- Another step without a poll between them changes nothing.
+					Status.warn_step(st, hud + 0.01)
+					t.eq(st.warn[i], since, where .. ": since when, again at " .. now)
+					t.eq(st.dirty, false, where .. ": no change marks nothing at " .. now)
+					polls = polls + 1
+
+					if starts == 1 and since == hud and name ~= "phosphor_burn" then
+						-- A window: the first poll with at most so many seconds left.
+						t.ok(now >= lasts - within and now < lasts - within + 0.1 + 1e-9, where .. ": the first at " .. now)
+					end
+
+					gone = st.n == 0
+
+					if gone then
+						break
+					end
+				end
+			end
+
+			t.ok(gone and renewed_at, where .. ": ran to its end, renewed at " .. tostring(renewed_at))
+			t.eq(starts, 2, where .. ": warnings, before the renewal and before the end")
+			t.eq(by_unknown, peer == "client at its silent point", where .. ": ended by an unknown time")
+			runs = runs + 1
+		end
+
+		for _, case in ipairs(Mutants.WARNED) do
+			local mode_setting = Status.REGISTRY[engine.index[case.id]].mode[1]
+
+			t.ok(#modes[mode_setting] >= 2, mode_setting)
+
+			for _, mode in ipairs(modes[mode_setting]) do
+				for within = 2, 4 do
+					run(case, mode_setting, mode, within, "host")
+					run(case, mode_setting, mode, within, "client at its silent point")
+
+					if case.few then
+						run(case, mode_setting, mode, within, "client")
+					end
+				end
+			end
+		end
+
+		t.ok(runs >= 130 and polls > 15000, string.format("runs %d, polls %d", runs, polls))
+	end },
+
+	-- Fights of a server and a client with every tracked buff, beside each other on one pair: on each side an engine
+	-- with the setting on and one with it off, whose indicators and everything they show must be the same. The warnings
+	-- are held against the reference model's times (support/timer_reference.lua) and, for Brittleness, the templates'
+	-- percents. The host's display modes and toggles change in the fight; a client's stay, as an engine that reads the
+	-- hits for a warning knows more of them than one that starts to count when Time (s) is chosen.
+	{ "Warn before effects end on against off, random fights on a host and on a client with hits, losses and joins: the same results, indicators, texts, colours, stacks and percents at every poll, and the reference's warnings (#160)",
+		function(t)
+		local Scenarios, Mutants, Settings = scenarios_of(t), support(t, "status_mutants"), support(t, "settings")
+		local E = support(t, "status_engine")
+		local FIVE, names, renewing = {}, new_engine(t).fixture.names, {}
+
+		for _, case in ipairs(Mutants.WARNED) do
+			FIVE[case.id] = true
+		end
+
+		local function with(blessing)
+			return E.wielding(E.item(blessing))
+		end
+
+		-- { source, stacks a hit adds, its report }.
+		for _, hit in ipairs({
+			{ "phosphor_burn", 1, "phosphor_pistol_m1_m1_dmg", "ranged" },
+			{ "phosphor_rending_debuff", 1, "phosphor_pistol_m1_m1_dmg", "ranged" },
+			{ "rending_debuff", 4, "light_combatsword", "melee", with("rend") },
+			{ "rending_debuff_medium", 1, "light_combatsword_p2_special", "melee" },
+			{ "rending_burn_debuff", 5, "default_flamer_assault", "ranged", with("rend_flame") },
+			{ "saw_rending_debuff", 3, "saw_heavy_sticky_ap", "melee" },
+			{ "shotgun_special_rending_debuff", 1, "shotgun_p4_m2", "ranged",
+				{ talents = {}, components = { weapon_action = { special_active_at_start = true } } } },
+			{ "increase_damage_received_while_staggered", 3, "light_combatsword", "melee", with("skull") },
+			{ "increase_impact_received_while_staggered", 3, "light_combatsword", "melee", with("thunder") },
+			{ "psyker_force_staff_quick_attack_debuff", 2, "force_staff_ball", "ranged",
+				{ talents = { psyker_force_staff_quick_attack_bonus = 1 } } },
+			{ "bleed_long", 6, "chordclaw_stab_bleed", "melee" },
+			{ "flamer_assault", 4, "default_flamer_assault", "ranged" },
+		}) do
+			renewing[#renewing + 1] = hit
+		end
+
+		local displays = {}
+
+		for _, d in ipairs(Settings.describe(Settings.load(t.Env))) do
+			if d.type == "dropdown" and d.id:find("_display$") then
+				displays[#displays + 1] = d
+			end
+		end
+
+		local totals = { polls = 0, held = 0, estimated = 0, exact = 0, unknown = 0, off = 0, joins = 0, timed = 0 }
+		local starts = { host = {}, client = {} }
+
+		-- What an entry presents, its colours by value.
+		local function presented(engine, st, i)
+			local p = engine.Status.present(st, i)
+
+			return string.format("%s|%s|%s|%s|%s|%s|%s|%s", p.text, table.concat(p.color, ","), tostring(p.icon), p.font_size,
+				tostring(p.centered), tostring(p.wide), table.concat(p.text_color, ","), tostring(p.edge))
+		end
+
+		for seed = 1, 20 do
+			local rnd = Scenarios.lcg(16000 + seed)
+			local settings = { stagger = true, warpfire_display = "stacks" }
+
+			for _, d in ipairs(displays) do
+				settings[d.id] = d.options[1 + rnd(#d.options)]
+			end
+
+			local function pick_seconds()
+				return 2 + rnd(3)
+			end
+
+			local pair = E.new(t).Fake.pair({ templates = new_engine(t).fixture.templates, latency = rnd(101) / 1000,
+				jitter = 0.05, report_jitter = 0.1, report_loss = seed % 3 == 0 and 0.2 or 0, seed = seed })
+			local sides = {}
+
+			for _, peer in ipairs({ "host", "client" }) do
+				local on = new_engine(t, { settings = settings })
+				local off = new_engine(t, { settings = settings })
+
+				on:set("expiry_warning", true)
+				on:set("expiry_warning_seconds", pick_seconds())
+				sides[#sides + 1] = { peer = peer, on = on, off = off, on_st = on:state(), off_st = off:state(), combo = 3,
+					model = timer_model(t, on, FIVE), since = {}, flipped = false, join_until = false }
+			end
+
+			local client = sides[2]
+
+			-- A report is noted while an engine asks for the hits (HealthbarsRecords.lua's ring poll).
+			pair.on_report = function(report, t_)
+				if client.on.Status.report_time(false) then
+					client.on:note(client.on_st, report, t_)
+					client.model.note(client.on_st, report, t_)
+				end
+
+				if client.off.Status.report_time(false) then
+					client.off:note(client.off_st, report, t_)
+				end
+			end
+
+			local function poll(side, fake, now)
+				local on, off, on_st, off_st = side.on, side.off, side.on_st, side.off_st
+				local where = string.format("seed %d, %s at %.3f", seed, side.peer, now)
+				local within = on.env.settings.expiry_warning == true and on.env.settings.expiry_warning_seconds
+				local hud, combo = 5000 + now, side.combo
+				local Status = on.Status
+
+				on:refresh()
+				off:refresh()
+
+				local ra = Status.step(on_st, fake, "unit", combo)
+				local rb = off.Status.step(off_st, fake, "unit", combo)
+
+				t.eq(ra, rb, where .. ": the result")
+				t.eq(on_st.dirty, off_st.dirty or side.flipped, where .. ": the slots to be written after the poll")
+				t.eq(Status.warn_within, within, where .. ": within")
+
+				-- The callers' condition.
+				local before = Mutants.warnings(on, on_st)
+
+				if Status.warn_within or on_st.warned then
+					Status.warn_step(on_st, hud)
+				else
+					t.eq(before, "", where .. ": nothing left to end")
+				end
+
+				t.eq(off.Status.warn_within, false, where .. ": the setting off")
+				t.eq(warning_left(off_st), nil, where .. ": the setting off")
+
+				-- The reference: what each effect that is on has left, and so whether it warns.
+				local expected, sources = {}, {}
+
+				if combo > 0 then
+					expected, sources = side.model.poll(on_st, fake, side.peer, now, side.join_until, within ~= false)
+				end
+
+				local any = false
+
+				for i = 1, Status.COUNT do
+					local id = Status.IDS[i]
+					local time = expected[id]
+					local must = FIVE[id] and within and
+						must_warn(side.model, id, time, sources[id], side.peer, side.join_until, within) or false
+					local since = side.since[id] or false
+
+					if must ~= (since ~= false) then
+						side.flipped = true
+						since = must and hud
+						side.since[id] = since
+
+						if must then
+							starts[side.peer][id] = (starts[side.peer][id] or 0) + 1
+							totals[time < 0 and "estimated" or "exact"] = totals[time < 0 and "estimated" or "exact"] + 1
+						elseif time == true then
+							totals.unknown = totals.unknown + 1
+						elseif not within then
+							totals.off = totals.off + 1
+						end
+					end
+
+					any = any or must
+					t.eq(on_st.warn[i], since, where .. ": " .. id .. " warns, its time " .. tostring(time))
+
+					if FIVE[id] and within and type(time) == "number" and math.abs(time) <= within and not must then
+						totals.held = totals.held + 1
+					end
+				end
+
+				t.eq(on_st.warned, any, where .. ": st.warned")
+				t.eq(on_st.dirty, off_st.dirty or side.flipped, where .. ": the slots to be written")
+
+				-- Everything else is the other engine's.
+				for _, key in ipairs({ "n", "sig_n", "shown_n", "polls" }) do
+					t.eq(on_st[key], off_st[key], where .. ": " .. key)
+				end
+
+				for i = 1, Status.COUNT do
+					for _, key in ipairs({ "list", "on", "stacks", "name", "sig_percent", "percent", "shown_on", "shown_text",
+						"shown_color" }) do
+						if value_differs(on_st[key][i], off_st[key][i]) then
+							t.fail(string.format("%s: %s[%s]: %s, with the setting off %s", where, key, Status.IDS[i],
+								tostring(on_st[key][i]), tostring(off_st[key][i])))
+						end
+					end
+				end
+
+				for k = 1, on_st.n do
+					local i = on_st.list[k]
+					local id = Status.IDS[i]
+					local mode = Status.REGISTRY[i].mode
+					local shown = mode and Status.REGISTRY[i].text[on.mod:get(mode[1])] == "time"
+
+					t.eq(presented(on, on_st, i), presented(off, off_st, i), where .. ": what " .. id .. " shows")
+
+					if shown then
+						t.eq(on_st.time[i], off_st.time[i], where .. ": " .. id .. " in Time (s)")
+						totals.timed = totals.timed + 1
+					elseif id ~= "stagger" then
+						t.eq(off_st.time[i], false, where .. ": " .. id .. "'s time, the setting off")
+					end
+
+					if expected[id] ~= nil then
+						t.eq(on_st.time[i], expected[id], where .. ": " .. id .. ", the reference model")
+					else
+						t.eq(on_st.time[i], off_st.time[i], where .. ": " .. id .. "'s time is not read")
+					end
+				end
+
+				-- The writer, not after every poll.
+				if rnd(4) ~= 0 then
+					Status.mark_shown(on_st)
+					off.Status.mark_shown(off_st)
+					side.flipped = false
+				end
+
+				totals.polls = totals.polls + 1
+			end
+
+			local now, next_poll = 0, 0.1
+
+			for _ = 1, 6500 do
+				local dt = 1 / 100 + rnd(1000) / 1000 * (1 / 25 - 1 / 100)
+				local roll = rnd(1000)
+
+				now = now + dt
+
+				-- Two fights of 9 s a minute, with pauses in which most effects run out, then Phosphor Burn too.
+				local fighting = now % 60 < 29 and now % 20 < 9
+
+				if roll < 60 and fighting then
+					local hit = renewing[1 + rnd(#renewing)]
+					local buff = pair.server:instance(hit[1])
+					local template = pair.server._templates[hit[1]]
+					local room = (template.max_stacks_cap or template.max_stacks) - (buff and buff.__d.stacks or 0)
+
+					pair:add(hit[1], now, math.max(1, math.min(room, hit[2])))
+					pair:report(hit[3], now, 40, "damaged", false, hit[4], hit[5])
+				elseif roll < 75 and fighting then
+					pair:add(names[1 + rnd(#names)], now, 1 + rnd(4))
+				elseif roll < 80 then
+					pair:remove(names[1 + rnd(#names)], 1 + rnd(3), now)
+				elseif roll < 82 then
+					pair:report("light_combatsword", now, 40, "damaged", false, "melee", with("other"))
+				elseif roll == 82 and rnd(4) == 0 then
+					pair:hot_join(now)
+					client.on_st, client.off_st = client.on:state(), client.off:state()
+					client.since, client.flipped = {}, false
+					client.join_until = now + 0.2 + client.model.Ref.JOIN_GRACE
+					client.on.Status.set_join_anchor(now + 0.2)
+					client.off.Status.set_join_anchor(now + 0.2)
+					totals.joins = totals.joins + 1
+				elseif roll < 86 then
+					-- The host's settings; both engines alike.
+					local host = sides[1]
+					local id, value
+
+					if roll == 83 then
+						local ids = toggles(host.on)
+
+						id, value = ids[1 + rnd(#ids)], rnd(4) ~= 0
+					else
+						local d = displays[1 + rnd(#displays)]
+
+						id, value = d.id, d.options[1 + rnd(#d.options)]
+					end
+
+					host.on:set(id, value)
+					host.off:set(id, value)
+				elseif roll < 89 then
+					-- The warning's own settings; a change of any makes both engines' colours anew.
+					local side = sides[1 + rnd(2)]
+
+					side.off:set("expiry_warning", false)
+
+					if roll == 86 then
+						side.on:set("expiry_warning", not side.on.env.settings.expiry_warning)
+					else
+						side.on.env.settings.expiry_warning = true
+						side.on:set("expiry_warning_seconds", pick_seconds())
+					end
+				elseif roll == 89 then
+					local combo = rnd(4)
+
+					sides[1].combo, sides[2].combo = combo, combo
+				elseif roll == 90 then
+					sides[1].combo, sides[2].combo = 3, 3
+				end
+
+				for _, side in ipairs(sides) do
+					side.on.env.t, side.off.env.t = now, now
+				end
+
+				pair:update(now, dt)
+
+				if now >= next_poll then
+					next_poll = next_poll + 0.1
+
+					local active, left = rnd(3) ~= 0, rnd(30) / 10 + 0.1
+
+					for _, side in ipairs(sides) do
+						for _, engine in ipairs({ side.on, side.off }) do
+							engine.stagger_active, engine.stagger_left = active, active and left or nil
+						end
+					end
+
+					poll(sides[1], pair.server, now)
+					poll(sides[2], pair.client, now)
+				end
+			end
+		end
+
+		local counts, fewest = {}, math.huge
+
+		for _, peer in ipairs({ "host", "client" }) do
+			for id in pairs(FIVE) do
+				local count = starts[peer][id] or 0
+
+				counts[#counts + 1] = peer .. " " .. id .. " " .. count
+				fewest = math.min(fewest, count)
+			end
+		end
+
+		for key, value in pairs(totals) do
+			counts[#counts + 1] = key .. " " .. value
+		end
+
+		counts = table.concat(counts, ", ")
+		t.ok(fewest >= 5, "warnings of each effect: " .. counts)
+		t.ok(totals.polls > 10000 and totals.timed > 5000, counts)
+		t.ok(totals.estimated > 50 and totals.exact > 100, "of estimates and of exact times: " .. counts)
+		t.ok(totals.held > 300, "polls in which Brittleness's soonest source holds less than half: " .. counts)
+		t.ok(totals.unknown >= 5 and totals.off >= 5 and totals.joins >= 5, "ended by ? and by the setting: " .. counts)
+	end },
+
+	{ "Warn before effects end off, the default: no time of the five is read in any other display mode, no clock and no hit; turned off again it costs what it did before it was on (#160)",
+		function(t)
+		local Mutants, Settings = support(t, "status_mutants"), support(t, "settings")
+		local clock_reads = 0
+		local engine = new_engine(t, { clock = function()
+			clock_reads = clock_reads + 1
+
+			return 10
+		end })
+		local never = new_engine(t)
+		local Status = engine.Status
+		local displays = {}
+
+		t.eq(engine.env.settings.expiry_warning, false, "the default")
+		t.eq(engine.env.settings.expiry_warning_seconds, 2, "the default")
+
+		for _, d in ipairs(Settings.describe(Settings.load(t.Env))) do
+			displays[d.id] = d.options
+		end
+
+		-- One step's bytecodes, without the warnings' step.
+		local function bytecodes(e, st, fake)
+			local count = 0
+
+			debug.sethook(function()
+				count = count + 1
+			end, "", 1)
+			e.Status.step(st, fake, "unit", 3)
+			debug.sethook()
+
+			return count
+		end
+
+		for _, is_server in ipairs({ true, false }) do
+			local peer = is_server and "host" or "client"
+			local fake = engine:fake({ expire = false, is_server = is_server })
+			local st, never_st = engine:state(), never:state()
+
+			engine.env.t = 10
+
+			for _, case in ipairs(Mutants.WARNED) do
+				Mutants.set_left(engine, fake, case.name, case.many, 1)
+			end
+
+			for _, case in ipairs(Mutants.WARNED) do
+				local i = engine.index[case.id]
+				local setting = Status.REGISTRY[i].mode[1]
+
+				for _, mode in ipairs(displays[setting]) do
+					if mode ~= "time" then
+						local where = peer .. ", " .. setting .. " " .. mode
+
+						for _, on in ipairs({ false, true, false }) do
+							local reads = {}
+
+							engine:set(setting, mode)
+							engine:set("expiry_warning", on)
+							never:set(setting, mode)
+							clock_reads = 0
+							engine:refresh()
+							Status.step(st, proxy_of(fake, reads), "unit", 3)
+							Status.mark_shown(st)
+							t.eq(reads._is_server ~= nil, on, where .. ": a time is read, the setting " .. tostring(on))
+							t.eq(type(st.time[i]), on and "number" or "boolean", where .. ": its time")
+							t.eq(clock_reads, on and is_server and 1 or 0, where .. ": the clock (a host's Phosphor Burn)")
+
+							-- The clock is read for the hits too, only on a client and only for the setting.
+							t.eq(Status.report_time(is_server), on and not is_server and 10 or nil, where .. ": the hits")
+
+							if on then
+								Status.warn_step(st, 100)
+								t.eq(Mutants.warnings(engine, st), "phosphor_burn,brittleness,skullcrusher,thunderstrike,empyric_shock",
+									where)
+							else
+								if st.warned then
+									-- The step the callers make once more.
+									Status.warn_step(st, 101)
+								end
+
+								t.eq(warning_left(st), nil, where .. ": nothing warns")
+								Status.mark_shown(st)
+								never:refresh()
+								never.Status.step(never_st, fake, "unit", 3)
+								never.Status.mark_shown(never_st)
+								t.eq(bytecodes(engine, st, fake), bytecodes(never, never_st, fake), where .. ": a poll's bytecodes")
+							end
+						end
+					end
+				end
+			end
+		end
+	end },
+
+	{ "Warn before effects end: 1,000 polls with their warnings coming and going, Brittleness from several sources among them, allocate nothing, on a host and a client (#160)",
+		function(t)
+		local Mutants = support(t, "status_mutants")
+
+		for _, is_server in ipairs({ true, false }) do
+			local engine = new_engine(t, { settings = { expiry_warning = true, expiry_warning_seconds = 3 } })
+			local Status = engine.Status
+			local fake, st = engine:fake({ expire = false, is_server = is_server }), engine:state()
+			local renewed, flips, shared = {}, 0, 0
+
+			for k, case in ipairs(Mutants.WARNED) do
+				fake:add(case.name, 0, case.many)
+				renewed[k] = case.name
+			end
+
+			-- Beside the 40 % of rending_debuff, so Brittleness warns only near the end of that one.
+			for _, name in ipairs({ "rending_debuff_medium", "rending_burn_debuff" }) do
+				fake:add(name, 0)
+				renewed[#renewed + 1] = name
+			end
+
+			fake:update(0)
+			engine:refresh()
+
+			local brittleness = engine.index.brittleness
+
+			local function run(from, to)
+				for k = from, to do
+					local now = k / 10
+
+					-- Each renewed at its own pace, all of them again and again near their ends.
+					for n = 1, #renewed do
+						if k % (30 + 7 * n) == 0 then
+							fake:refresh(renewed[n], now)
+						end
+					end
+
+					fake:update(now)
+					engine.env.t = now
+					Status.step(st, fake, "unit", 3)
+					Status.mark_shown(st)
+
+					local time = st.time[brittleness]
+
+					Status.warn_step(st, now)
+					flips = flips + (st.dirty and 1 or 0)
+					shared = shared + (type(time) == "number" and math.abs(time) <= 3 and not st.warn[brittleness] and 1 or 0)
+				end
+			end
+
+			run(1, 500)
+			flips, shared = 0, 0
+
+			local bytes = allocated(function()
+				run(501, 1500)
+			end)
+			local where = is_server and "host" or "client"
+
+			t.eq(bytes, 0, where .. ": KB allocated by 1,000 polls and their warnings")
+			t.ok(flips > 60 and shared > 20, string.format("%s: polls with a change %d, Brittleness held back %d", where, flips,
+				shared))
+		end
+	end },
+
 	{ "off costs nothing: outside Time (s) a poll runs db47550's engine's bytecodes and calls, and reads no timer field (S2)",
 		function(t)
 		local Scenarios = scenarios_of(t)
@@ -6764,13 +7482,15 @@ return {
 		t.eq(Status.counters.percent_formats, formats)
 	end },
 
-	{ "a reset state equals a new one, now and after the same polls, without allocating", function(t)
-		local engine = new_engine(t, { settings = { stagger = true, brittleness_indicator_display = "time" } })
+	{ "a reset state equals a new one, now and after the same polls and warnings, without allocating", function(t)
+		local engine = new_engine(t, { settings = { stagger = true, brittleness_indicator_display = "time",
+			expiry_warning = true, expiry_warning_seconds = 4 } })
 		local Status = engine.Status
 		local BREEDS = engine.BREEDS
 		local names = engine.fixture.names
 		local rnd = scenarios_of(t).lcg(9001)
 		local fake = engine:fake()
+		local warned = 0
 
 		local function churn(states, steps, seed_time)
 			for step = 1, steps do
@@ -6791,6 +7511,8 @@ return {
 
 				for k = 1, #states do
 					Status.step(states[k], fake, "unit", combo)
+					Status.warn_step(states[k], now)
+					warned = warned + (states[k].warned and 1 or 0)
 
 					if step % 3 == 0 then
 						Status.mark_shown(states[k])
@@ -6813,6 +7535,10 @@ return {
 
 		churn({ used }, 400, 0)
 		t.ok(states_differ(used, Status.new_state(BREEDS.gunner, 0.05)), "the history left something to reset")
+		t.ok(warned > 20, "steps with a warning: " .. warned)
+		-- A warning that is on, and the slot a boss bar write gave it.
+		used.warn[engine.index.brittleness], used.warned = 12, true
+		used.warn_slot[engine.index.brittleness] = 9
 		used.polls, used.applied_revision, used.applied_label_row = 17, 4, true
 		engine:state(BREEDS.gunner)
 
@@ -6823,7 +7549,10 @@ return {
 		local fresh = Status.new_state(BREEDS.gunner, 0.05)
 
 		t.eq(states_differ(used, fresh), nil)
+		t.eq(warning_left(used), nil)
+		warned = 0
 		churn({ used, fresh }, 600, 20)
+		t.ok(warned > 20, "steps with a warning of both: " .. warned)
 
 		Status.reset_state(used, nil, 0)
 

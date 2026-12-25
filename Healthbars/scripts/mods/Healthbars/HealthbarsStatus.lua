@@ -28,6 +28,9 @@
 --   Status.poll(st, ext, unit, combo)     one poll: returns true when the visibility signature
 --                                         changed (the caller opens the visibility window)
 --   Status.clear(st)                      the list empties, the signature stays
+--   Status.warn_step(st, t)               right after a step or a poll, while Status.warn_within or
+--                                         st.warned: which icons pulse because their effect is about
+--                                         to end
 --   Status.present(st, i)                 what entry i shows, in a shared scratch record
 --   Status.mark_shown(st)                 the writer has written every active entry
 --   Status.reset_state(st, breed, timer)  reuse a state for another target
@@ -139,8 +142,8 @@ Status.counters = counters
 --   keyword_group / keyword   the keyword rule's BuffSettings group (its group_to_keywords set)
 --               or single keyword (BuffSettings.keywords); without it the entry is off
 --   provider    the provider rule's deps.providers key
---   mode        { setting, default }: the display mode, which picks the text and whether Time (s)
---               is computed at a poll
+--   mode        { setting, default }: the display mode, which picks the text and whether the time
+--               is read at a poll (the warning before an effect's end reads it in every mode)
 --   text        mode -> text kind (stacks, none, percent, time, decimal); `_` for any other value
 --   layout      { setting, default, center = mode }: the debuff's font and alignment (26.10.24's
 --               DEBUFF_RULES); `center` is the mode that centres a small text
@@ -156,6 +159,8 @@ Status.counters = counters
 --               it without telling a client, below its stack cap (see the timer model); game data
 --               from the appliers' code, not from BuffTemplates. Read for a window, and for a drain with
 --               hits (HealthbarsRenewals.lua)
+--   warn        true: its icon can pulse shortly before the effect ends (Status.warn_step): an effect that
+--               loses everything at once, so its number doesn't tell. It needs a time
 --   edge        true: its icon gets a thin dark edge (Status.EDGED, which HealthbarsLayout.lua's writers
 --               read), for a thin icon that a bright background swallows
 --   own_ticks   true: a drain that counts its window on a client to the copy's own next tick (see the
@@ -192,7 +197,7 @@ local REGISTRY = {
 		sources = { { "phosphor_burn" } },
 		mode = { "phosphor_burn_display", "icon_only" }, text = { icon_only = "none", time = "time", _ = "none" },
 		dot_display = { "phosphor_burn_display", "icon_only" }, always_icon = true, time = "drain",
-		color = "phosphor_burn" },
+		warn = true, color = "phosphor_burn" },
 	-- Sanctification: holy alone, never Burn although it carries the burning keyword. Its Time (s) is a
 	-- drain like every DoT's: its window (1 s, times the burning-duration multiplier of the Sister who
 	-- applied it), then one stack per 1 s interval (weapon_buff_templates.lua:3120-3144). As both are 1 s, a
@@ -240,7 +245,7 @@ local REGISTRY = {
 		-- The combat sword p2's special applies rending_debuff_medium with a maximum of 1, renewing it
 		-- at 1 stack without an RPC (weapon_buff_templates.lua:866-869; buff_utils.lua:48-86): from there
 		-- a client counts from its hits.
-		time = "window", silent_at = { rending_debuff_medium = 1 },
+		time = "window", silent_at = { rending_debuff_medium = 1 }, warn = true,
 		layout = { "brittleness_indicator_display", "icon_text", center = "icon_text" },
 		color = { by = "percent", ge = { 60, MAGENTA, 40, RED, 30, ORANGE, 20, YELLOW }, default = WHITE } },
 	{ id = "damage_taken", category = "debuff", toggle = "damage_taken", rule = "product",
@@ -283,17 +288,19 @@ local REGISTRY = {
 		stat = "damage_vs_staggered", sources = { { "increase_damage_received_while_staggered" } },
 		mode = { "skullcrusher_display", "stacks" },
 		text = { stacks = "stacks", percent = "percent", icon_only = "none", time = "time", _ = "stacks" },
-		time = "window", layout = { "skullcrusher_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
+		time = "window", warn = true, layout = { "skullcrusher_display", "stacks", center = "percent" },
+		color = BY_STACKS_OF_8 },
 	{ id = "thunderstrike", category = "debuff", toggle = "thunderstrike", rule = "strongest",
 		stat = "impact_modifier", sources = { { "increase_impact_received_while_staggered" } },
 		mode = { "thunderstrike_display", "stacks" },
 		text = { stacks = "stacks", percent = "percent", icon_only = "none", time = "time", _ = "stacks" },
-		time = "window", layout = { "thunderstrike_display", "stacks", center = "percent" }, color = BY_STACKS_OF_8 },
+		time = "window", warn = true, layout = { "thunderstrike_display", "stacks", center = "percent" },
+		color = BY_STACKS_OF_8 },
 	{ id = "empyric_shock", category = "debuff", toggle = "empyric_shock", rule = "compound",
 		stat = "warp_damage_taken_multiplier", sources = { { "psyker_force_staff_quick_attack_debuff" } },
 		mode = { "empyric_shock_display", "stacks" },
 		text = { stacks = "stacks", percent = "percent", time = "time", _ = "stacks" },
-		time = "window", layout = { "empyric_shock_display", "stacks", center = "percent" },
+		time = "window", warn = true, layout = { "empyric_shock_display", "stacks", center = "percent" },
 		color = { by = "stacks", le = { 2, WHITE, 3, YELLOW, 4, ORANGE }, default = RED } },
 	-- The keyword rules read the extension's active keywords (constant, conditional and proc ones);
 	-- the signature also names the first buff whose template has such a keyword.
@@ -393,7 +400,7 @@ local NEW_LIST, NEW_STACKS, NEW_PERCENT, NEW_TIME, NEW_NAME = {}, {}, {}, {}, {}
 local resolved_revision, resolved_full_debug
 local ENABLED, MODE, TEXT_KIND, WANT_TIME, LAYOUT_MODE, CENTER, DOT_MODE = {}, {}, {}, {}, {}, {}, {}
 -- What the scan reads of a source's buff besides its stacks: false (nothing), 1 (its time, for
--- Time (s): read_time) or 2 (its switch's value). Literals, so the scan's test is one compare with a
+-- Time (s) or the warning before an effect's end: read_time) or 2 (its switch's value). Literals, so the scan's test is one compare with a
 -- constant.
 local S_WANT = {}
 -- Per combo 1 to 3: the enabled entries of its categories in registry order, the routes (template
@@ -554,6 +561,9 @@ do
 	local E_TIME_KIND, E_SILENT_AT, E_OWN_TICKS = {}, {}, {}
 	-- Per entry (TIMER.size): its source when it is the entry's only one and gives a time, else false.
 	local E_SOLO = {}
+	-- Per entry, from the registry (TIMER.entry), whether its icon can pulse before the effect ends, and
+	-- the W_N entries that can (TIMER.size): those of them with a time.
+	local E_WARN, W_LIST, W_N = {}, {}, 0
 	-- Per source, from its template (TIMER.source): what its time is (0 none: no duration, or a
 	-- source of a drain entry that does not drain; 1 window; 2 drain), its interval (seconds, the mean
 	-- of a {min, max} pair; false without one), whether it can pause, and its silent point K.
@@ -581,7 +591,8 @@ do
 	local CLOCK, PEER, JOIN_UNTIL = nil, nil, false
 	-- Seconds after a client's mark in which a copy still counts as a hot join's.
 	local JOIN_GRACE = 2
-	-- Whether a timer shown now counts from hits (TIMER.resolve).
+	-- Whether a time that is wanted now, for Time (s) or the warning before an effect's end, counts from hits
+	-- (TIMER.resolve).
 	local HITS_WANTED = false
 
 	local function report(message)
@@ -1017,6 +1028,7 @@ do
 		E_TIME_KIND[i] = time == "window" and 1 or time == "drain" and 2 or 0
 		E_SILENT_AT[i] = valid and entry.silent_at or false
 		E_OWN_TICKS[i] = valid and entry.own_ticks == true
+		E_WARN[i] = valid and entry.warn == true
 	end
 
 	-- Source s of entry i, its template `template` (nil for a source that does not count), after
@@ -1075,7 +1087,8 @@ do
 	end
 
 	-- Sizes the per-poll arrays for `sources` sources, resets the field check's flags (a new
-	-- compile, from Status.init) and finds each entry's only timed source (E_SOLO).
+	-- compile, from Status.init) and finds each entry's only timed source (E_SOLO) and the entries whose
+	-- icon can pulse (W_LIST).
 	function TIMER.size(sources)
 		local left, floor, q = table_new(sources, 0), table_new(sources, 0), table_new(sources, 0)
 
@@ -1087,10 +1100,17 @@ do
 		T_GEN, T_NOW = 0, nil
 		TIMER.duration_fallback, TIMER.ticks_off, TIMER.peer_unknown = false, false, false
 
+		W_N = 0
+
 		for i = 1, COUNT do
 			local first = E_FIRST[i]
 
 			E_SOLO[i] = first == E_LAST[i] and S_KIND[first] > 0 and first or false
+
+			if E_WARN[i] and E_TIME_KIND[i] > 0 then
+				W_N = W_N + 1
+				W_LIST[W_N] = i
+			end
 		end
 	end
 
@@ -1100,7 +1120,9 @@ do
 	-- unless the field check found no template data or context; a switch starts at its first value,
 	-- what a client counts), 1 for a timed source of such an entry, else false. The product rule has
 	-- no Time (s) (check_entry), so a switch source never needs both. And whether hits renew an enabled
-	-- one of the timed sources (Status.report_time), and what an estimate's text starts with.
+	-- one of the timed sources (Status.report_time), and what an estimate's text starts with. With the
+	-- setting Warn before effects end on, the effects it is for have their time read in every display mode;
+	-- their texts stay (text_of reads the time for Time (s) alone).
 	function TIMER.resolve()
 		local prefix = SETTING("show_time_estimate_symbol") == false and "" or "~"
 
@@ -1114,6 +1136,23 @@ do
 
 		for i = 1, COUNT do
 			WANT_TIME[i] = TEXT_KIND[i] == K_TIME and not (PROGRESS_OFF and E_RULE[i] < R_KEYWORD)
+		end
+
+		-- Checked, as a number compares with the times at every poll: a settings file edited by hand may hold
+		-- anything.
+		local seconds = SETTING("expiry_warning_seconds")
+		local within = SETTING("expiry_warning") == true and (type(seconds) == "number" and seconds or 2)
+
+		Status.warn_within = within
+
+		if within and not PROGRESS_OFF then
+			for k = 1, W_N do
+				local i = W_LIST[k]
+
+				if ENABLED[i] then
+					WANT_TIME[i] = true
+				end
+			end
 		end
 
 		for s = 1, NUM_SOURCES do
@@ -1131,6 +1170,78 @@ do
 				end
 			end
 		end
+	end
+
+	-- Whether at least half of what entry i (Brittleness) shows goes within `within` seconds, from the
+	-- sources of the last poll: its time is that of the source that ends first, which may hold next to
+	-- nothing of the percentage (one stack of a flamer's beside a hammer's 40 %), or a small part of it for
+	-- good (the Mortis grenade's has no end).
+	local function half_ends(i, within)
+		local gen = T_GEN
+		local stays, all = 0, 0
+
+		for s = E_FIRST[i], E_LAST[i] do
+			if S_GEN[s] == gen then
+				local stacks = S_STACKS[s]
+
+				if stacks > 0 then
+					local cap = S_CAP[s]
+					local percent = (stacks > cap and cap or stacks) * S_PER[s]
+
+					all = all + percent
+
+					-- A timed source without a time (S_Q 0) is in its last frame.
+					if not (S_KIND[s] > 0 and (S_Q[s] == 0 or S_LEFT[s] <= within)) then
+						stays = stays + percent
+					end
+				end
+			end
+		end
+
+		local most = E_MAX_PERCENT[i]
+
+		return math_min(stays, most) * 2 <= math_min(all, most)
+	end
+
+	-- The warning before an effect's end (the setting Warn before effects end): from when each effect it is
+	-- for has at most Status.warn_within seconds left (and Brittleness from several sources at least half of
+	-- its percentage to lose with it, half_ends), st.warn[i] holds `t`, the HUD's time then, from which
+	-- the renderers count its icon's pulse (HealthbarsLayout.lua's Layout.pulse); else false. A client's
+	-- estimates count; an unknown time (true) or none (false) never does. A change marks the slots to be
+	-- written again, but opens no visibility window. st.warned: whether any is on.
+	--
+	-- A step of its own, so that a poll costs nothing more with the setting off. Call it right after the
+	-- poll or the clear of this state (it reads the sources of the last poll), while Status.warn_within is a
+	-- number or st.warned is true, which the setting turned off leaves until this call.
+	function Status.warn_step(st, t)
+		-- Most enemies: nothing on them, and no warning to end.
+		if st.n == 0 and not st.warned then
+			return
+		end
+
+		local within = Status.warn_within
+		local warn, on, time = st.warn, st.on, st.time
+		local active = within and st.n > 0
+		local warned = false
+
+		for k = 1, W_N do
+			local i = W_LIST[k]
+			local left = active and on[i] and time[i]
+
+			if left and left ~= true and left <= within and left >= -within and (E_SOLO[i] or half_ends(i, within)) then
+				warned = true
+
+				if not warn[i] then
+					warn[i] = t
+					st.dirty = true
+				end
+			elseif warn[i] then
+				warn[i] = false
+				st.dirty = true
+			end
+		end
+
+		st.warned = warned
 	end
 
 	-- Source s's timing into `out` (Status.source_values): kind ("window", "drain" or false), the
@@ -2039,6 +2150,9 @@ end
 --                           the first) and its start. They stay when the effect ends: the rules may then
 --                           look at a weapon for nothing (HealthbarsRenewals.lua)
 --   hit_wait                per slot, until when a removal keeps hits from counting, or false
+--   warn, warned            per entry, the HUD's time from which its icon pulses because the effect is
+--                           about to end, or false; and whether any does (Status.warn_step)
+--   warn_slot               per entry, the slot the last boss bar write gave it (Layout.pulse_boss)
 --   dirty, shown_n, shown_on, shown_text, shown_color
 --                           the shown baseline: what the writer last wrote, and whether a poll or
 --                           a clear changed what it would write
@@ -2047,7 +2161,7 @@ end
 --                           boss name's left edge, HealthbarsLayout.lua's Layout.apply_boss)
 --   boss_stamp              the stamp of the last boss bar write of this state (HealthbarsLayout.lua's
 --                           Layout.apply_boss), 0 before the first
--- About 3.5 KB with 16 entries and 13 slots. It references no buff, extension, widget or marker.
+-- About 3.9 KB with 16 entries and 13 slots. It references no buff, extension, widget or marker.
 function Status.new_state(breed, timer)
 	return {
 		version = VERSION,
@@ -2067,6 +2181,9 @@ function Status.new_state(breed, timer)
 		seen_n = filled(TIMER.slots, 0),
 		seen_start = filled(TIMER.slots, false),
 		hit_wait = filled(TIMER.slots, false),
+		warn = new_array(),
+		warned = false,
+		warn_slot = new_array(),
 		dirty = false,
 		shown_n = 0,
 		shown_on = new_array(),
@@ -2085,10 +2202,12 @@ function Status.reset_state(st, breed, timer)
 	local list, on, stacks, name, sig_percent = st.list, st.on, st.stacks, st.name, st.sig_percent
 	local percent, time, shown_on, shown_text, shown_color = st.percent, st.time, st.shown_on, st.shown_text,
 		st.shown_color
+	local warn, warn_slot = st.warn, st.warn_slot
 
 	for i = 1, COUNT do
 		list[i], on[i], stacks[i], name[i], sig_percent[i] = false, false, false, false, false
 		percent[i], time[i], shown_on[i], shown_text[i], shown_color[i] = false, false, false, false, false
+		warn[i], warn_slot[i] = false, false
 	end
 
 	local hits, seen_n, seen_start, hit_wait = st.hits, st.seen_n, st.seen_start, st.hit_wait
@@ -2100,7 +2219,7 @@ function Status.reset_state(st, breed, timer)
 	st.version, st.timer, st.polls = VERSION, timer, 0
 	st.relevance = relevance_of(breed)
 	st.n, st.sig_n, st.shown_n = 0, 0, 0
-	st.dirty = false
+	st.dirty, st.warned = false, false
 	st.applied_revision, st.applied_label_row, st.boss_stamp = -1, false, 0
 
 	return st
@@ -2467,8 +2586,9 @@ Status.same_percent = same_percent
 --    change; the constant names of Chordclaw Bleed and Phosphor Burn compare equal anyway.
 -- 2. The shown baseline: whether the slots still hold what this poll would show (set, text and
 --    colour per entry). Every other slot input comes from the settings or the label row, which the
---    caller compares with applied_revision and applied_label_row. A new slot input (a later
---    increment) must be added to text_of or color_of, or to that comparison.
+--    caller compares with applied_revision and applied_label_row, but for the warnings, whose changes
+--    Status.warn_step marks itself. A new slot input (a later increment) must be added to text_of or
+--    color_of, or to that comparison.
 local function commit(st, n)
 	local list, on, stacks, name, sig_percent = st.list, st.on, st.stacks, st.name, st.sig_percent
 	local new_list, new_stacks, new_name, new_percent = NEW_LIST, NEW_STACKS, NEW_NAME, NEW_PERCENT
@@ -2833,7 +2953,7 @@ local function poll(st, ext, unit, combo)
 
 						if want then
 							if want == 1 then
-								-- Its time (the timer model), only in Time (s).
+								-- Its time (the timer model), only for Time (s) and the warning before the end.
 								fallbacks = fallbacks + s_read(st, ext, buff, s, stacks, gen)
 							else
 								-- The template's own switch with this buff's data and context, as
