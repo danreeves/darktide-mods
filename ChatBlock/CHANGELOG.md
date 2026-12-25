@@ -1,5 +1,9 @@
 # ChatBlock Changelog
 
+## 26.12.25
+
+Added `Only During Missions` under `Auto Swap to Melee`, off by default, to stop swapping to your melee weapon in the Psykhanium. Suggested by joblauder.
+
 ## 26.11.21
 
 Added `Wait for Reload to Finish` under `Auto Swap to Melee`, off by default, to let a reload finish before switching to your melee weapon. Suggested by weeb9.
