@@ -38,11 +38,15 @@ local WARPFIRE_COLOR_OPTIONS = {
 
 local ScriptUnit = ScriptUnit
 local Managers = Managers
+local Unit_animation_event = Unit.animation_event
+local Unit_has_animation_event = Unit.has_animation_event
+local Unit_has_animation_state_machine = Unit.has_animation_state_machine
 local pairs = pairs
 local math_min = math.min
+local pcall = pcall
 local setmetatable = setmetatable
-local table_remove = table.remove
 local type = type
+local unpack = unpack
 local string_match = string.match
 
 local function copy_color(color)
@@ -65,23 +69,28 @@ mod._last_hit_was_critical = mod._last_hit_was_critical or new_marker_cache()
 mod._stagger_end_times = mod._stagger_end_times or new_marker_cache()
 mod._estimated_stagger_start_times = mod._estimated_stagger_start_times or new_marker_cache()
 mod._estimated_stagger_states = mod._estimated_stagger_states or new_marker_cache()
-mod._animation_events_available = false
 
 local function stagger_feature_enabled()
 	return mod:get("stagger") == true
 end
 
-local STAGGER_ANIMATION_EVENT_PACK = "healthbars_stagger"
-local stagger_animation_events = {}
-local stagger_animation_event_lookup = {}
+-- A client is never told that an enemy staggers. It only receives the enemy's animation events, by
+-- index, so the stagger estimate listens for the events that start a stagger animation and for
+-- `stagger_finished`. What an index means depends on the enemy's animation state machine: the
+-- indices are looked up once per state machine, on the first of its enemies that plays an event,
+-- and after that an event costs two table lookups.
+local STAGGER_STARTED = 1
+local STAGGER_FINISHED = 2
+local stagger_event_kinds = {
+	stagger_finished = STAGGER_FINISHED,
+}
 
 local function collect_stagger_animation_events(value)
 	local value_type = type(value)
 
 	if value_type == "string" then
-		if not stagger_animation_event_lookup[value] then
-			stagger_animation_event_lookup[value] = true
-			stagger_animation_events[#stagger_animation_events + 1] = value
+		if not stagger_event_kinds[value] then
+			stagger_event_kinds[value] = STAGGER_STARTED
 		end
 	elseif value_type == "table" then
 		for _, child in pairs(value) do
@@ -100,13 +109,16 @@ for _, breed_actions in pairs(BreedActions) do
 	end
 end
 
+local stagger_kinds_by_state_machine = {}
+local stagger_kinds_by_unit = new_marker_cache()
+
 local function clear_estimated_stagger(unit)
 	mod._estimated_stagger_start_times[unit] = nil
 	mod._estimated_stagger_states[unit] = nil
 end
 
-local function on_stagger_animation_started(_event_name, _event_index, unit, _first_person, context)
-	if context == "minion" and unit and stagger_feature_enabled() then
+local function on_stagger_animation_started(unit)
+	if stagger_feature_enabled() then
 		local time_manager = Managers.time
 
 		mod._estimated_stagger_start_times[unit] = time_manager and time_manager:time("gameplay") or true
@@ -114,154 +126,120 @@ local function on_stagger_animation_started(_event_name, _event_index, unit, _fi
 	end
 end
 
-local function on_stagger_animation_finished(_event_name, _event_index, unit, _first_person, context)
-	if context == "minion" and unit then
-		mod._stagger_end_times[unit] = nil
-		clear_estimated_stagger(unit)
+local function on_stagger_animation_finished(unit)
+	mod._stagger_end_times[unit] = nil
+	clear_estimated_stagger(unit)
+end
+
+-- The engine has no lookup from an event's name to its index: playing the event returns it. Each
+-- event the unit has is played once and the unit's animation is put back as it was.
+local function probe_stagger_event_indices(unit)
+	if not Unit_has_animation_state_machine(unit) then
+		return nil
 	end
-end
 
-local animation_events_pack_definition = {
-	[STAGGER_ANIMATION_EVENT_PACK] = stagger_animation_events,
-}
-local animation_events_callback_definition = {
-	[STAGGER_ANIMATION_EVENT_PACK] = on_stagger_animation_started,
-	stagger_finished = on_stagger_animation_finished,
-}
+	local kinds_by_index = {}
+	local states, num_states = Unit.animation_get_state(unit)
+	local animations, num_animations = Unit.animation_get_animation(unit)
+	local times, num_times = Unit.animation_get_time(unit)
+	local seeds, num_seeds = Unit.animation_get_seeds(unit)
 
-local function publish_animation_events_definitions(enabled)
-	mod.animation_events_add_packs = enabled and animation_events_pack_definition or nil
-	mod.animation_events_add_callbacks = enabled and animation_events_callback_definition or nil
-end
+	for event_name, kind in pairs(stagger_event_kinds) do
+		if Unit_has_animation_event(unit, event_name) then
+			local index = Unit_animation_event(unit, event_name)
 
-local function contains_reference(array, wanted)
-	if array then
-		for i = 1, #array do
-			if array[i] == wanted then
-				return true
+			if num_times and num_times > 0 then
+				Unit.animation_set_time(unit, unpack(times, 1, num_times))
+			end
+
+			if num_animations and num_animations > 0 then
+				Unit.animation_set_animation(unit, unpack(animations, 1, num_animations))
+			end
+
+			if num_states and num_states > 0 then
+				Unit.animation_set_state(unit, unpack(states, 1, num_states))
+			end
+
+			if num_seeds and num_seeds > 0 then
+				Unit.animation_set_seeds(unit, unpack(seeds, 1, num_seeds))
+			end
+
+			if index then
+				kinds_by_index[index] = kind
 			end
 		end
 	end
 
-	return false
+	return kinds_by_index
 end
 
-local function remove_reference(array, wanted)
-	if array then
-		for i = #array, 1, -1 do
-			if array[i] == wanted then
-				table_remove(array, i)
-			end
+-- The unit's map from event index to STAGGER_STARTED or STAGGER_FINISHED; false when it has none.
+local function stagger_event_kinds_by_index(unit)
+	local kinds_by_index = stagger_kinds_by_unit[unit]
+
+	if kinds_by_index ~= nil then
+		return kinds_by_index
+	end
+
+	-- Nothing is looked up while the indicator is off.
+	if not stagger_feature_enabled() then
+		return false
+	end
+
+	-- A minion's state machine is its breed's, or the one built into its unit
+	-- (minion_animation_extension.lua).
+	local unit_data_extension = ScriptUnit.has_extension(unit, "unit_data_system")
+	local breed = unit_data_extension and unit_data_extension:breed()
+	local state_machine = breed and (breed.state_machine or breed.base_unit)
+
+	kinds_by_index = state_machine and stagger_kinds_by_state_machine[state_machine] or false
+
+	if state_machine and not kinds_by_index then
+		local success, result = pcall(probe_stagger_event_indices, unit)
+
+		if success and result then
+			kinds_by_index = result
+			stagger_kinds_by_state_machine[state_machine] = result
 		end
 	end
+
+	stagger_kinds_by_unit[unit] = kinds_by_index
+
+	return kinds_by_index
 end
 
-local function animation_event_still_registered(animation_events, wanted)
-	for _, pack_definition in pairs(animation_events.packs) do
-		for _, event_names in pairs(pack_definition) do
-			for i = 1, #event_names do
-				if event_names[i] == wanted then
-					return true
-				end
-			end
-		end
-	end
+-- On a client: an animation event the server sent, by index.
+local function on_minion_anim_event_index(unit_id, event_index)
+	local state_managers = Managers.state
+	local unit_spawner = state_managers and state_managers.unit_spawner
+	local unit = unit_spawner and unit_spawner:unit(unit_id)
 
-	for _, callback_definition in pairs(animation_events.events) do
-		if callback_definition[wanted] then
-			return true
-		end
-	end
-
-	for i = 1, #animation_events.callbacks do
-		if animation_events.callbacks[i].event_name == wanted then
-			return true
-		end
-	end
-
-	return false
-end
-
-local function register_animation_events_definitions(animation_events)
-	publish_animation_events_definitions(true)
-
-	if not contains_reference(animation_events.packs, animation_events_pack_definition) then
-		animation_events.packs[#animation_events.packs + 1] = animation_events_pack_definition
-
-		for i = 1, #stagger_animation_events do
-			animation_events.all_events[stagger_animation_events[i]] = true
-		end
-	end
-
-	if not contains_reference(animation_events.events, animation_events_callback_definition) then
-		animation_events.events[#animation_events.events + 1] = animation_events_callback_definition
-
-		for event_name, callback in pairs(animation_events_callback_definition) do
-			animation_events.all_events[event_name] = true
-			animation_events:register_callback(event_name, callback)
-		end
-	end
-
-	if type(animation_events.clear_indices) == "function" then
-		animation_events:clear_indices()
-	end
-end
-
-local function unregister_animation_events_definitions(animation_events)
-	publish_animation_events_definitions(false)
-
-	if not animation_events then
+	if not unit then
 		return
 	end
 
-	remove_reference(animation_events.packs, animation_events_pack_definition)
-	remove_reference(animation_events.events, animation_events_callback_definition)
+	local kinds_by_index = stagger_event_kinds_by_index(unit)
+	local kind = kinds_by_index and kinds_by_index[event_index]
 
-	local callbacks = animation_events.callbacks
-
-	for i = #callbacks, 1, -1 do
-		local callback = callbacks[i].callback
-
-		if callback == on_stagger_animation_started or callback == on_stagger_animation_finished then
-			table_remove(callbacks, i)
-		end
-	end
-
-	for event_name in pairs(stagger_animation_event_lookup) do
-		if not animation_event_still_registered(animation_events, event_name) then
-			animation_events.all_events[event_name] = nil
-		end
-	end
-
-	for event_name in pairs(animation_events_callback_definition) do
-		if not animation_event_still_registered(animation_events, event_name) then
-			animation_events.all_events[event_name] = nil
-		end
-	end
-
-	if type(animation_events.clear_indices) == "function" then
-		animation_events:clear_indices()
+	if kind == STAGGER_STARTED then
+		on_stagger_animation_started(unit)
+	elseif kind == STAGGER_FINISHED then
+		on_stagger_animation_finished(unit)
 	end
 end
 
-local function refresh_animation_events_availability()
-	local animation_events = get_mod("animation_events")
-	local available = animation_events and type(animation_events.minion_handle_event) == "function" and
-		type(animation_events.handle_callbacks) == "function" and type(animation_events.register_callback) == "function" and
-		type(animation_events.packs) == "table" and type(animation_events.events) == "table" and
-		type(animation_events.callbacks) == "table" and type(animation_events.all_events) == "table"
+-- On a server: an animation event a minion plays, by name.
+local function on_minion_anim_event_name(unit, event_name)
+	local kind = stagger_event_kinds[event_name]
 
-	mod._animation_events_available = available == true
-
-	if not available then
-		mod._estimated_stagger_start_times = new_marker_cache()
-		mod._estimated_stagger_states = new_marker_cache()
+	if kind and unit then
+		if kind == STAGGER_STARTED then
+			on_stagger_animation_started(unit)
+		else
+			on_stagger_animation_finished(unit)
+		end
 	end
-
-	return available == true
 end
-
-publish_animation_events_definitions(mod:get("stagger") == true)
 
 local COLOR_BLEED = { 255, 255, 0, 0 }
 local COLOR_BURN = { 255, 255, 102, 0 }
@@ -287,12 +265,6 @@ local function refresh_colors()
 end
 
 refresh_colors()
-
-function mod.on_all_mods_loaded()
-	if not refresh_animation_events_availability() then
-		publish_animation_events_definitions(false)
-	end
-end
 
 local breed_features_by_breed = {}
 local breed_features_by_setting_breed = {}
@@ -776,16 +748,6 @@ mod.on_setting_changed = function(setting_id)
 		mod._stagger_end_times = new_marker_cache()
 		mod._estimated_stagger_start_times = new_marker_cache()
 		mod._estimated_stagger_states = new_marker_cache()
-
-		if stagger_feature_enabled() then
-			if refresh_animation_events_availability() then
-				register_animation_events_definitions(get_mod("animation_events"))
-			else
-				publish_animation_events_definitions(false)
-			end
-		else
-			unregister_animation_events_definitions(get_mod("animation_events"))
-		end
 	end
 
 	if setting_id == "show_vanilla_boss_bar_indicators" then
@@ -812,19 +774,18 @@ mod.on_disabled = function()
 	mod._stagger_end_times = new_marker_cache()
 	mod._estimated_stagger_start_times = new_marker_cache()
 	mod._estimated_stagger_states = new_marker_cache()
-	unregister_animation_events_definitions(get_mod("animation_events"))
 	hide_existing_boss_indicators()
 end
 
-mod.on_enabled = function()
-	if stagger_feature_enabled() then
-		if refresh_animation_events_availability() then
-			register_animation_events_definitions(get_mod("animation_events"))
-		else
-			publish_animation_events_definitions(false)
-		end
+-- Event indices belong to the state machines loaded for a mission.
+mod.on_game_state_changed = function(status, state_name)
+	if state_name == "StateGameplay" and status == "exit" then
+		stagger_kinds_by_state_machine = {}
+		stagger_kinds_by_unit = new_marker_cache()
 	end
+end
 
+mod.on_enabled = function()
 	if register_world_marker_template(current_world_markers()) then
 		current_psykhanium_behavior()
 		resync_existing_healthbars()
@@ -904,6 +865,31 @@ mod:hook_safe(
 		end
 	end
 )
+
+mod:hook("AnimationSystem", "rpc_minion_anim_event", function(func, self, channel_id, unit_id, event_index, ...)
+	on_minion_anim_event_index(unit_id, event_index)
+
+	return func(self, channel_id, unit_id, event_index, ...)
+end)
+
+mod:hook("AnimationSystem", "rpc_minion_anim_event_variable_float",
+	function(func, self, channel_id, unit_id, event_index, ...)
+		on_minion_anim_event_index(unit_id, event_index)
+
+		return func(self, channel_id, unit_id, event_index, ...)
+	end)
+
+mod:hook("MinionAnimationExtension", "anim_event", function(func, self, event_name, ...)
+	on_minion_anim_event_name(self._unit, event_name)
+
+	return func(self, event_name, ...)
+end)
+
+mod:hook("MinionAnimationExtension", "anim_event_with_variable_float", function(func, self, event_name, ...)
+	on_minion_anim_event_name(self._unit, event_name)
+
+	return func(self, event_name, ...)
+end)
 
 mod:hook_safe(
 	"HealthExtension",
