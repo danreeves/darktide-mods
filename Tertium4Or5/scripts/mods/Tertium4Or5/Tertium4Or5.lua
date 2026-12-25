@@ -4,6 +4,7 @@ local ProfileUtils = require("scripts/utilities/profile_utils")
 local profiles = mod:persistent_table("profiles")
 local Personalities = require("scripts/settings/character/personalities")
 local BotSpawning = require("scripts/managers/bot/bot_spawning")
+local Overheat = require("scripts/utilities/overheat")
 
 local VANILLA_NUM_BOTS = 3
 local NUM_VANILLA_BOT_PROFILES = 6
@@ -20,7 +21,12 @@ for _, weapon_template in pairs(WeaponTemplates) do
 	if table.array_contains(weapon_template.keywords, "ranged") then
 		local attack_meta_data = {}
 		for action_name, config in pairs(weapon_template.actions) do
-			if config.start_input == "shoot" or config.start_input == "shoot_pressed" then
+			-- Plasma Guns start with shoot_charge, which fires by itself once fully charged
+			if
+				config.start_input == "shoot"
+				or config.start_input == "shoot_pressed"
+				or config.start_input == "shoot_charge"
+			then
 				attack_meta_data.fire_action_name = action_name
 			end
 
@@ -169,6 +175,43 @@ mod:hook(BotSpawning, "spawn_bot_character", function(func, profile_name)
 		profile_name = BotSpawning.get_bot_config_identifier() .. "_bot_" .. math.random(NUM_VANILLA_BOT_PROFILES)
 	end
 	return func(profile_name)
+end)
+
+-- Bot AI asks for these keys, but the Plasma Guns keep their thresholds in
+-- overheat_configuration.thresholds. Vanilla divides by the missing key and crashes.
+local NESTED_THRESHOLD_NAMES = {
+	low_threshold = "low",
+	high_threshold = "high",
+	critical_threshold = "critical",
+}
+
+-- NaN fails every comparison, so bots neither fire nor vent a weapon whose heat can't be judged
+local UNKNOWN_HEAT = 0 / 0
+
+--- Checks that a heat threshold is safe to divide by.
+local function is_usable_threshold(threshold)
+	return type(threshold) == "number" and threshold > 0 and threshold < math.huge
+end
+
+mod:hook(Overheat, "slot_percentage", function(func, unit, slot_name, threshold_type)
+	local nested_name = NESTED_THRESHOLD_NAMES[threshold_type]
+	local visual_loadout_extension = nested_name and ScriptUnit.has_extension(unit, "visual_loadout_system")
+	local unit_data_extension = visual_loadout_extension and ScriptUnit.has_extension(unit, "unit_data_system")
+	local configuration = unit_data_extension and Overheat.configuration(visual_loadout_extension, slot_name)
+
+	if not configuration or is_usable_threshold(configuration[threshold_type]) then
+		return func(unit, slot_name, threshold_type)
+	end
+
+	local thresholds = configuration.thresholds
+	local threshold = type(thresholds) == "table" and thresholds[nested_name]
+	local heat = unit_data_extension:read_component(slot_name).overheat_current_percentage
+
+	if is_usable_threshold(threshold) and type(heat) == "number" then
+		return heat / threshold
+	end
+
+	return UNKNOWN_HEAT
 end)
 
 mod:hook_require(
