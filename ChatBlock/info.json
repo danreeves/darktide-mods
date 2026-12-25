@@ -1,7 +1,7 @@
 {
   "name": "Chat Block",
   "description": "Automatically hold block while chatting, opening the Steam overlay, or while the game is not focussed.",
-  "version": "26.11.21",
+  "version": "26.12.25",
   "author": "raindish & LucLeto",
   "homepage": "https://www.nexusmods.com/warhammer40kdarktide/mods/68",
   "source": "https://github.com/danreeves/darktide-mods",
