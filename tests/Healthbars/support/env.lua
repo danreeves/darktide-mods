@@ -413,6 +413,9 @@ local function add_engine_globals(env, G)
 		local_rotation = function()
 			return "rotation"
 		end,
+		vertical_fov = function()
+			return 2 * math.atan(540 / 960)
+		end,
 		near_range = function()
 			return 0.1
 		end,
@@ -430,6 +433,12 @@ local function add_engine_globals(env, G)
 	G.Quaternion = {
 		forward = function()
 			return { 0, 1, 0 }
+		end,
+		right = function()
+			return { 1, 0, 0 }
+		end,
+		up = function()
+			return { 0, 0, 1 }
 		end,
 	}
 	G.Gui2 = {

@@ -115,6 +115,10 @@ local MAX_DURATION = 10
 local DEFAULT_WIDTH = 100
 local MIN_WIDTH = 50
 local MAX_WIDTH = 150
+-- What a healthbar behind other enemies keeps of its strength (#192), in percent: the default and the slider's
+-- range.
+local DEFAULT_COVER_OPACITY = 40
+local MAX_COVER_OPACITY = 90
 -- Attack types that count as the local player's own hit [src attack_settings.lua:21].
 local OWN_HIT_TYPES = {
 	melee = true,
@@ -177,6 +181,12 @@ local function reset_entry(e)
 	e.died_seen = false
 	-- An attack report of the local player's own melee or ranged hit, for HealthbarsSight.
 	e.rep_local = false
+	-- The time of the last one, and the fade behind other enemies (HealthbarsCover.lua).
+	e.own_t = -1000
+	e.cov = false
+	e.cov_p = 0
+	e.cov_run = 0
+	e.cov_look = -1
 	-- The bar: its HudHealthBarLogic (from the first promotion on), the health it was last given
 	-- (-1 before), the last fractions it gave, its width and left end (fit_width) and HM's geometry, in
 	-- UI units.
@@ -278,7 +288,7 @@ local function new_entry(st)
 		seeded = false, max_health = 0, damage = 0, damage0 = 0, probe_t = 0, shielded = false, shield = -1,
 		shield_max = 0, shield_frac = 0,
 		watch_offsets = HOST_WATCH, watch_k = 0, watch_t0 = 0, watch_due = 0, read_until = -1, next_probe = 0,
-		died_seen = false, rep_local = false,
+		died_seen = false, rep_local = false, own_t = -1000, cov = false, cov_p = 0, cov_run = 0, cov_look = -1,
 		logic = false, logic_health = -1, fh = 1, fg = 1, settled = true, W = 0, fill_x = 0,
 		w_h = 0, w_g = 0, off_g = 0, w_b = 0, off_b = 0, off_cap = 0, w_s = 0,
 		window = -1, fade = -1, vis = 0, alpha = 0, bar_on = false, damage_started = false, damage_started_t = 0,
@@ -1394,6 +1404,14 @@ end
 local function on_report(st, e, t, own_hit, weakspot, critical, damage)
 	if own_hit then
 		e.rep_local = true
+		e.own_t = t
+
+		-- A healthbar that is not on the screen has no fade to come back from: this hit brings it up in full.
+		if e.vis <= 0 or not e.in_view then
+			e.cov = false
+			e.cov_p = 0
+			e.cov_run = 0
+		end
 	end
 
 	if not st.is_server then
@@ -1459,6 +1477,10 @@ end
 
 Records.width_percent = width_percent
 
+local function cover_opacity(value)
+	return math_clamp(type(value) == "number" and value or DEFAULT_COVER_OPACITY, 0, MAX_COVER_OPACITY) / 100
+end
+
 -- Settings the records read, from the mod and its settings. Healthbars calls it when a setting
 -- or the game state changes, never per frame.
 function Records.read_settings(cfg, mod)
@@ -1474,6 +1496,8 @@ function Records.read_settings(cfg, mod)
 	-- no bar can show: the options page then hides the slider, and the texts and indicator rows, which
 	-- start at the bar's left end, are where they are without the setting.
 	cfg.width_percent = cfg.show_bar and width_percent(mod:get("healthbar_width_scale")) or DEFAULT_WIDTH
+	-- What a healthbar behind other enemies keeps of its strength (0 to 1), or false while the setting is off.
+	cfg.cover_opacity = mod:get("fade_covered_healthbars") == true and cover_opacity(mod:get("covered_healthbar_opacity"))
 	cfg.post_kill = math_clamp(mod:get("post_kill_display_duration") or DEFAULT_POST_KILL, 0, MAX_DURATION)
 	cfg.dps_dur = math_clamp(mod:get("dps_report_duration") or DEFAULT_DPS_REPORT, 0, MAX_DURATION)
 	-- R2's texts: _feature_enabled("show_damage_numbers") and _feature_enabled("show_armour_type")

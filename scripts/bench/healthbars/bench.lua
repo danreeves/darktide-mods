@@ -28,6 +28,8 @@
 --       (see README.md)
 --     order=default | spawn: spawn has overlapping bars lie on each other in the order in which the enemies
 --       appeared, for comparisons with trees before the nearest lay on top (see README.md)
+--     cover=default | on: on turns Fade healthbars behind other enemies on, with stand-ins for what it
+--       reads of the game (see README.md)
 -- The fight is the same in every config: enemies carry debuffs whether or not the mod shows them.
 -- The status configs add tags, debuffs on enemies never hit (see tag_step).
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
@@ -60,7 +62,7 @@ local ORDER = OPTIONS.order or "default"
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 
 if not SOURCE_ROOT or not MOD_ROOT then
-	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy] [boss=N] [occupant=compass] [marks=N] [reports=default|full] [warning=default|off] [order=default|spawn]\n")
+	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy] [boss=N] [occupant=compass] [marks=N] [reports=default|full] [warning=default|off] [order=default|spawn] [cover=default|on]\n")
 	os.exit(1)
 end
 
@@ -75,7 +77,7 @@ for name in pairs(RENDER_CONFIGS) do
 end
 
 local KNOWN_OPTIONS = { renderer = true, los = true, peer = true, schedule = true, boss = true, occupant = true, marks = true,
-	reports = true, warning = true, order = true }
+	reports = true, warning = true, order = true, cover = true }
 local bad_option
 
 for key in pairs(OPTIONS) do
@@ -91,8 +93,9 @@ if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (
 	or not BOSS or BOSS < 0 or BOSS > 12 or BOSS % 1 ~= 0
 	or (OCCUPANT ~= nil and OCCUPANT ~= "compass") or not MARKS or MARKS < 0 or MARKS > 3 or MARKS % 1 ~= 0
 	or ((OCCUPANT ~= nil or MARKS > 0) and BOSS == 0) or (REPORTS ~= "default" and REPORTS ~= "full")
-	or (WARNING ~= "default" and WARNING ~= "off") or (ORDER ~= "default" and ORDER ~= "spawn") then
-	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | text | text_alt | status | status_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12, occupant=compass and marks=0..3 (both with boss=1 or more), reports=default|full, warning=default|off, order=default|spawn\n")
+	or (WARNING ~= "default" and WARNING ~= "off") or (ORDER ~= "default" and ORDER ~= "spawn")
+	or (OPTIONS.cover ~= nil and OPTIONS.cover ~= "default" and OPTIONS.cover ~= "on") then
+	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | text | text_alt | status | status_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12, occupant=compass and marks=0..3 (both with boss=1 or more), reports=default|full, warning=default|off, order=default|spawn, cover=default|on\n")
 	os.exit(1)
 end
 
@@ -1242,6 +1245,27 @@ if WITH_MOD then
 		mod_settings.expiry_warning = false
 	end
 
+	-- cover=on, before the mod reads the camera's functions. The option has no local of its own, as this chunk is
+	-- at Lua's limit.
+	if OPTIONS.cover == "on" then
+		mod_settings.fade_covered_healthbars = true
+
+		local untagged, tagged = {}, { 1 }
+		local side = { relation_units = function() return units end }
+
+		-- The side's list (side.lua:281-283) is the fight's, with the bodies of the dead; one enemy in 16 is tagged,
+		-- the others have the empty list of an enemy that can be (smart_tag_system.lua:482-487).
+		Managers._systems.side_system = { get_side_from_name = function() return side end }
+		Managers._systems.smart_tag_system = {
+			unit_tag_ids = function(_, u) return u.go_id % 16 == 0 and tagged or untagged end,
+		}
+		-- The angle of the camera that draws (natives.lua), 90 degrees across.
+		Camera.vertical_fov = N.native("Camera.vertical_fov", function() return 2 * math.atan(N.screen_h / N.screen_w) end)
+		-- Who hits two of three enemies (hit), so that the player's own hits don't keep most of them in full strength.
+		N.teammate = { teammate = true, extensions = {} }
+		ALIVE[N.teammate] = true
+	end
+
 	-- The renderer is a session flag the mod reads at load (Healthbars.lua, mod._renderer), set when
 	-- renderer= names one; a tree without the switch ignores it.
 	if RENDERER then
@@ -1421,10 +1445,12 @@ local function hit(u)
 	end
 
 	local profile = DAMAGE_PROFILES.default_lasgun_killshot
+	-- Only cover=on has a teammate.
+	local attacker = N.teammate and u.go_id % 3 ~= 0 and N.teammate or player_unit
 
-	write_attack_report(profile, report_unit, player_unit, report_weakspot, damage, result, "ranged", "full",
+	write_attack_report(profile, report_unit, attacker, report_weakspot, damage, result, "ranged", "full",
 		report_critical)
-	attack_report_manager:add_attack_result(profile, report_unit, player_unit, N.vec(0, 1, 0), N.vec(u.x, u.y, 1),
+	attack_report_manager:add_attack_result(profile, report_unit, attacker, N.vec(0, 1, 0), N.vec(u.x, u.y, 1),
 		report_weakspot, damage, result, "ranged", "full", report_critical)
 
 	if result == "died" then
@@ -2004,6 +2030,17 @@ for frame = 1, WARMUP + FRAMES do
 		if runtime then
 			runtime.dev_snapshot(snapshot)
 
+			-- cover=on: the healthbars in view that are faded, or on the way.
+			if OPTIONS.cover == "on" and runtime.cover then
+				local st = runtime.records
+
+				for i = 1, st.n_recs do
+					if st.recs[i].in_view and st.recs[i].cov_p > 0 then
+						r_sums.faded = (r_sums.faded or 0) + 1
+					end
+				end
+			end
+
 			for _, name in ipairs(r_sums.names) do
 				local value = snapshot[name[2]]
 
@@ -2045,6 +2082,9 @@ local result = {
 	peer = CLIENT and PEER or nil,
 	reports = REPORTS_FULL and REPORTS or nil,
 	schedule = OPTIONS.schedule,
+	cover = OPTIONS.cover,
+	r_faded = OPTIONS.cover == "on" and runtime and runtime.cover and (r_sums.faded or 0) / counted_frames or nil,
+	r_looks = OPTIONS.cover == "on" and runtime and runtime.cover and runtime.cover.look or nil,
 	boss = OPTIONS.boss,
 	occupant = OCCUPANT,
 	marks = OPTIONS.marks,
@@ -2112,7 +2152,7 @@ if MODE == "count" then
 	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "reports", "schedule", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "r_texts", "r_numbers_live", "r_numbered", "r_numbered_in_view", "r_dps", "r_status_only", "r_grid_records", "r_grid_icons", "r_grid_texts", "r_grid_glyphs", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "shown_status_only_bars", "tags", "tag_active_frames", "tag_window_frames", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "reports", "schedule", "cover", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "r_faded", "r_looks", "r_texts", "r_numbers_live", "r_numbered", "r_numbered_in_view", "r_dps", "r_status_only", "r_grid_records", "r_grid_icons", "r_grid_texts", "r_grid_glyphs", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "shown_status_only_bars", "tags", "tag_active_frames", "tag_window_frames", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do

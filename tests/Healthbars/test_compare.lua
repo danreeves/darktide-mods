@@ -733,6 +733,61 @@ return {
 		t.ok(kinds.yellow > 0 and kinds.orange > 0, kinds.yellow .. " " .. kinds.orange)
 	end },
 
+	{ "the bench's cover=on fades healthbars behind other enemies and changes nothing else; cover=default is the run without it (#192)", function(t)
+		t.need_game_source()
+
+		local source = t.Env.game_source():gsub("[/\\]+$", "")
+
+		-- The recorded calls, each apart from its colour's alpha, which comes second.
+		local function record(option)
+			local path = temp_path("cover.txt")
+			local args = { "--compare", path, source, t.root .. "Healthbars", "heavy", "bars", "120", "los=assume_clear" }
+
+			args[#args + 1] = option
+
+			local output, ok = run(t, "scripts/bench/healthbars/record.lua", unpack(args))
+
+			t.ok(ok, "record.lua " .. tostring(option) .. ":\n" .. output)
+
+			local calls, alphas = {}, {}
+
+			for line in io.lines(path) do
+				local n = #calls + 1
+
+				alphas[n] = tonumber(line:match("color={1=([%d%.]+)")) or false
+				calls[n] = line:gsub("color={1=[%d%.]+", "color={1=")
+			end
+
+			os.remove(path)
+
+			return calls, alphas, output
+		end
+
+		local calls, alphas, output = record()
+		local default_calls, default_alphas = record("cover=default")
+		local on_calls, on_alphas, on_output = record("cover=on")
+		local faded = 0
+
+		t.same(default_calls, calls)
+		t.same(default_alphas, alphas)
+		t.eq(output:find("cover", 1, true) or output:find("r_faded", 1, true), nil)
+		t.eq(#on_calls, #calls)
+
+		for i = 1, #calls do
+			t.eq(on_calls[i], calls[i])
+
+			if alphas[i] and alphas[i] ~= on_alphas[i] then
+				faded = faded + 1
+				-- 40 % at the least, with the file's five decimals.
+				t.ok(on_alphas[i] < alphas[i] and on_alphas[i] > alphas[i] * 0.4 - 1e-4, "line " .. i)
+			end
+		end
+
+		t.ok(faded > 1000, faded .. " calls faded of " .. #calls)
+		t.ok(tonumber(on_output:match("r_faded=([%d%.]+)")) > 1, on_output)
+		t.ok(tonumber(on_output:match("r_looks=(%d+)")) > 30, on_output)
+	end },
+
 	-- The bench resolves the renderer that draws once the mod has loaded (bench.lua, "Load the mod"):
 	-- the tree's switch (mod._renderer) where it has one, else Path R where it has Path R's runtime,
 	-- else the world markers; a named renderer the tree does not draw with is refused. The stand-in

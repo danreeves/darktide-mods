@@ -12,7 +12,13 @@
 --   class:new(hud, draw_layer, scale); ui_hud.lua:249-268), loading the element's file again for
 --   every HUD as DMF's io_dofile does, and updates, draws and destroys them as ui_hud.lua:339-498
 --   does.
--- A pinhole camera at (0, 0, 2) looks along +y (1920 x 1080, 90 degrees across, as test_draw.lua's);
+-- - Managers.state.extension's systems by name (`world.systems`, counted in `world.system_calls`): the
+--   health system, the side system, whose side "heroes" lists the enemies as the game's Side does
+--   (`world.enemies`, a unit from its spawn to its deletion, dead ones too, swap-removed; side.lua:148-195,
+--   281-283), and the smart tag system, which gives a unit's tag ids (`world.tag_ids`; an untagged unit
+--   has an empty list or, without the extension, nil; smart_tag_system.lua:482-487).
+-- A pinhole camera at (0, 0, 2) looks along +y (1920 x 1080, 90 degrees across, as test_draw.lua's), until a
+-- test turns it (RWorld:look) or gives the screen another size (RWorld:set_resolution);
 -- enemies stand in front of it, their head node (7) 1.6 m up, except a unit in `world.headless`, which
 -- has only its root (1); an index the unit has no node for is an error, as the engine's call is.
 
@@ -22,6 +28,20 @@ local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local HEAD_NODE = 7
 local HEAD_HEIGHT = 1.6
 local RING = 256
+-- 90 degrees across at 16:9, as the vertical angle Camera.vertical_fov gives.
+local DEFAULT_FOV = 2 * math.atan(540 / 960)
+
+-- The point on the screen, in pixels, and the depth of a position. As this stand-in has always had it, a higher
+-- point has the greater y.
+local function project(world, camera, p)
+	local rotation, pos, resolution = camera.rotation, camera.pos, world.natives.resolution
+	local right, up, forward = rotation.right, rotation.up, rotation.forward
+	local dx, dy, dz = p[1] - pos[1], p[2] - pos[2], p[3] - pos[3]
+	local depth = forward[1] * dx + forward[2] * dy + forward[3] * dz
+
+	return resolution.width * 0.5 + camera.focal * (right[1] * dx + right[2] * dy + right[3] * dz) / depth,
+		resolution.height * 0.5 + camera.focal * (up[1] * dx + up[2] * dy + up[3] * dz) / depth, depth
+end
 
 -- Engine stand-ins that record every call (`world.counts` by name, `world.draws` with copies).
 local function recording_natives(world)
@@ -83,10 +103,20 @@ local function recording_natives(world)
 
 			return { camera.pos[1], camera.pos[2], camera.pos[3] }
 		end,
-		Quaternion_forward = function()
+		Quaternion_forward = function(rotation)
 			count("Quaternion.forward")
 
-			return { 0, 1, 0 }
+			return copy(rotation.forward)
+		end,
+		Quaternion_right = function(rotation)
+			count("Quaternion.right")
+
+			return copy(rotation.right)
+		end,
+		Quaternion_up = function(rotation)
+			count("Quaternion.up")
+
+			return copy(rotation.up)
 		end,
 		Camera_near_range = function(camera)
 			count("Camera.near_range")
@@ -96,9 +126,9 @@ local function recording_natives(world)
 		Camera_world_to_screen = function(camera, p)
 			count("Camera.world_to_screen")
 
-			local dx, dy, dz = p[1] - camera.pos[1], p[2] - camera.pos[2], p[3] - camera.pos[3]
+			local x, y = project(world, camera, p)
 
-			return { 960 + 960 * dx / dy, 540 + 960 * dz / dy, 0 }
+			return { x, y, 0 }
 		end,
 	}
 
@@ -152,17 +182,28 @@ local function reusing_natives(world)
 
 			return slot(pos[1], pos[2], pos[3])
 		end,
-		Quaternion_forward = function()
-			return slot(0, 1, 0)
+		Quaternion_forward = function(rotation)
+			local v = rotation.forward
+
+			return slot(v[1], v[2], v[3])
+		end,
+		Quaternion_right = function(rotation)
+			local v = rotation.right
+
+			return slot(v[1], v[2], v[3])
+		end,
+		Quaternion_up = function(rotation)
+			local v = rotation.up
+
+			return slot(v[1], v[2], v[3])
 		end,
 		Camera_near_range = function()
 			return 0.1
 		end,
 		Camera_world_to_screen = function(camera, p)
-			local pos = camera.pos
-			local dy = p[2] - pos[2]
+			local x, y = project(world, camera, p)
 
-			return slot(960 + 960 * (p[1] - pos[1]) / dy, 540 + 960 * (p[3] - pos[3]) / dy, 0)
+			return slot(x, y, 0)
 		end,
 	}, function() end
 end
@@ -215,10 +256,20 @@ function RWorld.new(t, options)
 	w.unit_features = {}
 	w.health_map = {}
 	w.blocked = {}
-	w.camera = { pos = { 0, 0, 2 } }
+	w.camera = {
+		pos = { 0, 0, 2 },
+		rotation = { right = { 1, 0, 0 }, up = { 0, 0, 1 }, forward = { 0, 1, 0 } },
+		fov = DEFAULT_FOV,
+		-- Pixels per unit of tangent: half the height by the tangent of half the vertical angle.
+		focal = 960,
+	}
+	w.enemies = {}
+	w.tag_ids = {}
+	w.system_calls = {}
 	w.game_mode_name = options.game_mode or "coop_complete_objective"
 	w.buffs_on_gameplay_time = options.buffs_on_gameplay_time == true
 	w.Sight = env:load(MOD_DIR .. "HealthbarsSight.lua")
+	w.Cover = env:load(MOD_DIR .. "HealthbarsCover.lua")
 	w.Draw = env:load(MOD_DIR .. "HealthbarsDraw.lua")
 	w.Runtime = env:load(MOD_DIR .. "HealthbarsRuntime.lua")
 	w.natives_calls = 0
@@ -320,7 +371,25 @@ function RWorld.new(t, options)
 		return w.is_server
 	end
 
-	local health_system = { _unit_to_extension_map = w.health_map }
+	local heroes = {
+		relation_units = function(_, relation)
+			return relation == "enemy" and w.enemies or nil
+		end,
+	}
+
+	w.systems = {
+		health_system = { _unit_to_extension_map = w.health_map },
+		side_system = {
+			get_side_from_name = function(_, name)
+				return name == "heroes" and heroes or nil
+			end,
+		},
+		smart_tag_system = {
+			unit_tag_ids = function(_, unit)
+				return w.tag_ids[unit]
+			end,
+		},
+	}
 
 	G.Managers.event = event_manager
 	G.Managers.ui = {
@@ -334,7 +403,9 @@ function RWorld.new(t, options)
 	G.Managers.state.game_mode = game_mode
 	G.Managers.state.extension = {
 		system = function(_, name)
-			return name == "health_system" and health_system or nil
+			w.system_calls[name] = (w.system_calls[name] or 0) + 1
+
+			return w.systems[name]
 		end,
 	}
 
@@ -350,25 +421,28 @@ function RWorld.new(t, options)
 
 		return HEAD_NODE
 	end
-	natives.Camera_local_rotation = function()
+	natives.Camera_local_rotation = function(camera)
 		count("Camera.local_rotation")
 
-		return "rotation"
+		return camera.rotation
+	end
+	natives.Camera_vertical_fov = function(camera)
+		count("Camera.vertical_fov")
+
+		return camera.fov
 	end
 	natives.Camera_inside_frustum = function(camera, p)
 		count("Camera.inside_frustum")
 
-		local pos = camera.pos
-		local dy = p[2] - pos[2]
+		local x, y, depth = project(w, camera, p)
 
-		if dy <= 0.1 then
+		if depth <= 0.1 then
 			return -1
 		end
 
-		local x = 960 + 960 * (p[1] - pos[1]) / dy
-		local y = 540 + 960 * (p[3] - pos[3]) / dy
+		local resolution = natives.resolution
 
-		return (x >= 0 and x <= 1920 and y >= 0 and y <= 1080) and 1 or -1
+		return (x >= 0 and x <= resolution.width and y >= 0 and y <= resolution.height) and 1 or -1
 	end
 	natives.Actor_unit = function(actor)
 		return actor.unit
@@ -403,6 +477,7 @@ function RWorld.new(t, options)
 		Records = w.Records,
 		Numbers = w.Numbers,
 		Sight = w.Sight,
+		Cover = w.Cover,
 		Draw = w.Draw,
 		HudHealthBarLogic = w.deps.HudHealthBarLogic,
 		template = w.template,
@@ -523,6 +598,61 @@ function RWorld:destroy_hud()
 	end
 end
 
+-- Turns the camera: `yaw` from +y towards -x and `pitch` upwards, in radians, and `fov`, the vertical angle of
+-- view (as it was without one).
+function RWorld:look(yaw, pitch, fov)
+	local camera = self.camera
+	local rotation = camera.rotation
+	local right, up, forward = rotation.right, rotation.up, rotation.forward
+	local sy, cy, sp, cp = math.sin(yaw), math.cos(yaw), math.sin(pitch), math.cos(pitch)
+
+	right[1], right[2], right[3] = cy, sy, 0
+	up[1], up[2], up[3] = sy * sp, -cy * sp, cp
+	forward[1], forward[2], forward[3] = -sy * cp, cy * cp, sp
+	camera.fov = fov or camera.fov
+	camera.focal = self.natives.resolution.height * 0.5 / math.tan(camera.fov * 0.5)
+end
+
+-- Another screen, in pixels; the vertical angle of view stays.
+function RWorld:set_resolution(width, height)
+	local resolution, camera = self.natives.resolution, self.camera
+
+	resolution.width, resolution.height = width, height
+	camera.focal = height * 0.5 / math.tan(camera.fov * 0.5)
+end
+
+-- The side's list, as Side.add_relation_unit and remove_relation_unit keep it (side.lua:148-195).
+local function list_enemy(self, unit)
+	local enemies = self.enemies
+
+	for i = 1, #enemies do
+		if enemies[i] == unit then
+			return
+		end
+	end
+
+	enemies[#enemies + 1] = unit
+end
+
+local function unlist_enemy(self, unit)
+	local enemies = self.enemies
+	local n = #enemies
+
+	for i = 1, n do
+		if enemies[i] == unit then
+			enemies[i] = enemies[n]
+			enemies[n] = nil
+
+			return
+		end
+	end
+end
+
+-- Puts a tag on the unit, or takes its tags away.
+function RWorld:tag(unit, on)
+	self.tag_ids[unit] = on and { 7 } or {}
+end
+
 -- records_world's attach and detach are a HUD's creation and destruction here.
 function RWorld:attach()
 	return self:create_hud()
@@ -533,8 +663,8 @@ function RWorld:detach()
 end
 
 -- Spawns an enemy (records_world's spawn) at `options.position` (its feet) or a place in front of
--- the camera, adds it to the health system, and runs the health extension's init hook through the
--- runtime unless options.no_hook.
+-- the camera, adds it to the health system and to the side's list, and runs the health extension's init hook
+-- through the runtime unless options.no_hook.
 function RWorld:spawn(options)
 	options = options or {}
 
@@ -554,6 +684,7 @@ function RWorld:spawn(options)
 	self.health_map[unit] = info.extension
 	self.unit_features[unit] = options.features or self.features
 	self.positions[unit] = options.position or { ((id % 9) - 4) * 1.2, 6 + id % 13, 0 }
+	list_enemy(self, unit)
 
 	if hook then
 		self.runtime.on_health_extension(unit, info.extension)
@@ -591,6 +722,8 @@ end
 
 function RWorld:delete(unit)
 	self.health_map[unit] = nil
+	self.tag_ids[unit] = nil
+	unlist_enemy(self, unit)
 	getmetatable(RWorld).__index.delete(self, unit)
 end
 

@@ -560,7 +560,7 @@ return {
 		t.eq(settings.validation_function({ peer_id = "me", local_player_id = 1 }), true, "the session flag \"markers\"")
 	end },
 
-	{ "Path R's natives give a status slot's text options as the game's text pass takes them", function(t)
+	{ "Path R's natives give a status slot's text options as the game's text pass takes them, and the camera's functions for the fade behind other enemies", function(t)
 		t.need_game_source()
 
 		-- The runtime keeps the natives function Healthbars.lua hands it; the runtime's file gets a line
@@ -594,7 +594,19 @@ return {
 		Gui.VerticalAlignTop, Gui.VerticalAlignCenter, Gui.VerticalAlignBottom = "v_top", "v_center", "v_bottom"
 		load_main(env)
 
+		-- What the fade behind other enemies takes of the camera and its rotation (HealthbarsCover.lua): the engine's
+		-- own functions, each under its name.
+		env.G.Camera.vertical_fov = function() end
+		env.G.Quaternion.right = function() end
+		env.G.Quaternion.up = function() end
+
 		local natives = rawget(env.G, "HB_TEST_NATIVES")()
+
+		t.eq(natives.Camera_vertical_fov, env.G.Camera.vertical_fov)
+		t.eq(natives.Quaternion_right, env.G.Quaternion.right)
+		t.eq(natives.Quaternion_up, env.G.Quaternion.up)
+		t.eq(natives.Quaternion_forward, env.G.Quaternion.forward)
+
 		local default_text = env.G.require("scripts/ui/default_pass_styles").text
 
 		for _, case in ipairs({ { "right", "bottom", "h_right", "v_bottom" }, { "center", "center", "h_center", "v_center" } }) do

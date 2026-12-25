@@ -269,6 +269,22 @@ local widgets = {
 						},
 					},
 					{
+						setting_id = "fade_covered_healthbars",
+						type = "checkbox",
+						default_value = false,
+						tooltip = "fade_covered_healthbars_tooltip",
+						sub_widgets = {
+							{
+								setting_id = "covered_healthbar_opacity",
+								type = "numeric",
+								default_value = 40,
+								range = { 0, 90 },
+								step_size_value = 5,
+								tooltip = "covered_healthbar_opacity_tooltip",
+							},
+						},
+					},
+					{
 						setting_id = "show_vanilla_boss_bar_indicators",
 						type = "checkbox",
 						default_value = true,

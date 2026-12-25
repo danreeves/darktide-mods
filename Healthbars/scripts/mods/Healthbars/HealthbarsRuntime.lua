@@ -1,7 +1,7 @@
 -- Path R's runtime: the life of the healthbar HUD element (HudElementHealthbarsOverhead.lua) and
 -- what it does per frame. It owns the states of HealthbarsRecords.lua (which enemies are tracked and
--- what their bars show), HealthbarsSight.lua (line of sight) and HealthbarsDraw.lua (the bars on
--- screen), and connects them to the game:
+-- what their bars show), HealthbarsSight.lua (line of sight), HealthbarsCover.lua (the fade behind
+-- other enemies) and HealthbarsDraw.lua (the bars on screen), and connects them to the game:
 -- - the element's registration with DMF (`element_settings`), whose validation decides in which
 --   HUDs the element exists;
 -- - attach and detach, when a HUD creates or destroys the element: the managers of the game
@@ -10,9 +10,9 @@
 --   scan of the health system for the enemies that are already there;
 -- - intake: the health extension's init hook (Healthbars.lua), the resync's ensure and drop, and the
 --   unit_died event the element registers;
--- - per frame: the attack report ring and the records in the element's update, the bars, the
---   damage numbers, the DPS reports, the info labels, the DoT and debuff slots and the rays in its
---   draw;
+-- - per frame: the attack report ring, the records and, while its setting is on, the fade behind other
+--   enemies in the element's update; the bars, the damage numbers, the DPS reports, the info labels, the
+--   DoT and debuff slots and the rays in its draw;
 -- - the settings snapshot, the development knobs and the counters.
 --
 -- The element forwards to the functions of the runtime table, read at every call, so a harness can
@@ -55,7 +55,8 @@ local ANCHORS = setmetatable({}, { __mode = "k" })
 
 -- deps:
 --   mod                the Healthbars mod object
---   Records, Sight, Draw  HealthbarsRecords.lua, HealthbarsSight.lua, HealthbarsDraw.lua
+--   Records, Sight, Cover, Draw  HealthbarsRecords.lua, HealthbarsSight.lua, HealthbarsCover.lua,
+--                      HealthbarsDraw.lua
 --   Numbers            HealthbarsNumbers.lua, the damage numbers (the records keep them)
 --   HudHealthBarLogic  the game's class (scripts/ui/hud/elements/hud_health_bar_logic)
 --   template           the core's table (HealthbarsCore.lua)
@@ -67,7 +68,8 @@ local ANCHORS = setmetatable({}, { __mode = "k" })
 --                      Gui2_rect, Gui2_bitmap, Gui2_slug_text, Gui_RenderPass, Color_create,
 --                      Vector3, Vector3_to_elements, Unit_world_position, Unit_has_node, Unit_node,
 --                      Camera_local_position, Camera_local_rotation, Quaternion_forward,
---                      Camera_near_range, Camera_inside_frustum, Camera_world_to_screen, Actor_unit,
+--                      Quaternion_right, Quaternion_up, Camera_vertical_fov, Camera_near_range,
+--                      Camera_inside_frustum, Camera_world_to_screen, Actor_unit,
 --                      has_extension, game_object_field, RENDER_PASS_LAYER, bor, resolution,
 --                      new_array, new_map, Localize, font_data (function(font_type): the font
 --                      manager's data for a font, Managers.font:data_by_type), and
@@ -79,6 +81,7 @@ function Runtime.new(deps)
 	local mod = deps.mod
 	local Records = deps.Records
 	local Sight = deps.Sight
+	local Cover = deps.Cover
 	local Draw = deps.Draw
 	local features_of = deps.features_of
 	local refresh_behavior = deps.refresh_behavior
@@ -91,6 +94,7 @@ function Runtime.new(deps)
 	local Records_spawn = Records.spawn
 	local Sight_set_time = Sight.set_time
 	local Sight_dispatch = Sight.dispatch
+	local Cover_update = Cover.update
 	local Draw_draw = Draw.draw
 
 	-- The settings snapshot (Records.read_settings) and the development knobs, shared with the
@@ -117,7 +121,7 @@ function Runtime.new(deps)
 	}
 
 	-- Built at the first attach.
-	local records, sight, drawing = false, false, false
+	local records, sight, cover, drawing = false, false, false, false
 	local has_extension = false
 	local font_data = false
 
@@ -129,6 +133,7 @@ function Runtime.new(deps)
 		parent = false,
 		records = false,
 		sight = false,
+		cover = false,
 		drawing = false,
 		listening = false,
 		warned_attach = false,
@@ -218,6 +223,20 @@ function Runtime.new(deps)
 			warning = warning,
 			dev = dev,
 		})
+		cover = Cover.new({
+			Vector3_to_elements = natives.Vector3_to_elements,
+			Unit_world_position = natives.Unit_world_position,
+			Camera_local_position = natives.Camera_local_position,
+			Camera_local_rotation = natives.Camera_local_rotation,
+			Camera_vertical_fov = natives.Camera_vertical_fov,
+			Quaternion_right = natives.Quaternion_right,
+			Quaternion_up = natives.Quaternion_up,
+			Quaternion_forward = natives.Quaternion_forward,
+			has_extension = has_extension,
+			resolution = natives.resolution,
+			new_array = natives.new_array,
+			warning = warning,
+		})
 		drawing = Draw.new({
 			template = deps.template,
 			Gui2_rect = natives.Gui2_rect,
@@ -248,6 +267,7 @@ function Runtime.new(deps)
 		})
 		R.records = records
 		R.sight = sight
+		R.cover = cover
 		R.drawing = drawing
 	end
 
@@ -453,8 +473,9 @@ function Runtime.new(deps)
 		end
 	end
 
-	-- The element's update: the attack reports since the last frame, then the records. UIHud calls it
-	-- only while the element is visible [src ui_hud.lua:387].
+	-- The element's update: the attack reports since the last frame, then the records, then, while its setting
+	-- is on, the fade of healthbars behind other enemies. UIHud calls it only while the element is visible
+	-- [src ui_hud.lua:387].
 	function R.update(element, dt, t)
 		if element ~= R.attached or not cfg.active then
 			return
@@ -463,6 +484,10 @@ function Runtime.new(deps)
 		Sight_set_time(sight, t)
 		Records_poll_ring(records, Managers.state.attack_report, t, R.parent)
 		Records_update(records, dt, t)
+
+		if cfg.cover_opacity then
+			Cover_update(cover, records, dt, t, R.parent, cfg.cover_opacity)
+		end
 	end
 
 	-- Nothing drawn: the counters of the last draw are 0.

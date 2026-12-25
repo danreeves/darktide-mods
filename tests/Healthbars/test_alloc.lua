@@ -14,6 +14,10 @@
 -- Element part, moving: the same fight with every enemy on the walk, so that the healthbars, of which the
 -- nearest lies on top, change places in every frame and are in and out of view.
 --
+-- Element part, covered: 80 records and 40 candidates before the camera with Fade healthbars behind other enemies on
+-- (#192): the looks, five a second, and the fades, with tags and the player's own hits; the walk is slow enough for
+-- three looks in a row.
+--
 -- Churn part, records and element: the paths the steady fight leaves out, as they run frame after
 -- frame in a fight: windows that run out and fade, records that go back to the candidates and come
 -- back, bars that animate and change their geometry, shield changes, and deaths with the post-kill
@@ -48,6 +52,7 @@ end
 -- The same reports every frame: a 0-damage hit on each of a few records and candidates (a shield
 -- block or a staggered hit), written into the ring without a table per call.
 local REPORT = { attacker = "player", attack_type = "melee" }
+local TEAMMATE_REPORT = { attacker = "teammate", attack_type = "melee" }
 
 local function steady_frames(w, units, frames)
 	for frame = 1, frames do
@@ -133,17 +138,24 @@ end
 -- `moving`: every enemy walks on an ellipse of its own around a point that goes to and fro in front of the camera,
 -- many of them past its reach or its side, so that the records drawn change their order, their number and with it
 -- their share of the layers (HealthbarsDraw.lua's draw_nearest) from frame to frame.
-local function measure_element(t, is_server, moving)
+-- `covered`: the setting Fade healthbars behind other enemies on, in a fight of its own (covered_frames).
+local function measure_element(t, is_server, moving, covered)
 	local RWorld = dofile(t.root .. "tests/Healthbars/support/runtime_world.lua")
 	local w = RWorld.new(t, {
 		is_server = is_server,
 		natives = "reusing",
-		settings = { show_bar = true, show_dps = true, post_kill_display_duration = 2, dps_report_duration = 3 },
+		settings = { show_bar = true, show_dps = true, post_kill_display_duration = 2, dps_report_duration = 3,
+			fade_covered_healthbars = covered == true, covered_healthbar_opacity = 40 },
 	})
 	local units = {}
 
 	for i = 1, 120 do
 		units[i] = w:spawn({ shield = i % 10 == 0 and { 100, 100 } or nil })
+
+		-- Every enemy has a list of tag ids, every twelfth a tag in it.
+		if covered then
+			w:tag(units[i], i % 12 == 0)
+		end
 	end
 
 	for i = 1, 120, 3 do
@@ -170,6 +182,52 @@ local function measure_element(t, is_server, moving)
 
 	for i = 1, #w.st.recs do
 		places[w.st.recs[i]] = -1
+	end
+
+	-- The healthbars that turned towards faded or full over the frames, and the frames with one between the two.
+	local n_turns, n_between = 0, 0
+	local turned = {}
+
+	for i = 1, #w.st.recs do
+		turned[w.st.recs[i]] = false
+	end
+
+	-- The covered fight's frames: a slow walk, a teammate's hits, and one of the player's own every 50 frames.
+	local function covered_frames(frames)
+		for frame = 1, frames do
+			local now = w.t * 0.25
+
+			for i = 1, #units do
+				local p = w.positions[units[i]]
+				local angle = now * (1 + i % 5 * 0.3) * (i % 2 == 0 and 1 or -1) + i
+
+				p[1] = (1 + i % 5) * math.cos(angle)
+				p[2] = 12 + (3 + i % 8) * math.sin(angle)
+			end
+
+			w:report(units[frame * 7 % 120 + 1], TEAMMATE_REPORT)
+
+			if frame % 50 == 0 then
+				w:report(units[frame * 13 % 120 + 1], REPORT)
+			end
+
+			w:frame(1 / 144)
+
+			local between = false
+
+			for i = 1, w.st.n_recs do
+				local e = w.st.recs[i]
+
+				between = between or e.cov_p > 0 and e.cov_p < 1
+
+				if e.cov ~= turned[e] then
+					turned[e] = e.cov
+					n_turns = n_turns + 1
+				end
+			end
+
+			n_between = n_between + (between and 1 or 0)
+		end
 	end
 
 	-- The steady fight's frames, one by one, each after a step of every enemy.
@@ -201,7 +259,7 @@ local function measure_element(t, is_server, moving)
 		end
 	end
 
-	local run = moving and moving_frames or function(frames)
+	local run = covered and covered_frames or moving and moving_frames or function(frames)
 		steady_frames(w, units, frames)
 	end
 
@@ -214,9 +272,11 @@ local function measure_element(t, is_server, moving)
 	grow_stack(200)
 	run(10)
 	n_changes, fewest, most = 0, math.huge, 0
+	n_turns, n_between = 0, 0
 
 	local before = heap_bytes()
 	local gui_calls = w.n_gui
+	local looks = w.runtime.cover.look
 	local results = w.runtime.sight.n_results
 	local reports = w.st.n_reports
 
@@ -229,17 +289,26 @@ local function measure_element(t, is_server, moving)
 	t.eq(w.st.n_recs, 80)
 	t.eq(drawing.nearest, true, "the nearest on top")
 
+	-- 6.9 s: a look every 29 frames, or none.
+	t.eq(w.runtime.cover.look - looks >= 34, covered == true, "looks: " .. w.runtime.cover.look - looks)
+
+	if covered then
+		t.ok(n_turns >= 40 and n_between >= FRAMES / 2, n_turns .. " turns, " .. n_between .. " frames with a fade")
+	end
+
 	if moving then
 		t.ok(n_changes >= 5 * FRAMES, "healthbars that changed places over the frames: " .. n_changes)
 		-- From the largest share of the layers, with up to 16 bars, to the smallest, from 28 on.
 		t.ok(fewest <= 16 and most > 29, string.format("%d to %d bars drawn a frame", fewest, most))
+	elseif covered then
+		fewest = 40
 	else
 		t.eq(w.runtime.n_drawn, 80 - 27, "the bars without a wall in front are drawn")
 	end
 
-	t.ok(w.n_gui - gui_calls >= FRAMES * 2 * (moving and fewest or 80 - 27), "the frames drew")
+	t.ok(w.n_gui - gui_calls >= FRAMES * 2 * ((moving or covered) and fewest or 80 - 27), "the frames drew")
 	t.ok(w.runtime.sight.n_results - results >= FRAMES, "the frames cast rays and took their results")
-	t.eq(w.st.n_reports - reports, 4 * FRAMES, "the frames read reports")
+	t.eq(w.st.n_reports - reports, covered and FRAMES + FRAMES / 50 or 4 * FRAMES, "the frames read reports")
 	t.eq(after - before, 0, (is_server and "host" or "client") .. ": bytes allocated in " .. FRAMES .. " frames")
 end
 
@@ -971,6 +1040,14 @@ return {
 
 	{ "element: 1,000 frames in which the enemies walk and their healthbars change places allocate nothing on a client", function(t)
 		measure_element(t, false, true)
+	end },
+
+	{ "element: 1,000 frames with Fade healthbars behind other enemies on and 120 enemies in each other's way allocate nothing on the host (#192)", function(t)
+		measure_element(t, true, false, true)
+	end },
+
+	{ "element: 1,000 frames with Fade healthbars behind other enemies on and 120 enemies in each other's way allocate nothing on a client (#192)", function(t)
+		measure_element(t, false, false, true)
 	end },
 
 	{ "records: windows, fades, demotions, animations and deaths allocate nothing of their own (host)", function(t)

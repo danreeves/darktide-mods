@@ -60,6 +60,7 @@ Neither issue affects Healthbars gameplay behavior or the saved feature settings
 ### Global toggles (on/off)
 - Only active in Psykhanium
 - Show health bar
+- Fade healthbars behind other enemies
 - Show DoT/debuff markers on vanilla boss health bars
 - Show damage numbers
 - Show DPS report
@@ -163,6 +164,7 @@ Both durations only apply while the enemy unit still exists in the world. Health
 
 ### Readability options
 - **Healthbar width (%)**: how wide the healthbars above enemies are, as a percentage of the normal width. Range: `50-150`, default: `100`, in steps of `5`; a typed number may be in between. Only the width changes: damage numbers, info labels, DPS reports and indicators keep their size, start at the healthbar's left end as before, and can reach past the end of a narrow healthbar. To make the display smaller still, turn off the info label or single indicators. The setting is shown below **Show health bar** and does nothing while that is off, except in the Psykhanium's **Full Healthbars debug display**, which always shows the healthbars. The healthbars are hidden while the options are open, so the new width shows once you close them. An enemy can have a width of its own in the **Enemies** tab (**Own width**). Boss health bars at the top of the screen stay the same.
+- **Fade healthbars behind other enemies**: the healthbar of an enemy that nearer enemies cover to about three quarters becomes fainter, with its numbers, label and indicators, so that crowds look less cluttered. Off by default. **Opacity (%)** below it sets how visible a faded healthbar stays: `0-90`, default `40`; at `0` it is hidden. An enemy you hit with a melee or ranged attack comes back at once and stays fully visible for 3 seconds. Explosions, damage over time and companions' attacks don't count. Enemies without a healthbar cover others too: an elite behind a horde fades even if the horde shows no healthbars. Tagged enemies, monsters, captains and other bosses never fade, and boss health bars at the top of the screen don't change. Which enemies are covered is worked out from their positions five times a second, so a healthbar fades or returns a moment after its enemy is hidden or free. In a crowd that moves, healthbars keep changing, and the numbers of a faded one are harder to read.
 - **DOT stack number size**: adjusts the font size for Bleed, Chordclaw Bleed, Burn, Phosphor Burn, Sanctification, Warpfire / Soulblaze, and Toxin status text. Range: `10-24`, default: `14`. A number always stays on one line: one that would be too wide for its slot is drawn a little smaller, so three characters such as `~12` are at most size `16`.
 - **Debuff stack/time text size**: adjusts the font size for debuff `Stacks` and `Time (s)` display modes. Range: `10-24`, default: `14`. Numbers stay on one line here too.
 - **Outlined numbers**: makes the numbers on the DoT and debuff indicators easier to read on light icons and in front of bright backgrounds, on healthbars and boss health bars. `Off` (default) leaves them as they are. `Soft shadow` puts a soft dark shadow behind each number and costs little performance. `Full edge` draws a dark edge around each number: the easiest to read, but it can cost noticeable performance in big fights, as every number is drawn five times. Damage numbers, DPS reports and info labels don't change.
@@ -378,6 +380,7 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
 - With **Literal Blight Marks** and three or more bosses, Literal Blight Marks logs an error of its own in every frame (the mod framework catches it) and places the top bars by its own spacing; Healthbars follows those places. After a mod reload, after Healthbars is disabled and enabled, or after the boss bar indicators are switched off and on, the smaller bars under a top bar (bars 3 and 4, and 5 and 6 with five or six bosses) sit below where the game's grudge marks would be instead of below Literal Blight Marks' lines for one update.
 
 ## Recent additions
+- Added **Fade healthbars behind other enemies**: healthbars of enemies mostly hidden behind other enemies become fainter, for less clutter in crowds. Off by default.
 - Where healthbars overlap, the nearest enemy's now lies on top, and icons and numbers lie above all healthbars, so no healthbar covers a number any more. Before, the enemy that had appeared last lay on top, however far away it was.
 - Added **Warn before effects end**: the icons of Brittleness, Skullcrusher, Thunderstrike, Empyric Shock and Phosphor Burn pulse shortly before the effect ends. On by default.
 - Added **Outlined numbers**: a soft shadow or a dark edge that makes the numbers on the DoT and debuff indicators easier to read. Off by default.

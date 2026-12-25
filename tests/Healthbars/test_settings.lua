@@ -6,7 +6,9 @@
 -- every display default kept, and the setting's text in the 12 languages (UT-20). The checkbox for an
 -- estimate's "~": its place, default and tooltip, and both texts in the 12 languages. The healthbars'
 -- width (#191): its place, range and step, and both texts in the 12 languages. The warning before an
--- effect's end (#160): its switch and slider, and their texts in the 12 languages with each effect's name. The
+-- effect's end (#160): its switch and slider, and their texts in the 12 languages with each effect's name. Fade
+-- healthbars behind other enemies (#192): its switch, off by default, and the slider under it, hidden with it, and
+-- their texts in the 12 languages. The
 -- DoT and debuff page's three groups, and the enemies' switches hidden while their feature is off under
 -- General. Each enemy's settings under a heading with its name, and the enemies of a group sorted by it.
 
@@ -189,7 +191,7 @@ return {
 		end
 	end },
 
-	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~, the healthbars' width and each enemy's own, Outlined numbers, and the warning before an effect's end with its seconds, with their defaults (UT-03)",
+	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~, the healthbars' width and each enemy's own, Outlined numbers, the warning before an effect's end with its seconds, and the fade behind other enemies with its opacity, with their defaults (UT-03)",
 		function(t)
 		local Settings, data = load(t)
 		local released = {}
@@ -224,7 +226,8 @@ return {
 		t.same(added, { sanctification = true, sanctification_display = "stacks",
 			sanctification_color_option = "sanctification_color_option_one", warpfire_display = "stacks",
 			show_time_estimate_symbol = true, healthbar_width_scale = 100, outlined_numbers = "off",
-			expiry_warning = true, expiry_warning_seconds = 2 })
+			expiry_warning = true, expiry_warning_seconds = 2, fade_covered_healthbars = false,
+			covered_healthbar_opacity = 40 })
 
 		local features = t.Env.new():load(MOD_DIR .. "HealthbarsEnemyFeatures.lua")
 
@@ -818,6 +821,82 @@ return {
 		end
 	end },
 
+	{ "Fade healthbars behind other enemies: a checkbox, off by default, after Show health bar, and under it a slider of 0 to 90 % in steps of 5, 40 by default; titles and tooltips in all 12 languages with each one's words (UT-03, UT-20, #192)",
+		function(t)
+		local Settings, data = load(t)
+		local localization = load_localization(t)
+		local switch, group = widget_of(Settings, data, "fade_covered_healthbars")
+		local slider = { setting_id = "covered_healthbar_opacity", type = "numeric", default_value = 40, range = { 0, 90 },
+			step_size_value = 5, tooltip = "covered_healthbar_opacity_tooltip" }
+
+		t.eq(group.setting_id, "feature_toggles")
+		t.same(switch, { setting_id = "fade_covered_healthbars", type = "checkbox", default_value = false,
+			tooltip = "fade_covered_healthbars_tooltip", sub_widgets = { slider } })
+		t.eq((slider.default_value - slider.range[1]) % slider.step_size_value, 0, "the slider's steps reach the default")
+
+		for i, widget in ipairs(group.sub_widgets) do
+			if widget == switch then
+				t.eq(group.sub_widgets[i - 1].setting_id, "show_bar")
+			end
+		end
+
+		-- The healthbar's word as Show health bar's title has it, the boss bars' as their setting's title, and a word for
+		-- the info label and for the captains, as in the tests of the width.
+		local BARS = { en = "health bar", de = "Lebensbalken", it = "della salute", es = "de salud", pl = "zdrowia",
+			["pt-br"] = "de vida", ja = "体力バー", ko = "체력 표시줄", ["zh-cn"] = "血条", ["zh-tw"] = "血條",
+			ru = "здоровья", fr = "de santé" }
+		local BOSS = { en = "oss health bars", de = "osslebensbalken", it = "boss", es = "jefes", pl = "bossów",
+			["pt-br"] = "chefes", ja = "ボス体力バー", ko = "보스 체력 표시줄", ["zh-cn"] = "首领生命条", ["zh-tw"] = "首領血條",
+			ru = "здоровья боссов", fr = "boss" }
+		local seen = {}
+
+		for _, lang in ipairs(LANGUAGES) do
+			-- DMF puts titles and named tooltips through string.format.
+			local function shown(key)
+				local text = localization[key][lang]
+
+				t.ok(type(text) == "string" and text ~= "", lang .. ": " .. key)
+
+				local ok, formatted = pcall(string.format, text)
+
+				t.ok(ok, lang .. ": " .. key .. " through DMF's string.format")
+				t.eq(formatted:find("\226\128\148", 1, true), nil, lang .. ": no em dash in " .. key)
+				t.eq(formatted:find("  ", 1, true), nil, lang .. ": no double space in " .. key)
+
+				return formatted
+			end
+
+			local title, tooltip = shown("fade_covered_healthbars"), shown(switch.tooltip)
+			local opacity, opacity_tooltip = shown(slider.setting_id), shown(slider.tooltip)
+
+			t.eq(title:find("%", 1, true), nil, lang .. ": no % in the title")
+			t.eq(tooltip:find("%", 1, true), nil, lang .. ": no % in the tooltip")
+			t.eq(opacity_tooltip:find("%", 1, true), nil, lang .. ": no % in the slider's tooltip")
+			t.ok(opacity:find("%)", 1, true) or opacity:find("%）", 1, true), lang .. ": one % in the slider's title: " .. opacity)
+			t.eq(select(2, opacity:gsub("%%", "")), 1, lang .. ": one % in the slider's title")
+
+			t.ok(tooltip:gsub("ealthbars", "ealth bars"):find(BARS[lang], 1, true), lang .. ": the healthbar's word")
+			t.ok(localization.show_bar[lang]:lower():find(BARS[lang]:lower(), 1, true), lang .. ": as in Show health bar")
+			t.ok(tooltip:find(BOSS[lang], 1, true), lang .. ": the boss bars'")
+			t.ok(tooltip:find("3", 1, true), lang .. ": the 3 seconds")
+			t.ok(opacity_tooltip:find("0", 1, true), lang .. ": what 0 does")
+
+			for _, text in ipairs({ title, tooltip, opacity_tooltip }) do
+				t.eq(seen[text], nil, lang .. ": a text of its own")
+				seen[text] = true
+			end
+		end
+
+		-- Taiwan's own characters, not the mainland's.
+		for _, word in ipairs({ "条", "后", "敌", "挡", "数", "标", "签", "记", "让", "会", "内", "怪物", "连", "队", "顶", "领", "响",
+			"屏幕", "设", "时", "杂", "乱", "击" }) do
+			for _, key in ipairs({ "fade_covered_healthbars", "fade_covered_healthbars_tooltip", "covered_healthbar_opacity",
+				"covered_healthbar_opacity_tooltip" }) do
+				t.eq(localization[key]["zh-tw"]:find(word, 1, true), nil, "zh-tw, " .. key .. ": " .. word)
+			end
+		end
+	end },
+
 	{ "the DoT and debuff page: General, DoTs and Debuffs, each indicator in the group of its kind and in the page's order as before, titles in all 12 languages (UT-03, UT-20)",
 		function(t)
 		local Settings, data = load(t)
@@ -1062,6 +1141,20 @@ return {
 		local by_dmf = hidden()
 
 		t.eq(update(), false, "everything on under General: nothing more")
+		t.same(hidden(), by_dmf)
+
+		-- The opacity of healthbars behind other enemies goes with its switch, which is off by default (#192).
+		local function opacity_hidden()
+			return (" " .. table.concat(hidden(), " ") .. " "):find(" covered_healthbar_opacity ", 1, true) ~= nil
+		end
+
+		t.eq(opacity_hidden(), true)
+		settings.fade_covered_healthbars = true
+		t.eq(update(), true)
+		t.eq(opacity_hidden(), false)
+		t.eq(#hidden(), #by_dmf - 1, "and nothing else")
+		settings.fade_covered_healthbars = false
+		t.eq(update(), true)
 		t.same(hidden(), by_dmf)
 
 		-- The features and what each hides on every enemy that is on.

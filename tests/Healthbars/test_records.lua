@@ -1318,6 +1318,29 @@ test("the settings snapshot follows the marker's rules", function(t)
 	w:set("show_bar", false)
 	t.eq(cfg.width_percent, 100)
 
+	-- What a healthbar behind other enemies keeps (#192): false unless the switch is on, whatever the slider has;
+	-- unset 40 %, a typed value as it is, the rest within 0 to 90, anything but a number 40. Bars off change nothing:
+	-- the texts and indicators fade too.
+	t.eq(cfg.cover_opacity, false, "unset")
+	w:set("covered_healthbar_opacity", 70)
+
+	for _, value in ipairs({ false, "true", 1 }) do
+		w:set("fade_covered_healthbars", value)
+		t.eq(cfg.cover_opacity, false, "saved " .. tostring(value))
+	end
+
+	w:set("fade_covered_healthbars", true)
+	t.eq(cfg.cover_opacity, 0.7)
+
+	for _, case in ipairs({ { nil, 0.4 }, { 40, 0.4 }, { 0, 0 }, { 90, 0.9 }, { 91, 0.9 }, { 100, 0.9 }, { -5, 0 }, { 33.3, 0.333 },
+		{ "20", 0.4 }, { false, 0.4 }, { {}, 0.4 } }) do
+		w:set("covered_healthbar_opacity", case[1])
+		t.near(cfg.cover_opacity, case[2], 1e-12, "saved " .. tostring(case[1]))
+	end
+
+	w:set("fade_covered_healthbars", false)
+	t.eq(cfg.cover_opacity, false)
+
 	-- Each text's global switch, and any of them makes cfg.text.
 	for _, case in ipairs({
 		{ "show_damage_numbers", "show_numbers" },

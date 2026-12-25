@@ -1113,6 +1113,64 @@ return {
 		t.ok((env.engine_calls["Gui2.bitmap"] or 0) >= 2, "end caps were drawn")
 	end },
 
+	{ "Path R: Fade healthbars behind other enemies, turned on, moved and off on the options page, reaches the healthbars of the whole mod (#192)", function(t)
+		local game = new_game()
+
+		add_enemy(game, "front")
+		add_enemy(game, "back")
+		game.positions.front, game.positions.back = { 0, 5, 0 }, { 0, 10, 0 }
+
+		local env = load_r(t, game)
+		local system = env.G.Managers.state.extension.system
+		local side = {
+			relation_units = function(_, relation)
+				return relation == "enemy" and { "front", "back" } or nil
+			end,
+		}
+		local side_system = {
+			get_side_from_name = function(_, name)
+				return name == "heroes" and side or nil
+			end,
+		}
+
+		env.G.Managers.state.extension.system = function(self, name)
+			return name == "side_system" and side_system or system(self, name)
+		end
+
+		create_hud(env, game)
+
+		local e = env.mod._hb_runtime.records.by_unit.back
+
+		-- The strength left after a second of frames.
+		local function strength()
+			hit(game, "back", 1)
+
+			for _ = 1, 60 do
+				game_frame(game)
+			end
+
+			t.ok(e.los * e.vis > 0, "the healthbar is up")
+
+			return e.alpha / (e.los * e.vis)
+		end
+
+		local function save(setting_id, value)
+			game.settings[setting_id] = value
+			env.mod.on_setting_changed(setting_id)
+		end
+
+		game_frame(game)
+		t.eq(strength(), 1, "off by default")
+		save("fade_covered_healthbars", true)
+		t.near(strength(), 0.4, 1e-12, "on: 40 % without a saved opacity")
+		save("covered_healthbar_opacity", 75)
+		game_frame(game)
+		t.near(e.alpha / (e.los * e.vis), 0.75, 1e-12, "another opacity, in the next frame")
+		save("fade_covered_healthbars", false)
+		game_frame(game)
+		t.eq(e.alpha, e.los * e.vis, "off")
+	end },
+
 	-- The status indicators of Path R (R3) take full debug from the settings snapshot
 	-- (HealthbarsRecords.lua's read_settings), the status engine from the live flag
 	-- (HealthbarsCore.lua's refresh_boss_status). So every path of Healthbars.lua that can give

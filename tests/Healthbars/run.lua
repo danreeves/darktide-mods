@@ -26,6 +26,7 @@ local TEST_FILES = {
 	"test_records",
 	"test_r_parity",
 	"test_sight",
+	"test_cover",
 	"test_draw",
 	"test_element",
 	"test_alloc",
