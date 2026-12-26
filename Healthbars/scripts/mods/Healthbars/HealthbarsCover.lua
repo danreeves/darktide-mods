@@ -1,28 +1,9 @@
--- Fades the healthbars of enemies that stand mostly behind other enemies: the setting Fade healthbars behind
--- other enemies (#192). The runtime calls Cover.update after the records' update, and only while the setting
--- is on.
---
--- Every LOOK_INTERVAL a look works out how much of each enemy's body the nearer living enemies cover, from their
--- positions alone, without a ray. Every enemy of the player's side counts, also one without a healthbar, but not
--- what can't be targeted (Expeditions' fly swarm and sand twister). The bodies are upright rectangles on a screen
--- 1080 units high, taken from near to far. In each column of COLUMN units, for the bodies that cover its middle,
--- one stretch is kept, from the highest to the lowest point covered so far. A body that does not touch it (one on
--- a ledge above a crowd) takes its place, as it is nearer to those still to come. So a gap between two
--- bodies, one above the other, never counts as covered. To the sides a look is right to half a column: a far
--- enemy, 10 to 20 units wide, can count as covered to three quarters when only about half of it is. An enemy
--- covers those two or more depth buckets behind it, so at least 0.25 m.
---
--- An enemy covered to ENTER or more in LOOKS looks in a row fades, one covered less than LEAVE comes back at the
--- next look, both over FADE_TIME. For one that the last look did not see, one look decides. Bosses and tagged
--- enemies never fade, nor one that the local player hit (melee or ranged) within OWN_HIT_TIME, which comes back
--- at once. Everything of the enemy fades: its alpha is scaled.
---
--- On an entry (HealthbarsRecords.lua): cov, whether it is to be faded; cov_p, how far it is, from 0 to 1; cov_run,
--- the looks in a row; cov_look, the last look that saw it (-1: none); own_t, the local player's last hit (on_report).
+--- Fades the healthbars of enemies that stand mostly behind other enemies (Fade healthbars behind other enemies).
+-- Every LOOK_INTERVAL a look works out how much of each enemy's body the nearer living enemies cover, from positions
+-- alone, without a ray. An entry's fields: cov, whether it is to be faded; cov_p, how far it is, from 0 to 1; cov_run,
+-- the looks in a row; cov_look, the last look that saw it (-1: none); own_t, the local player's last hit.
 -- Candidates are judged too, so a healthbar that appears on a covered enemy starts faded instead of flashing up.
--- A dying enemy's healthbar keeps what it had, unless the local player's hit brings it back.
---
--- Nothing here requires a file. No table, closure or string is created per frame or look.
+-- No table, closure or string is created per frame or look.
 
 local Cover = {}
 
@@ -30,26 +11,28 @@ local math_ceil = math.ceil
 local math_floor = math.floor
 local math_tan = math.tan
 
+--- An enemy covered to ENTER or more in LOOKS looks in a row fades. One covered less than LEAVE comes back at the next
+-- look. Times in seconds.
 local LOOK_INTERVAL = 0.2
 local ENTER = 0.75
 local LEAVE = 0.4
 local LOOKS = 3
 local FADE_TIME = 0.3
 local OWN_HIT_TIME = 3
--- Seconds without an update (the setting off, the HUD hidden) after which one look decides anew.
+--- Seconds without an update (the setting off, the HUD hidden) after which one look decides anew.
 local GAP = 1
 
 local COLUMN = 4
--- 3840 units, a 32:9 screen. On a wider one the middle of it counts.
+--- 3840 units, a 32:9 screen. On a wider one the middle of it counts.
 local MAX_COLUMNS = 960
 local MAX_WIDTH = MAX_COLUMNS * COLUMN
--- Depth buckets of 0.25 m up to 26 m; healthbars reach 25 m.
+--- Depth buckets of 0.25 m up to 26 m; healthbars reach 25 m.
 local BUCKETS_PER_METER = 4
 local N_BUCKETS = 104
 local MIN_DEPTH = 0.4
 local MAX_DEPTH = 25.9
 
--- Half a body's width as a share of its breed's height, an estimate: legs, trunk and arms together.
+--- Half a body's width as a share of its breed's height, an estimate: legs, trunk and arms together.
 local HALF_WIDTH = 0.15
 local HALF_WIDTH_LARGE = 0.19
 local DEFAULT_HEIGHT = 1.9
@@ -58,13 +41,10 @@ Cover.LOOK_INTERVAL = LOOK_INTERVAL
 Cover.FADE_TIME = FADE_TIME
 Cover.OWN_HIT_TIME = OWN_HIT_TIME
 
--- deps:
---   Vector3_to_elements, Unit_world_position, Camera_local_position, Camera_local_rotation,
---   Camera_vertical_fov, Quaternion_right, Quaternion_up, Quaternion_forward  the engine's functions
---   has_extension  ScriptUnit.has_extension
---   resolution     RESOLUTION_LOOKUP
---   new_array      Script.new_array
---   warning        function(text), for a one-time warning
+--- Makes the state.
+-- tab: deps the engine's functions by name, has_extension (ScriptUnit.has_extension), resolution (RESOLUTION_LOOKUP),
+-- new_array (Script.new_array) and, optional, warning(text)
+-- treturn: tab
 function Cover.new(deps)
 	local new_array = deps.new_array
 
@@ -84,8 +64,8 @@ function Cover.new(deps)
 		look = 0,
 		next_look = 0,
 		last_t = -GAP,
-		-- The bodies of a look: first and last column, top and foot on the screen, the next one in the same
-		-- depth bucket, and the entry; the first body of each bucket; and each column's covered stretch.
+		-- The bodies of a look, with the next one in the same depth bucket and the entry; each bucket's first body; and
+		-- each column's covered stretch.
 		column_from = new_array(256),
 		column_to = new_array(256),
 		top = new_array(256),
@@ -101,6 +81,10 @@ function Cover.new(deps)
 	}
 end
 
+--- Works out a breed's height and half width in metres and keeps them.
+-- tab: st
+-- tab: breed
+-- treturn: number height
 local function measure(st, breed)
 	local base = breed.base_height or DEFAULT_HEIGHT
 	local range = breed.size_variation_range
@@ -114,7 +98,11 @@ local function measure(st, breed)
 	return height
 end
 
--- Whether a covered enemy keeps its full strength.
+--- Checks whether a covered enemy keeps its full strength: a boss, a tagged one, or one the local player just hit.
+-- tab: e entry
+-- number: t
+-- ?tab: tag_system
+-- treturn: bool
 local function exempt(e, t, tag_system)
 	local breed = e.breed
 
@@ -127,6 +115,12 @@ local function exempt(e, t, tag_system)
 	return ids and ids[1] ~= nil or false
 end
 
+--- Decides after a look whether an entry is to be faded.
+-- tab: e entry
+-- number: cover share of its body that is covered, from 0 to 1
+-- int: look number of the look
+-- number: t
+-- ?tab: tag_system
 local function judge(e, cover, look, t, tag_system)
 	local cov, run = e.cov, e.cov_run
 
@@ -152,6 +146,15 @@ local function judge(e, cover, look, t, tag_system)
 	end
 end
 
+--- Takes a look: every enemy's body as an upright rectangle on a screen 1080 units high, from near to far.
+-- Each column of COLUMN units keeps one covered stretch. A body that doesn't touch it takes its place, so a gap
+-- between two bodies, one above the other, never counts. What can't be targeted (a fly swarm) covers nothing.
+-- tab: st
+-- tab: records state of HealthbarsRecords.lua
+-- number: t
+-- param: camera
+-- tab: enemies array of units
+-- ?tab: tag_system
 local function take_look(st, records, t, camera, enemies, tag_system)
 	local to_elements, world_position, has_extension = st.to_elements, st.world_position, st.has_extension
 	local column_from, column_to, top, foot = st.column_from, st.column_to, st.top, st.foot
@@ -240,8 +243,8 @@ local function take_look(st, records, t, camera, enemies, tag_system)
 	end
 
 	for b = 1, N_BUCKETS do
-		-- This bucket's enemies against what those two or more buckets nearer cover. Then those one bucket nearer
-		-- are added.
+		-- Only bodies two or more buckets nearer, 0.25 m at least, cover this bucket's. Those one bucket nearer are
+		-- added after it, for the next bucket.
 		local i = first[b]
 
 		while i ~= 0 do
@@ -293,7 +296,7 @@ local function take_look(st, records, t, camera, enemies, tag_system)
 		end
 	end
 
-	-- The records this look did not see: out of view, too near or too far.
+	-- The records this look did not see: out of view, too near or too far. A dying one keeps what it had.
 	local recs = records.recs
 
 	for i = 1, records.n_recs do
@@ -318,7 +321,11 @@ local function take_look(st, records, t, camera, enemies, tag_system)
 	end
 end
 
--- The enemies of the player's side, and the smart tags. Without the side's list nothing fades, with one warning.
+--- Takes a look at the enemies of the player's side. Without the side's list nothing fades, with one warning.
+-- tab: st
+-- tab: records state of HealthbarsRecords.lua
+-- number: t
+-- ?tab: parent the HUD
 local function look_around(st, records, t, parent)
 	local camera = parent and parent:player_camera()
 
@@ -340,8 +347,13 @@ local function look_around(st, records, t, parent)
 	end
 end
 
--- One frame, after Records.update: the look when it is due, then the fades. opacity is what a faded healthbar keeps
--- (0 to 1).
+--- One frame: the look when it is due, then the fades. Runs after Records.update, which writes the alpha it scales.
+-- tab: st
+-- tab: records state of HealthbarsRecords.lua
+-- number: dt
+-- number: t
+-- ?tab: parent the HUD
+-- number: opacity what a faded healthbar keeps, from 0 to 1
 function Cover.update(st, records, dt, t, parent, opacity)
 	-- Records.update wrote no alpha in this frame.
 	if records.last_t ~= t then
@@ -353,8 +365,7 @@ function Cover.update(st, records, dt, t, parent, opacity)
 	st.last_t = t
 
 	if since > GAP or since < 0 then
-		-- Nothing was faded meanwhile (the HUD hidden, the setting off): the look below decides alone, and what
-		-- it finds shows at once.
+		-- Nothing was faded meanwhile (HUD hidden, setting off), so the look below decides alone and shows at once.
 		for _, e in pairs(records.by_unit) do
 			if not e.dying then
 				e.cov = false

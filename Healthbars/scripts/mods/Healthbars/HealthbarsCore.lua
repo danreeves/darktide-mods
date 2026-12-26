@@ -1,3 +1,7 @@
+--- The core: the cached settings, the bars' look, the Stagger source and the boss bars' indicators.
+-- The other files read it through the returned table; get_status gives them the status engine, the slot layout and the
+-- hits that renew an effect.
+
 local mod = get_mod("Healthbars")
 
 local UIFontSettings = require("scripts/managers/ui/ui_font_settings")
@@ -6,17 +10,11 @@ local UIHudSettings = require("scripts/settings/ui/ui_hud_settings")
 local UIRenderer = require("scripts/managers/ui/ui_renderer")
 local UIWidget = require("scripts/managers/ui/ui_widget")
 local BuffSettings = require("scripts/settings/buff/buff_settings")
--- Loaded by the game's boot before any mod (state_game's require tree, through the talent layout
--- parser), so this returns the table the game uses.
+--- The game's own table: its boot loads the file before any mod.
 local BuffTemplates = require("scripts/settings/buff/buff_templates")
--- The DoT and debuff indicators: which an enemy has and what each shows (the status engine, set up
--- below the Stagger source), and the slots' ids, positions, packing and writers (set up in the
--- layout section below). This file loads each once; Path R and Healthbars.lua get the same
--- instances from template.get_status.
+--- io_dofile makes a new instance at every call, so only this file loads these three (see get_status).
 local Status = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsStatus")
 local Layout = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsLayout")
--- The hits that renew an effect, which a client's Time (s) counts from: the engine takes the sources,
--- Path R notes the hits.
 local Renewals = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsRenewals")
 
 local table_clear = table.clear
@@ -31,23 +29,25 @@ local Status_wrap_timer = Status.wrap_timer
 local Status_poll = Status.poll
 local Layout_apply_boss = Layout.apply_boss
 local Layout_hide_boss = Layout.hide_boss
--- Filled in place by Status.refresh; they exist before Status.init.
+--- Filled in place by Status.refresh, so these references stay current.
 local STATUS_ANY = Status.ANY
 local STATUS_POLL_INTERVAL = Status.POLL_INTERVAL
 local STATUS_VERSION = Status.VERSION
--- The engine's counters; the boss bars' settings key is its resolution count (resolves).
+--- Its `resolves`, the number of settings resolutions, is the boss bars' settings key.
 local STATUS_COUNTERS = Status.counters
--- The boss bars' states by unit, for the hits on them; emptied in place (Renewals.reset).
+--- The boss bars' states by unit, for the hits on them. Renewals.reset empties the table in place.
 local BOSS_STATES = Renewals.BOSS_STATES
 
 local template = {}
 
--- Settings are read many times per frame. They are cached here and the cache is
--- cleared by `template.on_settings_changed`, which Healthbars.lua calls from `on_setting_changed`.
+--- Settings are read many times per frame, so they are cached until template.on_settings_changed.
 local settings_cache = {}
 local SETTING_UNSET = {}
 local settings_revision = 0
 
+--- Reads a setting through the cache.
+-- string: setting_id
+-- treturn: ?param value, nil if it was never set
 local function _setting(setting_id)
 	local value = settings_cache[setting_id]
 
@@ -68,57 +68,50 @@ local function _setting(setting_id)
 	return value
 end
 
+--- Drops the cached settings, and raises the revision by which the status engine and the records see the change.
 template.on_settings_changed = function()
 	table_clear(settings_cache)
 
-	-- The status engine resolves the settings again, and Path R rewrites its indicator slots, when
-	-- this changes.
 	settings_revision = settings_revision + 1
 end
 
--- The key the status engine last resolved the settings with (Status.refresh): the settings revision
--- and the Psykhanium's full-debug flag, which changes without a revision. Every caller of the
--- engine passes this same key, so it resolves once per change.
+--- The key of the status engine's last resolution: the settings revision and the Psykhanium's full-debug flag.
+-- The flag changes without a revision. Every caller passes this same key, so it resolves once per change.
 local status_revision, status_debug = -1, nil
 
--- Resolves the settings of the indicators: the status engine's, and Outlined numbers, which the drawing
--- reads (Layout.OUTLINE).
+--- Resolves the indicators' settings: the status engine's, and Outlined numbers for the drawing.
+-- bool: full_debug_display the Psykhanium's full-debug flag
 local function resolve_settings(full_debug_display)
 	Status_refresh(settings_revision, full_debug_display)
 	Layout.OUTLINE = Layout.OUTLINES[_setting("outlined_numbers")] or 0
 	status_revision, status_debug = settings_revision, full_debug_display
 end
 
--- The soft shadow's texture (Layout.SOFT_MATERIAL) while it is loaded, else false. Asked each time, so that no
--- HUD without the texture ever draws it, whoever holds its package.
+--- Returns the soft shadow's texture while it is loaded.
+-- Ask at each use: someone else can hold the texture's package and let it go, and nothing may draw a missing texture.
+-- treturn: ?string material path, or false
 template.soft_shadow_material = function()
 	return Application.can_get_resource("material", Layout.SOFT_MATERIAL) and Layout.SOFT_MATERIAL or false
 end
 
--- The status engine, the slot layout and the renewing hits this file loaded, and the settings
--- revision, for Path R and Healthbars.lua. Handed out by functions, as get_bar_style is (see
--- there): table.clone, which the world-marker element used on the template, copies a function by
--- reference, not the engine.
+--- Returns the instances this file loaded.
+-- treturn: tab HealthbarsStatus.lua
+-- treturn: tab HealthbarsLayout.lua
+-- treturn: tab HealthbarsRenewals.lua
 template.get_status = function()
 	return Status, Layout, Renewals
 end
 
+--- Returns the settings revision, which every call of on_settings_changed raises.
+-- treturn: int
 template.get_settings_revision = function()
 	return settings_revision
 end
 
--- The bar's look, in UI units before the HUD scale, with ARGB colours. Path R draws the bars with
--- it (HealthbarsDraw.lua), and the world-marker widget was built from it, so both look alike
--- (create_widget_defintion, tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua).
---
--- It is handed out by template.get_bar_style rather than kept on the template: the world-marker
--- element copied the template for every marker with table.clone, which copies every nested table
--- and only the reference of a function (hud_element_world_markers.lua:76-78, 118-119; table.lua:
--- 37-52), so a table here would have cost each spawn nine tables. The marker widget cloned its
--- style, so the colours were never written through it (ui_widget.lua:31-33).
 local BAR_WIDTH = 120
 local BAR_HEIGHT = 6
 
+--- The bar's look, in UI units before the HUD scale, with ARGB colours.
 local BAR_STYLE = {
 	width = BAR_WIDTH,
 	height = BAR_HEIGHT,
@@ -137,6 +130,8 @@ local BAR_STYLE = {
 	},
 }
 
+--- Returns the bar's look.
+-- treturn: tab BAR_STYLE
 template.get_bar_style = function()
 	return BAR_STYLE
 end
@@ -195,10 +190,7 @@ local armor_type_string_lookup = {
 local DEFAULT_HIT_ZONE_NAME = "center_mass"
 local LABEL_DISPLAY_MODE_ENEMY_NAME = "enemy_name"
 
--- The look of the damage numbers, the DPS report and the info label: the logic pass's style, in UI
--- units before the HUD scale. Path R draws the texts with it (HealthbarsDraw.lua), and the marker
--- widget's logic pass was built from it (create_widget_defintion, in the frozen copy named above).
--- Handed out by functions, as get_bar_style is (see there), so no clone copies them.
+--- The look of the damage numbers, the DPS report and the info label, in UI units before the HUD scale.
 local TEXT_FONT_SETTINGS = UIFontSettings.nameplates
 local TEXT_STYLE = {
 	font_type = TEXT_FONT_SETTINGS.font_type,
@@ -207,15 +199,19 @@ local TEXT_STYLE = {
 	size = { 600, size[2] },
 }
 
+--- Returns the look of the texts above an enemy.
+-- treturn: tab TEXT_STYLE
 template.get_text_style = function()
 	return TEXT_STYLE
 end
 
--- The info label's loc key per armour type, the hit zone it assumes without one, and its name mode.
+--- Returns the info label's loc keys.
+-- treturn: tab loc key by armour type
 template.get_armor_type_loc_keys = function()
 	return armor_type_string_lookup
 end
 
+--- The hit zone the info label assumes without one, and its mode that shows the enemy's name.
 template.default_hit_zone_name = DEFAULT_HIT_ZONE_NAME
 template.LABEL_ENEMY_NAME = LABEL_DISPLAY_MODE_ENEMY_NAME
 
@@ -228,11 +224,7 @@ template.fade_settings = {
 	easing_function = math.ease_out_quad,
 }
 
--- ---------------------------------------------------------------------------
--- Debuff layout
--- ---------------------------------------------------------------------------
-
-local MAX_DEBUFF_SLOTS_ALLOC = 16 -- maximum number of slots
+local MAX_DEBUFF_SLOTS_ALLOC = 16
 
 local ICON_SIZE = 25
 local DEFAULT_DOT_TEXT_FONT_SIZE = 14
@@ -251,20 +243,14 @@ Layout.init({
 	gap_x = GRID_GAP_X,
 	gap_y = GRID_GAP_Y,
 	bar_margin_y = BAR_TO_DEBUFF_MARGIN_Y,
-	-- The info label takes the row above the bar, so the indicators sit this much higher.
+	-- The info label takes the row above the bar, so the indicators sit this much higher with it.
 	label_row_shift = 20,
 	boss_base_y = -61,
 	boss_z = 100,
-	-- The top boss bars' name, centred 48 above the bar's centre since Darktide 1.14
-	-- (hud_element_boss_health_definitions.lua:31-39).
+	-- Vanilla's height of the top boss bars' name over the bar's centre (hud_element_boss_health_definitions.lua).
 	boss_name_y = -48,
-	-- A top bar's two rows over a captain's Toughness bar. That bar's node is top-aligned at
-	-- -13 - (8 + 6) = -27 from the health bar's node (hud_element_boss_health_definitions.lua:20-24,
-	-- 107-113), 6 high with 4 more of background (hud_element_boss_toughness_settings.lua:11-14), so
-	-- its background spans 68-78 at the top bars' 101: its top 33 above their centre. The row nearest
-	-- the bar ends 2 above that, at -35: 15.5 higher than without the lift (-32 + 12.5).
+	-- Lifts a top bar's two rows over a captain's Toughness bar, 2 clear of that bar's background.
 	boss_lift = -15.5,
-	-- The writers present the indicators through it.
 	status = Status,
 })
 
@@ -273,6 +259,9 @@ local BOSS_NAME_Y = Layout.BOSS_NAME_Y
 
 local named_colors = {}
 
+--- Returns one of the game's named colours, opaque. Cached, as Color.<name> makes a new table on every call.
+-- string: name
+-- treturn: tab ARGB colour
 local function _named_color(name)
 	local color = named_colors[name]
 
@@ -284,13 +273,7 @@ local function _named_color(name)
 	return color
 end
 
--- The damage numbers' colours by name (damage_number_settings' default_color, weakspot_color and
--- crit_color), for Path R (HealthbarsDraw.lua).
 template.named_color = _named_color
-
--- ---------------------------------------------------------------------------
--- Boss bar indicator widget definition
--- ---------------------------------------------------------------------------
 
 local ICON_DEFAULT_COLORS = {
 	{ 255, 255, 0,   0 },
@@ -300,16 +283,22 @@ local ICON_DEFAULT_COLORS = {
 	COLOR_WHITE,
 }
 
--- hook_require definitions remain injected while DMF disables the mod's normal hooks.
+--- Returns a colour with alpha 0, as the definitions stay injected while the mod is disabled and must show nothing.
+-- tab: color ARGB colour
+-- treturn: tab new ARGB colour
 local function _transparent_color(color)
 	return { 0, color[2], color[3], color[4] }
 end
 
--- The dark edge of a boss bar's icon (Layout.BOSS_EDGE_ID, which Layout.apply_boss puts under it): four
--- copies of the icon in the style's black, as HealthbarsDraw.lua's icon_edge draws them above an enemy. It
--- follows the icon's own style, which another mod may move or hide after the write (UIWidget gives every
--- style its widget's styles as `parent` before it draws the pass).
--- script_draw_bitmap adds the start layer to the position it gets, so each copy needs its own.
+--- Logic pass: draws the dark edge of a boss bar's icon, four black copies of it that lie under the icon.
+-- Follows the icon's own style, which another mod may move or hide after the write.
+-- script_draw_bitmap adds the start layer to the position it is given, so each copy needs a new Vector3.
+-- tab: pass
+-- tab: ui_renderer
+-- tab: style the edge's own; its `parent` holds all styles of the widget
+-- tab: content of the widget
+-- param: position Vector3 in UI units
+-- param: size in UI units
 local function draw_boss_edge(pass, ui_renderer, style, content, position, size)
 	local styles = style.parent
 	local icon_style = styles and styles[BOSS_STATUS_ICON_IDS[content.healthbars_edge_slot]]
@@ -336,10 +325,14 @@ end
 local BLACK = { 255, 0, 0, 0 }
 local BOSS_EDGE_OPTIONS = Script.new_map(16)
 
--- The soft shadows or dark edges behind the numbers of a boss bar's indicators (the setting Outlined
--- numbers, Layout.OUTLINE), as HealthbarsDraw.lua's soft_shadow and number_edge draw them above an enemy: one
--- pass for all slots, in the middle of the widget's node, that reads the numbers' own styles, and leaves out a
--- number another mod hid with its style's `visible`.
+--- Logic pass: draws the soft shadows or dark edges behind the numbers of a boss bar (Outlined numbers).
+-- One pass for all slots. It reads the numbers' own styles and leaves out a number that another mod hid.
+-- tab: pass
+-- tab: ui_renderer
+-- tab: style the outline's own; its `parent` holds all styles of the widget
+-- tab: content of the widget
+-- param: position Vector3 in UI units
+-- param: size in UI units
 local function draw_boss_outline(pass, ui_renderer, style, content, position, size)
 	local styles, outline = style.parent, content.healthbars_outline
 	local soft = outline == 1 and template.soft_shadow_material()
@@ -397,10 +390,12 @@ local function draw_boss_outline(pass, ui_renderer, style, content, position, si
 	end
 end
 
--- A boss bar's indicator widget for a bar `bar_width` wide whose centre is at `center_x` on the node
--- `scenegraph_id` (default "health_bar", the static bars' node), with `content_overrides` merged into
--- its content (UIWidget.create_definition's own argument). Its content's healthbars_row_width is the
--- bar's width, which a row of indicators spans at most (Layout.apply_boss shrinks a longer row).
+--- Makes the definition of a boss bar's indicator widget.
+-- number: bar_width also the most a row of indicators spans (Layout.apply_boss shrinks a longer row)
+-- number: center_x the bar's centre on its node
+-- ?string: scenegraph_id the bar's node, by default "health_bar", that of the static bars
+-- ?tab: content_overrides merged into the widget's content
+-- treturn: tab widget definition
 template.create_vanilla_boss_indicator_definition = function(bar_width, center_x, scenegraph_id, content_overrides)
 	local header_font_setting_name = "nameplates"
 	local header_font_settings = UIFontSettings[header_font_setting_name]
@@ -424,6 +419,10 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 				size = { ICON_SIZE, ICON_SIZE },
 				color = _transparent_color(ICON_DEFAULT_COLORS[i] or COLOR_WHITE),
 			},
+			--- Shows the icon of a filled slot.
+			-- tab: content of the widget
+			-- tab: style
+			-- treturn: bool
 			visibility_function = function(content, style)
 				return content.healthbars_indicator_active == true and content[icon_id] ~= nil
 			end,
@@ -450,6 +449,10 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 					DEFAULT_STATUS_TEXT_COLOR[4],
 				},
 			},
+			--- Shows the text of a slot that has one.
+			-- tab: content of the widget
+			-- tab: style
+			-- treturn: bool
 			visibility_function = function(content, style)
 				return content.healthbars_indicator_active == true and content[stacks_id] ~= nil and
 					content[stacks_id] ~= ""
@@ -469,6 +472,10 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 			size = { ICON_SIZE, ICON_SIZE },
 			color = { 0, 0, 0, 0 },
 		},
+		--- Draws the dark edge while an icon has one.
+		-- tab: content of the widget
+		-- tab: style
+		-- treturn: bool
 		visibility_function = function(content, style)
 			return content.healthbars_indicator_active == true and content.healthbars_edge_icon ~= nil
 		end,
@@ -486,13 +493,16 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 			size = { ICON_SIZE, ICON_SIZE },
 			color = { Layout.SOFT_ALPHA, 0, 0, 0 },
 		},
+		--- Draws the outlines while Outlined numbers is on.
+		-- tab: content of the widget
+		-- tab: style
+		-- treturn: bool
 		visibility_function = function(content, style)
 			return content.healthbars_indicator_active == true and (content.healthbars_outline or 0) ~= 0
 		end,
 	}
 
-	-- Set on the definition's own content, which create_definition merged the overrides into
-	-- (ui_widget.lua:106-110), so the caller's table stays as it was.
+	-- Set on the definition's own content, so the caller's content_overrides stay as they were.
 	local definition = UIWidget.create_definition(passes, scenegraph_id or "health_bar", content_overrides)
 
 	definition.content.healthbars_row_width = bar_width
@@ -500,16 +510,12 @@ template.create_vanilla_boss_indicator_definition = function(bar_width, center_x
 	return definition
 end
 
--- ---------------------------------------------------------------------------
--- Stagger
--- ---------------------------------------------------------------------------
-
--- Stagger is not a buff. _stagger_status is the status engine's Stagger provider: whether the unit
--- is staggered, and in the "time" display mode the seconds left when the host's end time is known.
-
+--- Seconds after the stagger's animation event: when the animation state is read, and when the estimate ends.
 local ESTIMATED_STAGGER_CAPTURE_DELAY = 0.05
 local ESTIMATED_STAGGER_MAX_DURATION = 5
 
+--- Forgets a unit's estimated stagger.
+-- param: unit
 local function _clear_estimated_stagger(unit)
 	local start_times = mod._estimated_stagger_start_times
 
@@ -524,6 +530,11 @@ local function _clear_estimated_stagger(unit)
 	end
 end
 
+--- Checks whether a unit still seems staggered, by the animation event that started it.
+-- The estimate ends when the base layer's animation state changes, or at the cap.
+-- param: unit
+-- ?number: t gameplay time
+-- treturn: bool
 local function _estimated_stagger_status(unit, t)
 	if mod._animation_events_available ~= true then
 		return false
@@ -583,6 +594,10 @@ local function _estimated_stagger_status(unit, t)
 	return true
 end
 
+--- The status engine's Stagger source, as Stagger is not a buff.
+-- ?param: unit
+-- treturn: bool whether the unit is staggered
+-- treturn: ?number seconds left, only in the "time" display mode and while the host's end time is known
 local function _stagger_status(unit)
 	if not unit or _setting("stagger") ~= true then
 		return false
@@ -595,7 +610,6 @@ local function _stagger_status(unit)
 
 	if stagger_end_time then
 		if t and stagger_end_time > t then
-			-- The seconds left only in the "time" display mode, as the text shows them only there.
 			local mode = _setting("stagger_display") or "time"
 
 			return true, mode == "time" and stagger_end_time - t or nil
@@ -614,23 +628,14 @@ local function _stagger_status(unit)
 		return true
 	end
 
-	-- Public clients do not receive authoritative stagger state. Animation Events
-	-- provides the start; a base-layer state change or a short cap ends the estimate.
+	-- Public clients don't receive the stagger state, so it is estimated from the Animation Events mod's events.
 	return _estimated_stagger_status(unit, t)
 end
 
--- The gameplay time, which the game's buffs keep their time in (the HUD gets the main time,
--- scripts/game_states/state_game.lua:383, 426-431), for the status engine's Time (s); nil without
--- the gameplay timer, which a client registers only once the server's clock reaches it
--- (scripts/game_states/game/gameplay_sub_states/gameplay_init_step_states/
--- gameplay_init_step_timer.lua:28-40;
--- scripts/managers/player/player_game_states/utilities/adaptive_clock_handler_client.lua:59-73).
--- TimeManager.time has no guard (scripts/foundation/managers/time/time_manager.lua:40-42, 82-84).
--- Read at most once per poll with a time that needs it, and once per frame with new attack
--- reports while a client counts from hits (Status.report_time), so straight from the timer: the time
--- manager keeps its timers by name in _timers, and Timer.time returns the timer's _t
--- (time_manager.lua:40-42, 82-84; timer.lua:37-39), the number TimeManager.time("gameplay") gives.
--- Without those fields (another time manager), the methods.
+--- Returns the gameplay time, in which the game's buffs keep theirs (the HUD is given the main time).
+-- TimeManager.time raises without the timer, which a client registers only once its clock is synced. The timer's
+-- own field is read first, as every poll with a time comes here.
+-- treturn: ?number nil without the gameplay timer
 local function gameplay_time()
 	local time_manager = Managers.time
 	local timers = time_manager and time_manager._timers
@@ -648,21 +653,23 @@ local function gameplay_time()
 	return nil
 end
 
--- ---------------------------------------------------------------------------
--- Status engine
--- ---------------------------------------------------------------------------
-
+--- Logs a warning. The "%s" keeps a "%" in the message from being read as a format.
+-- string: message
 local function log_warning(message)
 	mod:warning("%s", message)
 end
 
 Renewals.init({
 	has_extension = ScriptUnit_has_extension,
-	-- Loaded with BuffTemplates (buff_utils.lua:5), so nothing new loads.
+	--- Returns the game's damage profiles, which BuffTemplates has already loaded.
+	-- treturn: tab
 	damage_profiles = function()
 		return require("scripts/settings/damage/damage_profile_templates")
 	end,
-	-- Loaded with the weapons (weapon_tweak_templates.lua:3-20).
+	--- Returns what names a weapon's blessings. The weapons have already loaded the trait templates.
+	-- treturn: tab WeaponTraitTemplates
+	-- treturn: tab MasterItems
+	-- treturn: tab BuffTemplates
 	blessing_data = function()
 		return require("scripts/settings/equipment/weapon_traits/weapon_trait_templates"),
 			require("scripts/backend/master_items"), BuffTemplates
@@ -670,10 +677,7 @@ Renewals.init({
 	log = log_warning,
 })
 
--- The indicators read the settings through the cache above; Stagger is not a buff and comes from
--- the source above; each source's value, stack cap and duration come from the game's buff
--- templates, and Time (s) reads the gameplay clock. A registry entry that fails validation is left
--- out with one log line, and so is a source whose buff template or stat the game no longer has.
+--- A source that fails validation, or that the game's data no longer has, is left out with one log line.
 Status.init({
 	setting = _setting,
 	mod = mod,
@@ -685,10 +689,9 @@ Status.init({
 	log = log_warning,
 })
 
--- ---------------------------------------------------------------------------
--- Vanilla boss health bar indicator support
--- ---------------------------------------------------------------------------
-
+--- Checks whether a breed is one of those with a vanilla boss bar.
+-- ?tab: breed
+-- treturn: bool
 local function _is_vanilla_boss_indicator_breed(breed)
 	if not breed then
 		return false
@@ -703,13 +706,12 @@ local function _is_vanilla_boss_indicator_breed(breed)
 	return breed.trigger_boss_health_bar_on_aggro == true or breed.trigger_boss_health_bar_on_damaged == true
 end
 
--- The indicator widget is hidden and emptied by Layout.hide_boss, also from Healthbars.lua when the
--- mod is disabled; it takes a nil widget and one without content.
+--- Hides and empties a bar's indicator widget, also when the mod is disabled. Takes nil too.
 template.hide_vanilla_boss_indicator = Layout_hide_boss
 
--- Whether the boss bars show their indicators now: the setting, and neither Psykhanium flag. The
--- first gate of update_vanilla_boss_indicator, and Healthbars.lua makes an on-demand bar's indicator
--- widget only while it holds, so both follow one rule.
+--- Checks whether the boss bars show their indicators now: the setting is on and neither Psykhanium flag is set.
+-- Healthbars.lua makes an on-demand bar's widget by the same rule.
+-- treturn: bool
 local function boss_indicators_shown()
 	if mod._inactive_outside_psykhanium or mod._psykhanium_vanilla_only then
 		return false
@@ -720,11 +722,9 @@ end
 
 template.boss_indicators_shown = boss_indicators_shown
 
--- The status engine's flags of what is enabled (Status.ANY: [1] a debuff kind, [2] a DoT kind, [3]
--- either), resolved first if the settings or the Psykhanium's full-debug flag changed since: the
--- same check update_vanilla_boss_indicator makes before its poll. Healthbars.lua's update hook calls
--- it once per frame, after boss_indicators_shown, so it decides a top bar's layout and the boss HUD's
--- move from current flags, also in the first frame of a session or after a settings change.
+--- Returns what is enabled, after resolving the settings if they or the full-debug flag changed.
+-- Healthbars.lua calls it before it places the top bars, so those never follow old flags.
+-- treturn: tab Status.ANY: [1] a debuff kind, [2] a DoT kind, [3] either
 local function refresh_boss_status()
 	local full_debug_display = mod._psykhanium_full_debug_display == true
 
@@ -737,30 +737,25 @@ end
 
 template.refresh_boss_status = refresh_boss_status
 
--- The fallback's name rule (top bars Healthbars cannot put into the layout with the name under the
--- bar, Healthbars.lua): the two functions below run only there.
---
--- The boss name's box: its text pass has no size, so the box is its node, the 640-wide health_bar
--- (hud_element_boss_health_settings.lua:12-15; hud_element_boss_health_definitions.lua:13-17,
--- 211-217). A name at least as wide wraps into two lines, which the row above the name would meet.
+--- Width of the boss name's node, which is its box. A wider name wraps and would meet the row above it.
+-- Used only for a top bar that Healthbars.lua can't give the layout with the name under the bar.
 local BOSS_NAME_BOX_WIDTH = 640
 local boss_name_warned = false
 
--- Measures a boss name and caches it on vanilla's target table, keyed by the text and the font size:
--- healthbars_name_text, healthbars_name_size, healthbars_name_width (-1: no usable measurement).
--- In a 1920 x 1080 box (styled_text_size makes one for vertically centred text,
--- ui_renderer.lua:1161-1166), so a name up to 1920 wide is measured as one line; the draw wraps at
--- the node's 640, which boss_name_left checks. With the style's own font, size and text options;
--- unscaled, so in the widget frame's units at every HUD scale (the text pass scales font and
--- position alike, ui_passes.lua:779-791). Once per name text and font size: about five engine
--- calls, a text layout and one table (ui_renderer.lua:1152-1179).
+--- Measures a boss name and caches the width on vanilla's target table, once per text and font size.
+-- Measured in a box 1920 wide, so as one line; the draw wraps it at BOSS_NAME_BOX_WIDTH. Unscaled, as the draw scales
+-- the font and the position alike.
+-- tab: target the boss bar's target; gets healthbars_name_text, healthbars_name_size and healthbars_name_width
+-- string: text the name
+-- tab: name_style style of the name's pass
+-- tab: ui_renderer
+-- treturn: number width, -1 without a usable measurement
 local function measure_boss_name(target, text, name_style, ui_renderer)
 	local font_size = name_style.font_size
 
 	-- Recorded first, so a measurement that throws is not tried again for this text and size.
 	target.healthbars_name_text, target.healthbars_name_size, target.healthbars_name_width = text, font_size, -1
 
-	-- Read at call time: a stand-in renderer without it keeps the two rows.
 	local styled_text_size = UIRenderer.styled_text_size
 
 	if type(text) ~= "string" or type(styled_text_size) ~= "function" then
@@ -788,12 +783,12 @@ local function measure_boss_name(target, text, name_style, ui_renderer)
 	return width
 end
 
--- A top bar's row key for Layout.apply_boss: the boss name's left edge in the indicator widget's
--- frame, or false (the two rows stay) without a usable name: none, on another node, not at
--- BOSS_NAME_Y, unmeasured (no renderer yet), not measurable, or wrapped. The text is
--- target.localized_display_name, the name vanilla draws for this target while its health is alive
--- (hud_element_boss_health.lua:174, 277-280); while the boss is dying the group may still show an
--- older name, and the rule keeps using this boss's own. Allocates nothing once the name is cached.
+--- Returns the left edge of a top bar's name in the indicator widget's frame, a row key for Layout.apply_boss.
+-- tab: widget the bar's indicator widget
+-- tab: target the bar's target
+-- tab: health the bar's health widget, which draws the name
+-- ?tab: ui_renderer measures the name; without it only a name measured before counts
+-- treturn: ?number false, so the two rows stay, for a name that is missing, moved, wrapped or not measured
 local function boss_name_left(widget, target, health, ui_renderer)
 	local name_style = health.style
 	name_style = name_style and name_style.text
@@ -805,8 +800,7 @@ local function boss_name_left(widget, target, health, ui_renderer)
 
 	local name_offset, bar_offset, offset = name_style.offset, health.offset, widget.offset
 
-	-- Where the name is relative to this widget. The two widgets' offsets are subtracted first, so a
-	-- group that another mod moved as a whole gives the same exact value.
+	-- The widgets' offsets are subtracted first, so a group moved as a whole gives the same exact value.
 	if not name_offset or not bar_offset or not offset or
 		(bar_offset[2] - offset[2]) + name_offset[2] ~= BOSS_NAME_Y then
 		return false
@@ -826,25 +820,21 @@ local function boss_name_left(widget, target, health, ui_renderer)
 		return false
 	end
 
-	-- The name is centred in its box (no size, centred text alignment), so on the node's centre plus
-	-- its offsets.
 	local left = (bar_offset[1] - offset[1]) + name_offset[1] - width * 0.5
 
 	-- A NaN key never equals itself, so the widget would be written in every frame.
 	return left == left and left
 end
 
--- A boss bar's indicators: the target's status state (target.healthbars_vanilla_boss_indicator_state)
--- polled every 0.1 s, from the first update on, and written into the bar's widget when the widget
--- does not hold the state's last write with the current settings and row key (Layout.apply_boss,
--- which also shows or hides the widget). Called every frame for every bar the boss element updates.
--- top_key: a top bar's row key when Healthbars.lua put it into the layout with the name and marks
--- under the bar (false, or Layout.ROW_LIFT over a captain's Toughness bar); nil otherwise, and then
--- the rules below decide: bars 3-6's, another mod's lower line, or the fallback's name rule.
--- health: the bar's health widget (the group's), whose name the fallback's rows keep clear of;
--- ui_renderer: the boss element's update renderer, which measures the name once in the fallback.
--- t: the HUD's time, from which the icons of effects about to end pulse (Layout.pulse_boss); without it
--- (a direct call of the hook's handler) none does.
+--- Polls a boss's status state every 0.1 s and writes it into the bar's indicator widget when that is out of date.
+-- Called every frame for every bar that the boss element updates.
+-- ?tab: widget the bar's indicator widget
+-- ?tab: target the bar's target, which keeps the state
+-- number: dt
+-- ?tab: ui_renderer the boss element's update renderer, which measures a name
+-- ?tab: health the bar's health widget, whose name the rows must keep clear of
+-- param: top_key row key of a top bar with its name under it: false, or Layout.ROW_LIFT over a Toughness bar; else nil
+-- ?number: t the HUD's time, for the icons that pulse before an effect ends; without it none does
 template.update_vanilla_boss_indicator = function(widget, target, dt, ui_renderer, health, top_key, t)
 	if not widget or not target or not boss_indicators_shown() then
 		Layout_hide_boss(widget)
@@ -875,8 +865,7 @@ template.update_vanilla_boss_indicator = function(widget, target, dt, ui_rendere
 		resolve_settings(full_debug_display)
 	end
 
-	-- A state made by an older load of this file (a hot reload), or by a version before the status
-	-- engine, is replaced.
+	-- A state from an older load of this file (a hot reload) is replaced.
 	local state = target.healthbars_vanilla_boss_indicator_state
 
 	if state == nil or state.version ~= STATUS_VERSION then
@@ -892,10 +881,8 @@ template.update_vanilla_boss_indicator = function(widget, target, dt, ui_rendere
 		state.timer = Status_wrap_timer(timer)
 		state.polls = state.polls + 1
 
-		-- Vanilla boss indicators ignore the per-enemy Healthbars feature settings; only
-		-- `show_vanilla_boss_bar_indicators` and the individual DoT/debuff toggles gate what appears
-		-- here. With every indicator off, a state that still shows some is polled once more to
-		-- clear them.
+		-- The settings per enemy don't count here. With every indicator off, a state that still shows some is polled
+		-- once more to clear them.
 		if STATUS_ANY[3] or state.n > 0 then
 			-- At every poll, so a bar that outlives a reset of the records takes its hits again.
 			BOSS_STATES[unit] = state
@@ -910,36 +897,23 @@ template.update_vanilla_boss_indicator = function(widget, target, dt, ui_rendere
 	local row
 
 	if top_key ~= nil then
-		-- A top bar with its name and marks under the bar (Healthbars.lua decided it, and moves them):
-		-- the two rows directly above the bar at full size, lifted over a captain's Toughness bar.
 		row = top_key
 	elseif widget.content.healthbars_dynamic == true then
-		-- Bars 3-6, Healthbars' own widgets on vanilla's on-demand groups (Healthbars.lua): the two rows
-		-- of 26.10.24 above the bar, 8 to a row filling its 228 at full size, the row nearest the bar
-		-- 2 units clear of a toughness bar's background. Bars under a top bar keep them below that bar's
-		-- name and grudge marks, as Healthbars.lua moves those bars down. One row, the row nearest the
-		-- bar, only on another node than the centre anchor, whose bars (a patch's left or right anchor)
-		-- stack 70 apart (:466-467), too close for two rows.
+		-- Bars 3 to 6. Two rows fit only on the centre anchor: on another node the bars stack 70 apart.
 		row = widget.scenegraph_id ~= "extra_anchor_center"
 	else
-		-- A non-zero widget Y offset means another mod moved this bar into a lower row, where
-		-- only the indicator row nearest the bar fits without covering the bar above it.
+		-- Another mod moved this bar into a lower row, where only the row nearest the bar keeps clear of the one above.
 		local widget_offset = widget.offset
 
 		row = widget_offset ~= nil and widget_offset[2] ~= 0
 
-		-- The fallback for a top bar (two rows): the boss name's left edge is the row key, and
-		-- Layout.apply_boss keeps the two rows while they end left of the name, else moves the
-		-- indicators into one row above it.
+		-- A top bar with its name above it: two rows while they end left of the name, else one row above it.
 		if not row and health then
 			row = boss_name_left(widget, target, health, ui_renderer)
 		end
 	end
 
-	-- The settings key: the status engine's resolution count, read after the refresh above and the
-	-- poll, so it has moved on every resolution so far (a new revision, the Psykhanium's full-debug
-	-- flag flipped without one, the field check's from inside a poll) and the widget is written again
-	-- with the current settings.
+	-- Read `resolves` last: the refresh and the poll above can raise it, and the widget must be written again then.
 	Layout_apply_boss(widget, state, row, STATUS_COUNTERS.resolves)
 
 	if t and state.warned then

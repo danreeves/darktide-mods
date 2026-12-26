@@ -1,3 +1,5 @@
+--- The ids of the settings per enemy, and the General tab's switches that turn their features off for every enemy.
+
 local FEATURE_SETTING_SUFFIXES = {
 	-- The heading of the enemy's settings, which holds no value.
 	heading = "_settings",
@@ -13,11 +15,15 @@ local FEATURE_SETTING_SUFFIXES = {
 	show_debuffs = "_show_debuffs",
 }
 
+--- Returns the id of an enemy's setting.
+-- string: breed_name
+-- string: feature_name key of FEATURE_SETTING_SUFFIXES
+-- treturn: string
 local function setting_id(breed_name, feature_name)
 	return breed_name .. FEATURE_SETTING_SUFFIXES[feature_name]
 end
 
--- The switch in the General tab that turns a feature off for every enemy.
+--- The switch in the General tab that turns a feature off for every enemy.
 local GLOBAL_SETTING_IDS = {
 	show_healthbar = "show_bar",
 	own_width = "show_bar",
@@ -34,9 +40,12 @@ for _, global_id in pairs(GLOBAL_SETTING_IDS) do
 	is_global[global_id] = true
 end
 
--- Setting id -> the General tab's switch of the enemy feature it belongs to; false for any other setting.
+--- Setting id -> the General tab's switch of the enemy feature it belongs to; false for any other setting.
 local global_ids = {}
 
+--- Returns the General tab's switch of the enemy feature that a setting belongs to.
+-- string: id of the setting
+-- treturn: ?string id of the switch, false for any other setting
 local function global_setting_id(id)
 	local global_id = global_ids[id]
 
@@ -57,13 +66,13 @@ local function global_setting_id(id)
 	return global_id
 end
 
--- Hides the enemies' switches of every feature that is off in the General tab, on DMF's options page. DMF hides
--- a setting only under its own parent's switch, so this runs after DMF has decided
--- (dmf/scripts/mods/dmf/modules/ui/options/mod_options.lua, dmf.update_mod_options_visibility).
--- `widget_set` is DMF's for this mod: its widgets and, under the same indices, their templates, whose
--- `hidden` the page's filter reads. The General tab's switches are marked as DMF marks a switch with
--- settings below it, so the page asks again when one changes. `get` reads a setting. Returns whether
--- it hid anything. A DMF without these fields hides nothing.
+--- Hides the enemies' switches of every feature that is off in the General tab, on DMF's options page.
+-- DMF hides a setting only under its own parent's switch, so this runs after DMF has decided. The General tab's
+-- switches are marked as DMF marks a parent, so the page asks again when one changes.
+-- ?tab: widget_set DMF's for this mod: its widgets, and their templates by widget.index; without them nothing is hidden
+-- string: mod_name
+-- func: get reads a setting
+-- treturn: bool whether it hid anything
 local function hide_unavailable(widget_set, mod_name, get)
 	local widgets = widget_set and widget_set.widgets
 	local templates = widget_set and widget_set.templates

@@ -1,55 +1,39 @@
--- Path R's damage numbers: the numbers of every record and numbered candidate of
--- HealthbarsRecords.lua, kept in one pool of tables of a fixed shape, and the marker's rules for
--- adding and merging them (template.update_function of 998ccc2's HealthbarMarker.lua, cited below
--- by its lines in the frozen copy tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua).
---
--- An entry's numbers are a list linked through `next` from e.num_head, newest first, which is the
--- order the marker draws them in [src HealthbarMarker.lua:533]; e.n_num counts them. A number
--- leaves a list only from its end: only the newest merges, and every number of an entry advances
--- by the same time, so an older number is never younger than a newer one [inferred
--- HealthbarMarker.lua:533-541, 1475-1504]. So there is no array per entry, no `#` and no
--- table.remove.
---
--- A number's fields are the marker's [src HealthbarMarker.lua:1476-1486]: value, time, start_t
--- (start_time), etime (expand_time), expanding (whether it has an expand_duration), shrink
--- (shrink_start_t, -1 = none), ws (hit_weakspot), crit (was_critical), and next, the next older
--- number (false = none). A free number's next is the next free one.
---
--- Nothing here requires a file or reads an engine global. A pool makes its first numbers when it is
--- created; after that a number is made only when a hit needs one and none is free, at event rate.
+--- The damage numbers of every healthbar: one pool of number tables, and the rules for adding and merging them.
+-- HealthbarsRecords.lua adds the numbers, HealthbarsDraw.lua draws and ages them and drops the expired ones.
+-- An entry's numbers are a list from e.num_head, the newest first, linked through `next`; e.n_num counts them.
+-- So an entry needs no array of its own, and a hit only creates a number when the pool has no free one.
 
 local Numbers = {}
 
 local math_clamp = math.clamp
 
--- The marker's damage_number_settings (Numbers.configure). A hit this soon after the newest
--- number's start merges into it [src HealthbarMarker.lua:159, 1470-1473].
+--- Seconds after the newest number's start in which another hit merges into it (Numbers.configure).
 local MERGE = false
 
--- The player's settings (Numbers.set_rules): how many numbers an entry keeps at most, false for all; and the kinds of
--- hits that make no number.
+--- The player's settings (Numbers.set_rules). LIMIT is how many numbers an entry keeps at most, false for all.
+-- Hits of a HIDE_ kind make no number.
 local LIMIT = false
 local HIDE_NORMAL = false
 local HIDE_WEAKSPOT = false
 local HIDE_CRITICAL = false
 
--- Takes the marker's damage_number_settings, so no value is typed twice. Called before a pool is
--- used (Records.new); the draw reads the rest from here.
+--- Takes the damage number settings of HealthbarsCore.lua, which the draw reads from this table as well.
+-- Records.new calls it before it creates the pool.
+-- tab: dns damage_number_settings
 function Numbers.configure(dns)
 	MERGE = dns.add_numbers_together_timer
 	Numbers.MERGE = MERGE
 	Numbers.DURATION = dns.duration
 	Numbers.EXPAND = dns.expand_duration
 	Numbers.SHRINK = dns.shrink_duration
-	-- A number starts to shrink this long after it starts [src HealthbarMarker.lua:563].
 	Numbers.SHRINK_START = dns.duration - dns.shrink_duration
 	Numbers.BONUS = dns.expand_bonus_scale
 	Numbers.FIRST_SCALE = dns.first_hit_size_scale
 	Numbers.CRIT_SCALE = dns.crit_hit_size_scale
 end
 
--- `rules`: limit, hide_normal, hide_weakspot, hide_critical. They hold from the next hit on; the numbers that are there
--- run out within 3 s in view.
+--- Takes the player's settings. They apply from the next hit on; numbers that are already there stay.
+-- tab: rules limit, hide_normal, hide_weakspot and hide_critical
 function Numbers.set_rules(rules)
 	LIMIT = rules.limit
 	HIDE_NORMAL = rules.hide_normal
@@ -57,6 +41,9 @@ function Numbers.set_rules(rules)
 	HIDE_CRITICAL = rules.hide_critical
 end
 
+--- Creates a number.
+-- time is its age and etime its expand time, both in seconds; shrink is the age at which it shrinks, -1 = not yet.
+-- treturn: tab number
 local function new_number()
 	return {
 		value = 0, time = 0, start_t = 0, etime = 0, expanding = false, shrink = -1, ws = false, crit = false,
@@ -64,9 +51,9 @@ local function new_number()
 	}
 end
 
--- A pool with `keep` free numbers, which it keeps through a trim. Counters: n_free + n_live ==
--- n_created, the numbers the pool holds or lent out (made, less those a trim let go); n_added and
--- n_merged, the new and the merged numbers.
+--- Creates a pool. Its n_created is always n_free + n_live; n_added and n_merged count since then.
+-- int: keep numbers to create, which also survive a trim
+-- treturn: tab pool
 function Numbers.new_pool(keep)
 	local pool = {
 		head = false,
@@ -91,15 +78,16 @@ function Numbers.new_pool(keep)
 	return pool
 end
 
--- A hit of `diff` (math.ceil of the damage's increase) on entry `e` at time `t`, with the hit's
--- weak spot and critical flags; `max_health` caps a merged value. The marker's rules
--- [src HealthbarMarker.lua:1464-1504]:
--- - a new number after a critical hit (add_on_next_number), on a critical hit, without a number, or
---   when the newest started 0.2 s ago or more;
--- - otherwise the newest takes the hit: its value grows, capped, its time and start start again
---   (so the merge window rolls), and the hit's colours replace its own; its expand state stays;
--- - after a new number, the next hit starts another one only if this one was critical.
--- And the settings': a hidden kind's hit adds nothing, and a new number in a full row lets the oldest go.
+--- Adds a hit to an entry's numbers, as a new number or merged into the newest one.
+-- It is a new one on or after a critical hit, without a number, or once the newest is MERGE seconds past its start.
+-- A hit of a hidden kind adds nothing. Past the limit the oldest numbers go.
+-- tab: pool number pool
+-- tab: e entry
+-- number: diff damage of the hit, rounded up
+-- number: t current time
+-- bool: ws whether it hit a weakspot
+-- bool: crit whether it was critical
+-- number: max_health cap of a merged value
 function Numbers.add(pool, e, diff, t, ws, crit, max_health)
 	if crit then
 		if HIDE_CRITICAL then
@@ -153,6 +141,7 @@ function Numbers.add(pool, e, diff, t, ws, crit, max_health)
 			end
 		end
 	else
+		-- start_t moves too, so the merge window rolls on; the expand state stays
 		latest.value = math_clamp(latest.value + diff, 0, max_health)
 		latest.time = 0
 		latest.start_t = t
@@ -162,10 +151,12 @@ function Numbers.add(pool, e, diff, t, ws, crit, max_health)
 	end
 end
 
--- Takes `number` out of entry `e`'s list (`prev` is the next newer number, false for the newest)
--- and back into the pool, as the marker's draw removes an expired number
--- [src HealthbarMarker.lua:535-538]. e.num_next stays: the marker writes add_on_next_number only
--- when it adds a number [src HealthbarMarker.lua:1490-1495].
+--- Takes a number out of an entry's list and puts it back into the pool.
+-- e.num_next stays, as only a new number sets it.
+-- tab: pool number pool
+-- tab: e entry
+-- ?tab: prev next newer number, false for the newest
+-- tab: number number to take out
 function Numbers.drop(pool, e, prev, number)
 	local older = number.next
 
@@ -182,9 +173,9 @@ function Numbers.drop(pool, e, prev, number)
 	pool.n_live = pool.n_live - 1
 end
 
--- Every number of entry `e` back into the pool, as the marker clears its list when the numbers are
--- turned off and at the post-kill hide [src HealthbarMarker.lua:1333-1335, 378]. e.num_next stays,
--- as there.
+--- Puts all numbers of an entry back into the pool. e.num_next stays.
+-- tab: pool number pool
+-- tab: e entry
 function Numbers.clear(pool, e)
 	local head = e.num_head
 
@@ -208,7 +199,8 @@ function Numbers.clear(pool, e)
 	e.n_num = 0
 end
 
--- Lets go of the free numbers beyond the pool's own `keep` (at a detach, Records.wipe).
+--- Lets go of the free numbers beyond the pool's `keep`.
+-- tab: pool number pool
 function Numbers.trim(pool)
 	local keep = pool.keep
 	local n_free = pool.n_free

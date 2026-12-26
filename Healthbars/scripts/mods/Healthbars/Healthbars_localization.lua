@@ -1,13 +1,9 @@
+--- The mod's texts in all 12 game languages. The enemies' names come from the game.
 local Breeds = require("scripts/settings/breed/breeds")
 
--- Sanctification as the game names it (the glossary term its talents format, dauntless_talents.lua:186-188).
--- Localize answers in the game's language: the saved language_id, else Steam's language
--- (localization_manager.lua:86-90). DMF shows the entry of the saved language_id alone, else en (DMF
--- localization.lua:15, 39-60). The two agree only when language_id is set, so the game's term goes only into that
--- language's entry, and every other entry keeps its own term: no text mixes two languages. Before the
--- localization manager is ready Localize returns "", and "<unlocalized ...>" for a missing key
--- (localization_manager.lua:235-260): then the fallback, each language's term as the game's 1.14.1 texts give it.
--- A "%" is doubled, as DMF string.formats titles and dropdown labels.
+--- Sanctification in each language, from the game's 1.14.1 texts, for where the game's own term can't be used.
+-- Localize answers in language_id or, while that isn't set, in Steam's language, but DMF then shows en. So the game's
+-- term only goes into the entry of a set language_id, and no text mixes two languages.
 local SANCTIFICATION_FALLBACK = {
 	en = "Sanctification", de = "Heiligung", it = "Santificazione", es = "Santificación", pl = "Uświęcenie",
 	["pt-br"] = "Santificação", ja = "聖別", ko = "성화", ["zh-cn"] = "圣化", ["zh-tw"] = "聖化", ru = "Освящение",
@@ -21,6 +17,10 @@ if type(sanctification_game) ~= "string" or sanctification_game == "" or
 	sanctification_game = nil
 end
 
+--- Returns Sanctification's name for a language's texts.
+-- "%" is doubled, as DMF puts titles and dropdown labels through string.format.
+-- string: lang language code
+-- treturn: string
 local function sanctification(lang)
 	local term = lang == sanctification_language and sanctification_game or SANCTIFICATION_FALLBACK[lang]
 
@@ -2032,8 +2032,7 @@ local localization = {
 	},
 }
 
--- The enemies' names as the game shows them, in its own language: the headings of their settings. DMF shows the
--- en entry when the saved language has none.
+-- The enemies' names in the game's language. Only as en, which DMF shows when the saved language has no entry
 for breed_name, breed in pairs(Breeds) do
 	if breed.tags and breed.tags.minion then
 		local display_name = Localize(breed.display_name)

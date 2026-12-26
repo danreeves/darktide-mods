@@ -539,8 +539,7 @@ Mutants.ENGINE = {
 		name = "engine: Brittleness from the grenade alone shows 0",
 		path = STATUS,
 		engine = true,
-		edits = { { "\t\t\t-- No timed source was read in this poll.\n\t\t\treturn false\n",
-			"\t\t\t-- No timed source was read in this poll.\n\t\t\treturn 0\n" } },
+		edits = { { "if T_GEN ~= gen then\n\t\t\treturn false\n", "if T_GEN ~= gen then\n\t\t\treturn 0\n" } },
 		scenarios = named("A timer no duration"),
 	},
 }
@@ -1175,7 +1174,7 @@ end
 -- "both" in each renderer's states, "counters" in the engine's counters, which they share.
 Mutants.QUIET = {
 	{ name = "short path: taken with a buff on the enemy", twin = "both",
-		edits = { { "\tif buff == nil then\n\t\tlocal quiet = true\n", "\tif true then\n\t\tlocal quiet = true\n" } } },
+		edits = { { "\tif buff == nil then\n\t\t--", "\tif true then\n\t\t--" } } },
 	{ name = "short path: the keywords are not looked at", twin = "both",
 		edits = { { "\t\tif WANT_NAMES[combo] then\n\t\t\tlocal keywords = ext._keywords\n",
 			"\t\tif false then\n\t\t\tlocal keywords = ext._keywords\n" } } },
@@ -1199,8 +1198,8 @@ Mutants.QUIET = {
 		edits = { { "\t\t\tc.fallbacks = c.fallbacks + fallbacks\n\n\t\t\tif n > 0", "\n\t\t\tif n > 0" } } },
 	{ name = "short path: before the extension's field check",
 		edits = {
-			{ "\tif not EXT_CHECKED then\n\t\tcheck_extension(ext)\n\tend\n\n\t-- Added to the counters once, at the end.\n",
-				"\t-- Added to the counters once, at the end.\n" },
+			{ "\tif not EXT_CHECKED then\n\t\tcheck_extension(ext)\n\tend\n\n\tlocal scanned, fallbacks = 0, 0\n",
+				"\tlocal scanned, fallbacks = 0, 0\n" },
 			{ "\tlocal g_name = G_NAME\n\n\tfor g = 1, NUM_GROUPS do",
 				"\tif not EXT_CHECKED then\n\t\tcheck_extension(ext)\n\tend\n\n\tlocal g_name = G_NAME\n\n\tfor g = 1, NUM_GROUPS do" },
 		} },
@@ -1903,12 +1902,12 @@ Mutants.BOSS = {
 			{ "\tlocal full_debug_display = mod._psykhanium_full_debug_display == true\n\n" ..
 				"\tif status_revision ~= settings_revision or status_debug ~= full_debug_display then\n" ..
 				"\t\tresolve_settings(full_debug_display)\n\tend\n\n" ..
-				"\t-- A state made by an older load",
+				"\t-- A state from an older load",
 				"\tlocal full_debug_display = mod._psykhanium_full_debug_display == true\n" ..
 				"\tlocal key = STATUS_COUNTERS.resolves\n\n" ..
 				"\tif status_revision ~= settings_revision or status_debug ~= full_debug_display then\n" ..
 				"\t\tresolve_settings(full_debug_display)\n\tend\n\n" ..
-				"\t-- A state made by an older load" },
+				"\t-- A state from an older load" },
 			{ "Layout_apply_boss(widget, state, row, STATUS_COUNTERS.resolves)", "Layout_apply_boss(widget, state, row, key)" },
 		},
 		scenarios = named("H settings and full debug while the boss bars resolve them"),

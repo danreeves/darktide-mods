@@ -1,78 +1,32 @@
--- Where the DoT and debuff indicators go: the slots' content and style ids, their positions above a
--- marker's bar and around a boss bar, and how the active indicators are packed into the slots.
--- HealthbarsCore.lua loads it once (mod:io_dofile runs the file again on every call, so a second
--- load would be a second, separate instance) and builds the boss bars' widget definition from it.
---
--- It reads only Lua's built-ins and requires nothing; what it needs arrives through Layout.init.
---
--- Slots: 16, 8 to a row. Above a marker's bar, slot 1 is the left end of the row nearest the bar
--- and slot 9 the left end of the row above it; around a boss bar, slot 1 starts the row farther
--- from the bar (61 units above its centre) and slot 9 the row nearest it.
---
--- Packing:
--- * Above a marker's bar, the rule of 26.10.24: with any debuff, the debuffs fill slots 1-8 and the
---   DoTs 9-16; with none, the DoTs fill 1-8. A ninth debuff has no slot.
--- * Around a boss bar nothing is left out. The DoTs fill the row farther from the bar from slot 1
---   and the debuffs the row nearest it; without debuffs the DoTs take the row nearest it. When
---   another mod moved the bar into a lower row, or an on-demand bar (3-6) is off vanilla's centre
---   anchor (single_row), only the row nearest it is used: the DoTs first, then the debuffs.
---   The row nearest the bar starts at slot 9 while it holds 8 or fewer (the slots of 26.10.24),
---   else it ends at slot 16.
--- * A top boss bar's layout is the two rows directly above the bar, with the boss name and grudge
---   marks moved under the bar (Healthbars.lua decides it per bar and moves them); over a captain's
---   Toughness bar both rows sit BOSS_LIFT higher (the row key ROW_LIFT).
--- * The fallback for a top bar Healthbars cannot move the name of (Layout.boss_name_mode): Darktide
---   1.14 draws the name between the two rows. While the longer row ends NAME_MARGIN or more left of
---   the name, the two rows stay; otherwise every placement, in the same order (the DoTs first), moves
---   into one row one stride above the name, from slot 1 at the rows' left end.
--- * A boss row that holds more indicators than fit the widget's healthbars_row_width (the bar's
---   width) at full size is shrunk just enough, its icons, gaps and numbers alike, to span the bar
---   from its left end (Layout.boss_row_scale). The writer takes that left end from slot 1's x at the
---   widget's first write and keeps it in the widget's content (healthbars_left_x), so any row,
---   shrunk or not, may start at slot 1.
--- The packers take the active indicators as entry ids in placement order (the DoTs, then the
--- debuffs, each in their fixed order), with is_dot[id] telling them apart, and write the placements
--- into the caller's arrays. They allocate nothing.
---
--- The writers put a status state (HealthbarsStatus.lua) into a widget's slots, what each placed
--- indicator shows coming from Status.present: a marker's (Layout.apply_overhead, written again only
--- when Status.mark_shown's record of the last write is out of date) and a boss bar's
--- (Layout.apply_boss, called every frame and written again only when the widget does not hold its
--- state's last write with the current settings and row key, a write setting every slot's position
--- and box size; Layout.hide_boss). They allocate nothing either, apart from a boss widget's first
--- entry in the boss writer's record and the bar's left end its first write keeps in the widget's
--- content. For a renderer without widgets, Layout.write_overhead writes what apply_overhead would
--- into a slot cache instead (Path R, HealthbarsRecords.lua).
+--- Where the DoT and debuff indicators go above an enemy's bar and around a boss bar, and what fills their slots.
+-- HealthbarsCore.lua loads this file once, as every mod:io_dofile makes a separate instance, and builds the boss bars'
+-- widgets from it. What an indicator shows comes from HealthbarsStatus.lua (Status.present).
+-- Above an enemy's bar, slot 1 starts the row nearest the bar and slot 9 the row above it. Around a boss bar, slot 9
+-- starts the row nearest the bar and slot 1 the one farther from it.
 
 local math_floor = math.floor
 
 local Layout = {}
 
--- The passes' layers: a marker's icons and their texts above the bar's own layers (0 to 5), and a
--- boss bar's row above the boss health element's widgets.
+--- Layers: an enemy's icons and texts lie above its bar's (0 to 5), a boss bar's above the boss element's widgets.
 Layout.ICON_Z = 10
 Layout.TEXT_Z = 11
 Layout.BOSS_Z = 100
--- The dark edge of an icon that has one (Status.EDGED: Sanctification's thin wreath): four copies of it
--- in black, one layer below the icons, each moved EDGE_SHARE of the icon's size (0.75 units at 25), at
--- least 0.75 px, towards one of its corners. A boss bar's indicator widget has one pass for it
--- (BOSS_EDGE_ID), which the writer puts under the icon's slot.
+
+--- The dark edge under some icons (Status.EDGED): four black copies, moved to the corners by EDGE_SHARE of its size.
+-- A boss bar's widget has a single pass for it, BOSS_EDGE_ID, which the writer puts under the icon.
 Layout.EDGE_Z = 9
 Layout.EDGE_SHARE = 0.03
 Layout.BOSS_EDGE_ID = "healthbars_icon_edge"
 
--- The setting Outlined numbers (outlined_numbers) as the drawing reads it: 0 off, 1 a soft dark shadow
--- behind each of the indicators' numbers, 2 a dark edge around each. HealthbarsCore.lua sets it with the
--- settings. With 1 and 2 a slot's icon, and the dark edge under it, sit one layer lower, so that the shadow
--- or the edge fits between the icon and the number.
+--- The setting Outlined numbers: 0 off, 1 a soft shadow behind each number, 2 a dark edge around each.
+-- HealthbarsCore.lua sets it. With 1 and 2 the icons and their dark edge go one layer down to make room for it.
 Layout.OUTLINE = 0
 Layout.OUTLINES = { soft_shadow = 1, full_edge = 2 }
--- The soft shadow: a round dark spot (the one the game's compass draws behind its icons) over the number's
--- estimated size, SOFT_CHAR of the font size per character and SOFT_HEIGHT of it high, and SOFT_PAD units
--- more in both directions, all of it SOFT_SIZE times as large: the spot fades out towards its rim, so at its
--- bare size it leaves a number's outer characters without a shadow. The digits of a number at the slot's
--- bottom have their middle SOFT_RISE of the font size above the slot's lower edge [measured, screenshots]; a
--- centred one's is the slot's.
+
+--- The soft shadow: SOFT_CHAR (per character) and SOFT_HEIGHT are the number's size as shares of its font size.
+-- SOFT_PAD units go on top both ways, then all of it times SOFT_SIZE, as the spot fades out towards its rim.
+-- SOFT_RISE is how far a bottom-aligned number's middle is above the slot's lower edge, also a share (measured).
 Layout.SOFT_MATERIAL = "content/ui/materials/masks/gradient_radial"
 Layout.SOFT_ALPHA = 255
 Layout.SOFT_CHAR = 0.6
@@ -80,64 +34,58 @@ Layout.SOFT_HEIGHT = 0.72
 Layout.SOFT_PAD = 14
 Layout.SOFT_SIZE = 1.4
 Layout.SOFT_RISE = 0.66
--- The brightness of the icon of an effect that is about to end (the setting Warn before effects end), `age`
--- seconds after its warning began: once a second down to 45 % and back, from full brightness on, so a
--- warning of a poll or two is not seen. The icon's RGB, never its alpha: a fading healthbar's icons look
--- different, and the dark point is as clear before a bright wall as before a dark one.
+
+--- Returns the brightness of an icon whose effect is about to end: down to 45 % and back once a second.
+-- It starts at full brightness, so a warning that only lasts a poll or two isn't seen.
+-- number: age seconds since the warning began
+-- treturn: number factor for the icon's RGB, as a fading healthbar already changes the alpha
 Layout.pulse = function(age)
 	return 0.725 + 0.275 * math.cos(age * 6.283185307179586)
 end
--- A boss bar's indicator widget has one pass that draws the shadows or edges of all its numbers.
+
+--- A boss bar's indicator widget has one pass that draws the shadows or edges of all its numbers.
 Layout.BOSS_OUTLINE_ID = "healthbars_number_outline"
 
 local SLOTS, COLS, ICON_SIZE, STRIDE_X, STRIDE_Y, BAR_MARGIN_Y, LABEL_ROW_SHIFT, BOSS_BASE_Y
 local BOSS_NAME_Y, BOSS_ABOVE_Y, NAME_MARGIN
--- The gap between two slots; the row nearest a boss bar; the row width a boss widget without its
--- own (content.healthbars_row_width) gets: COLS slots at full size, 228, the row of 8 of 26.10.24.
+
+--- DEFAULT_ROW_WIDTH is for a boss widget without its own healthbars_row_width: COLS slots at full size.
 local GAP_X, BOSS_NEAR_Y, DEFAULT_ROW_WIDTH
--- The width of the box of a text that needs more than the slot's (Status.present's wide): the slot and
--- the gap beside it. A pass is centred on its offset, so a right-aligned text, whose right edge stays
--- the slot's, sits WIDE_SHIFT further left; a centred one stays centred, half the gap to each side.
+
+--- The box of a text that is too wide for its slot (Status.present's wide): the slot and the gap beside it.
+-- A pass is centred on its offset, so a right-aligned text moves WIDE_SHIFT left to keep its right edge.
 local TEXT_WIDE, WIDE_SHIFT
--- How much higher a top bar's two rows sit over a captain's Toughness bar, and the two rows' y there.
+
+--- How much higher a top bar's two rows sit over a captain's Toughness bar, and the two rows' y there.
 local BOSS_LIFT, BOSS_BASE_Y_LIFTED, BOSS_NEAR_Y_LIFTED
 local ICON_IDS, TEXT_IDS, BOSS_ICON_IDS, BOSS_TEXT_IDS
 
--- The row key of a top bar's two rows lifted by BOSS_LIFT (Layout.apply_boss).
+--- The row key of a top bar's two rows lifted by BOSS_LIFT (Layout.apply_boss).
 local ROW_LIFT = "lift"
 
 Layout.ROW_LIFT = ROW_LIFT
 
--- The status engine the writers present through (deps.status). Its IS_DOT, present and mark_shown
--- (and write_overhead's remark_shown, unmark, present_marked and mark_unplaced, and COUNT when a
--- slot cache is made) are read when a writer runs: Status.init, which builds IS_DOT, runs after
--- Layout.init.
+--- The status engine (deps.status). Read its IS_DOT and COUNT only on use, as Status.init runs after Layout.init.
 local STATUS
 
--- overhead_grid's results by bar width, then height.
+--- overhead_grid's results by bar width, then height.
 local OVERHEAD_GRIDS = {}
 
--- The writers' placements (entry, slot), filled by the packers on every write.
+--- The writers' placements (entry, slot), filled by the packers on every write.
 local PLACE_ENTRY, PLACE_SLOT = {}, {}
 
--- Layout.write_overhead's own: its placements, and the entry placed in each slot (0: none), which it
--- empties again as it reads it.
+--- write_overhead's placements, and in W_BY the entry of each slot (0: none), emptied again as it is read.
 local W_ENTRY, W_SLOT, W_BY = {}, {}, {}
 
--- The boss writer's own, per slot: how far left of the slot's x its text's wide box is centred, at full
--- size (WIDE_SHIFT, or 0 for a centred text), false for a text in the slot's own box. clear_boss_slots
--- empties it, Layout.apply_boss fills it and place_boss_slots reads it, all in one write.
+--- Per slot, how far left of it a wide text's box is centred at full size, or false for the slot's own box.
+-- clear_boss_slots, Layout.apply_boss and place_boss_slots empty, fill and read it within one write.
 local BOSS_WIDE = {}
 
--- deps (all optional; the defaults are the layout of 26.10.24):
---   slots = 16, cols = 8, icon_size = 25 (the icon and its text box), gap_x = 4, gap_y = 4 (between
---   slots), bar_margin_y = 5 (between the bar and the first row), label_row_shift = 20 (how much
---   higher the rows sit when the info label takes the row above the bar), boss_base_y = -61 (the
---   boss row farther from the bar), boss_z = 100, boss_name_y = -48 (the centre of a top boss bar's
---   name; the row above it sits one row stride higher), name_margin = gap_x (the least gap between
---   a boss row's last icon and the name), boss_lift = -15.5 (how much higher a top bar's two rows
---   sit over a captain's Toughness bar, the row key ROW_LIFT);
---   status = the status engine, for the writers (without it only the ids, grids and packers work).
+--- Sets the measures and the slots' ids. This file calls it with the defaults, HealthbarsCore.lua with its own.
+-- In UI units, negative y up. label_row_shift raises the rows for an info label, boss_base_y is the boss row farther
+-- from the bar, boss_name_y the middle of a top boss's name and name_margin the least gap between a row and that name.
+-- ?tab: deps measures that differ from the defaults, and `status`, the status engine, which the writers need
+-- treturn: tab Layout
 function Layout.init(deps)
 	deps = deps or {}
 
@@ -157,7 +105,6 @@ function Layout.init(deps)
 	GAP_X = deps.gap_x or 4
 	TEXT_WIDE = ICON_SIZE + GAP_X
 	WIDE_SHIFT = GAP_X * 0.5
-	-- BOSS_BASE_Y + 1 * STRIDE_Y, the definition's expression for slots 9-16, as one number.
 	BOSS_NEAR_Y = BOSS_BASE_Y + STRIDE_Y
 	BOSS_LIFT = deps.boss_lift or -15.5
 	BOSS_BASE_Y_LIFTED = BOSS_BASE_Y + BOSS_LIFT
@@ -194,9 +141,11 @@ function Layout.init(deps)
 	return Layout
 end
 
--- The slots above a marker's bar, relative to the bar's centre: { x = {}, y = {}, y_label = {} },
--- y_label for a marker whose info label takes the row above the bar. Built once per bar size; the
--- result is shared, so it is read, never written.
+--- Returns the slots' places above an enemy's bar, from the bar's centre.
+-- Made once per bar size and shared, so never write to it.
+-- number: bar_width bar's width in UI units
+-- number: bar_height bar's height in UI units
+-- treturn: tab arrays x, y and y_label, the y while the info label takes the row above the bar
 function Layout.overhead_grid(bar_width, bar_height)
 	local by_height = OVERHEAD_GRIDS[bar_width]
 	local grid = by_height and by_height[bar_height]
@@ -229,8 +178,10 @@ function Layout.overhead_grid(bar_width, bar_height)
 	return grid
 end
 
--- The slots around a boss bar `bar_width` wide whose centre is at `center_x`: { x = {}, y = {} }.
--- For the widget definitions, so a new table each call.
+--- Returns the slots' places around a boss bar for a widget definition, in a new table each time.
+-- number: bar_width bar's width in UI units
+-- number: center_x x of the bar's centre
+-- treturn: tab arrays x and y
 function Layout.boss_grid(bar_width, center_x)
 	local left_x = center_x - bar_width * 0.5 + ICON_SIZE * 0.5
 	local x, y = {}, {}
@@ -243,9 +194,10 @@ function Layout.boss_grid(bar_width, center_x)
 	return { x = x, y = y }
 end
 
--- The scale of a boss bar's row of `count` indicators (1 or more) over a bar `width` wide: exactly 1
--- while the row fits at full size (count icons and the gaps between them), else the factor that makes
--- it exactly `width` wide, its icons, gaps and numbers alike. For the writer and the tests.
+--- Returns the scale that fits a boss bar's row to its bar: 1 while it fits at full size, else as small as needed.
+-- int: count indicators in the row, at least 1
+-- number: width bar's width in UI units
+-- treturn: number
 function Layout.boss_row_scale(count, width)
 	local needed = count * STRIDE_X - GAP_X
 
@@ -256,8 +208,14 @@ function Layout.boss_row_scale(count, width)
 	return width / needed
 end
 
--- Packs the n active entries list[1..n] above a marker's bar. Writes the k-th placement's entry and
--- slot to out_entry[k] and out_slot[k]; returns the number of placements.
+--- Gives the active entries their slots above an enemy's bar: debuffs 1-8 and DoTs 9-16, or DoTs 1-8 without debuffs.
+-- A ninth debuff or DoT gets no slot.
+-- tab: list active entries, the DoTs first
+-- int: n number of active entries
+-- tab: is_dot whether an entry is a DoT, by entry
+-- tab: out_entry takes the entry of each placement
+-- tab: out_slot takes the slot of each placement
+-- treturn: int number of placements
 function Layout.pack_overhead(list, n, is_dot, out_entry, out_slot)
 	local cols = COLS
 	local debuffs = 0
@@ -291,15 +249,18 @@ function Layout.pack_overhead(list, n, is_dot, out_entry, out_slot)
 	return placed
 end
 
--- Packs the n active entries list[1..n] around a boss bar; single_row when only the row nearest the
--- bar has room (Layout.apply_boss's row key true). Every entry gets a slot. Two rows: with any
--- debuff the DoTs fill the row farther from the bar from slot 1 and the debuffs the row nearest it;
--- with none the DoTs the row nearest it.
--- single_row: every entry in the row nearest the bar, the DoTs first. The row nearest the bar starts
--- at slot COLS + 1 while it holds COLS or fewer (26.10.24's slots), else at SLOTS + 1 - its count, so
--- it ends at slot SLOTS (the registry has at most COLS DoTs and at most SLOTS entries, test_layout).
--- Returns the number of placements, how many of them are in the row farther from the bar, and the
--- first slot of the row nearest it.
+--- Gives the active entries their slots around a boss bar. Every entry gets one.
+-- DoTs go to the row farther from the bar and debuffs to the nearer one. Without debuffs the DoTs take the nearer one.
+-- The nearer row starts at slot 9 while it holds up to 8, else it ends at slot 16.
+-- tab: list active entries
+-- int: n number of active entries, at most 16
+-- tab: is_dot whether an entry is a DoT, by entry
+-- bool: single_row whether only the nearer row has room, which then holds the DoTs and after them the debuffs
+-- tab: out_entry takes the entry of each placement
+-- tab: out_slot takes the slot of each placement
+-- treturn: int number of placements
+-- treturn: int how many of them are in the farther row
+-- treturn: int first slot of the nearer row
 function Layout.pack_boss(list, n, is_dot, single_row, out_entry, out_slot)
 	local debuffs = 0
 
@@ -360,11 +321,14 @@ function Layout.pack_boss(list, n, is_dot, single_row, out_entry, out_slot)
 	return placed, upper, first
 end
 
--- A top boss bar's layout after pack_boss's two rows (out_slot[1..placed]; the first `upper` in the row
--- farther from the bar, the rest in the row nearest it): they stay while the longer row, at full size,
--- ends NAME_MARGIN or more left of name_left, the boss name's left edge (left_x: the rows' first x).
--- Otherwise every placement, in its order (the DoTs first), moves into one row, out_slot[p] = p.
--- Returns whether they moved.
+--- Moves a top boss bar's two rows into one row above the boss's name, if the longer one would reach the name.
+-- Only for a name that Healthbars couldn't move under the bar: the game draws it between the two rows.
+-- tab: out_slot slots from pack_boss, on a move rewritten to 1, 2, 3 and so on
+-- int: placed number of placements
+-- int: upper how many of them are in the row farther from the bar
+-- number: left_x x of the rows' first slots
+-- number: name_left x of the name's left edge
+-- treturn: bool whether they moved
 function Layout.boss_name_mode(out_slot, placed, upper, left_x, name_left)
 	local k = placed - upper
 
@@ -383,20 +347,19 @@ function Layout.boss_name_mode(out_slot, placed, upper, left_x, name_left)
 	return true
 end
 
--- ---------------------------------------------------------------------------
--- Writers
--- ---------------------------------------------------------------------------
-
 local pack_overhead, pack_boss, boss_name_mode = Layout.pack_overhead, Layout.pack_boss, Layout.boss_name_mode
 local boss_row_scale = Layout.boss_row_scale
 
+--- Copies an ARGB colour's channels into another colour.
+-- tab: destination colour to write to
+-- tab: source colour to copy
 local function copy_color(destination, source)
 	destination[1], destination[2], destination[3], destination[4] = source[1], source[2], source[3], source[4]
 end
 
--- A placed slot's text style: the 25 x 25 box, or the wide one of 29 x 25, the alignment (centred, or
--- right and bottom), the font size and the text colour, as 26.10.24 left them but for the wide box.
--- The caller places the box.
+--- Writes the box's size, the alignment, the font size and the colour of a slot's text, but not its place.
+-- tab: text_style style of the text pass
+-- tab: p what Status.present returned
 local function write_text_style(text_style, p)
 	local size = text_style.size
 
@@ -414,16 +377,16 @@ local function write_text_style(text_style, p)
 	copy_color(text_style.text_color, p.text_color)
 end
 
--- Writes a marker's status state into its widget: every slot's content is emptied, the active
--- indicators are packed, and each placed slot gets its icon, text, colours, font size, alignment and
--- position (grid.x, and grid.y_label with the info label's row, else grid.y). The other slots'
--- styles are left as they are; they draw nothing. Returns the number of placed slots.
---
--- Call it only when the slots can be out of date:
---   state.dirty or state.applied_revision ~= revision or state.applied_label_row ~= label_row
--- that is, a poll or a clear changed what they would show, the settings changed, or the label row
--- moved. It records the revision and the row, and Status.mark_shown what it wrote. With nothing
--- active and nothing shown the slots are empty already, and nothing is written.
+--- Writes a status state into the slots of a world marker's widget.
+-- Only the tests still use it, to check Layout.write_overhead against.
+-- Call it when the state is dirty, or when the revision or the label row differs from the state's last write.
+-- tab: content widget's content
+-- tab: style widget's styles
+-- tab: state status state
+-- tab: grid slots' places from Layout.overhead_grid
+-- bool: label_row whether the info label takes the row above the bar
+-- number: revision settings revision
+-- treturn: int number of placed indicators
 function Layout.apply_overhead(content, style, state, grid, label_row, revision)
 	state.applied_revision, state.applied_label_row = revision, label_row
 
@@ -478,8 +441,9 @@ function Layout.apply_overhead(content, style, state, grid, label_row, revision)
 	return placed
 end
 
--- The post-kill hide: every slot of a marker's widget emptied. With a state, which the caller has
--- cleared (Status.clear) first, the shown baseline becomes that: nothing shown.
+--- Empties the slots of a world marker's widget. Only the tests still use it.
+-- tab: content widget's content
+-- ?tab: state status state to mark as showing nothing, cleared by the caller first (Status.clear)
 function Layout.clear_overhead(content, state)
 	local icon_ids, text_ids = ICON_IDS, TEXT_IDS
 
@@ -493,14 +457,11 @@ function Layout.clear_overhead(content, state)
 	end
 end
 
--- The slot cache of a renderer without widgets (Path R, HealthbarsRecords.lua), which
--- Layout.write_overhead fills: slots[1..n], the placed slots that draw something, in slot order;
--- made, the slot records made so far, which it keeps (at most the 8 debuffs' slots and one per DoT
--- kind, the slots that can draw); ni, nt and gl, the icons, the texts and the texts' characters among
--- the n; edge, the index among the n of the icon with a dark edge (Status.EDGED), false for none.
--- For the texts-only rewrite, the key of its last full write: cn, the number of active
--- entries it wrote (0: no valid key), list[1..cn], those entries in the state's order, rev, row and
--- grid, its revision, label row and grid; and at[i], the slot record entry i got at a full write.
+--- Makes an empty slot cache, which Layout.write_overhead fills and HealthbarsDraw.lua draws from.
+-- slots[1..n] draw something, in slot order; ni, nt and gl count their icons, texts and characters.
+-- edge is the index of the icon with a dark edge, or false. made counts the slot records, which are kept for reuse.
+-- cn, list, rev, row and grid are the key of the last full write, and at[i] is the index of entry i's record in it.
+-- treturn: tab
 function Layout.new_overhead_cache()
 	local list, at = {}, {}
 
@@ -509,8 +470,7 @@ function Layout.new_overhead_cache()
 		W_BY[slot] = 0
 	end
 
-	-- Every entry of the engine (Status.COUNT): the most the list holds, and at's keys. Filled here,
-	-- so a write grows no table.
+	-- As long as they can get, so a write grows no table
 	for i = 1, STATUS and STATUS.COUNT or SLOTS do
 		list[i], at[i] = 0, 0
 	end
@@ -519,9 +479,9 @@ function Layout.new_overhead_cache()
 		row = false, grid = false }
 end
 
--- The post-kill hide (with a state) and a release (without) for a slot cache, as clear_overhead is
--- for a widget: no slot draws, and no slot record keeps a material or a text. A state, which the
--- caller has cleared (Status.clear) first, gets nothing shown as its baseline.
+--- Empties a slot cache. Its records stay for reuse, but keep no material or text.
+-- ?tab: cache slot cache, nil or false for none
+-- ?tab: state status state to mark as showing nothing, cleared by the caller first (Status.clear)
 function Layout.clear_overhead_cache(cache, state)
 	if cache then
 		local slots = cache.slots
@@ -542,46 +502,31 @@ function Layout.clear_overhead_cache(cache, state)
 	end
 end
 
--- A slot record: the slot's index and place (UI units from the bar's centre: grid.x and grid.y or
--- grid.y_label), its icon (a material, false for none) and the icon's colour, its text (false for
--- none), font size, alignment (cen: centred, else right and bottom), wx, the place across of its box
--- when that is the wide one (else false), and colour, ARGB, copied as
--- apply_overhead copies them into the styles; ty: the text colour is the status yellow
--- { 255, 255, 255, 0 }; warn: the HUD's time from which the icon pulses, or false (Status.warn_step). For
--- the texts-only rewrite: e, the entry it holds, and col, the colour table
--- (Status.present's color) it was written with. The renderer reads none of these two.
+--- Makes an empty slot record for a slot cache: a placed indicator's icon and text.
+-- mat and txt are false for none, ia to ib and ta to tb their ARGB, wx the x of the text's wide box or false, and warn
+-- the HUD's time from which the icon pulses or false. e and col are only for write_overhead's texts-only rewrite,
+-- ty (the text is the status yellow) only for the tests.
+-- treturn: tab
 local function new_slot()
 	return { slot = 0, x = 0, y = 0, mat = false, ia = 0, ir = 0, ig = 0, ib = 0, txt = false, fs = 0, cen = false,
 		wx = false, ty = false, ta = 0, tr = 0, tg = 0, tb = 0, warn = false, e = 0, col = false }
 end
 
--- Writes a marker's status state as Layout.apply_overhead writes it into a widget, for a renderer
--- without widgets: into `cache` (Layout.new_overhead_cache, or false while nothing was ever placed,
--- which needs state.n == 0 and state.shown_n == 0) the placed slots that draw something, in slot
--- order, which is the order of the widget's passes, each copied from Status.present. A placed slot
--- with no icon and an empty text is left out: its passes draw nothing. Call it under
--- apply_overhead's condition; it records the revision and the row, and leaves the shown baseline as
--- Status.mark_shown does, as apply_overhead does. When only texts changed since the cache's last
--- full write it rewrites only those (see below); the cache then holds what the full write would
--- have written. Returns the number of slots in the cache. It allocates nothing once the cache has
--- made the slot records a write needs.
+--- Writes a status state into a slot cache for the draw. Call it under Layout.apply_overhead's condition.
+-- If only texts changed since the last full write, as a countdown does every second, it rewrites only those.
+-- ?tab: cache slot cache, nil or false only while nothing is active
+-- tab: state status state
+-- tab: grid slots' places from Layout.overhead_grid
+-- bool: label_row whether the info label takes the row above the bar
+-- number: revision settings revision
+-- treturn: int number of slots that draw something
 function Layout.write_overhead(cache, state, grid, label_row, revision)
 	local n = state.n
 	local status = STATUS
 
-	-- Texts only, the rewrite a countdown's whole seconds cause. Under the key of the cache's last full
-	-- write (its revision, label row and grid) and with the same active list, a full write would
-	-- place the same entries in the same slots with the same icons, places and styles: they follow
-	-- from the settings, the list and IS_DOT. Status.remark_shown gives the baseline every active
-	-- entry's text and colour now, what mark_shown leaves while the shown set is the active one. While
-	-- every drawn record's colour is the table it was written with (a mod colour replaced without a
-	-- revision is caught here) and every text that changed went from one non-empty text to another
-	-- (no record starts or stops drawing a text, no entry without a record gains one), only those
-	-- texts, the font size and the box (with another length), the characters' count and the warnings
-	-- (Status.warn_step) change.
-	-- Any other case breaks to the full write below, which rewrites every record a break left
-	-- patched. The check is against the cache's own records, never the state's baseline alone,
-	-- which another writer (Layout.apply_overhead, a test) may also mark.
+	-- Texts only: with the same key and active list a full write would put the same icons into the same slots. A break
+	-- goes on to the full write, which also repairs records changed until then. Compare with the cache's own records, not
+	-- the state's shown ones alone, as another writer may have marked those.
 	if n > 0 and cache and n == cache.cn and cache.rev == revision and cache.row == label_row and cache.grid == grid then
 		local list, c_list = state.list, cache.list
 		local k = 1
@@ -598,9 +543,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 			for k2 = 1, n do
 				local i = list[k2]
 				local text, j = shown_text[i], at[i]
-				-- Entry i's record: at[i] is set by every full write that draws i and never emptied, so
-				-- it counts only while it is one of the last full write's records (j <= m) and still
-				-- holds i. 0 (or nil, for an entry the cache was not made for) finds no record.
+				-- at[i] is never emptied, so it counts only for a record of the last full write that still holds entry i
 				local s = slots[j]
 
 				if s and j <= m and s.e == i then
@@ -638,7 +581,6 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 					break
 				end
 
-				-- The last entry passed: the cache holds what a full write would write.
 				if k2 == n then
 					cache.gl = gl
 					state.applied_revision, state.applied_label_row = revision, label_row
@@ -651,7 +593,6 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 
 	state.applied_revision, state.applied_label_row = revision, label_row
 
-	-- Nothing to place: no slot draws. With nothing shown either, apply_overhead writes nothing.
 	if n == 0 then
 		if cache then
 			cache.edge = false
@@ -668,8 +609,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 		return 0
 	end
 
-	-- The placements are in placement order (the DoTs first), the passes in slot order: with a debuff
-	-- the DoTs take the second row, so the slots are read back through `by`.
+	-- Placed with the DoTs first but drawn in slot order, so the slots are read back through `by`
 	local placed = pack_overhead(state.list, n, status.IS_DOT, W_ENTRY, W_SLOT)
 	local by = W_BY
 
@@ -677,8 +617,7 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 		by[W_SLOT[k]] = W_ENTRY[k]
 	end
 
-	-- Each placed entry is presented and marked shown in one call (Status.present_marked, after
-	-- Status.unmark); Status.mark_unplaced marks the others at the end.
+	-- Keep the order: unmark, present_marked for each placed entry, mark_unplaced at the end
 	local present_marked = status.present_marked
 	local xs, ys = grid.x, label_row and grid.y_label or grid.y
 	local slots, made, at, warn = cache.slots, cache.made, cache.at, state.warn
@@ -732,7 +671,6 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 					s.ta, s.tr, s.tg, s.tb = a, r, g, b
 					s.ty = a == 255 and r == 255 and g == 255 and b == 0
 					nt = nt + 1
-					-- A string's length is O(1).
 					gl = gl + #text
 				else
 					s.txt = false
@@ -744,7 +682,6 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 	cache.made, cache.n, cache.ni, cache.nt, cache.gl = made, m, ni, nt, gl
 	cache.edge = edge
 
-	-- This write's key and active list, for the texts-only path.
 	local list, c_list = state.list, cache.list
 
 	for k = 1, n do
@@ -752,29 +689,24 @@ function Layout.write_overhead(cache, state, grid, label_row, revision)
 	end
 
 	cache.cn, cache.rev, cache.row, cache.grid = n, revision, label_row, grid
-	-- Every active entry was written, placed or not (a ninth debuff has no slot): the baseline is
-	-- what mark_shown leaves.
 	status.mark_unplaced(state)
 
 	return m
 end
 
--- The boss writer's counters over the life of this load, for the tests, the offline bench and the
--- in-game harness (HealthbarsCore.lua's get_status hands out this module):
---   boss_writes   boss bar indicator widgets written (Layout.apply_boss calls that wrote)
---   boss_shrinks  boss writes whose row of placements was shrunk
+--- Boss bar widgets written, and how many of them with a shrunk row. For the tests and benches.
 local counters = { boss_writes = 0, boss_shrinks = 0 }
 
 Layout.counters = counters
 
--- The stamp of the last boss write, unique within this load, and the stamp of the write each boss
--- widget holds. Weak keys: a widget the game drops leaves the table, and a new load starts empty, so
--- every widget is written again after a reload. A number per widget keeps no state of a dead boss.
+--- The number of the last boss write, and of the write that each boss widget holds.
+-- It tells whether a widget still shows its boss's last write after the boss was on another bar in between.
 local boss_stamp = 0
 local BOSS_WRITTEN = setmetatable({}, { __mode = "k" })
 
--- A boss bar widget's slots emptied: no icon, no text, and the icon's and the text's colour at alpha
--- 0. A widget may lack its styles (a stand-in of another HUD).
+--- Empties a boss widget's slots: no icons and texts, and their colours at alpha 0.
+-- tab: content widget's content
+-- ?tab: style widget's styles, which another HUD's stand-in may lack
 local function clear_boss_slots(content, style)
 	local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
 	local boss_wide = BOSS_WIDE
@@ -808,15 +740,14 @@ local function clear_boss_slots(content, style)
 	end
 end
 
--- Every slot's position and box size in a boss bar's indicator widget. Slots before row_first: the
--- definition's two rows at full size (the expressions of Layout.boss_grid, so the same numbers bit for
--- bit), or with `lift` the same two rows BOSS_LIFT higher. From row_first on: one row, at BOSS_ABOVE_Y
--- with `above`, else the row nearest the bar (lifted with `lift`); at scale 1 from left_x at the full
--- stride (the definition's numbers again), else scaled from the bar's left end
--- (Layout.boss_row_scale). A text with a wide box (BOSS_WIDE) gets that at the same scale. Set on
--- every write, so a widget's layout follows from its last write alone.
--- left_x: the definition's slot 1 x, which Layout.apply_boss keeps in the widget's content from its
--- first write on, as a row from slot 1 moves slot 1.
+--- Sets every slot's place and box size in a boss widget, so its layout follows from the last write alone.
+-- Slots before row_first get the definition's places. Those from it on form the row that scales, from the bar's left end.
+-- tab: style widget's styles
+-- number: left_x slot 1's x in the definition
+-- bool: above whether that row goes above the boss's name instead of nearest the bar
+-- int: row_first that row's first slot
+-- number: scale that row's scale, 1 for full size
+-- bool: lift whether the rows sit BOSS_LIFT higher
 local function place_boss_slots(style, left_x, above, row_first, scale, lift)
 	local icon_ids, text_ids = BOSS_ICON_IDS, BOSS_TEXT_IDS
 	local row_y = above and BOSS_ABOVE_Y or lift and BOSS_NEAR_Y_LIFTED or BOSS_NEAR_Y
@@ -872,10 +803,11 @@ local function place_boss_slots(style, left_x, above, row_first, scale, lift)
 	end
 end
 
--- The dark edge under the icon in `slot` (false: no icon of this write has one), after place_boss_slots
--- put the slots into their places: the edge pass takes the icon's place, size, material and alpha, and
--- without one slot 1's place and alpha 0, so that it follows from the last write alone, as the slots do.
--- A widget without the pass (made by a load before it) gets no edge.
+--- Gives a boss widget's dark edge the place, size, material and alpha of the icon it belongs to.
+-- Call it after place_boss_slots. Without an icon it only goes back to slot 1, as clear_boss_slots has hidden it.
+-- tab: content widget's content
+-- tab: style widget's styles
+-- ?int: slot icon's slot, false for none
 local function place_boss_edge(content, style, slot)
 	local icon_id = BOSS_ICON_IDS[slot or 1]
 	local edge_style, icon_style = style[Layout.BOSS_EDGE_ID], style[icon_id]
@@ -894,10 +826,10 @@ local function place_boss_edge(content, style, slot)
 	end
 end
 
--- Puts a boss bar's widget into the look of Layout.OUTLINE, when it has another: with a shadow or an edge
--- behind the numbers the icons and the dark edge go one layer down, and the numbers' own shadow is off under
--- a dark edge, which replaces it. A widget that never had one keeps its definition's layers and shadows. A
--- widget without the pass (made by a load before it) gets neither.
+--- Gives a boss widget the layers and the drop shadows for Layout.OUTLINE, if it has those of another value.
+-- The numbers' own drop shadow is off under a dark edge, which replaces it.
+-- tab: content widget's content
+-- tab: style widget's styles
 local function set_boss_outline(content, style)
 	local outline = Layout.OUTLINE
 
@@ -927,43 +859,15 @@ local function set_boss_outline(content, style)
 	content.healthbars_outline = outline
 end
 
--- Writes a boss target's status state into a boss bar's indicator widget, unless the widget holds
--- that state's last write with the current settings and row key already. The slots are emptied,
--- each placed indicator gets its icon, text, colours, font size and alignment, and every slot its
--- position. key: the settings key (HealthbarsCore.lua passes the status engine's resolution count,
--- which moves on every resolution). Returns false when nothing was written, else the number of placed
--- slots; the writer sets widget.visible to whether that is above 0.
---
--- Every placed indicator gets a slot; a row that does not fit its bar's width at full size is shrunk
--- (Layout.boss_row_scale); every write sets every slot's position and box size, and each placed
--- slot's font size. The positions start from the bar's left end, slot 1's x at the widget's first
--- write, which the writer keeps in content.healthbars_left_x.
---
--- row, the row key:
---   true      only the row nearest the bar is used: another mod moved the bar into a lower row, or an
---             on-demand bar is off vanilla's centre anchor
---   false     the two rows: a top bar with its name and marks under the bar (Healthbars.lua), bars 3-6
---             on the centre anchor, and, in the fallback, a top bar without a known boss name
---   ROW_LIFT  ("lift") the two rows BOSS_LIFT higher: a top bar with its name under the bar over a
---             captain's Toughness bar; packed as the two rows, never by the name rule
---   a number  the fallback only: the boss name's left edge in the widget's frame; a top bar keeps the
---             two rows while they end left of it, else moves the indicators into one row above the
---             name (Layout.boss_name_mode); without the widget's healthbars_row_width, the two rows
---
--- Nothing is written while all of these hold:
---   not state.dirty                                  no poll or clear changed what the state shows
---   content.healthbars_indicator_active == true      a write is complete in the widget: a new widget
---                                                    and a hide (Layout.hide_boss) leave it unset or false
---   BOSS_WRITTEN[widget] == state.boss_stamp         the widget holds this state's last write: a target
---                                                    that moved to another widget (a re-sort, an end, a
---                                                    promotion, another mod's removal, 1 <-> 2 bars), or
---                                                    came back after it changed elsewhere, fails it
---   state.applied_revision == key                    written with the current settings
---   state.applied_label_row == row                   with the current row key, compared by value
--- A new state (Status.new_state, applied_revision -1) is always written.
---
--- The record comes last: the widget is marked unwritten first, so a write that throws leaves it
--- drawing nothing (every pass needs the flag, HealthbarsCore.lua) and the next frame writes it again.
+--- Writes a boss's status state into its bar's indicator widget, unless the widget already holds just that.
+-- The widget is marked inactive first, which hides all its passes, so a write that throws is made again next frame.
+-- Row keys: false for both rows, true for only the row nearest the bar, ROW_LIFT for both over a captain's Toughness
+-- bar, or the left edge of a boss name that couldn't be moved under the bar (Layout.boss_name_mode).
+-- tab: widget indicator widget
+-- tab: state boss's status state
+-- param: row row key
+-- number: key settings key, which changes each time the status engine resolves the settings
+-- treturn: ?int number of placed indicators, false if nothing was written
 function Layout.apply_boss(widget, state, row, key)
 	local content = widget.content
 
@@ -975,10 +879,7 @@ function Layout.apply_boss(widget, state, row, key)
 	content.healthbars_indicator_active = false
 
 	local style = widget.style
-	-- The bar's left end: slot 1's x at the widget's first write, kept in its content, as a row from
-	-- slot 1 moves slot 1 afterwards. No write before that one moved it: a load before this rule (a hot
-	-- reload keeps the widgets) started a shrunk row above the name at slot 2, so slot 1 stayed where
-	-- the definition has it.
+	-- Slot 1's x at the first write: keep it, as a row that starts at slot 1 can move that slot
 	local left_x = content.healthbars_left_x
 
 	if left_x == nil then
@@ -991,10 +892,8 @@ function Layout.apply_boss(widget, state, row, key)
 	local n = state.n
 	local lift = row == ROW_LIFT
 	local placed, above = 0, false
-	-- The row the placements may shrink in: its first slot (the row nearest the bar's, or the row above
-	-- the name's) and its scale (1: full size, the definition's numbers).
+	-- First slot and scale of the row that may shrink
 	local row_first, scale = COLS + 1, 1
-	-- The slot of the icon with a dark edge.
 	local edge_slot = false
 
 	clear_boss_slots(content, style)
@@ -1010,7 +909,6 @@ function Layout.apply_boss(widget, state, row, key)
 
 		placed, upper, row_first = pack_boss(state.list, n, status.IS_DOT, row == true, place_entry, place_slot)
 
-		-- The name rule takes a number only (the fallback): true and ROW_LIFT never reach it.
 		if row ~= true and row ~= ROW_LIFT and row and left_x and width then
 			above = boss_name_mode(place_slot, placed, upper, left_x, row)
 		end
@@ -1019,8 +917,7 @@ function Layout.apply_boss(widget, state, row, key)
 			row_first, upper = 1, 0
 		end
 
-		-- The row farther from the bar holds the DoTs, at most COLS, which fit the narrowest bar with two
-		-- rows (228) at full size, so it never shrinks (test_layout).
+		-- The farther row never shrinks: it holds at most 8 DoTs, which fit even the narrowest bar with two rows (228)
 		scale = boss_row_scale(placed - upper, width or DEFAULT_ROW_WIDTH)
 
 		if scale ~= 1 then
@@ -1079,10 +976,12 @@ function Layout.apply_boss(widget, state, row, key)
 	return placed
 end
 
--- The icons of a boss bar's effects that are about to end (state.warned) at their brightness at the HUD's
--- time `t` (Layout.pulse), from the colours of the state's last write, which widget holds: call it after
--- Layout.apply_boss, in every frame. Without `alive`, a dying boss, at full brightness, as nobody renews
--- its effects. When a warning ends, the write it causes gives the icon its colour back.
+--- Pulses a boss bar's icons whose effects are about to end. Call it every frame, after Layout.apply_boss.
+-- The write that a warning's end causes gives the icon its colour back.
+-- tab: widget indicator widget, which holds the state's last write
+-- tab: state boss's status state
+-- number: t HUD's time
+-- ?bool: alive whether the boss is alive; the icons of a dying one stay at full brightness, as nobody renews its effects
 function Layout.pulse_boss(widget, state, t, alive)
 	local style, list, warn, warn_slot, colors = widget.style, state.list, state.warn, state.warn_slot, state.shown_color
 
@@ -1102,12 +1001,8 @@ function Layout.pulse_boss(widget, state, t, alive)
 	end
 end
 
--- Hides a boss bar's indicator widget and empties its slots; nil, or a widget without content, is
--- left as it is (but hidden). Returns at once when the widget is hidden and marked inactive already:
--- the last call hid it, or a boss write threw (Layout.apply_boss marks the widget inactive first) on
--- a widget that was hidden before, which may leave slots written. Either way no pass draws (every
--- pass needs the mark), and the next write empties the slots first. The mark makes Layout.apply_boss
--- write the widget again.
+--- Hides a boss bar's indicator widget and empties its slots. The next Layout.apply_boss then writes it again.
+-- ?tab: widget indicator widget, possibly without content
 function Layout.hide_boss(widget)
 	if not widget then
 		return
@@ -1121,6 +1016,7 @@ function Layout.hide_boss(widget)
 		return
 	end
 
+	-- A failed write may have left slots filled here, but no pass draws them and the next write empties them first
 	if widget.visible == false and content.healthbars_indicator_active == false then
 		return
 	end

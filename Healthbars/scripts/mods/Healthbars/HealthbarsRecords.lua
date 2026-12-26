@@ -1,46 +1,9 @@
--- The enemies that Path R's healthbar HUD element tracks. Each one has a pooled entry, which is a
--- candidate (tracked, nothing to show) or a record (a bar that may be visible). A candidate becomes
--- a record when its health or shield changes, or a poll of its DoT and debuff indicators finds one
--- or a change, and goes back after a second with nothing to show.
---
--- The rules a record follows are a port of the world-marker template's update function
--- (HM's template.update_function, HM below): when health is read, the 5 s visibility window
--- and its 0.35 s fade, the line-of-sight fade, the death and post-kill timers and the removal. Each
--- record's bar runs the game's own HudHealthBarLogic, and the bar geometry uses the marker's
--- expressions in the marker's order, so both give the same floats.
---
--- Health is read only where something can change:
--- - a candidate's first read takes its damage so far as the baseline: at once for a unit found by
---   the attach scan or the resync, at the next update for one from the health extension's init
---   hook (Records.spawn);
--- - a candidate is read when an attack report or a death names it (the watch list), and by a
---   sweep that reads every candidate at least every 0.2 s plus a frame (lane B), for changes that
---   come without a report;
--- - a record is read every frame on the host, where a read is a Lua field. On a client, where every
---   read is a game-session field, it is read every 0.1 s (lane A) and in a short window after each
---   attack report.
---
--- A record makes damage numbers by the marker's rules (HealthbarsNumbers.lua), coloured from the
--- health extension's last hit where it has one (the host) and otherwise from the attack reports
--- (a client). A record that goes back to the candidates keeps its numbers as a numbered candidate
--- (the numc list), as a transparent marker keeps its list [src HM:1696-1706]; they carry on when
--- it becomes a record again. A dying record makes its DPS report's text once (death_step). A record
--- with the info label keeps its text (refresh_text), localized once per HUD, and on the host the
--- hit zone it follows (read_zone).
---
--- The DoT and debuff indicators (R3): an entry whose marker would have a status state has one, made
--- in the markers' order with their poll phases; its poll timer runs while the marker's would, in a
--- lane of such states, and a due tick polls the buffs through HealthbarsCore.lua's status engine
--- and writes the entry's slot cache as the marker's writer writes its widget (status_step). As on the
--- marker, a poll whose indicators changed opens the visibility window, and an active indicator keeps
--- the record visible and from going back to the candidates (poll_due, records_pass).
---
--- Nothing here requires a file or reads an engine global at load. Records.new gets the game's
--- functions through `deps`, and ALIVE and HEALTH_ALIVE are read on every call, because the game
--- creates a new ALIVE table for each game session [src position_lookup_manager.lua:40, 44].
--- Labels in comments: [src F:n] confirmed in the source, [inferred] follows from the cited code
--- but was not observed, [hypothesis] still to be checked in the game. HM = 998ccc2's
--- HealthbarMarker.lua, frozen as tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua.
+--- The enemies the healthbar HUD element tracks: whether a healthbar shows, with what values, and when it goes.
+-- An entry is a candidate (nothing to show) or a record (its healthbar may be visible). A health or shield change or a
+-- DoT or debuff makes a candidate a record; after a second with nothing to show it goes back.
+-- Health is read only where it can change: a record every frame on the host and every 0.1 s on a client, a candidate
+-- after an attack report or a death, and by a sweep about every 0.2 s for changes without a report.
+-- HealthbarsRuntime.lua runs it, and the sight, cover and draw files work on its entries.
 
 local Records = {}
 
@@ -55,7 +18,7 @@ local string_find = string.find
 local string_format = string.format
 local type = type
 
--- Entry states.
+--- Entry states: free (in the pool), candidate and record.
 local FREE = 0
 local CAND = 1
 local REC = 2
@@ -64,66 +27,53 @@ Records.FREE = FREE
 Records.CAND = CAND
 Records.REC = REC
 
--- Pool size kept after a detach; it grows only while more enemies are tracked at once. The same
--- for the damage numbers' pool.
+--- Entries and damage numbers that the pools keep after a detach.
 local POOL_KEEP = 64
 local NUMBER_POOL_KEEP = 64
--- Work cap per frame.
+--- Reads of the watch list per frame at most.
 local WATCH_PER_FRAME = 32
--- AttackReportManager's ring [src attack_report_manager.lua:23]. More new entries than the cap in
--- one frame (a long hidden HUD, a burst) are skipped, and the sweep runs at double rate instead.
+--- AttackReportManager's ring. More new reports than RING_MAX_PER_FRAME are skipped, and the sweep speeds up instead.
 local RING_SIZE = 2048
 local RING_MAX_PER_FRAME = 256
--- Lane B reads the candidates in the order they were last read, at a rate of all of them per
--- SWEEP_PERIOD (frame times above SWEEP_MAX_DT count as SWEEP_MAX_DT, so at most a sixth of them per
--- frame, twice that while boosted or without the ring), and also every candidate whose last read
--- is SWEEP_PERIOD old. So no candidate goes unread for longer than SWEEP_PERIOD plus one frame:
--- 0.233 s at 30 fps. In all it reads at most the rate's count or SWEEP_CAP a frame, whichever is
--- more: after the HUD was hidden (a menu, the tactical overlay, a hitch) every candidate is overdue
--- at once, and they are read over the next frames instead of in one. In steady play the overdue
--- reads are the rate's rounding, a few a frame, so the cap holds the bound above.
+--- The sweep reads each candidate again within SWEEP_PERIOD plus one frame, the least recently read first.
+-- A frame reads at most its share or SWEEP_CAP, whichever is more. So after a hidden HUD, when every read is overdue,
+-- they spread over several frames. SWEEP_MAX_DT limits the share of a long frame.
 local SWEEP_PERIOD = 0.2
 local SWEEP_MAX_DT = 1 / 30
 local SWEEP_CAP = 32
--- Lane A on clients: a record is read every PROBE_INTERVAL. An attack report on it reads it every
--- frame for CLIENT_READ_WINDOW, shortened to CLIENT_READ_AFTER_CHANGE once the change is seen.
--- [hypothesis] a report reaches the client before or within 0.35 s of the health field; checked
--- in game (checkpoint B, R-04).
+--- Client only: a record is read every PROBE_INTERVAL, and every frame for CLIENT_READ_WINDOW after an attack report.
+-- Once the change is seen, only for CLIENT_READ_AFTER_CHANGE more.
 local PROBE_INTERVAL = 0.1
 local CLIENT_READ_WINDOW = 0.35
 local CLIENT_READ_AFTER_CHANGE = 0.1
--- Watch checkpoints after a report on a candidate, seconds after the report. The host applies the
--- damage before it writes the report [src attack.lua:391-396], so one read is enough there.
+--- Seconds after an attack report or a death at which a candidate is read.
+-- The host applies the damage before it writes the report, so one read is enough there.
 local HOST_WATCH = { 0 }
 local CLIENT_WATCH = { 0, 0.1, 0.3 }
 local DEATH_WATCH = { 0 }
--- A record with nothing to show goes back to the candidates after this long.
+--- Seconds with nothing to show after which a record becomes a candidate again.
 local HYSTERESIS = 1
--- A gap this long between two updates (the HUD was hidden) may have lapped the ring.
+--- After this many seconds without an update (a hidden HUD) reports may be lost, so the sweep speeds up.
 local GAP_BOOST = 0.5
--- Line of sight: the marker's fade speed [src HM:2681]; a ray result younger than LOS_FRESH is
--- reused when a candidate becomes a record again; a ray without a result after LOS_PENDING_TIMEOUT
--- counts as lost.
+--- Line of sight: the fade per second, how long a ray's result is reused, and when a ray counts as lost.
 local LOS_SPEED = 10
 local LOS_FRESH = 1
 local LOS_PENDING_TIMEOUT = 0.5
--- The marker's defaults for unset settings [src HM:164-170, 236-246].
+--- Seconds: the default post-kill and DPS report durations, and the maximum of both.
 local DEFAULT_POST_KILL = 1
 local DEFAULT_DPS_REPORT = 3
 local MAX_DURATION = 10
--- The bars' width in percent of the template's: the default and the slider's range.
+--- Healthbar width, in percent of the template's.
 local DEFAULT_WIDTH = 100
 local MIN_WIDTH = 50
 local MAX_WIDTH = 150
--- What a healthbar behind other enemies keeps of its strength (#192), in percent: the default and the slider's
--- range.
+--- What a healthbar behind other enemies keeps of its strength, in percent.
 local DEFAULT_COVER_OPACITY = 40
 local MAX_COVER_OPACITY = 90
--- The texts' sizes in percent: the sliders' range.
+--- Range of the text size sliders, in percent.
 local MIN_TEXT_SIZE = 50
 local MAX_TEXT_SIZE = 200
--- The settings of the texts, by kind in HealthbarsDraw.lua's order: damage numbers of normal hits, weakspot hits and
--- critical hits, the DPS report, the info label.
+--- The texts' settings by kind, in the order of HealthbarsDraw.lua's slots.
 local TEXT_SIZE_IDS = {
 	"damage_number_normal_size", "damage_number_weakspot_size", "damage_number_critical_size", "dps_report_size",
 	"info_label_size",
@@ -132,15 +82,17 @@ local TEXT_COLOR_IDS = {
 	"damage_number_normal_color", "damage_number_weakspot_color", "damage_number_critical_color", "dps_report_color",
 	"info_label_color",
 }
--- Attack types that count as the local player's own hit [src attack_settings.lua:21].
+--- Attack types that count as the local player's own hit.
 local OWN_HIT_TYPES = {
 	melee = true,
 	ranged = true,
 }
 
--- The engine's unit lookups, read at every entry point (see the file comment).
+--- ALIVE and HEALTH_ALIVE, fetched again at every spawn and update, as each game session has a new ALIVE table.
 local alive_lookup, health_alive_lookup
 
+--- Fetches ALIVE and HEALTH_ALIVE.
+-- treturn: bool whether both exist
 local function refresh_lookups()
 	alive_lookup = ALIVE
 	health_alive_lookup = HEALTH_ALIVE
@@ -148,33 +100,26 @@ local function refresh_lookups()
 	return alive_lookup ~= nil and health_alive_lookup ~= nil
 end
 
--- ---------------------------------------------------------------------------
--- Entries
--- ---------------------------------------------------------------------------
-
--- Writes every field except `gen`, so a reused entry has the same shape as a new one and references
--- nothing. -1 stands for the marker's nil in the timers.
+--- Resets an entry, except `gen` and the status state and slot cache it keeps for reuse.
+-- Every field needs its place in new_entry too. In the timers -1 means none.
+-- tab: e entry
 local function reset_entry(e)
 	e.state = FREE
 	e.seq = 0
 	e.unit = false
 	e.ext = false
 	e.features = false
-	-- The unit's breed (Records.spawn): its weak spots and armour for the damage numbers and the
-	-- info label.
 	e.breed = false
-	-- Index in cands / recs / watch / seed / numc, 0 = absent.
+	-- Index in cands, recs, watch, seed and numc, 0 = not in it
 	e.ci = 0
 	e.ri = 0
 	e.wi = 0
 	e.si = 0
 	e.ni = 0
-	-- Lane B's list of candidates.
+	-- Neighbours in the sweep's list
 	e.lb_prev = false
 	e.lb_next = false
-	-- Health: the unit's own max health, read once, and the damage at the last read, capped at it.
-	-- damage0 is the damage at the first read, which the DPS report leaves out (HM's
-	-- content.damage_taken_at_enter [src HM:874, 1357-1364]).
+	-- damage is the last read, capped at max_health; damage0 is the first, which the DPS report leaves out
 	e.seeded = false
 	e.max_health = 0
 	e.damage = 0
@@ -182,7 +127,7 @@ local function reset_entry(e)
 	e.probe_t = 0
 	e.shielded = false
 	e.shield = -1
-	-- The shield's maximum, once read (0 = not yet).
+	-- 0 = not read yet
 	e.shield_max = 0
 	e.shield_frac = 0
 	e.watch_offsets = HOST_WATCH
@@ -192,17 +137,15 @@ local function reset_entry(e)
 	e.read_until = -1
 	e.next_probe = 0
 	e.died_seen = false
-	-- An attack report of the local player's own melee or ranged hit, for HealthbarsSight.
+	-- An own melee or ranged hit, for HealthbarsSight.lua
 	e.rep_local = false
-	-- The time of the last one, and the fade behind other enemies (HealthbarsCover.lua).
+	-- The time of the last one, and the fade behind other enemies (HealthbarsCover.lua)
 	e.own_t = -1000
 	e.cov = false
 	e.cov_p = 0
 	e.cov_run = 0
 	e.cov_look = -1
-	-- The bar: its HudHealthBarLogic (from the first promotion on), the health it was last given
-	-- (-1 before), the last fractions it gave, its width and left end (fit_width) and HM's geometry, in
-	-- UI units.
+	-- The bar in UI units: its logic, the last health given to that (-1 = none), fractions, width, left end, geometry
 	e.logic = false
 	e.logic_health = -1
 	e.fh = 1
@@ -217,7 +160,7 @@ local function reset_entry(e)
 	e.off_b = 0
 	e.off_cap = 0
 	e.w_s = 0
-	-- Visibility: window = content.visibility_delay, fade = content.fade_delay.
+	-- Seconds left: window after a change, fade after the window; remove_t, pk_t (post-kill) and dps_t once it is dying
 	e.window = -1
 	e.fade = -1
 	e.vis = 0
@@ -233,7 +176,7 @@ local function reset_entry(e)
 	e.pk_visible = true
 	e.remove = false
 	e.quiet_t = 0
-	-- Line of sight, written by HealthbarsSight; los_t = time of the last result, -1 = none.
+	-- Line of sight, with HealthbarsSight.lua: los fades from 0 to 1, los_t is the time of the last result, -1 = none
 	e.los = 0
 	e.los_on = false
 	e.los_blocked = false
@@ -242,7 +185,7 @@ local function reset_entry(e)
 	e.los_pend_t = 0
 	e.los_t = -1
 	e.los_stale = false
-	-- Projection cache, written by HealthbarsDraw.
+	-- Written by HealthbarsDraw.lua: head node (0 = not looked up), anchor, squared distance, place on the screen
 	e.node = 0
 	e.in_view = false
 	e.ax = 0
@@ -254,17 +197,11 @@ local function reset_entry(e)
 	e.pa = 0
 	e.place = 0
 	e.unlisted = false
-	-- A client's colours for the next damage number, from the attack reports with damage since the
-	-- last health change (on_report): the last one's weak spot, the critical hits of its poll OR'd,
-	-- and that poll's time (-1 = none). The host keeps none: hit_colour reads its health extension.
+	-- A client's colours for the next damage number, from the attack reports; hit_t is their time, -1 = none
 	e.hit_ws = false
 	e.hit_crit = false
 	e.hit_t = -1
-	-- R2's texts. The damage numbers: whether the entry makes them, the newest (a list linked
-	-- through the numbers, newest first), how many, and whether the next damage starts a new one
-	-- (HM's content.add_on_next_number). The info label: its text (false = none), whether it follows
-	-- the hit zone, and the zone of the last hit (false = HM's default). trev is the settings
-	-- revision the flags were taken at; dps_text the DPS report's text while it shows (death_step).
+	-- Texts: num_head is the newest damage number, label false without a text, trev the flags' settings revision
 	e.nums_on = false
 	e.num_head = false
 	e.n_num = 0
@@ -274,12 +211,8 @@ local function reset_entry(e)
 	e.zone = false
 	e.trev = -1
 	e.dps_text = false
-	-- R3's DoT and debuff indicators. status: the entry's status state (HealthbarsStatus.lua) while it
-	-- has one. spare: a state of an earlier life, and grid: the slot cache (Layout.write_overhead),
-	-- both kept with the pooled entry, so a reused entry allocates neither. g_n: the cache's slots that
-	-- draw something; g_act: the state shows an indicator; had: HM's marker._had_active_debuff. combo
-	-- and g_row: HM's categories and label row (grid_flags). li and bi: the index in the poll lane
-	-- and in the births, 0 = absent.
+	-- DoTs and debuffs: spare is a status state from an earlier life, grid the slot cache, g_n its slots that draw.
+	-- g_act: an indicator is active; had: one was in the last records_pass; li, bi: index in the poll lane and births
 	e.status = false
 	e.spare = e.spare or false
 	e.grid = e.grid or false
@@ -292,8 +225,9 @@ local function reset_entry(e)
 	e.bi = 0
 end
 
--- The constructor lists every field that reset_entry writes, so the table gets its shape at
--- creation.
+--- Creates an entry. The constructor lists every field, so the table gets its final size at once.
+-- tab: st records state
+-- treturn: tab entry
 local function new_entry(st)
 	local e = {
 		state = FREE, gen = 0, seq = 0, unit = false, ext = false, features = false, breed = false,
@@ -324,12 +258,9 @@ end
 
 Records.reset_entry = reset_entry
 
--- ---------------------------------------------------------------------------
--- Containers. cands, watch and seed are dense with swap-remove; recs is dense and sorted by seq.
--- ---------------------------------------------------------------------------
-
--- Candidates are in `cands` (dense, swap-remove) and in a list from the least recently read
--- (lb_head) to the most recently read (lb_tail), which lane B reads from the head.
+--- Appends a candidate to the sweep's list, which runs from the least to the most recently read.
+-- tab: st records state
+-- tab: e candidate
 local function lb_push(st, e)
 	local tail = st.lb_tail
 
@@ -345,6 +276,9 @@ local function lb_push(st, e)
 	st.lb_tail = e
 end
 
+--- Takes a candidate out of the sweep's list.
+-- tab: st records state
+-- tab: e candidate
 local function lb_unlink(st, e)
 	local prev, next_e = e.lb_prev, e.lb_next
 
@@ -364,7 +298,9 @@ local function lb_unlink(st, e)
 	e.lb_next = false
 end
 
--- A candidate was read: to the end of lane B's list.
+--- Moves a candidate that was just read to the end of the sweep's list.
+-- tab: st records state
+-- tab: e entry, ignored unless it is a candidate
 local function lb_touch(st, e)
 	if e.ci > 0 and st.lb_tail ~= e then
 		lb_unlink(st, e)
@@ -372,6 +308,9 @@ local function lb_touch(st, e)
 	end
 end
 
+--- Adds an entry to the candidates.
+-- tab: st records state
+-- tab: e entry
 local function push_cand(st, e)
 	local n = st.n_cands + 1
 
@@ -381,6 +320,9 @@ local function push_cand(st, e)
 	lb_push(st, e)
 end
 
+--- Removes a candidate. The last one takes its place.
+-- tab: st records state
+-- tab: e candidate
 local function remove_cand(st, e)
 	local cands = st.cands
 	local i = e.ci
@@ -399,6 +341,9 @@ local function remove_cand(st, e)
 	lb_unlink(st, e)
 end
 
+--- Takes an entry off the watch list. The last one takes its place.
+-- tab: st records state
+-- tab: e entry
 local function remove_watch(st, e)
 	local watch = st.watch
 	local i = e.wi
@@ -416,7 +361,9 @@ local function remove_watch(st, e)
 	e.wi = 0
 end
 
--- The seed list is a stack: the top (index n_seed) is seeded first.
+--- Adds a candidate to the seed list, where it waits for its first read.
+-- tab: st records state
+-- tab: e candidate
 local function push_seed(st, e)
 	local n = st.n_seed + 1
 
@@ -425,6 +372,9 @@ local function push_seed(st, e)
 	e.si = n
 end
 
+--- Takes a candidate off the seed list. The last one takes its place.
+-- tab: st records state
+-- tab: e candidate
 local function remove_seed(st, e)
 	local seed = st.seed
 	local i = e.si
@@ -442,8 +392,9 @@ local function remove_seed(st, e)
 	e.si = 0
 end
 
--- Candidates that kept live damage numbers from their time as a record. Dense with swap-remove,
--- like the watch list; e.ni is the index, 0 = not listed.
+--- Lists a candidate that kept damage numbers from its time as a record.
+-- tab: st records state
+-- tab: e candidate
 local function push_numc(st, e)
 	local n = st.n_numc + 1
 
@@ -452,6 +403,9 @@ local function push_numc(st, e)
 	e.ni = n
 end
 
+--- Takes a candidate off the list of those with damage numbers. The last one takes its place.
+-- tab: st records state
+-- tab: e candidate
 local function remove_numc(st, e)
 	local numc = st.numc
 	local i = e.ni
@@ -469,9 +423,9 @@ local function remove_numc(st, e)
 	e.ni = 0
 end
 
--- Inserts a record in seq order: the order of the draw calls and of the first rays, and without the draw's
--- st.nearest also the one in which bars overlap, as markers overlap in their insertion order [src
--- hud_element_world_markers.lua:543-548]. O(records), at event rate.
+--- Inserts a record by seq, its spawn order, in which the draw calls and the first rays go.
+-- tab: st records state
+-- tab: e entry
 local function insert_rec(st, e)
 	local recs = st.recs
 	local seq = e.seq
@@ -494,7 +448,9 @@ local function insert_rec(st, e)
 	st.n_recs = st.n_recs + 1
 end
 
--- Removes a record and keeps the order. Inside the records pass the pass drops it instead.
+--- Removes a record and keeps the order. Within records_pass it only marks it, and the pass drops it.
+-- tab: st records state
+-- tab: e record
 local function remove_rec(st, e)
 	if st.in_pass then
 		e.ri = 0
@@ -517,13 +473,10 @@ local function remove_rec(st, e)
 	e.ri = 0
 end
 
--- R3's poll lane: the entries whose state's poll timer runs, that is whose marker's gate is open
--- (lane_sync), with their states and the states' timers beside them. Dense, swap-remove. While a
--- state is in the lane its timer is lane_t's, not its `timer` field's, so a tick that is not due
--- reads one array and no entry or state: in the game a state's first read in a frame misses the
--- CPU's caches [inferred: performance report 7.19]. A timer joins with the state's field and goes
--- back into it when it leaves, where it stands still, as the marker's timer does while its gate is
--- closed: the same floats either way. Records.status_timer reads the current one.
+--- Adds an entry to the poll lane, the status states whose poll timer runs.
+-- There the timer is in st.lane_t, not in the state, so a tick that isn't due reads neither entry nor state.
+-- tab: st records state
+-- tab: e entry with a status state
 local function lane_add(st, e)
 	local n = st.n_lane + 1
 	local status = e.status
@@ -535,6 +488,9 @@ local function lane_add(st, e)
 	e.li = n
 end
 
+--- Takes an entry out of the poll lane and gives its state the timer back.
+-- tab: st records state
+-- tab: e entry in the lane
 local function lane_remove(st, e)
 	local lane_e, lane_s, lane_t = st.lane_e, st.lane_s, st.lane_t
 	local i = e.li
@@ -558,7 +514,9 @@ local function lane_remove(st, e)
 	e.li = 0
 end
 
--- R3's births: entries whose state is made in the next status step, in seq order (born_step).
+--- Queues an entry for a status state, which the next born_step creates.
+-- tab: st records state
+-- tab: e entry
 local function born_add(st, e)
 	local n = st.n_born + 1
 
@@ -569,11 +527,10 @@ local function born_add(st, e)
 	e.bi = n
 end
 
--- An entry released before its birth (Records.drop takes the birth out first). The marker made its
--- state at its first update, before its death branch [src HM:1386-1391, 1590], if it ran that
--- update: its unit in ALIVE, not flagged for removal, its breed on [src
--- hud_element_world_markers.lua:296-330; HM:1308-1318]. Then the birth becomes a burn, which takes
--- the phase the marker's state took (born_step); otherwise it takes none.
+--- Turns the queued birth of a released entry into a burn, which only uses up its poll phase.
+-- If the unit is gone, flagged for removal or turned off, it uses up none.
+-- tab: st records state
+-- tab: e entry with a queued birth
 local function born_release(st, e)
 	local i = e.bi
 	local alive = alive_lookup
@@ -583,8 +540,10 @@ local function born_release(st, e)
 	e.bi = 0
 end
 
--- The entries whose slot cache draws something (st.n_gdraw), and those whose marker had an active
--- indicator (st.n_had), kept with the field.
+--- Sets how many slots of an entry draw something, and keeps the count of entries that have any.
+-- tab: st records state
+-- tab: e entry
+-- int: n slots
 local function set_g_n(st, e, n)
 	if e.g_n > 0 then
 		if n == 0 then
@@ -597,6 +556,10 @@ local function set_g_n(st, e, n)
 	e.g_n = n
 end
 
+--- Sets whether an entry had an active indicator, and keeps the count of those entries.
+-- tab: st records state
+-- tab: e entry
+-- bool: had
 local function set_had(st, e, had)
 	if e.had ~= had then
 		e.had = had
@@ -604,10 +567,10 @@ local function set_had(st, e, had)
 	end
 end
 
--- Releases an entry: out of every container, generation + 1 (HealthbarsSight ignores a ray result
--- of an older generation), its damage numbers back into their pool, every reference cleared, back
--- into the pool. Its status state is made as new without a breed and kept with the slot cache for
--- its next life, the cache emptied [src HealthbarsStatus.lua:1201-1221].
+--- Releases an entry from every container into the pool, with its damage numbers.
+-- A new gen makes HealthbarsSight.lua ignore a late ray. The status state and the slot cache stay for reuse.
+-- tab: st records state
+-- tab: e entry
 local function release(st, e)
 	if e.ri > 0 then
 		remove_rec(st, e)
@@ -668,6 +631,9 @@ local function release(st, e)
 	st.n_releases = st.n_releases + 1
 end
 
+--- Takes an entry from the pool or creates one.
+-- tab: st records state
+-- treturn: tab entry
 local function take_entry(st)
 	local n = st.n_pool
 
@@ -683,13 +649,12 @@ local function take_entry(st)
 	return new_entry(st)
 end
 
--- ---------------------------------------------------------------------------
--- Bar
--- ---------------------------------------------------------------------------
-
--- HM's bar geometry from HudHealthBarLogic's fractions, with HM's expressions in HM's order, so the
--- floats match [src HM:2632-2655]. health_max is left out: HM passes no max progress, so its width
--- is always 0 [src HM:2628; hud_health_bar_logic.lua:42, 57].
+--- Computes the bar's geometry from its fractions.
+-- Keep the expressions and their order: the parity test wants the same floats as the former world marker's.
+-- tab: st records state
+-- tab: e entry
+-- number: fh health fraction
+-- number: fg ghost fraction
 local function layout(st, e, fh, fg)
 	local W, left = e.W, e.fill_x
 	local w_h = W * fh
@@ -705,17 +670,13 @@ local function layout(st, e, fh, fg)
 	e.off_g = left + w_h
 	e.w_b = w_b
 	e.off_b = left + W - w_b
-	-- HM adds the bar's half width: minus its left end.
 	e.off_cap = -(W - W * fh) + st.half_cap - left
 end
 
--- Entry `e`'s bar width: its enemy's own (features.width_percent, Healthbars.lua's cache_breed_features)
--- while bars can show, else the General tab's. At a new one also what the old one leaves outdated: the
--- bar's geometry, which is only computed when the health animates, so it is computed again from the
--- fractions kept with it (a settled bar, a dead one in its post-kill display, a candidate that was a
--- record), and the indicators' slots, which their next write puts on the new grid (-1 is a new
--- state's revision: not written yet). The bar logic, the timers and the visibility know nothing of
--- the width, and the shield line takes it in every records pass.
+--- Sets an entry's bar width: the enemy's own while bars can show, else the general one.
+-- A new width also recomputes the geometry, which otherwise only follows the health, and has the slots placed again.
+-- tab: st records state
+-- tab: e entry
 local function fit_width(st, e)
 	local cfg = st.cfg
 	local W = st.base_w * (cfg.show_bar and e.features.width_percent or cfg.width_percent) / 100
@@ -738,25 +699,27 @@ local function fit_width(st, e)
 	end
 end
 
--- The marker's health percentage [src HM:2307].
+--- Returns an entry's health as a share of its maximum.
+-- tab: e entry
+-- treturn: number 0 to 1
 local function health_fraction(e)
 	local max_health = e.max_health
 
 	return max_health > 0 and math_max(0, 1 - e.damage / max_health) or 0
 end
 
--- ---------------------------------------------------------------------------
--- Texts: the DPS report
--- ---------------------------------------------------------------------------
-
--- The DPS report's text as HM's logic pass makes it [src HM:592-604]: the damage dealt while the
--- marker existed (`dealt`) per second from the first damage to the death (`elapsed`), or all of it
--- when that took 1 s or less, through `format_dps`.
+--- Makes the DPS report's text: damage per second, or all of the damage if it took 1 s or less.
+-- func: format_dps makes the text of a number
+-- number: elapsed seconds from the first damage to the death
+-- number: dealt damage while the enemy was tracked
+-- treturn: string
 local function dps_text_of(format_dps, elapsed, dealt)
 	return format_dps(elapsed > 1 and dealt / elapsed or dealt)
 end
 
--- HM's format, whose %d truncates [src HM:601].
+--- Makes a DPS text. %d cuts off the decimals.
+-- number: dps
+-- treturn: string
 local function format_dps(dps)
 	return string_format("%d DPS", dps)
 end
@@ -764,15 +727,11 @@ end
 Records.dps_text_of = dps_text_of
 Records.format_dps = format_dps
 
--- ---------------------------------------------------------------------------
--- The health extension
--- ---------------------------------------------------------------------------
-
--- The entry's health extension while it is still the unit's, or nil. A removed extension is deleted,
--- after which a method call, or a read of any field it does not hold itself, raises an error
--- [src script_unit.lua:76-87; class.lua:5-11, 86-95]; a client's unit can lose it before its death
--- is read (health_gone).
--- ScriptUnit.has_extension is two table reads [src script_unit.lua:37-41, 61].
+--- Returns an entry's health extension while it is still the unit's.
+-- A removed one is deleted, and calling it or reading a field it doesn't have raises an error.
+-- tab: st records state
+-- tab: e entry
+-- treturn: ?tab health extension
 local function live_ext(st, e)
 	local ext = e.ext
 
@@ -783,14 +742,10 @@ local function live_ext(st, e)
 	return nil
 end
 
--- ---------------------------------------------------------------------------
--- Texts: the info label
--- ---------------------------------------------------------------------------
-
--- The text for loc key `key`, as HM's _localize_or_fallback with the fallback "" gives it [src
--- HM:249-260], or false where that is "": no key, an empty key, or a text Localize leaves empty or
--- unlocalized. Kept per key for the HUD (the cache is emptied at Records.bind), as HM localizes an
--- enemy's name once per marker [src HM:896].
+--- Localizes a key for the info label, once per HUD.
+-- tab: st records state
+-- ?string: key
+-- treturn: ?string text, false without a key or a translation
 local function label_of(st, key)
 	if not key or key == "" then
 		return false
@@ -812,9 +767,10 @@ local function label_of(st, key)
 	return text
 end
 
--- The armour type label of entry `e` [src HM:312-323]: the breed's armour type, or its armour for
--- the zone of the last hit (the default zone without one) where the breed has armour by hit zone,
--- by the armour types' loc keys.
+--- Returns the text of an entry's armour type, by the zone of the last hit where the breed's armour depends on it.
+-- tab: st records state
+-- tab: e entry
+-- treturn: ?string text, false for none
 local function armour_label(st, e)
 	local breed = e.breed
 	local armor_type = breed.armor_type
@@ -831,8 +787,11 @@ local function armour_label(st, e)
 	return label_of(st, armor_type and st.loc_keys[armor_type] or "")
 end
 
--- The info label's text of entry `e` with the label on [src HM:305-324]: the enemy's name, or with
--- full debug or the armour type mode its armour type.
+--- Returns the info label's text: the enemy's name or its armour type.
+-- tab: st records state
+-- tab: e entry
+-- bool: full_debug whether everything shows (Psykhanium), which always means the armour type
+-- treturn: ?string text, false for none
 local function label_text(st, e, full_debug)
 	if not full_debug and e.features.info_label_content == st.label_name_mode then
 		return label_of(st, e.breed.display_name)
@@ -843,8 +802,10 @@ end
 
 Records.label_text = label_text
 
--- The zone of the last hit, `zone` (false: none named), as HM keeps it in last_hit_zone_name; a
--- label that follows it takes it at once.
+--- Keeps the zone of the last hit and updates a label that follows it.
+-- tab: st records state
+-- tab: e entry
+-- ?string: zone false if the hit named none
 local function set_zone(st, e, zone)
 	if zone ~= e.zone then
 		e.zone = zone
@@ -855,22 +816,20 @@ local function set_zone(st, e, zone)
 	end
 end
 
--- The zone from a live health extension (nil: none), once a hit with an owner set its last
--- damaging unit, as HM reads it in every update while it needs it [src HM:1436-1439]. Only the
--- host's hits set it [src husk_health_extension.lua:105-126]: a client's zone stays false, HM's
--- default "center_mass".
+--- Reads the zone of the last hit. Only the host has one; a client stays with the default, center_mass.
+-- tab: st records state
+-- tab: e entry
+-- ?tab: ext live health extension
 local function read_zone(st, e, ext)
 	if ext and ext:last_damaging_unit() then
 		set_zone(st, e, ext:last_hit_zone_name() or false)
 	end
 end
 
--- ---------------------------------------------------------------------------
--- Texts: the damage numbers' and the label's flags, the numbers' colours
--- ---------------------------------------------------------------------------
-
--- Whether entry `e` makes damage numbers: HM's show_damage_numbers [src HM:1326-1327], once the
--- renderer draws them (st.draws_numbers). cfg.show_numbers already holds full debug.
+--- Returns whether an entry makes damage numbers.
+-- tab: st records state
+-- tab: e entry
+-- treturn: bool
 local function numbers_on(st, e)
 	local cfg = st.cfg
 
@@ -878,13 +837,10 @@ local function numbers_on(st, e)
 		(cfg.full_debug or e.features.show_damage_numbers == true) or false
 end
 
--- A record's text flags, taken again when the settings revision moved (Records.update) or at a
--- promotion, never per frame: nothing they read changes in between but at the post-kill hide,
--- which writes its own result, and the hit zone, which read_zone keeps. Numbers turned off are
--- cleared, as HM clears them at its next update [src HM:1333-1335]; nothing comes back when they
--- are turned on again. The info label: HM's show_info_label and its mode [src HM:1329-1331], once
--- the renderer draws it (st.draws_labels); a label that follows the hit zone takes the zone as it
--- is now.
+--- Takes a record's text flags and label from the settings, and clears numbers that were turned off.
+-- Runs after a settings change, which a candidate catches up on at its promotion, never per frame.
+-- tab: st records state
+-- tab: e record
 local function refresh_text(st, e)
 	local nums = numbers_on(st, e)
 
@@ -917,13 +873,10 @@ local function refresh_text(st, e)
 	e.trev = cfg.rev
 end
 
--- The DoT and debuff indicators' flags of entry `e`, as HM's update takes them [src HM:1320-1342,
--- 1385]: combo, the categories shown on the enemy (2 for the DoTs plus 1 for the debuffs), and g_row,
--- the info label's row above the bar (use_armour_slot_offset). Both are off once the post-kill hide
--- ran (pk_visible false). cfg.show_label holds full debug, as _feature_enabled does. The row follows
--- the label's flag, not e.label, which is false for an empty or unlocalized text (label_of): the
--- marker's rows move anyway. Taken at the spawn, in the revision step and at the post-kill hide,
--- never per frame: nothing they read changes in between.
+--- Takes an entry's flags for the DoT and debuff indicators from the settings.
+-- combo: 2 for the DoTs plus 1 for the debuffs. g_row: the rows make room for the info label, even for an empty one.
+-- tab: st records state
+-- tab: e entry
 local function grid_flags(st, e)
 	if e.pk_visible then
 		local features, cfg = e.features, st.cfg
@@ -940,12 +893,13 @@ end
 
 Records.grid_flags = grid_flags
 
--- A damage number's weak spot and critical flags, as HM takes them [src HM:1427-1452]: from the
--- health extension once a hit with an owner set its last damaging unit (the host's; a client's is
--- never set [src husk_health_extension.lua:105-126]), the weak spot by the zone of that hit; else
--- from the attack reports since the last health change (on_report, the hook's cache in HM); else
--- white. The extension's zone is kept, for the info label (set_zone). `ext` is a live extension or
--- nil.
+--- Returns a damage number's colour flags and keeps the hit zone for the label.
+-- They come from the health extension on the host, from the reports since the last health change on a client.
+-- tab: st records state
+-- tab: e entry
+-- ?tab: ext live health extension
+-- treturn: bool whether it hit a weakspot
+-- treturn: bool whether it was critical
 local function hit_colour(st, e, ext)
 	if ext and ext:last_damaging_unit() then
 		local zone = ext:last_hit_zone_name() or false
@@ -962,24 +916,12 @@ local function hit_colour(st, e, ext)
 	return false, false
 end
 
--- ---------------------------------------------------------------------------
--- Triggers, promotion, demotion
--- ---------------------------------------------------------------------------
-
--- A candidate becomes a record. Its bar starts settled at the health before this change: a new
--- HudHealthBarLogic skips the animation of its first update [src hud_health_bar_logic.lua:32,
--- 81-87, 214-215]. The same frame's records pass then gives it the new health, so the bar animates
--- as a marker's bar that has lived since spawn [inferred hud_health_bar_logic.lua:41-75].
---
--- The logic is created at the first promotion, at event rate, and kept until the entry is
--- released. A record that comes back continues with it, settled where it stopped, as the marker's
--- logic would be; this also keeps a ghost that stuck above the health (a small hit during the
--- ghost's animation) [src hud_health_bar_logic.lua:58-71]. Initialising it again would not reset
--- it: init() keeps _bar_progress [src hud_health_bar_logic.lua:14-33].
---
--- A numbered candidate's numbers carry on as the record's. The text flags are taken again when the
--- settings changed since, as the revision pass takes only the records', before trigger_damage adds
--- a number.
+--- Makes a candidate a record.
+-- A new bar starts settled at the health before the change, so this frame's update animates the change.
+-- Its logic is kept until the release, as another init would not reset it.
+-- tab: st records state
+-- tab: e candidate
+-- number: t current time
 local function promote(st, e, t)
 	remove_cand(st, e)
 
@@ -998,7 +940,7 @@ local function promote(st, e, t)
 	insert_rec(st, e)
 	e.state = REC
 	e.quiet_t = 0
-	-- Lane A's first read, spread over 0.1 s by seq.
+	-- A client's first read, spread over 0.1 s
 	e.next_probe = t + PROBE_INTERVAL * (e.seq % 10 + 1) * 0.1
 
 	if not e.logic then
@@ -1011,22 +953,13 @@ local function promote(st, e, t)
 		local fh, fg = logic:animated_health_fractions()
 
 		layout(st, e, fh, fg)
-		-- The update above gave fractions, so the records pass updates the logic at least once more.
+		-- That update gave fractions, so the logic isn't settled yet
 		e.logic_health = health
 		e.settled = false
 	end
 
-	-- Line of sight. A result younger than LOS_FRESH is kept. Without a result, "settle" hides the
-	-- bar until the first one and then snaps to it; "fade" treats the pending ray as clear and fades
-	-- in, as markers do [src HM:2677-2688; hud_element_world_markers.lua:824-826].
-	--
-	-- An older result is no better than none under "settle": a candidate gets no rays, so the enemy
-	-- may have gone behind a wall, or come out, since. A marker in view keeps casting while its bar
-	-- is transparent [src hud_element_world_markers.lua:345, 485-489; HM:2677-2688], so its value is
-	-- current when the bar comes back; the old value would instead flash the bar through a new wall
-	-- for about 0.1 s, or hide a bar now in clear view as long. So the record hides until its new
-	-- result, which the stale flag asks HealthbarsSight for first. "fade" keeps the old value until
-	-- then, as a marker coming back on screen does [inferred hud_element_world_markers.lua:832-859].
+	-- A candidate gets no rays, so an older result may be wrong by now. "settle" hides the bar until the next result,
+	-- "fade" goes on from the old value, or fades in without one
 	local los_t = e.los_t
 
 	if los_t >= 0 and t - los_t < LOS_FRESH then
@@ -1052,11 +985,11 @@ local function promote(st, e, t)
 	st.n_promotions = st.n_promotions + 1
 end
 
--- Opens the 5 s window, as HM sets content.visibility_delay [src HM:2323, 2561]. A window that
--- opens on a record whose last ray result is old asks HealthbarsSight for a new one. A record that
--- showed nothing last frame (quiet, in its hysteresis second) got no rays either, so under "settle"
--- it hides until that result, as at promotion. One that is still fading out keeps its value: it
--- was in the ray lists while it showed.
+--- Opens the 5 s window in which a healthbar shows.
+-- A record that showed nothing got no rays, so under "settle" an old result hides it until the next one.
+-- tab: st records state
+-- tab: e record
+-- number: t current time
 local function open_window(st, e, t)
 	if e.window < 0 then
 		local los_t = e.los_t
@@ -1075,11 +1008,13 @@ local function open_window(st, e, t)
 	e.quiet_t = 0
 end
 
--- A health change. An increase makes a damage number of the increase, rounded up, as HM's update
--- does [src HM:1460-1505]; a kill's is the health that was left (health_gone). Without one, a label
--- that follows the hit zone reads it (the number's colours read it too). A caller with a live unit
--- has checked its extension; a dying entry's may be gone (live_ext). Every change uses up the attack
--- reports' colours, as HM clears the hook's cache [src HM:1516-1518].
+--- Handles changed health: a candidate becomes a record, the window opens and new damage makes a damage number.
+-- Uses up the attack reports' colours. A dying entry's health extension may be gone, so it is looked up again.
+-- tab: st records state
+-- tab: e entry
+-- number: damage damage taken so far
+-- number: t current time
+-- number: dt frame time
 local function trigger_damage(st, e, damage, t, dt)
 	if e.state == CAND then
 		promote(st, e, t)
@@ -1113,13 +1048,16 @@ local function trigger_damage(st, e, damage, t, dt)
 
 	e.hit_t = -1
 
-	-- The DPS report spans first damage to death [src HM:2608-2613].
 	if not e.damage_started then
 		e.damage_started = true
 		e.damage_started_t = t - dt
 	end
 end
 
+--- Handles a changed shield: a candidate becomes a record and the window opens.
+-- tab: st records state
+-- tab: e entry
+-- number: t current time
 local function trigger_shield(st, e, t)
 	if e.state == CAND then
 		promote(st, e, t)
@@ -1128,10 +1066,10 @@ local function trigger_shield(st, e, t)
 	open_window(st, e, t)
 end
 
--- A record goes back to the candidates (inside the records pass, which drops it from recs). It
--- keeps its damage, shield, bar logic and geometry, head node, and line of sight with its age. One
--- with damage numbers keeps them and num_next, as a transparent marker keeps its list and
--- add_on_next_number [src HM:1490-1495, 1689-1706], and becomes a numbered candidate.
+--- Makes a record a candidate again. It keeps its bar, its line of sight and its damage numbers.
+-- Only for records_pass, which takes it out of recs.
+-- tab: st records state
+-- tab: e record
 local function demote(st, e)
 	e.ri = 0
 	e.state = CAND
@@ -1148,24 +1086,21 @@ local function demote(st, e)
 	end
 end
 
--- ---------------------------------------------------------------------------
--- Reads
--- ---------------------------------------------------------------------------
-
+--- Returns whether an entry shows a DPS report.
+-- tab: st records state
+-- tab: e entry
+-- treturn: bool
 local function entry_show_dps(st, e)
 	local cfg = st.cfg
 
 	return cfg.show_dps and (cfg.full_debug or e.features.show_dps == true)
 end
 
--- Whether a dying candidate would draw anything as a record: for the post-kill time its bar while
--- the bar is on [src HM:2271-2272, 2700-2708], its kill number while the numbers are on and its
--- info label while the label is on (they show as long as the post-kill hide has not cleared them,
--- refresh_text [src HM:1326-1330, 372-378]), and its DoT and debuff indicators while one is enabled
--- in its categories; its DPS report for the report's time. The texts and the indicators count once
--- the renderer draws or keeps them (st.draws_numbers, draws_labels, draws_status, draws_dps).
--- Without that, a record kept for the report alone would run its bar logic, timers and fades for
--- the report's time (3 s by default) with nothing on screen, for every one-shot kill.
+--- Returns whether a dying candidate would show anything as a record.
+-- Without this check a one-shot kill could run a record through the post-kill time with nothing on screen.
+-- tab: st records state
+-- tab: e candidate
+-- treturn: bool
 local function death_draws(st, e)
 	local cfg = st.cfg
 
@@ -1185,8 +1120,6 @@ local function death_draws(st, e)
 			return true
 		end
 
-		-- The DoT and debuff indicators: the marker polls the corpse and shows what it finds while
-		-- its post-kill UI shows [src HM:1321-1324, 1385-1414].
 		if st.draws_status then
 			local combo = e.combo
 
@@ -1199,17 +1132,12 @@ local function death_draws(st, e)
 	return st.draws_dps and cfg.dps_dur > 0 and entry_show_dps(st, e) == true
 end
 
--- The shield, read as HM reads it [src HM:379-409]. A change against an earlier valid read opens
--- the window [src HM:2319-2327]. An invalid read hides the shield line but keeps the value for the
--- next comparison, as HM does.
---
--- The maximum is read once: the shield extension writes shield_max_health when it is created and
--- never again [src minion_shield_extension.lua:38, 152-173], so a valid value is kept on the entry
--- (an invalid one is read again next time). The current value stays a game-object read on both
--- peers, as HM's: shield_health is written only when the shield takes damage
--- [src minion_shield_extension.lua:163], so until then it holds the network config's default,
--- which the Lua source doesn't show, and MinionShieldExtension:current_health() on the host
--- [src minion_shield_extension.lua:80-82] might differ from what the marker reads [hypothesis].
+--- Reads the shield. A change opens the window; an invalid read keeps the old value for the next comparison.
+-- The maximum never changes, so it is read once. The host reads the game object too: before the first damage the
+-- shield extension's value may be another one.
+-- tab: st records state
+-- tab: e entry
+-- number: t current time
 local function read_shield(st, e, t)
 	local session_manager = st.session_manager
 	local unit_spawner = st.unit_spawner
@@ -1241,9 +1169,10 @@ local function read_shield(st, e, t)
 	end
 end
 
--- The baseline: the unit's own max health, read once (HM:368-377), the damage so far and the
--- shield. Damage the unit took before this read is not shown as a hit, as a marker's first update
--- takes it over [src HM:2310-2317].
+--- Takes an entry's first read as its baseline, so damage from before it shows no hit.
+-- tab: st records state
+-- tab: e candidate
+-- number: t current time
 local function seed_read(st, e, t)
 	if e.si > 0 then
 		remove_seed(st, e)
@@ -1272,13 +1201,13 @@ local function seed_read(st, e, t)
 	st.n_seeds = st.n_seeds + 1
 end
 
--- HEALTH_ALIVE is nil: the unit died, or its health extension went away. It is a death when
--- unit_died named the unit, the extension is still the one tracked (the host keeps it after
--- kill [src health_extension.lua:232-246], a client until the unit goes [src health_system.lua:
--- 53-61, 71-84]), or the death manager owns the unit (a client whose unit lost the extension
--- before the is_dead field arrived [src minion_death_manager.lua:192;
--- unit_spawner_manager.lua:888-900]). Anything else left without a death (despawn_on_death, a
--- deleted unit) and is released at once. No health getter runs here.
+--- Handles a unit that left HEALTH_ALIVE: its entry starts dying, or goes at once if it didn't die or shows nothing.
+-- It died if unit_died named it, it still has the tracked health extension, or the death manager owns it.
+-- Never call a health getter here, as the extension may be gone.
+-- tab: st records state
+-- tab: e entry
+-- number: t current time
+-- number: dt frame time
 local function health_gone(st, e, t, dt)
 	local unit = e.unit
 	local has_extension = st.has_extension
@@ -1296,8 +1225,6 @@ local function health_gone(st, e, t, dt)
 		return
 	end
 
-	-- A candidate that would draw nothing is not promoted (death_draws). With post-kill 0 and no
-	-- DPS report this also leaves out the two frames in which a marker still shows such a dead bar.
 	if e.state == CAND and not death_draws(st, e) then
 		release(st, e)
 
@@ -1306,19 +1233,22 @@ local function health_gone(st, e, t, dt)
 
 	e.dying = true
 
-	-- The marker reads max health as damage once the unit is dead, which fires its damage trigger
-	-- on the death frame [src HM:2299-2307, 2560].
+	-- The kill's hit is the health that was left
 	local max_health = e.max_health
 
 	if e.damage ~= max_health then
 		trigger_damage(st, e, max_health, t, dt)
 	elseif e.state == CAND then
-		-- No change to show: the marker would open no window either.
+		-- No change to show
 		release(st, e)
 	end
 end
 
--- Reads the health of a live entry and fires the triggers.
+--- Reads an entry's health and shield and handles changes. Releases it if its unit or health extension is gone.
+-- tab: st records state
+-- tab: e entry
+-- number: t current time
+-- number: dt frame time
 local function probe(st, e, t, dt)
 	local unit = e.unit
 
@@ -1336,8 +1266,7 @@ local function probe(st, e, t, dt)
 
 	local ext = e.ext
 
-	-- On a client every getter reads the unit's game object, so the extension must still be the
-	-- tracked one. On the host HEALTH_ALIVE and the release in Records.spawn cover it.
+	-- A client's getters read the unit's game object, so the extension must still be the tracked one
 	if not st.is_server and st.has_extension(unit, "health_system") ~= ext then
 		release(st, e)
 
@@ -1381,6 +1310,11 @@ local function probe(st, e, t, dt)
 	end
 end
 
+--- Puts a candidate on the watch list for reads after the given delays.
+-- tab: st records state
+-- tab: e candidate
+-- number: t current time
+-- tab: offsets seconds from now, rising
 local function arm_watch(st, e, t, offsets)
 	e.watch_offsets = offsets
 	e.watch_k = 1
@@ -1396,30 +1330,22 @@ local function arm_watch(st, e, t, offsets)
 	end
 end
 
--- ---------------------------------------------------------------------------
--- Intake
--- ---------------------------------------------------------------------------
-
--- One attack report on a tracked unit. Every result counts for the reads, a 0-damage shield block
--- too.
---
--- On a client the reports also colour the damage numbers, as 998ccc2's attack-report hook did for
--- the markers [src tests/Healthbars/support/client_hook.lua]: only reports with damage, the last
--- one's weak spot, critical hits OR'd within one poll (the hook ORed within one gameplay time),
--- until the next health change uses them up (trigger_damage). The host takes the colours from the
--- health extension (hit_colour) and keeps no such cache, as the hook was off there. On the host a
--- label that follows the hit zone reads it: a hit without a health change (a shield block, 0
--- damage) can name another zone, which HM reads in its next update [src HM:1436-1439]. A
--- candidate's too, as a promotion by a shield change reads none (trigger_shield). Only with the
--- flags of the current settings: an entry whose flags wait for the revision pass or its promotion
--- (trev stale) reads its zone there, in refresh_text. The host writes every report right after
--- its damage [src attack.lua:391-396].
+--- Takes an attack report on an entry and has its health read soon, even after a hit without damage.
+-- A client keeps the report's colours for the next damage number. On the host a label that follows the hit zone
+-- reads it, as a hit without damage can name another zone.
+-- tab: st records state
+-- tab: e entry
+-- number: t current time
+-- bool: own_hit whether it is the local player's melee or ranged hit
+-- bool: weakspot
+-- bool: critical
+-- number: damage
 local function on_report(st, e, t, own_hit, weakspot, critical, damage)
 	if own_hit then
 		e.rep_local = true
 		e.own_t = t
 
-		-- A healthbar that is not on the screen has no fade to come back from: this hit brings it up in full.
+		-- Not on the screen, so there is no fade to come back from: this hit brings it up in full
 		if e.vis <= 0 or not e.in_view then
 			e.cov = false
 			e.cov_p = 0
@@ -1450,14 +1376,17 @@ local function on_report(st, e, t, own_hit, weakspot, critical, damage)
 	st.n_reports = st.n_reports + 1
 end
 
+--- Doubles the sweep's rate for as many reads as there are candidates.
+-- tab: st records state
 local function boost(st)
 	st.boost_left = st.n_cands
 	st.n_boosts = st.n_boosts + 1
 end
 
--- Reads from the manager's write index on, after checking the fields the poll reads
--- [src attack_report_manager.lua:29-60]. Without them the ring is not read, the sweep runs at
--- double rate, and one warning is logged.
+--- Starts reading a manager's attack reports, from its write index on.
+-- If its ring looks different, the sweep has to find the changes at double rate, and one warning is logged.
+-- tab: st records state
+-- ?tab: manager AttackReportManager
 local function bind_ring(st, manager)
 	st.ring_manager = manager or false
 
@@ -1482,19 +1411,25 @@ local function bind_ring(st, manager)
 	end
 end
 
--- A saved healthbar width as the bars take it: a whole percent within the slider's range, 100 when unset.
--- DMF snaps only a dragged slider to its steps, so any whole number may come.
+--- Rounds and limits a saved healthbar width. DMF only snaps a dragged slider, so any number may come.
+-- ?number: value percent, 100 if not set
+-- treturn: int percent
 local function width_percent(value)
 	return math_clamp(math_floor((value or DEFAULT_WIDTH) + 0.5), MIN_WIDTH, MAX_WIDTH)
 end
 
 Records.width_percent = width_percent
 
+--- Limits the saved opacity of covered healthbars.
+-- param: value percent, the default if it is no number
+-- treturn: number share from 0 to 0.9
 local function cover_opacity(value)
 	return math_clamp(type(value) == "number" and value or DEFAULT_COVER_OPACITY, 0, MAX_COVER_OPACITY) / 100
 end
 
--- A saved text size as a share, 1 when unset.
+--- Rounds and limits a saved text size.
+-- param: value percent, 100 if it is no number
+-- treturn: number share
 local function text_size(value)
 	if type(value) ~= "number" then
 		return 1
@@ -1503,8 +1438,9 @@ local function text_size(value)
 	return math_clamp(math_floor(value + 0.5), MIN_TEXT_SIZE, MAX_TEXT_SIZE) / 100
 end
 
--- A saved text colour (ARGB; mod:get gives a copy), or false for the template's when it is none. DMF checks no saved
--- colour.
+--- Rounds and limits a saved text colour in place. DMF checks no saved colour.
+-- param: value ARGB colour, a copy from mod:get
+-- treturn: ?tab colour, false if it is none
 local function text_color(value)
 	if type(value) ~= "table" then
 		return false
@@ -1523,12 +1459,17 @@ local function text_color(value)
 	return value
 end
 
--- Whether a text's colour is fully transparent. Such a kind is hidden: it takes no room and counts for no limit.
+--- Returns whether a text's colour is fully transparent, which hides that kind of text.
+-- ?tab: color ARGB colour, false for the template's
+-- treturn: bool
 local function transparent(color)
 	return color and color[1] == 0
 end
 
--- The texts' settings into cfg.texts, for Draw.set_texts and Numbers.set_rules.
+--- Reads the texts' settings into cfg.texts, for Draw.set_texts and Numbers.set_rules.
+-- tab: cfg settings snapshot
+-- tab: mod Healthbars mod
+-- treturn: tab cfg.texts
 local function read_texts(cfg, mod)
 	local texts = cfg.texts or { colors = {}, sizes = {} }
 	local colors = texts.colors
@@ -1537,7 +1478,7 @@ local function read_texts(cfg, mod)
 
 	for i = 1, #TEXT_COLOR_IDS do
 		colors[i] = text_color(mod:get(TEXT_COLOR_IDS[i]))
-		-- A hidden kind's size counts for no distance.
+		-- A hidden kind needs no room
 		texts.sizes[i] = transparent(colors[i]) and MIN_TEXT_SIZE / 100 or text_size(mod:get(TEXT_SIZE_IDS[i]))
 	end
 
@@ -1547,77 +1488,46 @@ local function read_texts(cfg, mod)
 	texts.hide_report = transparent(colors[4])
 	texts.hide_label = transparent(colors[5])
 	texts.limit = type(limit) == "number" and limit >= 1 and math_floor(limit)
-	-- The expand bonus in units, which follows the resolution; false for the template's, in pixels.
+	-- The expand bonus in UI units, false for the template's, which is in pixels
 	texts.pop = animation == "off" and 0 or animation == "small" and 10
 	cfg.texts = texts
 
 	return texts
 end
 
--- Settings the records read, from the mod and its settings. Healthbars calls it when a setting
--- or the game state changes, never per frame.
+--- Reads the settings the records need. Runs at an attach and when a setting or the game state changes.
+-- tab: cfg settings snapshot to fill
+-- tab: mod Healthbars mod
 function Records.read_settings(cfg, mod)
 	local full_debug = mod._psykhanium_full_debug_display == true
 
-	-- HM removes every marker while these are set [src HM:2258-2268].
 	cfg.active = not mod._inactive_outside_psykhanium and not mod._psykhanium_vanilla_only
 	cfg.full_debug = full_debug
-	-- _feature_enabled("show_bar") and _feature_enabled("show_dps") [src HM:171-173, 2278, 2660].
 	cfg.show_bar = full_debug or mod:get("show_bar") == true
 	local texts = read_texts(cfg, mod)
 
 	cfg.show_dps = (full_debug or mod:get("show_dps") == true) and not texts.hide_report
-	-- The bars' width, in percent of the template's (#191), of every enemy without its own. 100 while
-	-- no bar can show: the options page then hides the slider, and the texts and indicator rows, which
-	-- start at the bar's left end, are where they are without the setting.
+	-- 100 while no bar can show, as texts and indicators start at its left end and the options hide the slider
 	cfg.width_percent = cfg.show_bar and width_percent(mod:get("healthbar_width_scale")) or DEFAULT_WIDTH
-	-- What a healthbar behind other enemies keeps of its strength (0 to 1), or false while the setting is off.
+	-- false while the setting is off
 	cfg.cover_opacity = mod:get("fade_covered_healthbars") == true and cover_opacity(mod:get("covered_healthbar_opacity"))
 	cfg.post_kill = math_clamp(mod:get("post_kill_display_duration") or DEFAULT_POST_KILL, 0, MAX_DURATION)
 	cfg.dps_dur = math_clamp(mod:get("dps_report_duration") or DEFAULT_DPS_REPORT, 0, MAX_DURATION)
-	-- R2's texts: _feature_enabled("show_damage_numbers") and _feature_enabled("show_armour_type")
-	-- [src HM:228-230, 1325-1330], and whether any of the three texts can show.
 	cfg.show_numbers = (full_debug or mod:get("show_damage_numbers") == true) and
 		not (texts.hide_normal and texts.hide_weakspot and texts.hide_critical)
 	cfg.show_label = (full_debug or mod:get("show_armour_type") == true) and not texts.hide_label
 	cfg.text = cfg.show_numbers or cfg.show_label or cfg.show_dps
-	-- Without the post-kill display the numbers go with the enemy, before its DPS report shows.
+	-- Without a post-kill display the numbers are gone before the DPS report shows
 	texts.report_below = cfg.show_numbers and cfg.post_kill > 0
-	-- The settings revision: the records take their text flags again when it moves.
+	-- A new revision makes Records.update take every entry's flags again
 	cfg.rev = (cfg.rev or 0) + 1
 end
 
--- deps:
---   HudHealthBarLogic  the game's class (scripts/ui/hud/elements/hud_health_bar_logic)
---   template           the core's table (HealthbarsCore.lua): get_bar_style, bar_settings,
---                      damage_number_settings, remove_on_death_duration
---   cfg                the settings snapshot (Records.read_settings); shared with the runtime
---   dev                development knobs: force_visible, los_assume_clear; shared with the runtime
---   has_extension      ScriptUnit.has_extension
---   game_object_field  GameSession.game_object_field
---   new_array, new_map Script.new_array and Script.new_map
---   warning            function(text), for one-time warnings
---   los_policy         "settle" (default) or "fade" (the markers' pending ray counts as clear)
---   Numbers            HealthbarsNumbers.lua, the damage numbers' rules and pool
---   draws_numbers      true once the renderer draws the damage numbers (R2); until then no entry
---                      makes any
---   draws_dps          true once the renderer draws the DPS report (R2); a dying candidate is
---                      then kept for it, and the report's text is made
---   format_dps         optional, function(dps): the DPS report's text; HM's string.format by
---                      default (Records.format_dps)
---   draws_labels       true once the renderer draws the info label (R2); until then no entry has
---                      one
---   Localize           the game's Localize, for the info label (with draws_labels)
---   polls_status       true once the renderer polls the DoT and debuff indicators (R3): entries
---                      get status states, whose poll timers run and whose due ticks poll; until then
---                      no entry has one
---   draws_status       true once the indicators keep records visible (R3)
---   draws_grid         true once the renderer draws the status grid (R3)
---   next_phase         optional, function(): a new status state's poll timer; the status engine's
---                      Status.next_phase by default (a test can give a counter of its own)
--- The status engine, the slot layout and the renewing hits are the ones the template loaded
--- (template.get_status), and the template's own settings key check resolves the engine
--- (template.refresh_boss_status), so every caller of the engine passes one key.
+--- Creates the records state.
+-- A part whose draws_ flag or polls_status is missing stays off. los_policy is "settle" (default) or "fade" (promote).
+-- warning, format_dps and next_phase are optional.
+-- tab: deps game functions, HealthbarsCore.lua's template, HealthbarsNumbers.lua, settings snapshot, development knobs
+-- treturn: tab records state
 function Records.new(deps)
 	local template = deps.template
 	local style = template.get_bar_style()
@@ -1628,7 +1538,7 @@ function Records.new(deps)
 	local W = style.width
 	local Status, Layout, Renewals = template.get_status()
 
-	-- A literal operand in the status step's tick.
+	-- status_step compares with a literal 0.1
 	assert(Status.POLL_INTERVAL == 0.1, "Records.new: the status engine's poll interval is not 0.1 s")
 
 	Numbers.configure(dns)
@@ -1648,27 +1558,20 @@ function Records.new(deps)
 		format_dps = deps.format_dps or format_dps,
 		draws_labels = deps.draws_labels == true,
 		Localize = deps.Localize or false,
-		-- The info label's texts by loc key (false: none), for one HUD (label_of); the armour types'
-		-- loc keys and the enemy-name mode [src HM:186-196].
+		-- Info label texts by loc key, false for none
 		label_cache = new_map(32),
 		loc_keys = template.get_armor_type_loc_keys(),
 		label_name_mode = template.LABEL_ENEMY_NAME,
-		-- The hit zone HM takes when the extension names none [src HM:194, 1438].
 		default_zone = template.default_hit_zone_name,
-		-- The template's width, which the settings scale, and height; the width of the enemies without
-		-- their own, for the renderer (Draw.new's deps.span), written in the revision step alone. Each
-		-- entry has its own (fit_width).
+		-- The template's width, and the width of enemies without their own, for HealthbarsDraw.lua
 		base_w = W,
 		bar_height = template.size[2],
 		span = { W = W },
-		-- HM's constants: half the end cap, the gap next to the fill, the window, its fade and the
-		-- removal delay of a dead bar that never took damage [src HM:83-158, 2632-2655].
 		half_cap = style.cap_size[1] * 0.5,
 		spacing = template.bar_settings.bar_spacing,
 		window_duration = dns.visibility_delay,
 		fade_duration = dns.fade_delay,
 		remove_on_death = template.remove_on_death_duration,
-		-- Containers.
 		pool = new_array(POOL_KEEP),
 		n_pool = 0,
 		by_unit = new_map(256),
@@ -1680,12 +1583,11 @@ function Records.new(deps)
 		n_recs = 0,
 		watch = new_array(64),
 		n_watch = 0,
-		-- Candidates that kept live damage numbers from their time as a record.
+		-- Candidates that kept damage numbers
 		numc = new_array(64),
 		n_numc = 0,
-		-- The damage numbers of every entry.
 		num_pool = Numbers.new_pool(NUMBER_POOL_KEEP),
-		-- The settings revision the records' text flags were last taken at (Records.update).
+		-- Settings revision the flags were last taken at
 		trev = -1,
 		watch_cursor = 1,
 		due = new_array(WATCH_PER_FRAME),
@@ -1693,7 +1595,6 @@ function Records.new(deps)
 		n_seed = 0,
 		seq = 0,
 		in_pass = false,
-		-- Attach state.
 		bound = false,
 		is_server = true,
 		session_manager = false,
@@ -1707,7 +1608,7 @@ function Records.new(deps)
 		ring_buffer = false,
 		ring_idx = 1,
 		ring_warned = false,
-		-- Counters, for the harness and the tests.
+		-- Counters for the tests and the bench, but n_want also decides whether the runtime draws
 		n_want = 0,
 		n_created = 0,
 		n_seeds = 0,
@@ -1717,18 +1618,12 @@ function Records.new(deps)
 		n_boosts = 0,
 		n_promotions = 0,
 		n_demotions = 0,
-		-- Demotions that kept damage numbers (numc).
 		n_numbered = 0,
 		n_releases = 0,
-		-- R3's DoT and debuff indicators. The status engine and the slot layout the template loaded,
-		-- the engine's flags of what is enabled (Status.ANY, filled in place by a resolution), the
-		-- template's key check (it resolves the engine when the settings or the full-debug flag
-		-- changed, and returns Status.ANY [src HM:1085-1096]) and settings revision, the poll
-		-- schedule's functions.
 		Status = Status,
 		Layout = Layout,
-		-- The hits that restart a client's Time (s) (HealthbarsRenewals.lua).
 		Renewals = Renewals,
+		-- By combo, whether an indicator is enabled; the engine changes it in place
 		ANY = Status.ANY,
 		refresh_status = template.refresh_boss_status,
 		get_settings_revision = template.get_settings_revision,
@@ -1737,10 +1632,8 @@ function Records.new(deps)
 		polls_status = deps.polls_status == true,
 		draws_status = deps.draws_status == true,
 		draws_grid = deps.draws_grid == true,
-		-- The poll lane: the entries whose state's poll timer runs (lane_e, e.li), their states
-		-- (lane_s) and those states' poll timers (lane_t), dense with swap-remove; the due ticks of a
-		-- frame (s_due). The births: entries (false for a burn), their seq and their combo, to be given
-		-- a state in seq order.
+		-- The poll lane: entries, their states and poll timers. s_due: a frame's due entries.
+		-- The births: entries (false for a burn), their seq and combo
 		lane_e = new_array(64),
 		lane_s = new_array(64),
 		lane_t = new_array(64),
@@ -1750,15 +1643,12 @@ function Records.new(deps)
 		born_seq = new_array(64),
 		born_c = new_array(64),
 		n_born = 0,
-		-- The settings revision the slots are written with, and whether the lane's slots wait for a
-		-- rewrite under it; the entries with `had` and with slots that draw (g_n > 0).
+		-- Settings revision for the slots, and whether the lane's slots still have to be checked against it
 		g_rev = -1,
 		g_walk = false,
 		n_had = 0,
 		n_gdraw = 0,
-		-- Counters: states made, due ticks, windows and promotions a poll made, slot writes, burns, and
-		-- the records the last records pass kept visible through an active indicator alone, with no hit
-		-- since the entry came, in view or not.
+		-- More counters. n_gonly: records that show only through an indicator, without a hit so far
 		n_states = 0,
 		n_sticks = 0,
 		n_swindows = 0,
@@ -1781,14 +1671,17 @@ function Records.new(deps)
 	return st
 end
 
--- Starts tracking for one HUD: the game session's managers (game_session, unit_spawner,
--- attack_report) and whether this peer is the host. A second bind drops what the first tracked.
+--- Starts tracking for a HUD. A second call first drops what the first one tracked.
+-- tab: st records state
+-- bool: is_server whether this peer is the host
+-- ?tab: session_manager Managers.state.game_session
+-- ?tab: unit_spawner Managers.state.unit_spawner
+-- ?tab: attack_report Managers.state.attack_report
 function Records.bind(st, is_server, session_manager, unit_spawner, attack_report)
 	if st.bound then
 		Records.wipe(st)
 	end
 
-	-- Labels are localized once per HUD.
 	local label_cache = st.label_cache
 
 	for key in pairs(label_cache) do
@@ -1803,14 +1696,14 @@ function Records.bind(st, is_server, session_manager, unit_spawner, attack_repor
 	st.last_t = -1
 	st.sweep_acc = 0
 	st.boost_left = 0
-	-- Also after a spectator HUD, whose boss bars entered their states without a bind.
+	-- Needed without a wipe too, as a spectator HUD's boss bars add states without a bind
 	st.Renewals.reset()
 	bind_ring(st, attack_report)
 end
 
--- Stops tracking: every entry goes back to the pool, which is trimmed to its usual size, and the
--- game session's managers are let go, so a finished mission's are not kept until the next bind. The
--- births go first, so no release makes a burn; the releases empty the poll lane.
+--- Stops tracking: empties every container, trims the pools and lets the game session's managers go.
+-- The births go first, so no release makes a burn.
+-- tab: st records state
 function Records.wipe(st)
 	local born_e = st.born_e
 
@@ -1856,7 +1749,6 @@ function Records.wipe(st)
 		st.n_pool = POOL_KEEP
 	end
 
-	-- Every entry gave its numbers back at its release.
 	st.Numbers.trim(st.num_pool)
 	st.Renewals.reset()
 
@@ -1868,17 +1760,16 @@ function Records.wipe(st)
 	st.ring_buffer = false
 end
 
--- A unit to track: from the health extension's init hook, the attach scan or the resync. An entry
--- the unit already has is released first, whatever follows, so a reused unit handle never keeps an
--- entry with another unit's extension.
---
--- When to read it follows the marker's on_enter [src HM:848-861]. From the init hook (seed_now
--- false) the candidate is read at the next update (the seed list), as a marker created inside the
--- extension's init takes over the damage at its first update, so spawn damage (the Karnak twins)
--- is no hit. From the scan and the resync (seed_now true) the unit already has its extension, and
--- the candidate is read at once, as such a marker reads it at creation: a hit before the next
--- update then shows. On a client that is two or three game-object reads per unit, once, as HM's
--- on_enter makes. `breed` is the unit's breed, which features_of gives with the features.
+--- Tracks a unit. Any entry it has is released first, so a reused unit handle never keeps an old extension.
+-- A unit that just spawned is read at the next update, so its spawn damage is no hit. One that was there before is
+-- read at once, so a hit before the next update shows.
+-- tab: st records state
+-- param: unit
+-- tab: ext health extension
+-- ?tab: features the breed's settings
+-- bool: seed_now whether to read it at once
+-- ?tab: breed
+-- treturn: ?tab entry, nil if the unit isn't tracked
 function Records.spawn(st, unit, ext, features, seed_now, breed)
 	local old = st.by_unit[unit]
 
@@ -1905,16 +1796,13 @@ function Records.spawn(st, unit, ext, features, seed_now, breed)
 	e.features = features
 	e.breed = breed or false
 	fit_width(st, e)
-	-- Created after the last update. Before the first update after bind there is no time yet;
-	-- Records.update then counts every candidate as read in its frame.
+	-- 0 before the first update, which sets it for every candidate
 	e.probe_t = st.last_t >= 0 and st.last_t or 0
 	st.by_unit[unit] = e
 	push_cand(st, e)
 	grid_flags(st, e)
 
-	-- Its marker makes its status state at its first update. Before the first resolution after an
-	-- attach Status.ANY is all false; the revision step that follows every attach and resync
-	-- (HealthbarsRuntime.lua's refresh_cfg) queues the birth then.
+	-- ANY can still be all false after an attach. Then the next revision_step queues the birth
 	if st.polls_status and e.combo > 0 and st.ANY[e.combo] then
 		born_add(st, e)
 	end
@@ -1932,10 +1820,9 @@ function Records.spawn(st, unit, ext, features, seed_now, breed)
 	return e
 end
 
--- The resync's reconcile, for a unit whose bar it takes away (Healthbars.lua's reconcile_unit). The
--- world markers' path removed that marker at once [src hud_element_world_markers.lua:87-104,
--- 190-227], with no update of it in between, so a marker added since the last update made no state
--- and took no phase: a birth still queued is dropped here, not made a burn (born_release).
+--- Stops tracking a unit whose healthbar the resync takes away. A queued birth uses up no poll phase.
+-- tab: st records state
+-- param: unit
 function Records.drop(st, unit)
 	local e = st.by_unit[unit]
 
@@ -1952,16 +1839,26 @@ function Records.drop(st, unit)
 	end
 end
 
+--- Returns whether a unit is tracked.
+-- tab: st records state
+-- param: unit
+-- treturn: bool
 function Records.has(st, unit)
 	return st.by_unit[unit] ~= nil
 end
 
+--- Returns a unit's entry.
+-- tab: st records state
+-- param: unit
+-- treturn: ?tab entry
 function Records.entry(st, unit)
 	return st.by_unit[unit]
 end
 
--- An entry's status state's poll timer: the lane's while the state is in it (lane_add), the state's
--- own field otherwise. For the tests and the bench; nothing per frame calls it.
+--- Returns the poll timer of an entry's status state, wherever it is (lane_add). For the tests.
+-- tab: st records state
+-- tab: e entry with a status state
+-- treturn: number seconds
 function Records.status_timer(st, e)
 	local li = e.li
 
@@ -1972,8 +1869,10 @@ function Records.status_timer(st, e)
 	return e.status.timer
 end
 
--- The unit_died event. HEALTH_ALIVE is cleared right after it [src health_extension.lua:240-242;
--- health_system.lua:78-80], so a candidate gets one read at once.
+--- Handles unit_died. HEALTH_ALIVE is cleared only after the event, so a candidate is read at the next update.
+-- tab: st records state
+-- param: unit
+-- number: t current time
 function Records.on_unit_died(st, unit, t)
 	local e = st.by_unit[unit]
 
@@ -1986,7 +1885,14 @@ function Records.on_unit_died(st, unit, t)
 	end
 end
 
--- One attack report, for a caller that has it outside the ring.
+--- Takes an attack report from a caller that has it outside the ring.
+-- tab: st records state
+-- param: unit
+-- number: t current time
+-- bool: own_hit whether it is the local player's melee or ranged hit
+-- bool: weakspot
+-- bool: critical
+-- ?number: damage
 function Records.report(st, unit, t, own_hit, weakspot, critical, damage)
 	local e = st.by_unit[unit]
 
@@ -1995,17 +1901,13 @@ function Records.report(st, unit, t, own_hit, weakspot, critical, damage)
 	end
 end
 
--- Reads the attack reports written since the last call [src attack_report_manager.lua:96-145]. The
--- host writes them right after the damage [src attack.lua:391-396], a client when the RPC arrives
--- [src attack_report_manager.lua:147-158]. A client's killing blow often names no unit
--- [src attack_report_manager.lua:211-226]; unit_died and the sweep cover those. A new manager (a new
--- game session under the same HUD) is read from its write index on.
---
--- On a client with a time counting from hits, for Time (s) or the warning before an effect's end, each report also goes to the status states of
--- its enemy, the entry's and a boss bar's (HealthbarsRenewals.lua). The reports of a frame are dated
--- half-way between the last update and this one: they came some time since, so after a pause (a menu,
--- the tactical overlay) the error is at most half of it, either way. The spectator HUD has no
--- Path R element to call this, so its boss bars get no hits.
+--- Reads the attack reports since the last call. A new manager is read from its write index on.
+-- A client's killing blow often names no unit; unit_died and the sweep cover those.
+-- While a client counts times from hits, each report also goes to its enemy's status states (HealthbarsRenewals.lua).
+-- tab: st records state
+-- ?tab: manager AttackReportManager
+-- number: t current time
+-- ?tab: parent HUD, for the local player's unit
 function Records.poll_ring(st, manager, t, parent)
 	if not st.bound then
 		return
@@ -2041,7 +1943,7 @@ function Records.poll_ring(st, manager, t, parent)
 	local ring = st.ring_buffer
 	local by_unit = st.by_unit
 	local player_unit = parent and parent:player_unit()
-	-- Gameplay time, which the buffs keep theirs in; t is the main clock.
+	-- Gameplay time, as the buffs keep theirs; t is main time. nil while no timer needs the hits
 	local hit_t = st.Status.report_time(st.is_server)
 	local note, boss_states = nil, nil
 
@@ -2051,11 +1953,12 @@ function Records.poll_ring(st, manager, t, parent)
 		note, boss_states = Renewals.note, Renewals.BOSS_STATES
 
 		if last_t >= 0 then
+			-- The reports came at some time since the last update, so half-way is the best guess
 			hit_t = hit_t - (t - last_t) * 0.5
 		end
 	end
 
-	-- First, so that no error below makes the next frame read the same reports again.
+	-- First, so that no error below makes the next frame read the same reports again
 	st.ring_idx = write_index
 
 	for _ = 1, count do
@@ -2074,7 +1977,7 @@ function Records.poll_ring(st, manager, t, parent)
 		if note and unit then
 			local status, boss = e and e.status, boss_states[unit]
 
-			-- Without a state too: a swing can reach an enemy without a healthbar first.
+			-- Without a state too: a swing can reach an enemy without a healthbar first
 			if status or not boss then
 				note(status, entry, hit_t)
 			end
@@ -2088,20 +1991,11 @@ function Records.poll_ring(st, manager, t, parent)
 	end
 end
 
--- ---------------------------------------------------------------------------
--- R3: the DoT and debuff indicators' states, polls and slots
--- ---------------------------------------------------------------------------
---
--- Each entry whose marker would have a status state has one (HM's marker.healthbars_status), made
--- in the marker's order and with its poll phase, and its poll timer runs while the marker's would.
--- A due tick polls the buffs through the one engine and writes the slot cache as the marker's
--- writer writes its widget. The markers keep their states on markers transparent or out of view,
--- so a candidate polls too.
-
--- The marker's gate [src HM:1393-1397; HealthbarsStatus.lua:90-97]: its timer runs while the state
--- shows an indicator, one is enabled in its categories, or its signature still holds indicators to
--- report as gone. Its inputs change only at a poll, the post-kill hide, a resolution (the revision
--- step) and a birth, each of which calls this, so the tick tests no gate.
+--- Puts an entry into the poll lane or takes it out.
+-- It belongs there while it shows an indicator, one is enabled for it, or the next poll has to report one as gone.
+-- The tick doesn't check that, so call this after every change of it.
+-- tab: st records state
+-- tab: e entry with a status state
 local function lane_sync(st, e)
 	local status, combo = e.status, e.combo
 
@@ -2114,8 +2008,10 @@ local function lane_sync(st, e)
 	end
 end
 
--- The revision step's part for an entry with its new flags: its gate again, or a birth when an
--- indicator in its categories was turned on (the marker makes its state at its next update).
+--- After a settings change: checks an entry's place in the poll lane, or queues its birth if it needs a state now.
+-- tab: st records state
+-- tab: e entry
+-- tab: any st.ANY
 local function status_sync(st, e, any)
 	if e.status then
 		lane_sync(st, e)
@@ -2124,20 +2020,14 @@ local function status_sync(st, e, any)
 	end
 end
 
--- The births of this update, at the status step's start, after the resolution. The markers make
--- their states at their first update with an indicator enabled in their categories
--- [src HM:1386-1391], in the order the world-marker element added them, which it keeps
--- [src hud_element_world_markers.lua:168-222, 514]: spawn order, seq (Records.spawn), for the init
--- hook and for the attach scan and the resync alike, which visit the health system's units in one
--- pairs order. So the states take their phases (Status.next_phase) in seq order, a burn its own.
--- A birth that no longer qualifies (its categories off, its unit gone, flagged for removal, its
--- breed off) makes nothing, as the marker would make nothing. A state comes from the entry's
--- spare when that is of this load. Event rate.
+--- Creates the status states of the queued births in seq order, as each takes the next poll phase.
+-- A burn only takes its phase; a birth that no longer qualifies takes none.
+-- tab: st records state
 local function born_step(st)
 	local n = st.n_born
 	local born_e, born_seq, born_c = st.born_e, st.born_seq, st.born_c
 
-	-- Insertion sort by seq: spawns come in order, a revision's births in the containers' order.
+	-- Insertion sort by seq, as spawns already come in order
 	for i = 2, n do
 		local e, seq, combo = born_e[i], born_seq[i], born_c[i]
 		local j = i - 1
@@ -2193,10 +2083,11 @@ local function born_step(st)
 	st.n_born = 0
 end
 
--- The slot cache written as the marker's writer writes its widget [src HM:1418-1421;
--- HealthbarsLayout.lua's Layout.write_overhead], made at the first write with an indicator, with the
--- slots' places at a bar of the entry's width (Layout.overhead_grid keeps a table per bar size [src
--- HM:370]).
+--- Writes an entry's indicators into its slot cache, which is created with the first one.
+-- tab: st records state
+-- tab: e entry
+-- tab: status its status state
+-- int: rev settings revision
 local function write_grid(st, e, status, rev)
 	local grid = e.grid
 	local Layout = st.Layout
@@ -2210,21 +2101,14 @@ local function write_grid(st, e, status, rev)
 	st.n_repacks = st.n_repacks + 1
 end
 
--- A due tick's poll [src HM:1398-1414]. The marker of a unit outside ALIVE, flagged for removal or
--- of a breed turned off runs no update [src hud_element_world_markers.lua:296-330; HM:1308-1318];
--- such an entry goes in this update's records pass or the sweep, and is not polled: the Stagger
--- provider calls Unit functions on the unit [src HM:959-966]. The buff extension is the unit's now,
--- read in the poll's own statement and never kept [src HealthbarsStatus.lua:35-37]; without one
--- the last result stays. Then the slots, under the writer's condition [src HM:1418-1421].
---
--- Once the indicators keep records visible (st.draws_status): a candidate whose poll changed the
--- signature or found an indicator becomes a record, as its marker's widget shows then [src
--- HM:1651-1664]: its numbers carry on as a record's, its label is taken if the settings moved, its
--- bar logic is made at the first promotion (promote). A changed signature opens the 5 s window, as
--- the marker's poll does [src HM:1409-1412], also when the last indicator went (the window the bar
--- shows again after its 0.35 s fade) or a kind's toggle emptied the list. An indicator found again
--- after a category came back is no change (the clear keeps the signature [src
--- HealthbarsStatus.lua:2039-2047]) and opens none: the record shows through the indicator alone.
+--- Polls an entry's buffs and writes its slots if they changed.
+-- A changed or active indicator makes a candidate a record, and only a changed one opens the window.
+-- A unit that is gone is never polled, as the poll calls Unit functions on it. Don't keep its buff extension either:
+-- it can be gone at the next poll.
+-- tab: st records state
+-- tab: e entry with a status state
+-- number: t current time
+-- int: rev settings revision
 local function poll_due(st, e, t, rev)
 	local unit = e.unit
 
@@ -2237,7 +2121,7 @@ local function poll_due(st, e, t, rev)
 	local changed = Status.step(status, ext, unit, combo)
 	local act = status.n > 0
 
-	-- Only after a poll or a clear: without the extension nothing was read.
+	-- Only after a poll or a clear: without the extension nothing was read
 	if (Status.warn_within or status.warned) and (ext or combo == 0) then
 		Status.warn_step(status, t)
 	end
@@ -2263,11 +2147,10 @@ local function poll_due(st, e, t, rev)
 	lane_sync(st, e)
 end
 
--- After a revision step: every lane member whose slots were written under another settings revision
--- or label row is written again, after this frame's polls, as each marker writes after its tick
--- [src HM:1416-1421]. Only lane members can show anything: a closed gate needs n == 0, and n == 0
--- with something shown is dirty, which its poll or the hide wrote at once. The marker's write of any
--- other state only records the key. With the lane empty the walk waits for a frame with members.
+--- After a settings change: writes the slots of the lane again that have another revision or label row.
+-- An entry outside the lane shows no indicator.
+-- tab: st records state
+-- int: rev settings revision
 local function walk_step(st, rev)
 	local lane_e, lane_s = st.lane_e, st.lane_s
 
@@ -2282,13 +2165,11 @@ local function walk_step(st, rev)
 	end
 end
 
--- The poll timers of the states whose gate is open, then their due polls [src HM:1393-1414]. Every
--- indicator off (no state, no birth) costs two reads. The engine resolves first when the settings or
--- the full-debug flag changed, through the template's own key check, as every marker's update checks
--- it. The timer arithmetic is the marker's, so a state polls in the frames its marker would; a state
--- born in this update ticks in it, as the marker's does in its first update. The polls come after
--- the tick, so a poll that changes the lane cannot disturb it; their order changes no result, as
--- polls never nest and keep nothing between them [src HealthbarsStatus.lua:35-37].
+--- Creates the queued status states, advances the poll timers and runs the due polls.
+-- The polls come after the loop over the timers, as a poll can change the lane.
+-- tab: st records state
+-- number: t current time
+-- number: dt frame time
 local function status_step(st, t, dt)
 	if st.n_born == 0 and st.n_lane == 0 then
 		return
@@ -2310,11 +2191,10 @@ local function status_step(st, t, dt)
 	local wrap_timer = st.wrap_timer
 	local k = 0
 
-	-- The timers are in lane_t (lane_add): a tick that is not due reads no state.
 	for i = 1, n do
 		local timer = lane_t[i] + dt
 
-		-- Status.POLL_INTERVAL, asserted at Records.new.
+		-- Status.POLL_INTERVAL, asserted in Records.new
 		if timer < 0.1 then
 			lane_t[i] = timer
 		else
@@ -2344,34 +2224,14 @@ local function status_step(st, t, dt)
 	end
 end
 
--- ---------------------------------------------------------------------------
--- Per frame
--- ---------------------------------------------------------------------------
-
--- When the settings revision moved: a setting, full debug or the game state changed (Healthbars.lua
--- calls read_settings then, and after a breed's switch also the resync, mod.on_setting_changed).
---
--- A candidate of a breed turned off goes now, as HM removes every marker of the breed at its next
--- update [src HM:1308-1318] (a record goes in this update's records pass). The resync gives the unit
--- a new entry when the breed is turned on again, as 998ccc2's gave it a new marker, so its damage
--- numbers, DPS report baseline and clock, bar logic and line of sight start afresh, as on the new
--- marker [src HM:866-888]. Left to the sweep, a candidate the breed came
--- back for within its 0.2 s would keep them. Backwards: a release moves the last candidate, already
--- visited, into this slot.
---
--- Then the text flags of every record. Numbered candidates get only HM's clear of numbers turned
--- off [src HM:1333-1335]; the rest waits for their promotion, as any candidate's. Every entry left
--- takes the indicators' flags again (grid_flags), as every marker does at its next update.
---
--- Every entry also takes its bar's width again (fit_width), before anything of this update makes or draws
--- a bar.
+--- After a settings change: takes every entry's flags and bar width again and releases candidates that were turned off.
+-- Left to the sweep, one turned on again at once would keep its old damage numbers and baseline.
+-- The candidates run backwards, as a release moves the last one into its place.
+-- tab: st records state
 local function revision_step(st)
 	st.span.W = st.base_w * st.cfg.width_percent / 100
 
-	-- With the indicators polled: the engine resolves now, on the template's key, before any gate or
-	-- birth reads Status.ANY. The lane's slots are checked against the writer's key [src
-	-- HM:1418-1420] after this update's polls (walk_step): the settings revision may have moved, and
-	-- an entry's label row may have moved without it (full debug flipped).
+	-- First, as the gates and births below read Status.ANY
 	local polls = st.polls_status
 	local any = polls and st.refresh_status()
 
@@ -2426,13 +2286,11 @@ local function revision_step(st)
 	st.trev = st.cfg.rev
 end
 
--- Numbered candidates, once per update. One without numbers left (cleared, or its last one ran
--- out in the draw) leaves the list. One whose health went is read now, as the records pass reads a
--- record: its death shows in its frame, and a deleted unit (its extension goes with it
--- [src health_system.lua:53-58]) is let go before the draw could project its handle with an old
--- node index. health_gone calls no health getter, and changes only its own entry (release or
--- promote), so the loop runs backwards: a removal moves the last member, already visited, into
--- this slot.
+--- Checks the candidates with damage numbers: one without any left leaves the list, a dead one is handled at once.
+-- So the draw never sees a deleted unit. Backwards, as a removal moves the last one into its place.
+-- tab: st records state
+-- number: t current time
+-- number: dt frame time
 local function numbered_step(st, t, dt)
 	local n = st.n_numc
 
@@ -2454,13 +2312,11 @@ local function numbered_step(st, t, dt)
 	end
 end
 
--- Seeds every candidate that waits for its first read, as every marker takes over its damage at its
--- first update, with no cap [src HM:870, 2320-2326; hud_element_world_markers.lua:505-516]. A cap
--- would leave the rest for a later frame, and a hit before that would become part of their
--- baseline and open no window: a horde spawns all its minions in one frame [src
--- flood_horde_template.lua:178-193, 222-242], and a client can get a batch of them at once. A seed
--- reads two Lua fields on the host, two or three game-object fields on a client, once per enemy, as
--- the marker's first update does.
+--- Reads every candidate that waits for its first read.
+-- Not limited per frame: a hit before a later read would become part of the baseline and never show.
+-- tab: st records state
+-- number: t current time
+-- number: dt unused
 local function seed_step(st, t, dt)
 	local seed = st.seed
 
@@ -2472,7 +2328,7 @@ local function seed_step(st, t, dt)
 		local unit = e.unit
 
 		if not alive_lookup[unit] or not health_alive_lookup[unit] or e.features.enabled ~= true then
-			-- Gone, or dying before its first read: there is no baseline to show a bar from.
+			-- Without a first read there is no baseline to show a bar from
 			release(st, e)
 		elseif not st.is_server and st.has_extension(unit, "health_system") ~= e.ext then
 			release(st, e)
@@ -2482,7 +2338,10 @@ local function seed_step(st, t, dt)
 	end
 end
 
--- Reads up to WATCH_PER_FRAME due watch entries, starting where the last frame stopped.
+--- Reads up to WATCH_PER_FRAME due entries of the watch list, going on where the last frame stopped.
+-- tab: st records state
+-- number: t current time
+-- number: dt frame time
 local function watch_step(st, t, dt)
 	local n = st.n_watch
 
@@ -2526,7 +2385,7 @@ local function watch_step(st, t, dt)
 
 			probe(st, e, t, dt)
 
-			-- Still a candidate on the list: the next checkpoint, or off the list after the last.
+			-- Still on the list: the next read, or off it after the last
 			if e.gen == gen and e.wi > 0 then
 				local offsets = e.watch_offsets
 				local next_k = e.watch_k + 1
@@ -2543,9 +2402,10 @@ local function watch_step(st, t, dt)
 	end
 end
 
--- Lane B: reads the least recently read candidates, at the sweep's rate and at least every one
--- whose last read is SWEEP_PERIOD old, up to SWEEP_CAP a frame beyond the rate. A read moves a
--- candidate to the end of the list.
+--- The sweep: reads the least recently read candidates, this frame's share and any that is overdue.
+-- tab: st records state
+-- number: t current time
+-- number: dt frame time
 local function sweep_step(st, t, dt)
 	local n = st.n_cands
 
@@ -2576,7 +2436,7 @@ local function sweep_step(st, t, dt)
 		limit = n
 	end
 
-	-- Every path of probe that keeps a candidate reads it and moves it to the list's end.
+	-- probe must release or promote a candidate or move it to the list's end, or this would read it again
 	while probes < limit do
 		local e = st.lb_head
 
@@ -2598,10 +2458,10 @@ local function sweep_step(st, t, dt)
 	end
 end
 
+--- Ends the post-kill display while the DPS report goes on. Nothing it hides comes back.
+-- tab: st records state
+-- tab: e dying record
 local function hide_post_kill(st, e)
-	-- HM's _hide_post_kill_ui [src HM:372-396]: the bar passes and the window's fade go, and the
-	-- damage numbers and the info label, which stay off (refresh_text needs pk_visible) [src
-	-- HM:1326-1330], and the DoT and debuff indicators with their slots (below).
 	e.pk_visible = false
 	e.fade = -1
 	e.nums_on = false
@@ -2612,9 +2472,7 @@ local function hide_post_kill(st, e)
 		st.Numbers.clear(st.num_pool, e)
 	end
 
-	-- The indicators' categories and label row go with the post-kill UI [src HM:1321-1324, 1329-1330],
-	-- and the indicators with their slots; the signature stays [src HM:372-396]. The poll timer stops
-	-- (combo 0 closes the gate). The marker's next write only records its key; this needs none.
+	-- After pk_visible: this turns the indicators' categories off, so lane_sync stops the polls
 	grid_flags(st, e)
 	set_had(st, e, false)
 
@@ -2629,16 +2487,13 @@ local function hide_post_kill(st, e)
 	end
 end
 
--- The death timers, a port of HM:2690-2741. The first dying frame starts the post-kill and DPS
--- timers (or the 0.5 s removal delay of a bar that never took damage); later frames count down.
--- The bar is removed once the timers ran out and the bar is empty; it is drawn in that frame once
--- more, as a removed marker is [src hud_element_world_markers.lua:277; HM:2738].
---
--- The DPS report's text is made in the first frame, once the renderer draws it (st.draws_dps), and
--- kept while its timer runs. HM makes it again in every frame it draws it, from values that no
--- longer change after the death: the damage is the max health, the baseline is the first read's,
--- and the time span is set here [src HM:592-604, 1590-1604]. It goes in the frame its timer reaches
--- 0, which HM's logic pass no longer draws [src HM:503-504].
+--- Runs a dying record's timers and flags it for removal once they ran out and its bar is empty.
+-- The first call starts them and makes the DPS report's text, as nothing in it changes after the death.
+-- tab: st records state
+-- tab: e dying record
+-- number: dt frame time
+-- number: t current time
+-- bool: show_dps whether it shows a DPS report
 local function death_step(st, e, dt, t, show_dps)
 	if not e.death_init then
 		e.death_init = true
@@ -2704,20 +2559,19 @@ local function death_step(st, e, dt, t, show_dps)
 	end
 end
 
--- One frame of every record, in seq order, compacting recs in place.
+--- Updates every record: health, bar, line of sight, death, visibility and whether the draw has to run.
+-- tab: st records state
+-- number: dt frame time
+-- number: t current time
 local function records_pass(st, dt, t)
 	local recs = st.recs
 	local n = st.n_recs
 	local cfg = st.cfg
 	local full_debug = cfg.full_debug
 	local show_bar = cfg.show_bar
-	-- Whether a text can show: without it no text field is read here.
+	-- Whether any text, indicator (status_on) or slot (grid) can show. If not, its fields are never read here
 	local text = cfg.text
-	-- Whether an indicator can keep a record visible: one shows on some entry (its gate is open, so
-	-- it is in the lane) or a record still had one. Without it no R3 field is read here. Only this
-	-- pass's releases and hides change either count, and they only take indicators away.
 	local status_on = st.draws_status and (st.n_lane > 0 or st.n_had > 0)
-	-- Whether a slot cache draws something: without it no grid field is read here.
 	local grid = st.draws_grid and st.n_gdraw > 0
 	local is_server = st.is_server
 	local force_visible = st.dev.force_visible
@@ -2726,10 +2580,7 @@ local function records_pass(st, dt, t)
 	local health_alive = health_alive_lookup
 	local kept = 0
 	local want = 0
-	-- Records kept visible through an active indicator alone, with no hit since the entry came, in
-	-- view or not: the pass does not know what is in view (the draw decides it).
 	local gonly = 0
-	-- The host's reads this pass, added to st.n_probes once at the end.
 	local host_probes = 0
 
 	st.in_pass = true
@@ -2747,9 +2598,7 @@ local function records_pass(st, dt, t)
 				health_gone(st, e, t, dt)
 			end
 
-			-- Reads. The host reads every record every frame, as the marker does; its read is a Lua
-			-- field [src health_extension.lua:75-77], and HEALTH_ALIVE, checked above, keeps the
-			-- extension the tracked one. A client reads in lane A and in report windows.
+			-- The host's read is a Lua field, so it reads every frame. A client reads by its timer and after reports
 			if e.state == REC and is_server then
 				if not e.dying then
 					local damage = e.ext:damage_taken()
@@ -2786,20 +2635,14 @@ local function records_pass(st, dt, t)
 		end
 
 		if e.state == REC then
-			-- The bar: the marker gives its logic the health every frame [src HM:2627-2630]; without new
-			-- fractions the last geometry stays, as the marker's style keeps it. A settled logic (its
-			-- last update gave no fractions) given the same health again gives none either: no
-			-- animation runs and nothing set _update_bars, and a new value is the only way to start one
-			-- [src hud_health_bar_logic.lua:41-75, 77-88, 93-131, 133-167]. So that update is skipped;
-			-- it would only move the logic's own alpha fade, which the bar does not use (HM never reads
-			-- it). The geometry is the same frame for frame [measured offline: test_r_parity's twin].
+			-- A settled logic has nothing to animate without a new health value, so its update is skipped
 			local health = 0
 
 			if not e.dying then
 				local max_health = e.max_health
 
 				if max_health > 0 then
-					-- math_max(0, 1 - damage / max_health) [src HM:2307], without the call.
+					-- health_fraction without the calls
 					health = 1 - e.damage / max_health
 
 					if health < 0 then
@@ -2824,7 +2667,6 @@ local function records_pass(st, dt, t)
 				end
 			end
 
-			-- Line of sight [src HM:2677-2688]; a ray without a result for too long counts as lost.
 			if e.los_on then
 				if e.los_blocked then
 					e.los = math_max(e.los - dt * LOS_SPEED, 0)
@@ -2841,21 +2683,15 @@ local function records_pass(st, dt, t)
 				death_step(st, e, dt, t, cfg.show_dps and (full_debug or features.show_dps == true))
 			end
 
-			-- What the bar shows, after the death step, so a post-kill hide applies this frame
-			-- [src HM:2660-2672, 2700-2708].
+			-- After the death step, so a post-kill hide applies in this frame
 			local bar_on = e.pk_visible and (full_debug or features.show_healthbar == true) and show_bar or false
 			local shield_frac = e.shield_frac
 
 			e.bar_on = bar_on
 			e.w_s = bar_on and shield_frac > 0 and e.W * math_clamp(shield_frac, 0, 1) or 0
 
-			-- Window and fade, a port of the marker's visibility rules with their DoT and debuff
-			-- indicators' branch [src HM:1643-1692]: while the post-kill or DPS timer runs, `had`
-			-- (the marker's _had_active_debuff) follows the indicators; else an active indicator
-			-- keeps the record visible, stops a fade and leaves the window as it is, not counted
-			-- down; when the last one went, `had` starts the 0.35 s fade, and the window its poll
-			-- opened shows the bar again once the fade ends. The death step's post-kill hide came
-			-- first, as the marker's death branch comes before its visibility [src HM:1590-1641].
+			-- A dying record's timers keep it visible, then an active indicator, for which the window stands still.
+			-- After the last indicator the fade runs, then the window its poll opened shows the healthbar again
 			if force_visible and e.window < 1 then
 				e.window = 1
 			end
@@ -2917,18 +2753,13 @@ local function records_pass(st, dt, t)
 			e.vis = vis
 			e.alpha = e.los * vis
 
-			-- What the draw has to see: a visible bar, DPS report, label or status slot, or damage
-			-- numbers, whose timers advance while the record is in view whatever it shows
-			-- (HealthbarsDraw.lua).
+			-- Damage numbers count whatever shows, as the draw runs their timers while the record is in view
 			if vis > 0 and (bar_on or text and (e.dps_text or e.label) or grid and e.g_n > 0) or
 				text and e.n_num > 0 then
 				want = want + 1
 			end
 
-			-- Hysteresis: a second with nothing to show and nothing running, then back to the
-			-- candidates, in a frame that read it (on a client, lane A's next read), so the sweep
-			-- can count it as visited. A record with an active indicator stays, as the marker's
-			-- widget stays visible, in view or not.
+			-- A candidate again, but only in a frame that read it, as the sweep takes it for just read
 			if e.window < 0 and e.fade < 0 and not e.dying and e.settled and t >= e.read_until and not act then
 				local quiet = e.quiet_t + dt
 
@@ -2960,10 +2791,11 @@ local function records_pass(st, dt, t)
 	st.in_pass = false
 end
 
--- One frame: the text flags if the settings changed, the numbered candidates, seeds, the watch
--- list, the sweep, the DoT and debuff indicators' polls, then every record. Call Records.poll_ring
--- first. The polls come after every read and before the records pass, as the marker's status block
--- comes before its death branch and visibility [src HM:1379-1421, 1590-1692].
+--- Updates everything for one frame. Call Records.poll_ring first.
+-- Keep the order: the polls come after every health read and before records_pass, which uses their results.
+-- tab: st records state
+-- number: dt frame time
+-- number: t current time
 function Records.update(st, dt, t)
 	if not st.bound or not st.cfg.active or not refresh_lookups() then
 		return
@@ -2972,9 +2804,7 @@ function Records.update(st, dt, t)
 	local last_t = st.last_t
 
 	if last_t < 0 then
-		-- The first update after bind. The attach scan read its candidates before there was an
-		-- update time, so their reads count as this frame's: lane B goes on at its rate instead of
-		-- finding every one of them overdue at once. Once per HUD.
+		-- The attach scan read them before there was a time. Without this, all would be overdue at once
 		local cands = st.cands
 
 		for i = 1, st.n_cands do

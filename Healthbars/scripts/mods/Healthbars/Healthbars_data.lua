@@ -1,3 +1,4 @@
+--- The mod's settings on DMF's options page, in the tabs General, DoT & Debuffs and Enemies.
 local mod = get_mod("Healthbars")
 local Breeds = require("scripts/settings/breed/breeds")
 local EnemyFeatures = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsEnemyFeatures")
@@ -49,6 +50,12 @@ local ICON_COLOUR_WARPFIRE_THREE = { 255, 80, 160, 255 }
 local ICON_COLOUR_WARPFIRE_FOUR = { 255, 45, 140, 255 }
 local ICON_COLOUR_WARPFIRE_FIVE = { 255, 138, 43, 226 }
 
+--- Builds a dropdown option with a coloured icon.
+-- string: text localization key
+-- string: value setting's value
+-- string: icon icon's material
+-- tab: icon_colour ARGB colour
+-- treturn: tab
 local function dropdown_option(text, value, icon, icon_colour)
 	return {
 		text = text,
@@ -64,7 +71,9 @@ local function dropdown_option(text, value, icon, icon_colour)
 	}
 end
 
--- A text's size, in percent of its normal one.
+--- Builds a text's size setting, in percent of its normal size.
+-- string: setting_id setting id, which the tooltip's key starts with
+-- treturn: tab
 local function text_size(setting_id)
 	return {
 		setting_id = setting_id,
@@ -76,7 +85,10 @@ local function text_size(setting_id)
 	}
 end
 
--- A text's colour and opacity (ARGB).
+--- Builds a text's colour and opacity setting.
+-- string: setting_id setting id, which the tooltip's key starts with
+-- tab: default_value ARGB colour
+-- treturn: tab
 local function text_color(setting_id, default_value)
 	return {
 		setting_id = setting_id,
@@ -87,7 +99,10 @@ local function text_color(setting_id, default_value)
 	}
 end
 
--- An enemy's settings, under a heading with its name.
+--- Adds an enemy's settings to a group, under a heading with its name.
+-- tab: tbl group's widgets
+-- string: breed_name breed name
+-- bool: default_enabled whether the enemy is on by default
 local function add(tbl, breed_name, default_enabled)
 	local enabled = {
 		setting_id = enemy_feature_setting_id(breed_name, "enabled"),
@@ -179,7 +194,7 @@ local function add(tbl, breed_name, default_enabled)
 	}
 end
 
--- The accented Latin letters of the names in the game's languages, each with the plain letter it is sorted as.
+--- The plain letter that each accented Latin letter in the game's languages is sorted as.
 local PLAIN_LETTERS = {}
 
 for plain, accented in pairs({
@@ -200,8 +215,9 @@ for plain, accented in pairs({
 	end
 end
 
--- Sorts a group's enemies by the names on the page, whatever the case and the accents. Names in other scripts
--- stand in the order of their characters' codes.
+--- Sorts a group's enemies by the names on the page, whatever their case and accents.
+-- Names in other scripts are sorted by their characters' codes.
+-- tab: tbl group's widgets
 local function sort_by_name(tbl)
 	local names = {}
 
