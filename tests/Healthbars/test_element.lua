@@ -1727,9 +1727,6 @@ test("the nearest on top in an ordinary fight with up to 16 healthbars: no farth
 				end
 			end
 
-			-- The host's health extension forgets a critical hit after the frame (records_world.lua's set_last_hit).
-			w.n_frames = w.n_frames + 1
-
 			-- After 4 s, every third frame.
 			if frame > 240 and frame % 3 == 0 then
 				local where = string.format("%d enemies, frame %d", count, frame)

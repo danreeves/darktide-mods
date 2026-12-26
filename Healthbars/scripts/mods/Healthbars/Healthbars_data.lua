@@ -64,6 +64,29 @@ local function dropdown_option(text, value, icon, icon_colour)
 	}
 end
 
+-- A text's size, in percent of its normal one.
+local function text_size(setting_id)
+	return {
+		setting_id = setting_id,
+		type = "numeric",
+		default_value = 100,
+		range = { 50, 200 },
+		step_size_value = 5,
+		tooltip = setting_id .. "_tooltip",
+	}
+end
+
+-- A text's colour and opacity (ARGB).
+local function text_color(setting_id, default_value)
+	return {
+		setting_id = setting_id,
+		type = "color",
+		default_value = default_value,
+		has_alpha = true,
+		tooltip = setting_id .. "_tooltip",
+	}
+end
+
 -- An enemy's settings, under a heading with its name.
 local function add(tbl, breed_name, default_enabled)
 	local enabled = {
@@ -310,6 +333,42 @@ local widgets = {
 						type = "checkbox",
 						default_value = true,
 						tooltip = "global_feature_setting_tooltip",
+						sub_widgets = {
+							{
+								setting_id = "damage_number_animation",
+								type = "dropdown",
+								default_value = "full",
+								tooltip = "damage_number_animation_tooltip",
+								options = {
+									{ text = "damage_number_animation_full", value = "full" },
+									{ text = "damage_number_animation_small", value = "small" },
+									{ text = "damage_number_animation_off", value = "off" },
+								},
+							},
+							{
+								setting_id = "damage_number_limit",
+								type = "dropdown",
+								default_value = "all",
+								tooltip = "damage_number_limit_tooltip",
+								options = {
+									{ text = "damage_number_limit_all", value = "all" },
+									{ text = "damage_number_limit_1", value = 1 },
+									{ text = "damage_number_limit_2", value = 2 },
+									{ text = "damage_number_limit_3", value = 3 },
+									{ text = "damage_number_limit_4", value = 4 },
+									{ text = "damage_number_limit_5", value = 5 },
+									{ text = "damage_number_limit_6", value = 6 },
+									{ text = "damage_number_limit_8", value = 8 },
+									{ text = "damage_number_limit_10", value = 10 },
+								},
+							},
+							text_size("damage_number_normal_size"),
+							text_color("damage_number_normal_color", { 255, 255, 255, 255 }),
+							text_size("damage_number_critical_size"),
+							text_color("damage_number_critical_color", { 255, 255, 165, 0 }),
+							text_size("damage_number_weakspot_size"),
+							text_color("damage_number_weakspot_color", { 255, 255, 255, 0 }),
+						},
 					},
 					{
 						setting_id = "show_dps",
@@ -325,6 +384,8 @@ local widgets = {
 								decimals_number = 1,
 								step_size_value = 0.2,
 							},
+							text_size("dps_report_size"),
+							text_color("dps_report_color", { 255, 255, 255, 255 }),
 						},
 					},
 					{
@@ -332,6 +393,10 @@ local widgets = {
 						type = "checkbox",
 						default_value = true,
 						tooltip = "global_feature_setting_tooltip",
+						sub_widgets = {
+							text_size("info_label_size"),
+							text_color("info_label_color", { 255, 255, 255, 255 }),
+						},
 					},
 				},
 			},

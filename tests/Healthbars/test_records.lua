@@ -3003,7 +3003,7 @@ test("grid_flags gives HM's categories and label row over every switch, full deb
 	t.ok(combos[0] and combos[1] and combos[2] and combos[3], "every combo")
 	t.ok(rows[true] > 0 and rows[false] > 0, "both rows")
 
-	-- Path R reads the settings in Records.read_settings alone.
+	-- Path R reads the settings in Records.read_settings alone, and in read_texts, which only it calls.
 	local source = assert(io.open(t.root .. "Healthbars/scripts/mods/Healthbars/HealthbarsRecords.lua", "rb"))
 	local records_text = source:read("*a"):gsub("\r\n", "\n")
 	local reads = 0
@@ -3015,13 +3015,19 @@ test("grid_flags gives HM's categories and label row over every switch, full deb
 	end
 
 	local read_settings = records_text:match("function Records%.read_settings.-\nend\n")
-	local inside = 0
+	local read_texts = records_text:match("\nlocal function read_texts.-\nend\n")
+	local inside, calls = 0, 0
 
-	for _ in read_settings:gmatch(":get%(") do
+	for _ in (read_settings .. read_texts):gmatch(":get%(") do
 		inside = inside + 1
 	end
 
-	t.ok(reads > 0 and reads == inside, "mod:get outside Records.read_settings")
+	for _ in records_text:gmatch("read_texts%(") do
+		calls = calls + 1
+	end
+
+	t.ok(reads > 0 and reads == inside, "mod:get outside Records.read_settings and read_texts")
+	t.ok(calls == 2 and read_settings:find("= read_texts(cfg, mod)", 1, true), "read_texts called by Records.read_settings alone")
 end)
 
 test("the indicators' flags are taken at the spawn, in the revision step and at the post-kill hide", function(t)

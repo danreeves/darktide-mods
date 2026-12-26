@@ -734,6 +734,8 @@ function RWorld:frame(dt)
 	local t = self.t + dt
 
 	self.t = t
+	-- The host's critical flag holds for the frame after its hit (records_world's hit).
+	self.n_frames = self.n_frames + 1
 	-- Managers.time:time("gameplay"), and the buff extensions' update in the game's update (records_world).
 	self.env.t = t
 

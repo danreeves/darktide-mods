@@ -2305,7 +2305,8 @@ end
 
 -- The options page: an enemy's switch for a feature that is off in the General tab is hidden
 -- (HealthbarsEnemyFeatures.lua). DMF calls this when the page opens, a switch with settings below it
--- changes, or the settings are reset; a DMF without it shows every switch.
+-- changes, or the settings are reset; a DMF without it is too old for the colour settings and does not load
+-- Healthbars.
 local options_page = get_mod("DMF")
 
 if options_page and type(options_page.update_mod_options_visibility) == "function" then

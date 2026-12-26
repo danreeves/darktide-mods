@@ -1134,7 +1134,7 @@ test("a record showing only its label takes a layer and its rays; none without t
 	t.eq(e.draws[1].pos[3], 6)
 end)
 
-test("engine calls: 2 per label with the frame's shared colour and box, 3 at another alpha", function(t)
+test("engine calls: 2 per label with the frame's shared colour and box, 3 at another alpha; a DPS report has a colour of its own", function(t)
 	local Draw, st, e, env = new_text_draw(t)
 	local counts = e.counts
 	local recs = {}
@@ -1161,9 +1161,9 @@ test("engine calls: 2 per label with the frame's shared colour and box, 3 at ano
 
 	frame()
 	-- 6 for the camera, 5 per record to place it; per text (3 labels, 1 report) a position and the
-	-- call; once per frame the box and the colour, which the report and the labels share.
-	t.eq(frame(), 6 + 3 * 5 + 4 * 2 + 1 + 1)
-	t.eq(counts["Color.create"], 1)
+	-- call; once per frame the box, the labels' colour and the report's.
+	t.eq(frame(), 6 + 3 * 5 + 4 * 2 + 1 + 2)
+	t.eq(counts["Color.create"], 2)
 
 	for i = 1, 3 do
 		recs[i].alpha = 0.5

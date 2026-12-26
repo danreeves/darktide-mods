@@ -83,6 +83,7 @@ function Runtime.new(deps)
 	local Sight = deps.Sight
 	local Cover = deps.Cover
 	local Draw = deps.Draw
+	local Numbers = deps.Numbers
 	local features_of = deps.features_of
 	local refresh_behavior = deps.refresh_behavior
 	local warning = deps.warning or function(text)
@@ -206,7 +207,7 @@ function Runtime.new(deps)
 			new_map = natives.new_map,
 			warning = warning,
 			los_policy = deps.los_policy,
-			Numbers = deps.Numbers,
+			Numbers = Numbers,
 			draws_numbers = true,
 			draws_dps = true,
 			draws_labels = true,
@@ -260,7 +261,7 @@ function Runtime.new(deps)
 			bor = natives.bor,
 			resolution = natives.resolution,
 			new_array = natives.new_array,
-			Numbers = deps.Numbers,
+			Numbers = Numbers,
 			num_pool = records.num_pool,
 			span = records.span,
 			status_text_options = natives.status_text_options,
@@ -365,6 +366,11 @@ function Runtime.new(deps)
 	function R.refresh_cfg()
 		refresh_behavior()
 		Records.read_settings(cfg, mod)
+		Numbers.set_rules(cfg.texts)
+
+		if drawing then
+			Draw.set_texts(drawing, cfg.texts)
+		end
 
 		if records and records.bound and not cfg.active and (records.n_recs > 0 or records.n_cands > 0) then
 			bind()

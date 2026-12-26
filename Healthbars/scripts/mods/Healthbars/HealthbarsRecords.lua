@@ -119,6 +119,19 @@ local MAX_WIDTH = 150
 -- range.
 local DEFAULT_COVER_OPACITY = 40
 local MAX_COVER_OPACITY = 90
+-- The texts' sizes in percent: the sliders' range.
+local MIN_TEXT_SIZE = 50
+local MAX_TEXT_SIZE = 200
+-- The settings of the texts, by kind in HealthbarsDraw.lua's order: damage numbers of normal hits, weakspot hits and
+-- critical hits, the DPS report, the info label.
+local TEXT_SIZE_IDS = {
+	"damage_number_normal_size", "damage_number_weakspot_size", "damage_number_critical_size", "dps_report_size",
+	"info_label_size",
+}
+local TEXT_COLOR_IDS = {
+	"damage_number_normal_color", "damage_number_weakspot_color", "damage_number_critical_color", "dps_report_color",
+	"info_label_color",
+}
 -- Attack types that count as the local player's own hit [src attack_settings.lua:21].
 local OWN_HIT_TYPES = {
 	melee = true,
@@ -1142,7 +1155,7 @@ end
 local function entry_show_dps(st, e)
 	local cfg = st.cfg
 
-	return cfg.full_debug or e.features.show_dps == true and cfg.show_dps
+	return cfg.show_dps and (cfg.full_debug or e.features.show_dps == true)
 end
 
 -- Whether a dying candidate would draw anything as a record: for the post-kill time its bar while
@@ -1481,6 +1494,66 @@ local function cover_opacity(value)
 	return math_clamp(type(value) == "number" and value or DEFAULT_COVER_OPACITY, 0, MAX_COVER_OPACITY) / 100
 end
 
+-- A saved text size as a share, 1 when unset.
+local function text_size(value)
+	if type(value) ~= "number" then
+		return 1
+	end
+
+	return math_clamp(math_floor(value + 0.5), MIN_TEXT_SIZE, MAX_TEXT_SIZE) / 100
+end
+
+-- A saved text colour (ARGB; mod:get gives a copy), or false for the template's when it is none. DMF checks no saved
+-- colour.
+local function text_color(value)
+	if type(value) ~= "table" then
+		return false
+	end
+
+	for i = 1, 4 do
+		local channel = value[i]
+
+		if type(channel) ~= "number" then
+			return false
+		end
+
+		value[i] = math_clamp(math_floor(channel + 0.5), 0, 255)
+	end
+
+	return value
+end
+
+-- Whether a text's colour is fully transparent. Such a kind is hidden: it takes no room and counts for no limit.
+local function transparent(color)
+	return color and color[1] == 0
+end
+
+-- The texts' settings into cfg.texts, for Draw.set_texts and Numbers.set_rules.
+local function read_texts(cfg, mod)
+	local texts = cfg.texts or { colors = {}, sizes = {} }
+	local colors = texts.colors
+	local animation = mod:get("damage_number_animation")
+	local limit = mod:get("damage_number_limit")
+
+	for i = 1, #TEXT_COLOR_IDS do
+		colors[i] = text_color(mod:get(TEXT_COLOR_IDS[i]))
+		-- A hidden kind's size counts for no distance.
+		texts.sizes[i] = transparent(colors[i]) and MIN_TEXT_SIZE / 100 or text_size(mod:get(TEXT_SIZE_IDS[i]))
+	end
+
+	texts.hide_normal = transparent(colors[1])
+	texts.hide_weakspot = transparent(colors[2])
+	texts.hide_critical = transparent(colors[3])
+	texts.hide_report = transparent(colors[4])
+	texts.hide_label = transparent(colors[5])
+	texts.limit = type(limit) == "number" and limit >= 1 and math_floor(limit)
+	-- The expand bonus in units, which follows the resolution; false for the template's, in pixels.
+	texts.pop = animation == "off" and 0 or animation == "small" and 10
+	cfg.texts = texts
+
+	return texts
+end
+
 -- Settings the records read, from the mod and its settings. Healthbars calls it when a setting
 -- or the game state changes, never per frame.
 function Records.read_settings(cfg, mod)
@@ -1491,7 +1564,9 @@ function Records.read_settings(cfg, mod)
 	cfg.full_debug = full_debug
 	-- _feature_enabled("show_bar") and _feature_enabled("show_dps") [src HM:171-173, 2278, 2660].
 	cfg.show_bar = full_debug or mod:get("show_bar") == true
-	cfg.show_dps = full_debug or mod:get("show_dps") == true
+	local texts = read_texts(cfg, mod)
+
+	cfg.show_dps = (full_debug or mod:get("show_dps") == true) and not texts.hide_report
 	-- The bars' width, in percent of the template's (#191), of every enemy without its own. 100 while
 	-- no bar can show: the options page then hides the slider, and the texts and indicator rows, which
 	-- start at the bar's left end, are where they are without the setting.
@@ -1502,9 +1577,12 @@ function Records.read_settings(cfg, mod)
 	cfg.dps_dur = math_clamp(mod:get("dps_report_duration") or DEFAULT_DPS_REPORT, 0, MAX_DURATION)
 	-- R2's texts: _feature_enabled("show_damage_numbers") and _feature_enabled("show_armour_type")
 	-- [src HM:228-230, 1325-1330], and whether any of the three texts can show.
-	cfg.show_numbers = full_debug or mod:get("show_damage_numbers") == true
-	cfg.show_label = full_debug or mod:get("show_armour_type") == true
+	cfg.show_numbers = (full_debug or mod:get("show_damage_numbers") == true) and
+		not (texts.hide_normal and texts.hide_weakspot and texts.hide_critical)
+	cfg.show_label = (full_debug or mod:get("show_armour_type") == true) and not texts.hide_label
 	cfg.text = cfg.show_numbers or cfg.show_label or cfg.show_dps
+	-- Without the post-kill display the numbers go with the enemy, before its DPS report shows.
+	texts.report_below = cfg.show_numbers and cfg.post_kill > 0
 	-- The settings revision: the records take their text flags again when it moves.
 	cfg.rev = (cfg.rev or 0) + 1
 end
@@ -2760,7 +2838,7 @@ local function records_pass(st, dt, t)
 			end
 
 			if e.dying then
-				death_step(st, e, dt, t, full_debug or features.show_dps == true and cfg.show_dps)
+				death_step(st, e, dt, t, cfg.show_dps and (full_debug or features.show_dps == true))
 			end
 
 			-- What the bar shows, after the death step, so a post-kill hide applies this frame

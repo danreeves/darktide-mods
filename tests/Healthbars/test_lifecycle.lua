@@ -1171,6 +1171,155 @@ return {
 		t.eq(e.alpha, e.los * e.vis, "off")
 	end },
 
+	{ "Path R: the texts' settings through the whole mod: a drag, the page's reset, a change while the mod is off, a silent one, a new HUD, a reload (increment 18b)", function(t)
+		local game = new_game({ mode = "shooting_range" })
+		local persistent = {}
+
+		add_enemy(game, "rager_1", { max_health = 1e6 })
+		-- A hit without an owner: a white number.
+		game.unit_to_extension_map.rager_1.last_damaging_unit = function() end
+
+		for id, value in pairs({ show_damage_numbers = true, show_dps = true, show_armour_type = false, post_kill_display_duration = 0,
+			renegade_berzerker_show_damage_numbers = true, renegade_berzerker_show_dps = true }) do
+			game.settings[id] = value
+		end
+
+		-- The texts drawn, from whichever instance of the mod.
+		local drawn = {}
+		local Gui2 = {
+			rect = function() end,
+			bitmap = function() end,
+			slug_text = function(_, text, _, font_size, _, _, options)
+				if type(text) == "number" then
+					drawn[#drawn + 1] = { size = font_size, alpha = options.color[1], green = options.color[3] }
+				end
+			end,
+		}
+
+		local function started()
+			local env = load_healthbars(t, game, persistent, { Gui2 = Gui2 })
+
+			env.mod.on_enabled()
+
+			return env
+		end
+
+		local env = started()
+
+		-- The newest number in the next frame, 1 s after its hit: its size as a share of today's (14.4 x 1.2 from 100 on),
+		-- its opacity and the green of its colour.
+		local function number()
+			hit(game, "rager_1", 500)
+
+			for _ = 1, 60 do
+				game_frame(game)
+			end
+
+			drawn = {}
+			game_frame(game)
+			t.ok(#drawn >= 1, "a number is drawn")
+
+			return drawn[1].size / (14.4 * 1.2), drawn[1].alpha, drawn[1].green
+		end
+
+		local function check(where, size, alpha, green)
+			local s, a, g = number()
+
+			t.near(s, size, 1e-9, where .. ": size")
+			t.near(a, alpha, 1e-9, where .. ": opacity")
+			t.near(g, green, 1e-9, where .. ": green")
+		end
+
+		local function change(setting_id, value)
+			game.settings[setting_id] = value
+			env.mod.on_setting_changed(setting_id)
+		end
+
+		create_hud(env, game)
+		game_frame(game)
+		check("nothing saved", 1, 255, 255)
+
+		-- A drag of the slider and of the picker: each step shows in the next frame, on the numbers that are there.
+		for step = 1, 20 do
+			change("damage_number_normal_size", 100 + 5 * step)
+			change("damage_number_normal_color", { 255 - 10 * step, 255, 200 - step, 0 })
+			drawn = {}
+			game_frame(game)
+			t.near(drawn[1].size, 14.4 * 1.2 * (1 + 0.05 * step), 1e-9, "step " .. step)
+			t.near(drawn[1].alpha, 255 - 10 * step, 1e-9)
+			t.near(drawn[1].green, 200 - step, 1e-9)
+		end
+
+		check("after the drag", 2, 55, 180)
+
+		-- The page's reset: DMF writes each default with its notification, in any order, then calls on_settings_reset.
+		for id, value in pairs({ damage_number_normal_size = 100, damage_number_normal_color = { 255, 255, 255, 255 },
+			damage_number_limit = "all", damage_number_animation = "full" }) do
+			change(id, value)
+		end
+
+		env.mod.on_settings_reset()
+		check("reset", 1, 255, 255)
+
+		-- Without a notification: at the next reset's end, at the next game state, or at the next HUD.
+		game.settings.damage_number_normal_size = 50
+		check("not told", 1, 255, 255)
+		env.mod.on_settings_reset()
+		check("told by a reset", 0.5, 255, 255)
+		game.settings.damage_number_normal_size = 75
+		env.mod.on_game_state_changed("enter", "StateGameplay")
+		check("told by a game state", 0.75, 255, 255)
+
+		-- The mod is off while the player changes them: nothing raises, and they hold once it is on again.
+		env.mod._enabled = false
+		game.dmf.remove_injected_hud_elements(env.mod)
+		env.mod.on_disabled()
+		change("damage_number_normal_size", 160)
+		change("damage_number_normal_color", { 80, 1, 2, 3 })
+		change("damage_number_limit", 1)
+		drawn = {}
+		hit(game, "rager_1", 500)
+		game_frame(game)
+		t.eq(#drawn, 0, "off")
+		env.mod._enabled = true
+		game.dmf.inject_hud_elements(env.mod)
+		env.mod.on_enabled()
+		check("on again", 1.6, 80, 2)
+
+		-- A limit of 1 that came while it was off.
+		hit(game, "rager_1", 300)
+		game_frame(game)
+		drawn = {}
+		game_frame(game)
+		t.eq(#drawn, 1, "the limit")
+
+		-- A new HUD, with a value nobody told of.
+		destroy_hud(env, game, game.hud)
+		game.settings.damage_number_normal_size = 120
+		build_hud(env, game, nil)
+		game_frame(game)
+		check("a new HUD", 1.2, 80, 2)
+
+		-- A reload: the new instance reads them itself.
+		game.dmf.remove_injected_hud_elements()
+		env.mod.on_unload(false)
+		game.settings.damage_number_normal_color = { 33, 1, 7, 3 }
+		env = started()
+		game_frame(game)
+		check("a reload", 1.2, 33, 7)
+
+		-- Opacity 0 for all three kinds, live: the numbers that are there go too.
+		for _, kind in ipairs({ "normal", "weakspot", "critical" }) do
+			change("damage_number_" .. kind .. "_color", { 0, 255, 255, 255 })
+		end
+
+		drawn = {}
+		game_frame(game)
+		hit(game, "rager_1", 500)
+		game_frame(game)
+		t.eq(#drawn, 0, "opacity 0")
+	end },
+
 	-- The status indicators of Path R (R3) take full debug from the settings snapshot
 	-- (HealthbarsRecords.lua's read_settings), the status engine from the live flag
 	-- (HealthbarsCore.lua's refresh_boss_status). So every path of Healthbars.lua that can give

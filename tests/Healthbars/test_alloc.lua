@@ -628,8 +628,8 @@ end
 -- Spawns 60 enemies (every 10th with a shield) and builds the churn. `element` runs the whole
 -- element through a HUD (support/runtime_world.lua) instead of the records alone; `numbers` turns
 -- the damage numbers on; `status` the DoT and debuff indicators (new_churn); `warn` the warnings before
--- their effects end, 3 s before.
-local function churn_world(t, is_server, element, numbers, status, warn)
+-- their effects end, 3 s before; `text_settings` the texts' settings (increment 18b).
+local function churn_world(t, is_server, element, numbers, status, warn, text_settings)
 	local options = {
 		is_server = is_server,
 		settings = {
@@ -660,6 +660,11 @@ local function churn_world(t, is_server, element, numbers, status, warn)
 		options.settings.expiry_warning_seconds = 3
 		options.features = { show_dots = true, show_debuffs = true }
 	end
+
+	for id, value in pairs(text_settings or {}) do
+		options.settings[id] = value
+	end
+
 	local w
 
 	if element then
@@ -864,8 +869,8 @@ local function measure_width_drag(t, is_server)
 	t.ok(first_pass > 0 and first_pass < 32 * 1024, where .. ": the first pass made " .. first_pass .. " bytes")
 end
 
-local function measure_churn(t, is_server, element, numbers, status, warn)
-	local w, churn = churn_world(t, is_server, element, numbers, status, warn)
+local function measure_churn(t, is_server, element, numbers, status, warn, text_settings)
+	local w, churn = churn_world(t, is_server, element, numbers, status, warn, text_settings)
 	local st = w.st
 	local bar_logic, restore = count_bar_logic_bytes(st.HudHealthBarLogic)
 	local number_bytes, restore_numbers = count_number_bytes(st.Numbers)
@@ -910,7 +915,17 @@ local function measure_churn(t, is_server, element, numbers, status, warn)
 	restore_slots()
 
 	local where = (element and "element, " or "records, ") .. (is_server and "host" or "client") ..
-		(numbers and ", numbers" or "") .. (warn and ", warnings" or "")
+		(numbers and ", numbers" or "") .. (warn and ", warnings" or "") .. (text_settings and ", the texts' settings" or "")
+
+	if text_settings then
+		-- The settings reached the draw and the numbers.
+		t.eq(w.runtime.cfg.texts.limit, text_settings.damage_number_limit, where)
+		t.eq(w.runtime.drawing.texts.sizes[1], text_settings.damage_number_normal_size / 100, where)
+
+		for i = 1, st.n_recs do
+			t.ok(st.recs[i].n_num <= text_settings.damage_number_limit, where .. ": " .. st.recs[i].n_num .. " numbers on an enemy")
+		end
+	end
 
 	if warn then
 		t.ok(churn.warned - warned >= FRAMES, where .. ": records with a warning over the frames: " .. churn.warned - warned)
@@ -1017,6 +1032,14 @@ local function measure_churn(t, is_server, element, numbers, status, warn)
 		instance_bytes .. ")")
 end
 
+-- The texts' settings of the churn that has them: sizes, colours, the small animation and two damage numbers for an
+-- enemy at most.
+local TEXTS = {
+	damage_number_animation = "small", damage_number_limit = 2, damage_number_normal_size = 70,
+	damage_number_critical_size = 150, damage_number_weakspot_color = { 120, 255, 255, 0 }, info_label_size = 60,
+	dps_report_color = { 200, 180, 180, 180 },
+}
+
 return {
 	{ "records: 1,000 steady frames allocate nothing on the host", function(t)
 		measure(t, true)
@@ -1080,6 +1103,14 @@ return {
 
 	{ "element: the churn with damage numbers and numbered candidates allocates nothing (client)", function(t)
 		measure_churn(t, false, true, true)
+	end },
+
+	{ "element: the churn with damage numbers, their sizes, colours and a limit of two allocates nothing (host, increment 18b)", function(t)
+		measure_churn(t, true, true, true, nil, nil, TEXTS)
+	end },
+
+	{ "element: the churn with damage numbers, their sizes, colours and a limit of two allocates nothing (client, increment 18b)", function(t)
+		measure_churn(t, false, true, true, nil, nil, TEXTS)
 	end },
 
 	{ "records: the churn with R3's polls, slot writes, countdowns, hides and reused states allocates nothing (host)", function(t)

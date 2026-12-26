@@ -286,6 +286,7 @@ local function new_twin(t, options)
 		},
 	}, Twin)
 
+	twin:read_settings()
 	Records.bind(st, not twin.client, G.Managers.state.game_session, G.Managers.state.unit_spawner, twin.manager)
 	-- 998ccc2's Healthbars.lua kept the units it gave a marker; its attack-report hook coloured those.
 	env.mod._custom_marker_units[d.unit] = true
@@ -700,21 +701,31 @@ function Twin:hidden(seconds)
 	self.d:skip(seconds)
 end
 
+-- The settings snapshot, and from it the numbers' rules and the draw's sizes and colours (increment 18b), as
+-- HealthbarsRuntime.lua's refresh_cfg reads them.
+function Twin:read_settings()
+	local cfg = self.st.cfg
+
+	self.Records.read_settings(cfg, self.d.env.mod)
+	self.Numbers.set_rules(cfg.texts)
+	self.Draw.set_texts(self.drawing, cfg.texts)
+end
+
 -- A setting, a per-enemy feature or full debug changes: the marker reads it at its next update;
 -- Healthbars.lua reads the settings snapshot again (refresh_cfg), so the records take it at theirs.
 function Twin:set(setting_id, value)
 	self.d:set(setting_id, value)
-	self.Records.read_settings(self.st.cfg, self.d.env.mod)
+	self:read_settings()
 end
 
 function Twin:set_feature(name, value)
 	self.d:set_feature(name, value)
-	self.Records.read_settings(self.st.cfg, self.d.env.mod)
+	self:read_settings()
 end
 
 function Twin:set_full_debug(on)
 	self.d:set_full_debug(on)
-	self.Records.read_settings(self.st.cfg, self.d.env.mod)
+	self:read_settings()
 end
 
 -- The resync after a breed's switch, 998ccc2's on the marker's side: a unit whose marker went gets
@@ -1799,6 +1810,57 @@ for _, client in ipairs({ false, true }) do
 	end }
 end
 
+-- The texts' settings of increment 18b: saved at the options page's defaults, or with values that are no size, colour,
+-- animation or limit, every text is still the marker's.
+tests[#tests + 1] = { "damage numbers match the marker with the texts' settings saved at their defaults, and with broken ones", function(t)
+	t.need_game_source()
+
+	local SAVED = {
+		defaults = { damage_number_animation = "full", damage_number_limit = "all", size = 100, colors = {
+			damage_number_normal = { 255, 255, 255, 255 }, damage_number_weakspot = { 255, 255, 255, 0 },
+			damage_number_critical = { 255, 255, 165, 0 }, dps_report = { 255, 255, 255, 255 }, info_label = { 255, 255, 255, 255 } } },
+		broken = { damage_number_animation = 3, damage_number_limit = "5", size = "50", colors = {
+			damage_number_normal = { 0, 0, 0 }, damage_number_weakspot = "yellow", damage_number_critical = { 1, "2", 3, 4 },
+			dps_report = {}, info_label = 7 } },
+	}
+	local original = numbers_twin
+	local failures, ran = {}, 0
+
+	for saved, values in pairs(SAVED) do
+		numbers_twin = function(t_, options)
+			options = options or {}
+
+			local settings = { damage_number_animation = values.damage_number_animation,
+				damage_number_limit = values.damage_number_limit }
+
+			for kind, color in pairs(values.colors) do
+				settings[kind .. "_size"], settings[kind .. "_color"] = values.size, color
+			end
+
+			for k, v in pairs(options.settings or {}) do
+				settings[k] = v
+			end
+
+			options.settings = settings
+			ran = ran + 1
+
+			return original(t_, options)
+		end
+
+		for name, case in pairs(CASES) do
+			local ok, err = pcall(case, t, saved == "broken")
+
+			if not ok then
+				failures[#failures + 1] = saved .. ", " .. name .. ": " .. tostring(err)
+			end
+		end
+	end
+
+	numbers_twin = original
+	t.ok(ran >= 30, ran .. " fights")
+	t.eq(table.concat(failures, "\n"), "")
+end }
+
 tests[#tests + 1] = { "texts over the switches: numbers and label, global and per enemy, label mode, full debug, post-kill (128 cases)", function(t)
 	t.need_game_source()
 
@@ -2067,7 +2129,7 @@ local function apply_status_event(twin, event, now)
 	elseif kind == "revision" then
 		-- Healthbars.lua's on_settings_reset and on_game_state_changed: a revision, then the snapshot.
 		d.module.on_settings_changed()
-		twin.Records.read_settings(twin.st.cfg, d.env.mod)
+		twin:read_settings()
 	elseif kind == "feature" then
 		twin:set_feature(event[2], event[3])
 	elseif kind == "full_debug" then
@@ -2981,7 +3043,7 @@ tests[#tests + 1] = { "the text comparison fails for each planted defect of the 
 		{ "drawn in the frame its timer reaches 0", "HealthbarsRecords.lua",
 			"\t\tif dps <= 0 then\n\t\t\te.dps_text = false\n\t\tend\n", "", "dps" },
 		{ "drawn at the numbers' height", "HealthbarsDraw.lua",
-			"local y = y0 + 24\n", "local y = y0\n", "dps" },
+			"local y = y0 + slot[7]\n", "local y = y0\n", "dps" },
 		{ "a candidate killed for its report alone released", "HealthbarsRecords.lua",
 			"return st.draws_dps and cfg.dps_dur > 0", "return false and cfg.dps_dur > 0", "member_dps_kill" },
 		{ "candidates of a breed turned off kept until the sweep", "HealthbarsRecords.lua",
@@ -2993,7 +3055,7 @@ end }
 tests[#tests + 1] = { "the text comparison fails for each planted defect of the info label", function(t)
 	check_defects(t, {
 		{ "drawn at the numbers' height", "HealthbarsDraw.lua",
-			"local y = y0 - 34\n", "local y = y0\n", "labels" },
+			"local y = y0 - slot[7]\n", "local y = y0\n", "labels" },
 		{ "a record with only its label not drawn", "HealthbarsDraw.lua",
 			"(e.bar_on or n_num > 0 or text and (e.dps_text or e.label) or grid and e.g_n > 0)",
 			"(e.bar_on or n_num > 0 or text and e.dps_text or grid and e.g_n > 0)", "labels" },

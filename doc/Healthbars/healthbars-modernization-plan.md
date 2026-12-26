@@ -954,6 +954,26 @@ Increment 14 showed a client `?` for every effect at its maximum or renewed with
   - **Checked offline** [measured, offline]: 803 tests, 0 failed, 54 of them new. 196 defects planted before the last fix, all caught. The gate's 19 recordings and 4 poll logs are byte-identical to `397adb9`'s with `warning=off order=spawn`.
   - **Run in the Psykhanium** on 2026-12-26 (regression tests, "The fade's session"): the maintainer found it right with a horde and with elites. Left for D2: the setting off, the opacity at 90, melee and ranged hits apart and the 3 seconds after one, a tag, a monster behind a crowd, a teammate's hit, a mission, a client, a wide screen, the options page.
 
+## Increment 18b status
+
+- **What was asked** (the maintainer, 2026-12-26, after a player's screenshot of too much clutter): a size and a colour for each kind of text, three of each for damage numbers (normal, critical and weakspot hits), one each for the DPS report and the info label, all at today's look by default; a setting for the animation of new damage numbers; and a limit for the damage numbers of an enemy, as many DoTs make the row very long. There is no issue for it.
+- **Settings** [source], under the three switches in **General**, hidden with them, in 12 languages:
+  - `damage_number_animation` (`full`, `small`, `off`) and `damage_number_limit` (`all`, 1 to 6, 8, 10);
+  - `damage_number_normal_size`, `_critical_size`, `_weakspot_size`, `dps_report_size`, `info_label_size`: 50 to 200 %, step 5, 100 by default;
+  - the same five with `_color`: DMF's colour picker with opacity, by default white, orange, yellow, white, white.
+- **DMF** [source]: the colour picker came to DMF in August 2026. An older DMF does not load a mod that has one, so Healthbars needs a current DMF from now on, as NumericUI does.
+- **Rules** [source]:
+  - A size is a share of the template's fonts (17 and 14.4), the newest number's 1.2 times and a critical one's 1.5 times stay. Fonts follow the resolution and places the HUD scale, as before, so what a size adds to a distance is worked out with both.
+  - Each number takes room by its kind; normal and weakspot hits share one step, as a merged number changes between them. The DPS report keeps its distance to large numbers while the post-kill display is on. The info label grows upwards, and the indicator rows go up by as much as it.
+  - `Full` is today's start: 30 pixels on the font size at every resolution, before the newest number's 1.2 or 1.5 times. That looks larger at 1080p than at 1440p (a normal number from 100 on starts at 4.9 against 4.1 % of the screen's height) [inferred: calculated]. `Small` adds 10 units and looks the same at every resolution. A size above 100 % adds nothing to this bonus; one below 100 % shrinks it with the text.
+  - Opacity 0 hides a kind: its hits make no number, so nothing leaves a gap and the limit counts only what is seen.
+  - The limit acts when a number is made: a new one in a full row lets the oldest go. Merged hits make none.
+- **Code** [source]: `HealthbarsRecords.lua`'s `read_texts` reads and checks the settings whenever the settings snapshot is taken, never per frame. `HealthbarsDraw.lua` keeps a slot per kind, which `scale_texts` fills after a change of a setting, the resolution, the HUD scale or the intensity. `HealthbarsNumbers.lua` has the limit and the hidden kinds.
+- **Cost** [measured, offline]: a number, a report or a label at most 0.007 µs more, a frame with texts 25 bytecodes less than before; other sizes and colours cost what the defaults cost; a new number in a full row 0.13 to 0.16 µs. Not measured in the game.
+- **Checked offline** [measured, offline]: 836 tests, 0 failed, 33 of them new, against a second writing of the rules: every size alone and in mixtures at 720p to 4K and HUD scales of 50 to 100 %, the animation frame by frame, colours and opacity, the limit, broken saved values. 115 defects planted before the last changes, all but one that changes nothing caught. With the default settings the gate's 19 recordings and 4 poll logs are byte-identical to `397adb9`'s (`warning=off order=spawn`), and the draw matches the world markers' call for call.
+- **As before, at a HUD scale of 50 %** the texts are large for their places: with a post-kill display above 0, a critical number reaches into the DPS report below it [inferred: calculated]. Smaller damage numbers help there.
+- **Not run in the game** (FT-28).
+
 ## Increments
 
 One commit each; nothing is pushed until the work is reviewed. "Checked at" names the in-game test session that verifies the increment.
@@ -977,6 +997,7 @@ One commit each; nothing is pushed until the work is reviewed. "Checked at" name
 | 16 | Readability (#158) | **Outlined numbers** (`Off`, `Soft shadow`, `Full edge`), off by default; a dark edge around the Sanctification wreath and numbers that never break into two lines, for everyone | 16's session, D2 | Built and checked offline (Increment 16 status: 700 tests; the offline gate byte-identical); run in the Psykhanium on 2026-12-24, all as intended but the soft shadow, which was too weak and is larger since (seen as built on 2026-12-25) |
 | 17 | A warning before effects end (#160) | **Warn before effects end**, on by default, with **Seconds before the end** from 2 to 4 in steps of 0.1: the icons of Brittleness, Skullcrusher, Thunderstrike, Empyric Shock and Phosphor Burn pulse | 17's session, D2 | Built and checked offline (Increment 17 status: 732 tests; the offline gate byte-identical with the setting off); run in the Psykhanium on 2026-12-25, all as intended; a mission left for D2 |
 | 18 | Overlapping healthbars (#192) | The nearest enemy's healthbar on top, icons and numbers above every healthbar, for everyone. The fade behind other enemies: a test version in the Psykhanium first, then built off by default or left | 18's session, D2 | The order built and checked offline (Increment 18 status: 749 tests; the offline gate byte-identical with the old order), run in part in the Psykhanium on 2026-12-25, the rest left for D2 (ISS-192-2); the fade built after it, off by default, and checked offline (803 tests), seen in the Psykhanium on 2026-12-26, the rest left for D2 (ISS-192-4) |
+| 18b | Sizes, colours and a limit for the texts | Sizes and colours for damage numbers, the DPS report and the info label, the animation of new damage numbers, a limit of damage numbers per enemy | 18b's session, D2 | Built and checked offline (Increment 18b status: 836 tests; the offline gate byte-identical at the defaults); not run in the game |
 | 19 | Reports and README | Final numbers and results, feature documentation, compatibility notes | — | Planned |
 | 20 | Release preparation | `info.json` version and changelog heading; merging to `main` publishes the release | — | Planned |
 
@@ -1001,6 +1022,7 @@ Behaviour changes get their own commits and changelog lines. Every commit runs t
   | 16 | increment 16 | **Outlined numbers**, the wreath's edge and the numbers on one line, as host in the Psykhanium; run on 2026-12-24 on `2a888e5`'s mod files (regression tests, "Increment 16's session"). The larger shadow was seen as built in increment 17's session; a mission is still to run |
   | 17 | increment 17 | **Warn before effects end**, as host in the Psykhanium; run on 2026-12-25 on `cc4e706`'s mod files (regression tests, "Increment 17's session"). A mission as a client is still to run |
   | 18 | increment 18 | The order of overlapping healthbars, and the test version of the fade, as host in the Psykhanium; run on 2026-12-25 on `7d05e3e`'s mod files (regression tests, "Increment 18's session"): ISS-192-1 and ISS-192-3, and ISS-192-2 in part. Damage numbers and labels on, a pinged enemy and a mission are still to run. The fade as a setting ran on 2026-12-26 on `cbe70b4`'s mod files (regression tests, "The fade's session"): ISS-192-4 in part |
+  | 18b | increment 18b | Sizes, colours, animation and limit of the texts, as host in the Psykhanium: FT-28 |
   | D2 | increments 15-18 | full regression matrix and final measurements; R4's client rows (R-04, PF-16) and the client parts of the rows it ran as host (LC-04, LC-07, LC-09, LC-13, MEM-03, R-08, R-12, R-14, R-18), and increments 13, 14 and 14b's client rows with the hot join, with a second player |
 
 - **Hot reloads** run only with a minimal load order (DMF, Healthbars, LuaExec), in the hub or the Psykhanium, and never in an online mission. A reload can crash in another mod's own package release while the HUD still uses one of its materials; this happened once with Radar during this work [runtime].
@@ -1041,6 +1063,10 @@ Collected per increment; the release-preparation commit writes them into `Health
 - Added the setting `Warn before effects end`: the icons of Brittleness, Skullcrusher, Thunderstrike, Empyric Shock and Phosphor Burn pulse shortly before the effect ends, 2 to 4 seconds before. It is on by default. (increment 17, #160)
 - Where healthbars overlap, the nearest enemy's is now on top, and icons and numbers are always above all healthbars. (increment 18, #192)
 - Added the setting `Fade healthbars behind other enemies` with a slider for the opacity: healthbars of enemies mostly hidden behind other enemies become fainter. Enemies you hit with a melee or ranged attack stay fully visible for 3 seconds; tagged enemies and bosses never fade. It is off by default. (increment 18, #192)
+- Added sizes and colors for damage numbers (separately for normal, critical and weakspot hits), the DPS report and the info label. At opacity 0 a text is hidden. (increment 18b)
+- Added the setting `Animation of new damage numbers`: `Full`, `Small` or `Off`. (increment 18b)
+- Added the setting `Damage numbers per enemy`, which limits how many damage numbers an enemy shows at once. (increment 18b)
+- Healthbars now requires an up-to-date Darktide Mod Framework. (increment 18b)
 - The `DoT & Debuffs` settings are now sorted into three groups: `General`, `DoTs` and `Debuffs`. (after increment 15)
 - When the healthbar, damage numbers, DPS report or info label is turned off for all enemies in the `General` tab, its setting is now hidden for each enemy in the `Enemies` tab. It keeps its value and comes back when you turn the feature on again. (after increment 15)
 - In the `Enemies` settings every enemy now has its own heading, and the enemies of each group are sorted by name. (after increment 15)

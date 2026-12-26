@@ -8,7 +8,8 @@
 -- width (#191): its place, range and step, and both texts in the 12 languages. The warning before an
 -- effect's end (#160): its switch and slider, and their texts in the 12 languages with each effect's name. Fade
 -- healthbars behind other enemies (#192): its switch, off by default, and the slider under it, hidden with it, and
--- their texts in the 12 languages. The
+-- their texts in the 12 languages. The texts' sizes, colours, animation and limit (increment 18b): place, order,
+-- defaults that are the game's colours, hidden with their switches, and their texts in the 12 languages. The
 -- DoT and debuff page's three groups, and the enemies' switches hidden while their feature is off under
 -- General. Each enemy's settings under a heading with its name, and the enemies of a group sorted by it.
 
@@ -191,7 +192,7 @@ return {
 		end
 	end },
 
-	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~, the healthbars' width and each enemy's own, Outlined numbers, the warning before an effect's end with its seconds, and the fade behind other enemies with its opacity, with their defaults (UT-03)",
+	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~, the healthbars' width and each enemy's own, Outlined numbers, the warning before an effect's end with its seconds, the fade behind other enemies with its opacity, and the twelve of the texts, with their defaults (UT-03)",
 		function(t)
 		local Settings, data = load(t)
 		local released = {}
@@ -227,7 +228,12 @@ return {
 			sanctification_color_option = "sanctification_color_option_one", warpfire_display = "stacks",
 			show_time_estimate_symbol = true, healthbar_width_scale = 100, outlined_numbers = "off",
 			expiry_warning = true, expiry_warning_seconds = 2, fade_covered_healthbars = false,
-			covered_healthbar_opacity = 40 })
+			covered_healthbar_opacity = 40, damage_number_animation = "full", damage_number_limit = "all",
+			damage_number_normal_size = 100, damage_number_normal_color = { 255, 255, 255, 255 },
+			damage_number_critical_size = 100, damage_number_critical_color = { 255, 255, 165, 0 },
+			damage_number_weakspot_size = 100, damage_number_weakspot_color = { 255, 255, 255, 0 },
+			dps_report_size = 100, dps_report_color = { 255, 255, 255, 255 },
+			info_label_size = 100, info_label_color = { 255, 255, 255, 255 } })
 
 		local features = t.Env.new():load(MOD_DIR .. "HealthbarsEnemyFeatures.lua")
 
@@ -1160,9 +1166,11 @@ return {
 		-- The features and what each hides on every enemy that is on.
 		local FEATURES = {
 			{ "show_bar", { "_show_healthbar", "_own_healthbar_width", "_healthbar_width" }, { "healthbar_width_scale" } },
-			{ "show_damage_numbers", { "_show_damage_numbers" }, {} },
-			{ "show_dps", { "_show_dps" }, { "dps_report_duration" } },
-			{ "show_armour_type", { "_show_info_label", "_info_label_content" }, {} },
+			{ "show_damage_numbers", { "_show_damage_numbers" }, { "damage_number_animation", "damage_number_limit",
+				"damage_number_normal_size", "damage_number_normal_color", "damage_number_critical_size",
+				"damage_number_critical_color", "damage_number_weakspot_size", "damage_number_weakspot_color" } },
+			{ "show_dps", { "_show_dps" }, { "dps_report_duration", "dps_report_size", "dps_report_color" } },
+			{ "show_armour_type", { "_show_info_label", "_info_label_content" }, { "info_label_size", "info_label_color" } },
 		}
 
 		local function expect(off)
@@ -1515,6 +1523,200 @@ return {
 				t.eq(localization[key]["zh-tw"]:find(word, 1, true), nil, "zh-tw, " .. key .. ": " .. word)
 			end
 		end
+	end },
+
+	{ "the texts' settings under their three switches: place, order, ids, defaults, ranges and options (UT-03, increment 18b)", function(t)
+		local Settings, data = load(t)
+		local group = widget_of(Settings, data, "damage_number_settings")
+
+		local function size(id)
+			return { setting_id = id .. "_size", type = "numeric", default_value = 100, range = { 50, 200 }, step_size_value = 5,
+				tooltip = id .. "_size_tooltip" }
+		end
+
+		local function color(id, ...)
+			return { setting_id = id .. "_color", type = "color", default_value = { ... }, has_alpha = true,
+				tooltip = id .. "_color_tooltip" }
+		end
+
+		local limits = { { text = "damage_number_limit_all", value = "all" } }
+
+		for _, n in ipairs({ 1, 2, 3, 4, 5, 6, 8, 10 }) do
+			limits[#limits + 1] = { text = "damage_number_limit_" .. n, value = n }
+		end
+
+		t.eq(group.type, "group")
+		t.eq(group.tab, select(2, widget_of(Settings, data, "show_bar")).tab, "Show health bar's tab, General")
+		t.same(group.sub_widgets, {
+			{ setting_id = "show_damage_numbers", type = "checkbox", default_value = true, tooltip = "global_feature_setting_tooltip",
+				sub_widgets = {
+					{ setting_id = "damage_number_animation", type = "dropdown", default_value = "full",
+						tooltip = "damage_number_animation_tooltip", options = {
+							{ text = "damage_number_animation_full", value = "full" },
+							{ text = "damage_number_animation_small", value = "small" },
+							{ text = "damage_number_animation_off", value = "off" },
+						} },
+					{ setting_id = "damage_number_limit", type = "dropdown", default_value = "all", tooltip = "damage_number_limit_tooltip",
+						options = limits },
+					size("damage_number_normal"), color("damage_number_normal", 255, 255, 255, 255),
+					size("damage_number_critical"), color("damage_number_critical", 255, 255, 165, 0),
+					size("damage_number_weakspot"), color("damage_number_weakspot", 255, 255, 255, 0),
+				} },
+			{ setting_id = "show_dps", type = "checkbox", default_value = true, tooltip = "global_feature_setting_tooltip",
+				sub_widgets = {
+					{ setting_id = "dps_report_duration", type = "numeric", default_value = 3, range = { 0, 10 }, decimals_number = 1,
+						step_size_value = 0.2 },
+					size("dps_report"), color("dps_report", 255, 255, 255, 255),
+				} },
+			{ setting_id = "show_armour_type", type = "checkbox", default_value = true, tooltip = "global_feature_setting_tooltip",
+				sub_widgets = { size("info_label"), color("info_label", 255, 255, 255, 255) } },
+		})
+
+		-- Each default colour is a table of its own.
+		local seen = {}
+
+		Settings.walk(group.sub_widgets, function(widget)
+			local id = widget.setting_id
+
+			if type(widget.default_value) == "table" then
+				t.eq(seen[widget.default_value], nil, id .. ": a default shared with another setting")
+				seen[widget.default_value] = true
+			end
+
+			-- An enemy's switches are found by these ends (HealthbarsEnemyFeatures.lua); a new setting with one of them would
+			-- be hidden with an enemy's.
+			for _, suffix in ipairs({ "_settings", "_enabled", "_show_healthbar", "_own_healthbar_width", "_healthbar_width",
+				"_show_damage_numbers", "_show_dps", "_show_info_label", "_info_label_content", "_show_dots", "_show_debuffs" }) do
+				t.ok(id:sub(-#suffix) ~= suffix, id .. " ends as an enemy's setting")
+			end
+		end)
+	end },
+
+	{ "the texts' default colours are the game's white, orange and yellow and its nameplates' text colour, and the ones the mod draws without a setting (increment 18b)",
+		function(t)
+		t.need_game_source()
+
+		local Settings, data = load(t)
+		local env = t.Env.new({ modules = { ["scripts/foundation/utilities/error"] = true, ["scripts/foundation/utilities/color"] = true } })
+
+		-- The engine's constructor, which the game's file turns into its table of named colours.
+		env.G.Color = function(a, r, g, b)
+			return { a, r, g, b }
+		end
+		env.G.COLORS_INITIALIZED = false
+		-- The game's constructor of a settings table.
+		env.G.settings = function(_, values)
+			return values
+		end
+		env:load_game("scripts/foundation/utilities/color")
+
+		local Color = env.G.Color
+		local nameplates = env:load_game("scripts/managers/ui/ui_font_settings").nameplates.text_color
+		local core = t.Env.new()
+
+		core.mod._localization = core:load(MOD_DIR .. "Healthbars_localization.lua")
+
+		local dns = core:load(MOD_DIR .. "HealthbarsCore.lua").damage_number_settings
+
+		for id, color in pairs({ damage_number_normal = { Color.white(255, true), dns.default_color, "white" },
+			damage_number_critical = { Color.orange(255, true), dns.crit_color, "orange" },
+			damage_number_weakspot = { Color.yellow(255, true), dns.weakspot_color, "yellow" },
+			dps_report = { nameplates, "", "" }, info_label = { nameplates, "", "" } }) do
+			t.same(widget_of(Settings, data, id .. "_color").default_value, { color[1][1], color[1][2], color[1][3], color[1][4] }, id)
+			t.eq(color[2], color[3], id .. ": the colour's name in HealthbarsCore.lua")
+		end
+	end },
+
+	{ "the texts' settings in all 12 languages: every title and option through DMF's string.format, the tooltips' default colours, the options' names (UT-20, increment 18b)",
+		function(t)
+		local Settings, data = load(t)
+		local localization = load_localization(t)
+		local group = widget_of(Settings, data, "damage_number_settings")
+		local HEX = { damage_number_normal_color = "#FFFFFF", damage_number_critical_color = "#FFA500",
+			damage_number_weakspot_color = "#FFFF00", dps_report_color = "#FFFFFF", info_label_color = "#FFFFFF" }
+		local checked = 0
+
+		-- As DMF shows a title, a dropdown's option and an explicit tooltip (dmf/scripts/mods/dmf/modules/core/options.lua).
+		local function shown(key, lang)
+			local text = localization[key] and localization[key][lang]
+
+			t.ok(type(text) == "string" and #text > 0, lang .. ": no text for " .. tostring(key))
+
+			local ok, out = pcall(string.format, text)
+
+			t.ok(ok, lang .. ", " .. key .. ": " .. tostring(out))
+			checked = checked + 1
+
+			return out
+		end
+
+		local OLD = { show_damage_numbers = true, show_dps = true, show_armour_type = true, dps_report_duration = true }
+
+		for _, lang in ipairs(LANGUAGES) do
+			local heading, titles = shown("damage_number_settings", lang), {}
+
+			t.ok(heading:find("DPS", 1, true) or heading:find("УВС", 1, true), lang .. ": the heading names the report: " .. heading)
+
+			Settings.walk(group.sub_widgets, function(widget)
+				local id = widget.setting_id
+
+				if OLD[id] then
+					return
+				end
+
+				local title, tooltip = shown(id, lang), shown(widget.tooltip, lang)
+				local where = lang .. ", " .. id .. ": "
+
+				t.eq(titles[title], nil, where .. "another setting has the same title")
+				titles[title] = id
+				t.eq(widget.title, nil)
+				t.eq(tooltip:find("%", 1, true), nil, where .. "a % in the tooltip")
+
+				if widget.type == "numeric" then
+					-- The percent sign once, also after the formatting.
+					local _, signs = title:gsub("%%", "")
+
+					t.eq(signs, 1, where .. title)
+					t.ok(tooltip:find("100", 1, true), where .. "the normal size")
+				else
+					t.eq(title:find("%", 1, true), nil, where .. title)
+				end
+
+				if widget.type == "color" then
+					t.ok(tooltip:find(HEX[id], 1, true), where .. "the default colour's code")
+					t.eq(select(2, tooltip:gsub("#%x%x%x%x%x%x", "")), 1, where .. "one colour's code")
+					-- The page's row and the picker name it A; 0 hides, 255 is the default.
+					t.ok(tooltip:find("A", 1, true) and tooltip:find("255", 1, true) and tooltip:find("[^%dF]0[^%d]"), where .. "the opacity")
+
+					local d = widget.default_value
+
+					t.eq(string.format("#%02X%02X%02X", d[2], d[3], d[4]), HEX[id])
+				end
+
+				for _, option in ipairs(widget.options or {}) do
+					local text = shown(option.text, lang)
+
+					if type(option.value) == "number" then
+						t.eq(text, tostring(option.value))
+					end
+				end
+
+				if id == "damage_number_animation" then
+					for _, option in ipairs({ "small", "off" }) do
+						t.ok(tooltip:find(shown("damage_number_animation_" .. option, lang), 1, true), where .. "the tooltip names '" .. option .. "'")
+					end
+
+					t.ok(tooltip:find("0[.,]2"), where .. "the 0.2 s")
+				end
+
+				-- A text of its own in every other language.
+				if lang ~= "en" then
+					t.ok(tooltip ~= localization[widget.tooltip].en and title ~= shown(id, "en"), where .. "the English text")
+				end
+			end)
+		end
+
+		t.ok(checked > 12 * 35, checked .. " texts")
 	end },
 
 	{ "an enemy's own width reaches its features: only with its switch and its healthbar on, rounded and within the range, live, no other enemy's, and its mutator variant's too",

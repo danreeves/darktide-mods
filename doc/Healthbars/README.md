@@ -138,12 +138,15 @@ When **Only active in Psykhanium** is enabled, custom Healthbars markers and Hea
 - **Warpfire**: `Warp-Core` / `Soulblaze Cyan` / `Sanctified Cerulean` (default) / `Ethereal Blue` / `Peril Purple`
 - **Sanctification**: `Old Gold` (default) / `Pale Gold` / `Amber Gold`
 
-### Damage-number colors
-- **Normal hit**: white
-- **Critical hit**: orange
-- **Weakspot hit**: yellow
+### Damage numbers, DPS report and info label: sizes and colors
+The settings stand under **Show damage numbers**, **Show DPS report** and **Show info label** in the **General** tab and apply to all enemies. Everything is as before until you change it. The healthbars are hidden while the options are open, so a change shows once you close them.
 
-These colors apply in both regular missions and the Psykhanium.
+- **Size (%)**: one each for **Normal hits**, **Critical hits**, **Weakspot hits**, the **DPS report** and the **Info label**. Range: `50-200`, default: `100`, in steps of `5`. The distances grow and shrink with the texts, and the indicators above the info label move with it.
+- **Color**: one each for the same five texts, with an opacity (A). Defaults: white for normal hits, orange for critical hits, yellow for weakspot hits, white for the DPS report and the info label. At opacity `0` a text is hidden and takes no room, so you can show only critical hits, for example. A critical hit on a weakspot counts as a critical hit.
+- **Animation of new damage numbers**: `Full` (default) lets each new number appear much larger and shrink to its size within 0.2 seconds, `Small` makes this much weaker, `Off` shows it at its size at once. The newest number stays a little larger than older ones of the same size.
+- **Damage numbers per enemy**: how many an enemy shows at most, `All` (default), `1` to `6`, `8` or `10`. When a new one comes, the oldest disappears. Useful when many DoTs make the row very long.
+
+Damage numbers show everyone's damage to the enemy, not only yours. Their size follows the screen's resolution, not the game's HUD scale.
 
 ### Shield healthbars
 
@@ -380,6 +383,8 @@ Four effects have no `Time (s)`. **Weapon Malfunction** ends at a moment only th
 - With **Literal Blight Marks** and three or more bosses, Literal Blight Marks logs an error of its own in every frame (the mod framework catches it) and places the top bars by its own spacing; Healthbars follows those places. After a mod reload, after Healthbars is disabled and enabled, or after the boss bar indicators are switched off and on, the smaller bars under a top bar (bars 3 and 4, and 5 and 6 with five or six bosses) sit below where the game's grudge marks would be instead of below Literal Blight Marks' lines for one update.
 
 ## Recent additions
+- Added sizes and colors for damage numbers (normal, critical and weakspot hits), the DPS report and the info label, a smaller or no animation for new damage numbers, and a limit for the damage numbers of an enemy.
+- Healthbars now needs an up-to-date Darktide Mod Framework, from August 2026 or later, for the color settings.
 - Added **Fade healthbars behind other enemies**: healthbars of enemies mostly hidden behind other enemies become fainter, for less clutter in crowds. Off by default.
 - Where healthbars overlap, the nearest enemy's now lies on top, and icons and numbers lie above all healthbars, so no healthbar covers a number any more. Before, the enemy that had appeared last lay on top, however far away it was.
 - Added **Warn before effects end**: the icons of Brittleness, Skullcrusher, Thunderstrike, Empyric Shock and Phosphor Burn pulse shortly before the effect ends. On by default.

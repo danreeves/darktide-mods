@@ -26,6 +26,13 @@ local math_clamp = math.clamp
 -- number's start merges into it [src HealthbarMarker.lua:159, 1470-1473].
 local MERGE = false
 
+-- The player's settings (Numbers.set_rules): how many numbers an entry keeps at most, false for all; and the kinds of
+-- hits that make no number.
+local LIMIT = false
+local HIDE_NORMAL = false
+local HIDE_WEAKSPOT = false
+local HIDE_CRITICAL = false
+
 -- Takes the marker's damage_number_settings, so no value is typed twice. Called before a pool is
 -- used (Records.new); the draw reads the rest from here.
 function Numbers.configure(dns)
@@ -39,6 +46,15 @@ function Numbers.configure(dns)
 	Numbers.BONUS = dns.expand_bonus_scale
 	Numbers.FIRST_SCALE = dns.first_hit_size_scale
 	Numbers.CRIT_SCALE = dns.crit_hit_size_scale
+end
+
+-- `rules`: limit, hide_normal, hide_weakspot, hide_critical. They hold from the next hit on; the numbers that are there
+-- run out within 3 s in view.
+function Numbers.set_rules(rules)
+	LIMIT = rules.limit
+	HIDE_NORMAL = rules.hide_normal
+	HIDE_WEAKSPOT = rules.hide_weakspot
+	HIDE_CRITICAL = rules.hide_critical
 end
 
 local function new_number()
@@ -83,7 +99,20 @@ end
 -- - otherwise the newest takes the hit: its value grows, capped, its time and start start again
 --   (so the merge window rolls), and the hit's colours replace its own; its expand state stays;
 -- - after a new number, the next hit starts another one only if this one was critical.
+-- And the settings': a hidden kind's hit adds nothing, and a new number in a full row lets the oldest go.
 function Numbers.add(pool, e, diff, t, ws, crit, max_health)
+	if crit then
+		if HIDE_CRITICAL then
+			return
+		end
+	elseif ws then
+		if HIDE_WEAKSPOT then
+			return
+		end
+	elseif HIDE_NORMAL then
+		return
+	end
+
 	local latest = e.num_head
 
 	if e.num_next or crit or not latest or not (t - latest.start_t < MERGE) then
@@ -111,6 +140,18 @@ function Numbers.add(pool, e, diff, t, ws, crit, max_health)
 		e.num_next = crit
 		pool.n_live = pool.n_live + 1
 		pool.n_added = pool.n_added + 1
+
+		if LIMIT and e.n_num > LIMIT then
+			local last = number
+
+			for _ = 2, LIMIT do
+				last = last.next
+			end
+
+			while last.next do
+				Numbers.drop(pool, e, last, last.next)
+			end
+		end
 	else
 		latest.value = math_clamp(latest.value + diff, 0, max_health)
 		latest.time = 0

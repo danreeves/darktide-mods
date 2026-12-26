@@ -46,7 +46,8 @@
 -- flag), flags (the font's render flags, plus Gui.RenderPass added with +), color, render_pass (the
 -- base render pass, never "_hdr") and snap_pixel_positions [src ui_renderer.lua:387-443,
 -- 1064-1073; ui_resolution.lua:23-39]. The font size follows RESOLUTION_LOOKUP.scale, not the HUD
--- scale, and the expand bonus is not scaled [src HealthbarMarker.lua:510-513, 559]. A number's
+-- scale, and the expand bonus is not scaled [src HealthbarMarker.lua:510-513, 559]. That is the look at the
+-- default settings; scale_texts applies the player's sizes, colours and animation. A number's
 -- timers advance by the frame's dt in every frame its record is in view, drawn or not, as the
 -- marker advances them in its logic pass or, for a transparent widget, in its update [src
 -- HealthbarMarker.lua:1696-1706; hud_element_world_markers.lua:339-432, 494, 505-518]; out of view
@@ -101,6 +102,8 @@
 local Draw = {}
 
 local math_floor = math.floor
+local math_max = math.max
+local math_min = math.min
 local math_sqrt = math.sqrt
 
 -- The marker widget's pass layers [src HealthbarMarker.lua:714-786].
@@ -128,14 +131,22 @@ local FILL = 3
 local SHIELD = 4
 local CAP = 5
 
--- The texts' constants that texts() does not have as literals (see Draw.new): the logic pass's box,
--- the numbers' font sizes and the DPS report's, which the label shares, taken from the template by
--- Draw.new [src HealthbarMarker.lua:150-173, 204-218, 712-730].
+-- The logic pass's text box, taken from the template by Draw.new [src HealthbarMarker.lua:204-218].
 local T_W = 0
 local T_H = 0
-local N_DEFAULT_FS = 0
-local N_HUNDREDS_FS = 0
-local N_DPS_FS = 0
+
+-- The five kinds of text, in the order of their colours, sizes and slots (Draw.set_texts, scale_texts): damage
+-- numbers of normal hits, of weakspot hits and of critical ones, the DPS report and the info label.
+local NORMAL = 1
+local WEAKSPOT = 2
+local CRITICAL = 3
+local REPORT = 4
+local LABEL = 5
+
+-- Units by which the info label goes up when its size grows by 100 %, so that its letters' feet stay where they
+-- are: 0.94 of the 14.4 units of its font below the text's place [measured, recording]. The indicator rows
+-- above it go up with it.
+local RISE = 13.5
 
 -- This frame's constants, set by Draw.begin_frame and read by the bar functions below as upvalues
 -- rather than as fields of the state: the game runs Lua without its JIT compiler, where a field
@@ -170,29 +181,22 @@ local f_cap_w = 0
 local f_cap_h = 0
 local f_cap_y = 0
 local f_cap_material = false
--- The texts' (Draw.begin_frame with `text`): the call, the font, the options, the start layer
--- (0 without one), the font sizes at RESOLUTION_LOOKUP.scale, the box (made on first use); the
--- numbers' colour slots, default, weak spot and critical [src HealthbarMarker.lua:155-164, 543-550],
--- each { R, G, B times the intensity, the Color shared per frame or false }; the logic pass's text
--- colour (the DPS report's and the label's): its alpha, its RGB times the intensity and its Color
--- shared per frame; the number pool and its drop, and the texts (DPS reports apart) and DPS reports
--- drawn this frame.
+-- The texts' (Draw.begin_frame with `text`): the call, the font, the options, the start layer (0 without
+-- one), the box (made on first use), the slots of the five kinds of text (text_slots in Draw.new), the
+-- label's rise, the box's width, the number pool and its drop, and the texts (DPS reports apart) and DPS
+-- reports drawn this frame.
 local f_slug_text = false
 local f_font = false
 local f_t_opts = false
 local f_sl = 0
-local f_fs_default = 0
-local f_fs_hundreds = 0
-local f_fs_dps = 0
 local f_box = false
 local f_white = false
 local f_yellow = false
 local f_orange = false
-local f_tca = 0
-local f_tr = 0
-local f_tg = 0
-local f_tb = 0
-local f_tc = false
+local f_report = false
+local f_label = false
+local f_rise = 0
+local f_box_w = 0
 local f_pool = false
 local f_num_drop = false
 local f_n_texts = 0
@@ -272,9 +276,6 @@ function Draw.new(deps)
 
 	T_W = text_style.size[1]
 	T_H = text_style.size[2]
-	N_DEFAULT_FS = dns.default_font_size
-	N_HUNDREDS_FS = dns.hundreds_font_size
-	N_DPS_FS = dns.dps_font_size
 
 	local default_color = named_color(dns.default_color)
 
@@ -282,18 +283,18 @@ function Draw.new(deps)
 	-- Lua without its JIT compiler, where an upvalue costs a load and an instruction of its own and a
 	-- literal operand neither. They are the logic pass's offset (-6 and 2; its x, -60, is the left end
 	-- of the template's bar: texts() starts at the record's own, e.fill_x) and its vertical centring
-	-- on the pivot ((0 - 6) / 2 = -3); a number's offsets (1 right, 15 down, 38 right per older one),
-	-- its timers (gone at 3 s, expanding for 0.2 s, shrinking from 2 s over 1 s), its expand bonus
-	-- (30), the newest's scales (1.2, and 1.5 when critical) and the default colour's alpha (255),
-	-- which a shrinking number lowers for itself and every older one; the DPS report's (-24) and the
-	-- label's (34) offsets [src HealthbarMarker.lua:150-173, 204-218, 480, 490, 513, 528-573, 595,
-	-- 712-730]. So the template must keep them.
+	-- on the pivot ((0 - 6) / 2 = -3); a number's offsets (1 right, 15 down),
+	-- its timers (gone at 3 s, expanding for 0.2 s, shrinking from 2 s over 1 s), the newest's scales
+	-- (1.2, and 1.5 when critical) and the default colour's alpha (255), which a shrinking number
+	-- lowers for itself and every older one. scale_texts has the expand bonus (30), the 38, and the DPS
+	-- report's (-24) and the label's (34) offsets as literals [src HealthbarMarker.lua:150-173, 204-218,
+	-- 480, 490, 513, 528-573, 595, 712-730]. So the template must keep them.
 	assert(text_offset[1] == -W * 0.5 and text_offset[2] == -6 and text_offset[3] == 2 and (0 - T_H) / 2 == -3
 		and dns.x_offset == 1 and dns.y_offset == 15 and dns.x_offset_between_numbers == 38
 		and Numbers.DURATION == 3 and Numbers.EXPAND == 0.2 and Numbers.SHRINK_START == 2 and Numbers.SHRINK == 1
 		and Numbers.BONUS == 30 and Numbers.FIRST_SCALE == 1.2 and Numbers.CRIT_SCALE == 1.5
 		and default_color[1] == 255 and dns.dps_y_offset == -24 and dns.has_taken_damage_timer_y_offset == 34,
-		"HealthbarsDraw: the template's text settings differ from texts()'s literals")
+		"HealthbarsDraw: the template's text settings differ from texts()'s and scale_texts()'s literals")
 
 	-- The status grid's text options: for a slot's text at right and bottom (stacks and the like)
 	-- and centred (numbers only and centred modes) [src HealthbarsLayout.lua's write_text_style],
@@ -400,15 +401,30 @@ function Draw.new(deps)
 		cap_y = (0 - cap_size[2]) / 2,
 		cap_material = style.cap_material,
 		colors = { colors.background, colors.ghost, colors.bar, colors.shield, colors.cap },
-		-- The texts: the font's path array and render flags (Draw.attach_text), the options, the
-		-- numbers' colours, the logic pass's text colour and the numbers' colour slots
-		-- (Draw.begin_frame).
+		-- The texts: the font's path array and render flags (Draw.attach_text) and the options.
 		font_path = false,
 		font_flags = 0,
 		t_opts = t_opts,
-		num_colors = { default_color, named_color(dns.weakspot_color), named_color(dns.crit_color) },
-		text_color = text_style.text_color,
-		num_slots = { { 0, 0, 0, false }, { 0, 0, 0, false }, { 0, 0, 0, false } },
+		-- The texts by kind (NORMAL to LABEL): the template's colours and fonts, and the player's settings
+		-- (Draw.set_texts). Then what scale_texts makes of them: a slot per kind, the label's rise and the
+		-- box's width, with the intensity, resolution scale and HUD scale they were made for.
+		base_colors = { default_color, named_color(dns.weakspot_color), named_color(dns.crit_color), text_style.text_color,
+			text_style.text_color },
+		base_fs = { dns.default_font_size, dns.default_font_size, dns.default_font_size, dns.dps_font_size,
+			dns.dps_font_size },
+		base_fs_hundreds = dns.hundreds_font_size,
+		texts = { colors = {}, sizes = { 1, 1, 1, 1, 1 }, pop = false, report_below = false },
+		-- [1] to [3] the RGB times the intensity, [4] the frame's shared Color or false, [5] the alpha (1 =
+		-- opaque), [6] the font, a damage number's up to 99; then for a damage number [7] the font from 100 on,
+		-- [8] the expand bonus, [9] the step to the next one, and for the report and the label [7] their
+		-- distance from the numbers' line.
+		text_slots = { { 0, 0, 0, false, 1, 0, 0, 0, 0 }, { 0, 0, 0, false, 1, 0, 0, 0, 0 }, { 0, 0, 0, false, 1, 0, 0, 0, 0 },
+			{ 0, 0, 0, false, 1, 0, 0 }, { 0, 0, 0, false, 1, 0, 0 } },
+		text_I = false,
+		text_RS = false,
+		text_P = false,
+		text_rise = 0,
+		text_box_w = T_W,
 		-- The status grid's text options (false without the native: no grid).
 		g_opts_rb = g_opts_rb,
 		g_opts_cc = g_opts_cc,
@@ -478,6 +494,58 @@ end
 function Draw.attach_text(st, font_data)
 	st.font_path = font_data and font_data.path or false
 	st.font_flags = font_data and font_data.render_flags or 0
+end
+
+-- Takes the texts' settings (HealthbarsRecords.lua's cfg.texts), at setting rate. By kind `colors` (ARGB, false for
+-- the template's) and `sizes` (1 = the template's); `pop`, the expand bonus in units, false for the template's 30
+-- pixels; `report_below`, whether a DPS report can stand below damage numbers. The next frame fills the slots again.
+function Draw.set_texts(st, texts)
+	st.texts = texts
+	st.text_I = false
+end
+
+-- The room a text of size `s` needs, as a share of its room at size 1. The fonts follow the resolution and the
+-- places the HUD scale; `r` is the one over the other. 1 at size 1 whatever the HUD scale, so that the
+-- template's sizes keep the template's places.
+local function room(s, r)
+	if s < 1 then
+		return math_min(1, s * r)
+	end
+
+	return 1 + (s - 1) * r
+end
+
+-- Fills the texts' slots, for a frame whose intensity I, resolution scale RS or HUD scale P differs from the last
+-- one's, or after Draw.set_texts.
+local function scale_texts(st, I, RS, P)
+	local slots, texts = st.text_slots, st.texts
+	local colors, sizes, pop = texts.colors, texts.sizes, texts.pop and texts.pop * RS or 30
+	local r = RS / P
+	-- A merged number changes between a normal and a weakspot hit with every hit, so both have one step.
+	local plain, critical = math_max(sizes[NORMAL], sizes[WEAKSPOT]), sizes[CRITICAL]
+
+	for i = NORMAL, LABEL do
+		local c, slot, s = colors[i] or st.base_colors[i], slots[i], sizes[i]
+
+		slot[1], slot[2], slot[3] = c[2] * I, c[3] * I, c[4] * I
+		slot[5] = c[1] / 255
+		slot[6] = st.base_fs[i] * s * RS
+
+		if i <= CRITICAL then
+			slot[7] = st.base_fs_hundreds * s * RS
+			-- A size above 1 adds nothing to the bonus.
+			slot[8] = pop * math_min(s, 1)
+			slot[9] = 38 * room(i == CRITICAL and critical or plain, r)
+		end
+	end
+
+	-- The newest number is drawn at 1.5 times its size when critical, else at 1.2 times.
+	slots[REPORT][7] = 24 * (texts.report_below and room(math_max(critical, 0.8 * plain), r) or 1)
+	st.text_rise = RISE * (room(sizes[LABEL], r) - 1)
+	slots[LABEL][7] = 34 + st.text_rise
+	-- A text breaks into two lines at the box's end.
+	st.text_box_w = T_W * math_max(1, plain, critical, sizes[REPORT], sizes[LABEL])
+	st.text_I, st.text_RS, st.text_P = I, RS, P
 end
 
 -- The status grid's part of Draw.begin_frame, a function of its own (LuaJIT allows a function 60
@@ -629,44 +697,37 @@ function Draw.begin_frame(st, ui_renderer, render_settings, text, grid)
 			local t_opts = st.t_opts
 			local RS = resolution.scale
 			local I = st.I
-			local num_colors = st.num_colors
-			local slots = st.num_slots
-			local text_color = st.text_color
+			local slots = st.text_slots
 
 			t_opts.material_flags = text_flags
 			t_opts.flags = font_flags
 			t_opts.render_pass = render_pass
 			t_opts.snap_pixel_positions = text_snap
 
-			-- The RGB of each colour times the intensity, as script_draw_text multiplies it per
-			-- text, made once per frame: the same products.
-			for i = 1, 3 do
-				local c = num_colors[i]
-				local slot = slots[i]
+			if I ~= st.text_I or RS ~= st.text_RS or P ~= st.text_P then
+				scale_texts(st, I, RS, P)
+			end
 
-				slot[1] = c[2] * I
-				slot[2] = c[3] * I
-				slot[3] = c[4] * I
-				slot[4] = false
+			for i = NORMAL, LABEL do
+				slots[i][4] = false
 			end
 
 			f_font = st.font_path
 			f_t_opts = t_opts
 			f_sl = st.start_layer or 0
-			f_fs_default = N_DEFAULT_FS * RS
-			f_fs_hundreds = N_HUNDREDS_FS * RS
-			f_fs_dps = N_DPS_FS * RS
 			f_box = false
-			f_white = slots[1]
-			f_yellow = slots[2]
-			f_orange = slots[3]
-			f_tca = text_color[1]
-			f_tr = text_color[2] * I
-			f_tg = text_color[3] * I
-			f_tb = text_color[4] * I
-			f_tc = false
+			f_white = slots[NORMAL]
+			f_yellow = slots[WEAKSPOT]
+			f_orange = slots[CRITICAL]
+			f_report = slots[REPORT]
+			f_label = slots[LABEL]
+			f_rise = st.text_rise
+			f_box_w = st.text_box_w
 			f_pool = st.num_pool
 			f_num_drop = st.Numbers.drop
+		else
+			-- No label is drawn (no font yet): its row keeps the template's height.
+			f_rise = 0
 		end
 
 		if grid then
@@ -720,7 +781,8 @@ function Draw.detach(st)
 	f_white = false
 	f_yellow = false
 	f_orange = false
-	f_tc = false
+	f_report = false
+	f_label = false
 	f_pool = false
 end
 
@@ -939,11 +1001,11 @@ end
 
 Draw.bar = bar
 
--- The texts' box: the pass's 600 x 6, scaled as UIRenderer.draw_text scales it (UIResolution's 1-px
--- floor, below), made by the frame's first text.
+-- The texts' box: the pass's 600 x 6, wider for larger sizes, scaled as UIRenderer.draw_text scales it
+-- (UIResolution's 1-px floor, below), made by the frame's first text.
 local function make_box()
 	local P = f_P
-	local bw = T_W * P
+	local bw = f_box_w * P
 	local bh = T_H * P
 	local box = f_Vector3(bw < 1 and 1 or bw, bh < 1 and 1 or bh, 0)
 
@@ -952,22 +1014,12 @@ local function make_box()
 	return box
 end
 
--- Damage number colour `slot` at the default colour's alpha and the frame's own alpha A, as
--- script_draw_text makes it, made by its first number of the frame.
-local function shared_number_color(slot, A)
-	local color = f_Color_create(255 * A, slot[1], slot[2], slot[3])
+-- A kind's colour at its own alpha and the frame's own alpha A, as script_draw_text makes it, made by the
+-- frame's first text of that kind.
+local function shared_color(slot, A)
+	local color = f_Color_create(255 * slot[5] * A, slot[1], slot[2], slot[3])
 
 	slot[4] = color
-
-	return color
-end
-
--- The logic pass's text colour at the frame's own alpha A, as script_draw_text makes it, made by the
--- frame's first DPS report or label.
-local function shared_text_color(A)
-	local color = f_Color_create(f_tca * A, f_tr, f_tg, f_tb)
-
-	f_tc = color
 
 	return color
 end
@@ -1014,24 +1066,25 @@ end
 -- it [src HealthbarMarker.lua:472-494, 498-606, 714-717]. In the logic pass's order: the damage
 -- numbers, then the DPS report while it shows, then the info label, both at the newest number's x and
 -- z, dps_y_offset and has_taken_damage_timer_y_offset above the numbers, at the DPS font size, in the
--- pass's text colour. Draw.new checks the literals against the template.
+-- pass's text colour. Draw.new checks the literals against the template. The fonts, colours, steps and
+-- distances come from each kind's slot (scale_texts), at the default settings the template's.
 --
 -- A text's position is in UI units, as UIRenderer.draw_text scales it (UIResolution.scale_vector:
 -- x and y times the HUD scale, those above 0 at least 1 px, z as it is) and script_draw_text adds the
--- start layer [src ui_renderer.lua:387-443, 1064-1073; ui_resolution.lua:23-39]; its colour is the
--- number's or the text colour with its alpha times A: a new Color, or at the frame's own alpha (and,
--- for a number, at the default colour's alpha) one made once per frame.
+-- start layer [src ui_renderer.lua:387-443, 1064-1073; ui_resolution.lua:23-39]; its colour is its
+-- kind's with the kind's alpha times A: a new Color, or at the frame's own alpha (and, for a number, while
+-- neither it nor a newer one shrinks) one made once per frame and kind.
 --
 -- The damage numbers, newest first, as the marker's logic pass walks them [src
 -- HealthbarMarker.lua:498-590]: a number whose time has run out (time / 3 >= 1, the same as
 -- time >= 3) is taken out (NUM.drop) but drawn once more, the others' time grows by dt first; a
 -- critical number re-arms its expand in every frame, so it never shrinks; an expanding number grows
--- by the bonus, 30 times 1 - etime / 0.2 clamped to 0..1, and once that reaches 1 (etime >= 0.2),
+-- by the bonus, its slot's times 1 - etime / 0.2 clamped to 0..1, and once that reaches 1 (etime >= 0.2),
 -- where the bonus is + 0 to a font size above 0, it starts to shrink at 2 s, over 1 s, which lowers
 -- its alpha and that of every older number after it; the newest is scaled up. The steps of x and y
 -- stay apart: (y - 3) - 6 is not always y - 9 in floating point. The newest is drawn before the
--- loop of the older ones at the record's x and z, which (x0 + 0 * 38 and z0 + 0) it shares with the
--- DPS report and the label.
+-- loop of the older ones at the record's x and z, which (x0 + 0 and z0 + 0) it shares with the DPS
+-- report and the label. Each older one stands a step further right, by the kind of the one before it.
 --
 -- The function is long because the interpreter pays for every call and every upvalue read: the
 -- per-text helpers written out, and the per-record values (the newest's x and z, the numbers' y)
@@ -1088,10 +1141,10 @@ local function texts(e, xb, yb, z, A, dt)
 		end
 
 		local value = node.value
-		local font_size = f_fs_default
+		local font_size = slot[6]
 
 		if not (value <= 99) then
-			font_size = f_fs_hundreds
+			font_size = slot[7]
 		end
 
 		if crit or node.expanding then
@@ -1107,7 +1160,7 @@ local function texts(e, xb, yb, z, A, dt)
 					progress = 0
 				end
 
-				font_size = font_size + 30 * (1 - progress)
+				font_size = font_size + slot[8] * (1 - progress)
 				node.etime = etime + dt
 			end
 		else
@@ -1124,9 +1177,9 @@ local function texts(e, xb, yb, z, A, dt)
 		local color = slot[4]
 
 		if ta ~= 255 or A ~= A0 then
-			color = f_Color_create(ta * A, slot[1], slot[2], slot[3])
+			color = f_Color_create(ta * slot[5] * A, slot[1], slot[2], slot[3])
 		elseif not color then
-			color = shared_number_color(slot, A)
+			color = shared_color(slot, A)
 		end
 
 		if crit then
@@ -1142,11 +1195,12 @@ local function texts(e, xb, yb, z, A, dt)
 		options.color = color
 		f_slug_text(f_gui, value, f_font, font_size, f_Vector3(px0, py, zs), box, options)
 
-		-- The older ones, each 38 further right and a layer up.
+		-- The older ones, each a step further right and a layer up.
 		node = older
 
 		if node then
 			local o = 1
+			local off = slot[9]
 
 			repeat
 				older = node.next
@@ -1171,10 +1225,10 @@ local function texts(e, xb, yb, z, A, dt)
 				end
 
 				value = node.value
-				font_size = f_fs_default
+				font_size = slot[6]
 
 				if not (value <= 99) then
-					font_size = f_fs_hundreds
+					font_size = slot[7]
 				end
 
 				if crit or node.expanding then
@@ -1190,7 +1244,7 @@ local function texts(e, xb, yb, z, A, dt)
 							progress = 0
 						end
 
-						font_size = font_size + 30 * (1 - progress)
+						font_size = font_size + slot[8] * (1 - progress)
 						node.etime = etime + dt
 					end
 				else
@@ -1207,12 +1261,12 @@ local function texts(e, xb, yb, z, A, dt)
 				color = slot[4]
 
 				if ta ~= 255 or A ~= A0 then
-					color = f_Color_create(ta * A, slot[1], slot[2], slot[3])
+					color = f_Color_create(ta * slot[5] * A, slot[1], slot[2], slot[3])
 				elseif not color then
-					color = shared_number_color(slot, A)
+					color = shared_color(slot, A)
 				end
 
-				local x = x0 + o * 38
+				local x = x0 + off
 				local px = x * P
 
 				if px < 1 and x > 0 then
@@ -1222,6 +1276,7 @@ local function texts(e, xb, yb, z, A, dt)
 				options.color = color
 				f_slug_text(f_gui, value, f_font, font_size, f_Vector3(px, py, f_sl + (z0 + o)), box, options)
 				o = o + 1
+				off = off + slot[9]
 				node = older
 			until not node
 
@@ -1234,16 +1289,16 @@ local function texts(e, xb, yb, z, A, dt)
 	local dps_text = e.dps_text
 
 	if dps_text then
-		local color = f_tc
+		local slot = f_report
+		local color = slot[4]
 
 		if A ~= f_A0 then
-			color = f_Color_create(f_tca * A, f_tr, f_tg, f_tb)
+			color = f_Color_create(255 * slot[5] * A, slot[1], slot[2], slot[3])
 		elseif not color then
-			color = shared_text_color(A)
+			color = shared_color(slot, A)
 		end
 
-		-- y0 - dps_y_offset, which is -24.
-		local y = y0 + 24
+		local y = y0 + slot[7]
 		local py = y * P
 
 		if py < 1 and y > 0 then
@@ -1257,7 +1312,7 @@ local function texts(e, xb, yb, z, A, dt)
 		local options = f_t_opts
 
 		options.color = color
-		f_slug_text(f_gui, dps_text, f_font, f_fs_dps, f_Vector3(px0, py, zs), box, options)
+		f_slug_text(f_gui, dps_text, f_font, slot[6], f_Vector3(px0, py, zs), box, options)
 		-- Counted into st.n_texts at the end of Draw.draw.
 		f_n_dps = f_n_dps + 1
 	end
@@ -1265,16 +1320,16 @@ local function texts(e, xb, yb, z, A, dt)
 	local label = e.label
 
 	if label then
-		local color = f_tc
+		local slot = f_label
+		local color = slot[4]
 
 		if A ~= f_A0 then
-			color = f_Color_create(f_tca * A, f_tr, f_tg, f_tb)
+			color = f_Color_create(255 * slot[5] * A, slot[1], slot[2], slot[3])
 		elseif not color then
-			color = shared_text_color(A)
+			color = shared_color(slot, A)
 		end
 
-		-- y0 - has_taken_damage_timer_y_offset, which is 34.
-		local y = y0 - 34
+		local y = y0 - slot[7]
 		local py = y * P
 
 		if py < 1 and y > 0 then
@@ -1288,7 +1343,7 @@ local function texts(e, xb, yb, z, A, dt)
 		local options = f_t_opts
 
 		options.color = color
-		f_slug_text(f_gui, label, f_font, f_fs_dps, f_Vector3(px0, py, zs), box, options)
+		f_slug_text(f_gui, label, f_font, slot[6], f_Vector3(px0, py, zs), box, options)
 		f_n_texts = f_n_texts + 1
 	end
 end
@@ -1435,6 +1490,11 @@ local function grid_slots(e, xb, yb, z, A)
 	local edge = cache.edge
 	local outline = f_outline
 	local shade = false
+
+	-- The rows above the info label go up as it grows (scale_texts).
+	if e.g_row then
+		yc = yc - f_rise
+	end
 
 	if outline ~= 0 then
 		zi = z + 9

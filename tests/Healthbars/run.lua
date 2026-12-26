@@ -28,6 +28,7 @@ local TEST_FILES = {
 	"test_sight",
 	"test_cover",
 	"test_draw",
+	"test_texts",
 	"test_element",
 	"test_alloc",
 	"test_layout",
