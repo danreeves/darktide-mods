@@ -2559,6 +2559,376 @@ end)
 -- The HUD-created check and the counters
 -- ---------------------------------------------------------------------------
 
+-- ---------------------------------------------------------------------------
+-- An error in the update or the draw
+-- ---------------------------------------------------------------------------
+
+-- A fight with a bar in view and a ray on its way.
+local function failing(t, options)
+	local logged = {}
+
+	options = options or {}
+	options.log_error = function(text, callstack)
+		logged[#logged + 1] = { text = text, callstack = callstack }
+	end
+
+	local w = world(t, options)
+
+	w.G.Script = w.G.Script or {}
+	w.G.Script.callstack = function()
+		return "the engine's call stack"
+	end
+
+	local a, b = w:spawn(), w:spawn()
+
+	w:create_hud()
+	w:frames(3)
+	w:hit(a, 100)
+	w:frames(4)
+	t.eq(w.runtime.n_drawn, 1)
+	w:hit(b, 100)
+	w:frame()
+	t.ok(w.game_mode.queued > 0, "a ray is on its way")
+
+	return w, logged, a, b
+end
+
+-- Each breaks something the next frame's update or draw reads, and returns the repair.
+local BREAKS = {
+	update = function(w, a)
+		local extension = w.G.ScriptUnit.has_extension(a, "health_system")
+		local damage_taken = extension.damage_taken
+
+		extension.damage_taken = function()
+			error("a changed health extension")
+		end
+
+		return function()
+			extension.damage_taken = damage_taken
+		end
+	end,
+	draw = function(w)
+		local camera = w.hud.player_camera
+
+		w.hud.player_camera = function()
+			error("a changed camera")
+		end
+
+		return function()
+			w.hud.player_camera = camera
+		end
+	end,
+}
+
+for _, where in ipairs({ "update", "draw" }) do
+	test("an error in the element's " .. where .. ": the frame goes on, one message, no healthbars until the next HUD, which has them again",
+		function(t)
+			for _, is_server in ipairs({ true, false }) do
+				local w, logged, a, b = failing(t, { is_server = is_server })
+				local runtime = w.runtime
+				local old_records = runtime.records
+				local repair = BREAKS[where](w, a)
+
+				w:hit(a, 10)
+				-- No error reaches UIHud (w:frame would raise it), and the later frames don't try again.
+				w:frame()
+				t.eq(#logged, 1)
+				t.ok(logged[1].text:find("a changed " .. (where == "draw" and "camera" or "health extension"), 1, true),
+					logged[1].text)
+				t.eq(logged[1].callstack, "the engine's call stack")
+				t.eq(runtime.n_failures, 1)
+				t.eq(runtime.attached, false)
+				t.eq(runtime.records, false)
+				t.eq(w.element._runtime, false)
+				w:clear_counts()
+				w:frames(10)
+				t.eq(#logged, 1, "one message")
+				t.eq(w.counts["Gui2.rect"], nil)
+				t.eq(w.counts["Gui2.bitmap"], nil)
+
+				-- Every other way into the runtime is quiet meanwhile.
+				local c = w:spawn()
+
+				runtime.on_health_extension(c, w.G.ScriptUnit.has_extension(c, "health_system"))
+				t.eq(runtime.has(a), false)
+				t.eq(runtime.ensure(a), false)
+				runtime.drop(a)
+				runtime.on_unit_died(w.element, b)
+				runtime.refresh_cfg()
+				runtime.detach(runtime.attached)
+				runtime.dev_snapshot({})
+
+				-- What broke works again, as after a hot fix or for an error of one moment: the next HUD
+				-- builds new states and has its healthbars.
+				repair()
+				w:destroy_hud()
+				w:create_hud()
+				t.ok(runtime.records and runtime.records ~= old_records, "new states")
+				w:frames(3)
+				w:hit(a, 100)
+				w:frames(4)
+				t.ok(runtime.n_drawn >= 1)
+				t.eq(#logged, 1)
+			end
+		end)
+end
+
+-- What a failure must not leave behind for the next HUD.
+local BLEED_AND_SKULLCRUSHER = { bleed = true, skullcrusher = true, burn = true }
+
+local function icons_of(w, frames, step)
+	local textures, shown = w.env.mod.textures, {}
+
+	for frame = 1, frames do
+		if step then
+			step(frame)
+		end
+
+		w:clear_counts()
+		w:frame()
+
+		for _, draw in ipairs(w.draws) do
+			for id, material in pairs(textures) do
+				if draw.material == material then
+					shown[id] = (shown[id] or 0) + 1
+				end
+			end
+		end
+	end
+
+	return shown
+end
+
+test("an error while a row of icons is written: the next HUD shows no icon of it on another enemy", function(t)
+	local w = world(t, { buffs = true, settings = BLEED_AND_SKULLCRUSHER, log_error = function() end,
+		features = { show_dots = true, show_debuffs = true } })
+	local a = w:spawn({ position = { 0, 8, 0 } })
+
+	w:create_hud()
+	w:frames(3)
+
+	local textures, broken = w.env.mod.textures, true
+
+	w.env.mod.textures = setmetatable({}, { __index = function(_, id)
+		if id == "skullcrusher" and broken then
+			broken = false
+			error("a changed texture")
+		end
+
+		return textures[id]
+	end })
+	w:add_buff(a, "bleed", 3)
+	w:add_buff(a, "increase_damage_received_while_staggered", 2)
+	w:frames(12)
+	t.eq(w.runtime.n_failures, 1)
+	w.env.mod.textures = textures
+	w:destroy_hud()
+	w:kill(a)
+	w:delete(a)
+
+	local b = w:spawn({ position = { 0, 8, 0 } })
+
+	w:create_hud()
+	w:frames(2)
+
+	local shown = icons_of(w, 120, function(frame)
+		if frame % 30 == 1 then
+			w:add_buff(b, "flamer_assault", 1)
+		end
+	end)
+
+	t.ok((shown.burn or 0) > 100, "its own icon")
+	t.eq(shown.bleed, nil)
+	t.eq(shown.skullcrusher, nil)
+end)
+
+test("an error while the settings are resolved: the next HUD resolves them again and shows every icon", function(t)
+	local w = world(t, { buffs = true, settings = BLEED_AND_SKULLCRUSHER, log_error = function() end,
+		features = { show_dots = true, show_debuffs = true } })
+	local a = w:spawn({ position = { 0, 8, 0 } })
+	local get, broken = w.env.mod.get, true
+
+	w.env.mod.get = function(self, id)
+		if id == "skullcrusher" and broken then
+			broken = false
+			error("a failed read")
+		end
+
+		return get(self, id)
+	end
+	w:create_hud()
+	w:frames(3)
+	t.eq(w.runtime.n_failures, 1)
+	w:destroy_hud()
+	w:create_hud()
+	w:frames(3)
+	w:add_buff(a, "bleed", 3)
+	w:add_buff(a, "increase_damage_received_while_staggered", 2)
+
+	local shown = icons_of(w, 60)
+
+	t.eq(w.runtime.n_failures, 1)
+	t.ok((shown.bleed or 0) > 30 and (shown.skullcrusher or 0) > 30)
+end)
+
+test("what broke is still broken when the next HUD comes: its init is protected, nothing piles up, a later HUD works again", function(t)
+	local messages = 0
+	local w = world(t, { log_error = function()
+		messages = messages + 1
+	end })
+	local runtime = w.runtime
+	local a = w:spawn({ position = { 0, 8, 0 } })
+
+	runtime.listen_hud(true)
+	w:create_hud()
+	w:frames(3)
+
+	local extension = w.G.ScriptUnit.has_extension(a, "health_system")
+	local damage_taken = extension.damage_taken
+
+	extension.damage_taken = function()
+		error("a changed health extension")
+	end
+	w:hit(a, 100)
+	w:frames(30)
+	t.eq(messages, 1)
+
+	w:destroy_hud()
+	w:create_hud()
+	t.ok(w.element, "DMF keeps the element, as its init raised nothing")
+	t.eq(messages, 2, "one for each HUD")
+	t.eq(runtime.attached, false)
+	t.eq(#w.warnings, 0, "no second message about a missing element")
+
+	for _ = 1, 20 do
+		local unit = w:spawn()
+
+		w:frame()
+		w:kill(unit)
+		w:delete(unit)
+	end
+
+	t.eq(runtime.records, false, "no enemy is collected")
+
+	extension.damage_taken = damage_taken
+	w:destroy_hud()
+	w:create_hud()
+	w:frames(3)
+	w:hit(a, 100)
+	w:frames(4)
+	t.eq(w.runtime.n_drawn, 1)
+	t.eq(messages, 2)
+end)
+
+test("after an error the hits noted for the boss bars go, and the drawing holds nothing of the HUD", function(t)
+	local w = world(t, { is_server = false, buffs = true, log_error = function() end })
+	local _, _, Renewals = w.template.get_status()
+	local detached = 0
+	local detach = w.Draw.detach
+
+	w.Draw.detach = function(...)
+		detached = detached + 1
+
+		return detach(...)
+	end
+	w:spawn()
+	w:create_hud()
+	w:frames(3)
+	Renewals.BOSS_STATES.boss = {}
+	w.runtime.dev.force_visible = true
+	w:frames(3)
+	w.hud.player_camera = function()
+		error("a changed camera")
+	end
+	w:frames(2)
+	t.eq(w.runtime.n_failures, 1)
+	t.eq(next(Renewals.BOSS_STATES), nil)
+	t.eq(detached, 1)
+end)
+
+test("the protected calls use the built-in xpcall the game keeps, not the one it replaced it with", function(t)
+	local RWorld = dofile(t.root .. "tests/Healthbars/support/runtime_world.lua")
+	local w = RWorld.new(t, { logic = "stand_in" })
+	local built_in, wrapped = 0, 0
+	local xpcall = xpcall
+
+	w.G._xpcall = function(...)
+		built_in = built_in + 1
+
+		return xpcall(...)
+	end
+	w.G.xpcall = function(...)
+		wrapped = wrapped + 1
+
+		return xpcall(...)
+	end
+	w:create_hud()
+	w:frames(5)
+	t.eq(wrapped, 0)
+	t.eq(built_in, 11, "one for the init, one for the update and one for the draw of each frame")
+end)
+
+test("an error in the logging itself, for example in another mod's hook on the notification feed, does not reach the game", function(t)
+	local w = world(t, { log_error = function()
+		error("a broken notification feed")
+	end })
+
+	w:create_hud()
+	w:frames(2)
+	w.runtime.dev.force_visible = true
+	w:spawn()
+	w.hud.player_camera = function()
+		error("a changed camera")
+	end
+	w:frames(5)
+	t.eq(w.runtime.n_failures, 1)
+	t.eq(w.element._runtime, false)
+end)
+
+test("a test that expects no error sees the frame fail", function(t)
+	local w = world(t)
+
+	w:create_hud()
+	w:frames(2)
+	w.runtime.dev.force_visible = true
+	w:spawn()
+	w.hud.player_camera = function()
+		error("a changed camera")
+	end
+	t.eq(pcall(w.frames, w, 5), false)
+end)
+
+test("an error with DMF's own log functions: the text as an error, the call stack as info, no format taken from it", function(t)
+	local w = world(t, { log_error = false })
+
+	w:create_hud()
+	w:frames(2)
+	w.hud.player_camera = function()
+		error("100 % of a %s changed")
+	end
+	w.runtime.dev.force_visible = true
+	w:spawn()
+	w:frames(5)
+
+	local errors, infos = {}, {}
+
+	for i = 1, #w.env.calls do
+		local call = w.env.calls[i]
+
+		if call.kind == "error" then
+			errors[#errors + 1] = call
+		elseif call.kind == "info" then
+			infos[#infos + 1] = call
+		end
+	end
+
+	t.eq(#errors, 1)
+	t.eq(errors[1].args[1], "%s")
+	t.ok(errors[1].args[2]:find("100 % of a %s changed", 1, true), errors[1].args[2])
+	t.eq(#infos, 1)
+	t.eq(infos[1].args[1], "%s")
+end)
+
 test("the HUD-created check warns once when a player HUD has no element, and never registers again", function(t)
 	local w = world(t)
 	local runtime = w.runtime

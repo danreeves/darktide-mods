@@ -495,9 +495,12 @@ function RWorld.new(t, options)
 			return natives
 		end,
 		warning = w.deps.warning,
+		log_error = options.log_error,
 		los_policy = options.los_policy,
 	})
 	env.mod._hb_runtime = w.runtime
+	-- The element catches an error in its update and draw; a test that does not ask for one must not miss it.
+	w.expects_errors = options.log_error ~= nil
 
 	-- The HUD's renderer and render settings, as UIHud hands them to its elements.
 	w.ui_renderer = { gui = "hud gui", alpha_multiplier = 1, color_intensity_multiplier = 1 }
@@ -752,6 +755,10 @@ function RWorld:frame(dt)
 	if hud then
 		hud:update(dt, t)
 		hud:draw(dt, t)
+	end
+
+	if not self.expects_errors and self.runtime.n_failures > 0 then
+		error("the element stopped after an error: see env.calls", 0)
 	end
 end
 

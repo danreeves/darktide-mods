@@ -1999,7 +1999,8 @@ function Status.refresh(revision, full_debug)
 		return
 	end
 
-	resolved_revision, resolved_full_debug = revision, full_debug
+	-- Taken at the end, so that a resolution that an error cut short is made again
+	resolved_revision = nil
 	counters.resolves = counters.resolves + 1
 
 	local setting = SETTING
@@ -2099,6 +2100,7 @@ function Status.refresh(revision, full_debug)
 	DOT_FONT = setting("dot_text_font_size") or DEFAULT_FONT_SIZE
 	DEBUFF_FONT = setting("debuff_text_font_size") or DEFAULT_FONT_SIZE
 	NUMBERS_ONLY = setting("dot_numbers_only") == true
+	resolved_revision, resolved_full_debug = revision, full_debug
 end
 
 -- ---------------------------------------------------------------------------

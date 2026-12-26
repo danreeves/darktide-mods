@@ -1801,7 +1801,19 @@ local function frame_boundary(element, dt)
 	local run = B.run
 
 	if run and not run.done then
-		advance(run, element)
+		-- The element catches an error in its update and draw, also one of this harness, and then draws nothing.
+		local runtime = path_r_runtime()
+		local failures = runtime and runtime.n_failures or 0
+
+		run.failures = run.failures or failures
+
+		if failures > run.failures then
+			run.done = true
+			run.error = "the healthbar element stopped after an error (see the log)"
+			queue_condition(run.final or {}, false)
+		else
+			advance(run, element)
+		end
 	end
 
 	apply_knobs(element)

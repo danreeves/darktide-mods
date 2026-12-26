@@ -29,6 +29,7 @@
 local Runtime = {}
 
 local pairs = pairs
+local pcall = pcall
 local rawget = rawget
 
 Runtime.CLASS_NAME = "HudElementHealthbarsOverhead"
@@ -76,6 +77,8 @@ local ANCHORS = setmetatable({}, { __mode = "k" })
 --                      status_text_options (function(horizontal, vertical): a status slot's text
 --                      options for those alignments, and its style)
 --   warning            function(text), optional; mod:warning by default
+--   log_error          function(text, callstack), optional; mod:error for the text and mod:info for
+--                      the call stack by default
 --   los_policy         optional, HealthbarsRecords.lua's line-of-sight policy
 function Runtime.new(deps)
 	local mod = deps.mod
@@ -88,6 +91,11 @@ function Runtime.new(deps)
 	local refresh_behavior = deps.refresh_behavior
 	local warning = deps.warning or function(text)
 		mod:warning(text)
+	end
+
+	local log_error = deps.log_error or function(text, callstack)
+		mod:error("%s", text)
+		mod:info("%s", callstack)
 	end
 
 	local Records_poll_ring = Records.poll_ring
@@ -144,6 +152,8 @@ function Runtime.new(deps)
 		-- characters drawn, in the last draw.
 		n_attaches = 0,
 		n_detaches = 0,
+		-- HUDs whose healthbars an error turned off (R.fail).
+		n_failures = 0,
 		n_drawn = 0,
 		n_texts = 0,
 		n_dps = 0,
@@ -389,21 +399,24 @@ function Runtime.new(deps)
 	-- The element of a new HUD: from its init. Line of sight gets a new context and raycast object,
 	-- and every live enemy becomes a candidate.
 	function R.attach(element, parent)
-		if not records then
-			build()
-		end
-
 		if R.attached and R.attached ~= element then
 			if not R.warned_attach then
 				R.warned_attach = true
 				warning("Healthbars: a second overhead healthbar element replaced the first")
 			end
 
+			-- First, so that R.fail takes an error in here too
+			R.attached = element
 			detach_state()
 		end
 
 		R.attached = element
 		R.parent = parent
+
+		if not records then
+			build()
+		end
+
 		R.n_attaches = R.n_attaches + 1
 		-- The texts' font, as the logic pass's style names it.
 		Draw.attach_text(drawing, font_data and font_data(deps.template.get_text_style().font_type))
@@ -424,6 +437,62 @@ function Runtime.new(deps)
 		end
 
 		detach_state()
+	end
+
+	-- The message handler of the element's protected calls: runs where the error happened, so the call
+	-- stack is still there.
+	local callstack = false
+
+	function R.on_error(err)
+		local engine_callstack = Script and Script.callstack
+
+		callstack = engine_callstack and engine_callstack() or false
+
+		return err
+	end
+
+	-- After an error: rays still on their way are ignored, and the files' own tables and frame values hold
+	-- nothing of the HUD that failed. Only plain writes, which half changed states take too.
+	local function let_go(old_sight, old_drawing)
+		if old_sight then
+			Sight.detach(old_sight)
+		end
+
+		if old_drawing then
+			Draw.detach(old_drawing)
+		end
+
+		local _, _, Renewals = deps.template.get_status()
+
+		Renewals.reset()
+	end
+
+	-- The element's init, update or draw raised an error: no healthbars above enemies for the rest of this
+	-- HUD, and one message. An error can leave any state half changed, so none is used again: the next HUD's
+	-- attach builds new ones. Until then the runtime is as before its first attach, which every other entry
+	-- point allows for.
+	function R.fail(element, err)
+		if element ~= R.attached then
+			return
+		end
+
+		local old_sight, old_drawing = sight, drawing
+
+		records, sight, cover, drawing = false, false, false, false
+		R.records = false
+		R.sight = false
+		R.cover = false
+		R.drawing = false
+		R.attached = false
+		R.parent = false
+		R.n_failures = R.n_failures + 1
+		-- The message below says it already
+		R.hud_warned = true
+		pcall(let_go, old_sight, old_drawing)
+		-- The message goes through DMF and the game's notification feed, which other mods hook.
+		pcall(log_error, "The healthbars above enemies are off until you respawn or start the next mission, because of an error: "
+			.. tostring(err), callstack or "no call stack")
+		callstack = false
 	end
 
 	-- unit_died, which the element registers [src health_extension.lua:232-246;
@@ -569,7 +638,7 @@ function Runtime.new(deps)
 		end
 
 		R.hud_warned = true
-		warning("Healthbars: this HUD has no overhead healthbar element; Path R draws no bars")
+		warning("Healthbars: this HUD has no overhead healthbar element, so there are no healthbars above enemies")
 	end
 
 	R.check_hud = check_hud

@@ -3733,6 +3733,53 @@ return {
 		t.eq(runtime.draw, draw)
 	end },
 
+	{ "a run ends with an error when the element caught one and stopped, with no block after it", function(t)
+		local game = new_game(t, { path_r = true, no_switch = true })
+		local runtime = game.runtime
+		local RElement = getmetatable(game.r_element)
+		local n = 0
+
+		-- As HudElementHealthbarsOverhead.lua and the runtime's fail do.
+		runtime.n_failures = 0
+
+		for _, name in ipairs({ "update", "draw" }) do
+			RElement[name] = function(self, ...)
+				if self.stopped then
+					return
+				end
+
+				if not pcall(runtime[name], self, ...) then
+					self.stopped = true
+					runtime.n_failures = runtime.n_failures + 1
+					runtime.attached = false
+					runtime.n_drawn = 0
+				end
+			end
+		end
+
+		game.exec({ op = "install" })
+		game.exec({ op = "start", conditions = { vis = { visible = true } }, pattern = { "vis", "vis" }, frames = 10,
+			drop = 2 })
+		game.on_r_draw = function()
+			n = n + 1
+
+			if n == 8 then
+				error("a changed engine function")
+			end
+		end
+
+		for _ = 1, 40 do
+			game.frame()
+		end
+
+		local results = game.exec({ op = "results" })
+
+		t.eq(runtime.n_failures, 1)
+		t.eq(results.run.done, true)
+		t.eq(results.run.error, "the healthbar element stopped after an error (see the log)")
+		t.ok(#results.blocks <= 1, "no block after the error")
+	end },
+
 	{ "an ABBA run of Path R forced visible against off: renderer switch, knobs, times, bars and counters", function(t)
 		local game = new_game(t, { path_r = true })
 		local runtime = game.runtime
@@ -7723,7 +7770,7 @@ return {
 		}) do
 			local name, path, scene_name, kind, from, to = defect[1], defect[2], defect[3], defect[4], defect[5], defect[6]
 			local file = assert(io.open(t.root .. path, "rb"))
-			local text = file:read("*a")
+			local text = file:read("*a"):gsub("\r\n", "\n")
 
 			file:close()
 
@@ -7887,7 +7934,7 @@ return {
 		}) do
 			local name, path, check, from, to = defect[1], defect[2], defect[3], defect[4], defect[5]
 			local file = assert(io.open(t.root .. path, "rb"))
-			local text = file:read("*a")
+			local text = file:read("*a"):gsub("\r\n", "\n")
 
 			file:close()
 

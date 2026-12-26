@@ -504,6 +504,11 @@ end
 function Layout.new_overhead_cache()
 	local list, at = {}, {}
 
+	-- A write that an error cut short leaves entries here, and the first write after it comes with a new cache
+	for slot = 1, SLOTS do
+		W_BY[slot] = 0
+	end
+
 	-- Every entry of the engine (Status.COUNT): the most the list holds, and at's keys. Filled here,
 	-- so a write grows no table.
 	for i = 1, STATUS and STATUS.COUNT or SLOTS do

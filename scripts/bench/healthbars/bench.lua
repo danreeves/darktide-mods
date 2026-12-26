@@ -1934,6 +1934,11 @@ for frame = 1, WARMUP + FRAMES do
 
 	N.counting = false
 
+	-- The element catches an error in its update and draw and stops drawing, which must not pass for a fast run.
+	if runtime and (runtime.n_failures or 0) > 0 then
+		error("the healthbar element stopped after an error, see [mod error] above", 0)
+	end
+
 	-- The status configs: the markers of tagged enemies never hit that show, with the tag's indicator
 	-- active and after its end, over the whole run as the tags (tag_step).
 	if STATUS_CONFIG then

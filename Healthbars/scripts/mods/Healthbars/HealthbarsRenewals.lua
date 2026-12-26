@@ -445,7 +445,6 @@ local function add_rule(lists, key, slot, rule, except)
 
 	local n = list.n + 1
 
-	list.n = n
 	list[n] = {
 		slot = slot,
 		when = rule[1],
@@ -464,6 +463,7 @@ local function add_rule(lists, key, slot, rule, except)
 		charges = rule.charges or false,
 		except = except or false,
 	}
+	list.n = n
 
 	if rule.again then
 		list.again = list[n]

@@ -12,6 +12,11 @@
 local HudElementBase = require("scripts/ui/hud/elements/hud_element_base")
 local UIWorkspaceSettings = require("scripts/settings/ui/ui_workspace_settings")
 
+-- The built-in xpcall, which the game keeps as _xpcall. It replaces the global one with the engine's
+-- Script.xpcall, or in a build without that with a Lua wrapper that makes tables on every call [src
+-- reset_profiler_depth_on_pcall.lua].
+local xpcall = rawget(_G, "_xpcall") or xpcall
+
 -- No widgets and no animations: the bars are drawn by HealthbarsDraw.lua.
 local DEFINITIONS = {
 	scenegraph_definition = {
@@ -42,7 +47,13 @@ function HudElementHealthbarsOverhead:init(parent, draw_layer, start_scale)
 	self._runtime = runtime or false
 
 	if runtime then
-		runtime.attach(self, parent)
+		-- Protected too: DMF would drop an element whose init raises, for the rest of the session
+		local ok, err = xpcall(runtime.attach, runtime.on_error, self, parent)
+
+		if not ok then
+			self._runtime = false
+			runtime.fail(self, err)
+		end
 	end
 
 	-- HudElementBase.destroy unregisters it [src hud_element_base.lua:262-277, 287-293].
@@ -57,11 +68,19 @@ function HudElementHealthbarsOverhead:_on_unit_died(unit)
 	end
 end
 
+-- UIHud calls update and draw without protection, so an error in them, for example after a game patch,
+-- would stop the game [src ui_hud.lua:392, 445]. Here it turns the healthbars off for this HUD instead
+-- (Runtime's fail); the next HUD starts anew. One protected call each per frame, not one per enemy.
 function HudElementHealthbarsOverhead:update(dt, t)
 	local runtime = self._runtime
 
 	if runtime then
-		runtime.update(self, dt, t)
+		local ok, err = xpcall(runtime.update, runtime.on_error, self, dt, t)
+
+		if not ok then
+			self._runtime = false
+			runtime.fail(self, err)
+		end
 	end
 end
 
@@ -72,7 +91,13 @@ function HudElementHealthbarsOverhead:draw(dt, t, ui_renderer, render_settings)
 		-- As HudElementBase.draw does [src hud_element_base.lua:229-230]; UIHud restores it after
 		-- the last element [src ui_hud.lua:456].
 		render_settings.start_layer = self._draw_layer
-		runtime.draw(self, dt, t, ui_renderer, render_settings)
+
+		local ok, err = xpcall(runtime.draw, runtime.on_error, self, dt, t, ui_renderer, render_settings)
+
+		if not ok then
+			self._runtime = false
+			runtime.fail(self, err)
+		end
 	end
 end
 
