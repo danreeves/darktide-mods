@@ -12,6 +12,7 @@
 -- defaults that are the game's colours, hidden with their switches, and their texts in the 12 languages. The
 -- DoT and debuff page's three groups, and the enemies' switches hidden while their feature is off under
 -- General. Each enemy's settings under a heading with its name, and the enemies of a group sorted by it.
+-- Settings of 26.10.24 and older on load (UT-06), and the settings cache (UT-07).
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local LANGUAGES = { "en", "de", "it", "es", "pl", "pt-br", "ja", "ko", "zh-cn", "zh-tw", "ru", "fr" }
@@ -1780,5 +1781,114 @@ return {
 		t.eq(features[breed].width_percent, 150)
 		set("_own_healthbar_width", false)
 		t.eq(features[breed].width_percent, false)
+	end },
+
+	-- UT-06. Checked once against 26.10.24's own files: the same result in all 128 cases.
+	{ "settings saved by 26.10.24 stay as they are; those of older versions change as 26.10.24 changed them", function(t)
+		local DEFAULTS = {}
+
+		for _, entry in ipairs(dofile(t.root .. "tests/Healthbars/fixtures/settings_26_10_24.lua")) do
+			DEFAULTS[entry.id] = entry.default
+		end
+
+		-- What an enemy's one display mode of old meant: enabled, DoTs, debuffs.
+		local MODES = {
+			full = { true, true, true }, disabled = { false, true, true }, healthbar_only = { true, false, false },
+			healthbar_dots = { true, true, false }, healthbar_debuffs = { true, false, true },
+			[true] = { true, true, true }, [false] = { false, true, true }, nonsense = false,
+		}
+		local HOUND = "chaos_hound"
+
+		for mode, meant in pairs(MODES) do
+			for _, version in ipairs({ "none", 0, 1, 2 }) do
+				for _, numbers in ipairs({ true, false }) do
+					for _, label in ipairs({ "enemy_name", "armour_type" }) do
+						local settings, expected = {}, {}
+						local name = ("mode %s, version %s, numbers %s, %s"):format(tostring(mode), tostring(version),
+							tostring(numbers), label)
+
+						for id, value in pairs(DEFAULTS) do
+							settings[id] = value
+						end
+
+						settings.enemy_features_schema_version = version ~= "none" and version or nil
+						settings.show_damage_numbers = numbers
+						settings.show_dps = true
+						settings.show_armour_type_display = label
+						settings[HOUND] = mode
+						-- What the player's own choices of a newer version would be: only versions before 1 lose them.
+						settings[HOUND .. "_show_dps"] = false
+
+						for id, value in pairs(settings) do
+							expected[id] = value
+						end
+
+						if meant and (version == "none" or version == 0) then
+							expected[HOUND .. "_enabled"] = meant[1]
+							expected[HOUND .. "_show_healthbar"] = true
+							expected[HOUND .. "_show_damage_numbers"] = true
+							expected[HOUND .. "_show_dps"] = true
+							expected[HOUND .. "_show_info_label"] = true
+							expected[HOUND .. "_info_label_content"] = label
+							expected[HOUND .. "_show_dots"] = meant[2]
+							expected[HOUND .. "_show_debuffs"] = meant[3]
+						end
+
+						if version ~= 2 then
+							expected.show_dps = numbers
+						end
+
+						expected.enemy_features_schema_version = 2
+
+						local env = t.Env.new({ settings = settings })
+
+						env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+						env:load(MOD_DIR .. "Healthbars.lua")
+						t.same(settings, expected, name)
+					end
+				end
+			end
+		end
+	end },
+
+	-- UT-07
+	{ "a changed setting, a reset, the mod's enable and a new game state each empty the settings cache", function(t)
+		local env = t.Env.new({ settings = { outlined_numbers = "off" } })
+		local io_dofile = env.mod.io_dofile
+		local Core
+
+		env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
+		env.mod.io_dofile = function(self, path, ...)
+			local loaded = io_dofile(self, path, ...)
+
+			if path:find("HealthbarsCore", 1, true) then
+				Core = loaded
+			end
+
+			return loaded
+		end
+		env:load(MOD_DIR .. "Healthbars.lua")
+
+		local cache
+
+		for i = 1, 60 do
+			local name, value = debug.getupvalue(Core.on_settings_changed, i)
+
+			if name == "settings_cache" then
+				cache = value
+			end
+		end
+
+		t.ok(cache, "no settings cache")
+
+		for _, event in ipairs({ { "on_setting_changed", "outlined_numbers" }, { "on_settings_reset" }, { "on_enabled" },
+			{ "on_game_state_changed", "enter", "StateGameplay" } }) do
+			local revision = Core.get_settings_revision()
+
+			cache.planted = "stale"
+			env.mod[event[1]](event[2], event[3])
+			t.eq(cache.planted, nil, event[1])
+			t.ok(Core.get_settings_revision() > revision, event[1])
+		end
 	end },
 }
