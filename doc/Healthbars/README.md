@@ -146,6 +146,8 @@ The settings stand under **Show damage numbers**, **Show DPS report** and **Show
 - **Animation of new damage numbers**: `Full` (default) lets each new number appear much larger and shrink to its size within 0.2 seconds, `Small` makes this much weaker, `Off` shows it at its size at once. The newest number stays a little larger than older ones of the same size.
 - **Damage numbers per enemy**: how many an enemy shows at most, `All` (default), `1` to `6`, `8` or `10`. When a new one comes, the oldest disappears. Useful when many DoTs make the row very long.
 
+**For a calmer screen** set **Animation of new damage numbers** to `Off`, **Damage numbers per enemy** to `3` and all five sizes to about `70`.
+
 Damage numbers show everyone's damage to the enemy, not only yours. Their size follows the screen's resolution, not the game's HUD scale.
 
 ### Shield healthbars
