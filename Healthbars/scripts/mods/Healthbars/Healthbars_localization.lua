@@ -43,7 +43,7 @@ local localization = {
 		fr = "Barres de santé",
 	},
 	mod_description = {
-		en = "Show healthbars from the Psykanium in regular game modes",
+		en = "Show healthbars from the Psykhanium in regular game modes",
 		de = "Zeigt die Lebensbalken aus dem Psykhanium in regulären Spielmodi an",
 		it = "Mostra le barre della salute dello Psykhanium nelle normali modalità di gioco",
 		es = "Muestra las barras de salud del Psykhanium en los modos de juego normales",

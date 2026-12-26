@@ -1,5 +1,5 @@
 -- Healthbars
--- Description: Show healthbars from the Psykanium in regular game modes
+-- Description: Show healthbars from the Psykhanium in regular game modes
 -- Author: raindish
 local mod = get_mod("Healthbars")
 local Breeds = require("scripts/settings/breed/breeds")
