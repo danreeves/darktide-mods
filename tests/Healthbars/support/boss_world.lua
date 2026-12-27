@@ -75,6 +75,7 @@
 --   world:set_banner_visible(visible): the spectator HUD's visibility entry of the banner only.
 --   world:set_hud_scale(s): render_settings.scale = RESOLUTION_LOOKUP.scale * s (and inverse_scale),
 --     as UIHud applies the HUD scale (ui_hud.lua:317-324); world.hud_scale = s.
+--   option before_load = function(world): called before Healthbars' files load, to add to the game.
 --   option buffs_on_gameplay_time = true: a frame updates the buff extensions at the environment's
 --     gameplay time (Env:set_gameplay_clock), as the game's buffs keep time (state_game.lua:383,
 --     426-431), and not at the world's (main) time; add_boss's option timing = "game": the boss's
@@ -1239,6 +1240,10 @@ function BossWorld.new(t, options)
 	if options.size_extra == false then
 		Settings = env.G.require(BossWorld.SETTINGS_PATH)
 		size_extra, Settings.size_extra = Settings.size_extra, nil
+	end
+
+	if options.before_load then
+		options.before_load(world)
 	end
 
 	world.mod = load_mod(world, env)

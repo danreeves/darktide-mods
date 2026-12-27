@@ -35,8 +35,48 @@ local function symbol(style, number)
 	end
 end
 
+local FONTS = "content/ui/fonts/"
+local GREEK_FONT = FONTS .. "proxima_nova_bold"
+
+-- The game's own font manager with its own definitions, for a language. The fonts of an East Asian one
+-- load with a package, whose callback is kept in world.fonts_loaded.
+local function add_font_manager(world, language)
+	local G = world.G
+
+	G.Gui = setmetatable({ MultiLine = 1, FormatDirectives = 2, Masked = 4, WriteMask = 8 }, { __index = G.Gui })
+	G.callback = function(object, method, ...)
+		local arguments = { ... }
+
+		return function()
+			object[method](object, unpack(arguments))
+		end
+	end
+	world.env.modules["scripts/managers/ui/ui_fonts_definitions"] = function(env)
+		return env:load_game("scripts/managers/ui/ui_fonts_definitions")
+	end
+
+	local managers = G.Managers
+	local packages, localization = managers.package, managers.localization
+
+	managers.localization = { language = function()
+		return language
+	end }
+	managers.package = { load = function(_, _, _, loaded)
+		world.fonts_loaded = loaded
+
+		return 1
+	end }
+	managers.font = world.env:load_game("scripts/managers/ui/ui_font_manager"):new()
+	managers.package, managers.localization = packages, localization
+end
+
+-- The fonts that the names on the bars are drawn with, in the order the engine looks for a letter.
+local function name_fonts(w)
+	return table.concat(w.G.Managers.font:data_by_type("machine_medium").path, " "):gsub(FONTS, "")
+end
+
 -- A mission with the mod on and a boss element, and with `tags` an element for tags. Options: as
--- boss_world.lua's, and style (default "roman").
+-- boss_world.lua's, and style (default "roman") and language (default "en").
 local function new_world(t, options)
 	options = options or {}
 	t.need_game_source()
@@ -49,6 +89,9 @@ local function new_world(t, options)
 	end
 
 	options.settings, options.enabled = settings, true
+	options.before_load = options.before_load or function(world)
+		add_font_manager(world, options.language or "en")
+	end
 
 	local w = BossWorld.new(t, options)
 
@@ -123,6 +166,10 @@ end
 -- icon. `missing` has the numbers whose icon is missing. With the numbers off, a dying boss's bar can
 -- show another boss's name, as in the game, but no number.
 local function check(t, w, style, label, missing)
+	-- The font of the names has only two of the Greek capitals.
+	t.eq(name_fonts(w), style == "greek" and "machine_medium proxima_nova_bold darktide_custom_regular" or
+		"machine_medium darktide_custom_regular", label .. ": the fonts of the names")
+
 	for _, element in ipairs(w:elements()) do
 		local bars = w:bars(element)
 		local seen = {}
@@ -201,6 +248,8 @@ end
 
 -- No sign of the numbers on any target or tag.
 local function check_clean(t, w, label)
+	t.eq(name_fonts(w), "machine_medium darktide_custom_regular", label .. ": the fonts of the names")
+
 	for _, element in ipairs(w:elements()) do
 		for _, target in ipairs(element._active_targets_array) do
 			t.eq(target.localized_display_name, SKULL .. w.names[target.unit], label .. ": the target's name")
@@ -952,6 +1001,163 @@ test("an icon the game doesn't have: skull on bar and tag for that number alone;
 		t.eq(n, 1, name)
 		t.ok(packages[name], name .. " is in no known package")
 	end
+end)
+
+test("Greek adds the game's bold font to the fonts of the names, in every language, and gives the game's list back", function(t)
+	-- What the game itself has for each language (ui_fonts_definitions.lua).
+	local lists = {
+		en = "machine_medium%s darktide_custom_regular",
+		de = "machine_medium%s darktide_custom_regular",
+		ja = "machine_medium noto_sans_jp_black%s darktide_custom_regular",
+		ko = "machine_medium noto_sans_kr_black%s darktide_custom_regular",
+		["zh-cn"] = "machine_medium noto_sans_sc_black%s darktide_custom_regular",
+		["zh-tw"] = "machine_medium noto_sans_tc_black%s darktide_custom_regular",
+	}
+
+	for language, list in pairs(lists) do
+		local w = new_world(t, { language = language, tags = false, style = "greek" })
+		local game, greek = list:format(""), list:format(" proxima_nova_bold")
+		local without = {}
+
+		-- The fonts of the language are there only later, and the game fills its lists anew.
+		if w.fonts_loaded then
+			t.eq(name_fonts(w), "machine_medium proxima_nova_bold darktide_custom_regular", language)
+			w.fonts_loaded()
+			t.eq(name_fonts(w), game, language)
+		end
+
+		for font, data in pairs(w.G.Managers.font._font_definitions) do
+			without[font] = not font:find("^machine_medium") and table.concat(data.path, " ") or nil
+		end
+
+		for i = 1, 3 do
+			w:started("boss" .. i)
+			t.eq(name_fonts(w), greek, language .. ": boss " .. i)
+		end
+
+		-- The game's variants of the font have the same list.
+		for _, variant in ipairs({ "_masked", "_write_mask", "_no_render_flags" }) do
+			t.eq(table.concat(w.G.Managers.font:data_by_type("machine_medium" .. variant).path, " "):gsub(FONTS, ""), greek,
+				language .. ": " .. variant)
+		end
+
+		-- A mod that adds fonts has the lists filled anew while bars are there: any changed setting brings ours back.
+		w.G.Managers.font:_setup_font_definitions(w.G.require("scripts/managers/ui/ui_fonts_definitions").locale_specific_fonts[language])
+		t.eq(name_fonts(w), game, language .. ": filled anew")
+		w:set("show_vanilla_boss_bar_indicators", false)
+		t.eq(name_fonts(w), greek, language .. ": filled anew, a setting changed")
+
+		w:set("boss_healthbar_numbering", "roman")
+		t.eq(name_fonts(w), game, language .. ": Roman")
+		w:set("boss_healthbar_numbering", "greek")
+		t.eq(name_fonts(w), greek, language .. ": Greek again")
+		w:reload()
+		t.eq(name_fonts(w), greek, language .. ": reloaded")
+		w:set("boss_healthbar_numbering", "off")
+		t.eq(name_fonts(w), game, language .. ": off")
+		w:set("boss_healthbar_numbering", "greek")
+		w:disable()
+		t.eq(name_fonts(w), game, language .. ": disabled")
+
+		for font, fonts in pairs(without) do
+			t.eq(table.concat(w.G.Managers.font:data_by_type(font).path, " "), fonts, language .. ": " .. font)
+		end
+	end
+end)
+
+test("in Russian the game has the bold font there itself, and it stays", function(t)
+	local w = new_world(t, { language = "ru", tags = false, style = "greek" })
+	local game = "machine_medium proxima_nova_bold darktide_custom_regular"
+
+	w:started("a")
+	t.eq(name_fonts(w), game)
+
+	for _, style in ipairs({ "roman", "greek", "off" }) do
+		w:set("boss_healthbar_numbering", style)
+		t.eq(name_fonts(w), game, style)
+	end
+
+	w:enable()
+	w:disable()
+	t.eq(name_fonts(w), game, "disabled")
+end)
+
+test("a game without the fonts' manager, the font or its list, or with another mod's list, stops nothing", function(t)
+	local cases = {
+		none = function() end,
+		no_font = function(world)
+			world.G.Managers.font = { data_by_type = function() end }
+		end,
+		no_list = function(world)
+			world.G.Managers.font = { data_by_type = function()
+				return { path = FONTS .. "machine_medium" }
+			end }
+		end,
+		empty = function(world)
+			local data = { path = {} }
+
+			world.G.Managers.font = { data_by_type = function()
+				return data
+			end }
+		end,
+		one = function(world)
+			local data = { path = { FONTS .. "machine_medium" } }
+
+			world.G.Managers.font = { data_by_type = function()
+				return data
+			end }
+		end,
+	}
+
+	for name, before_load in pairs(cases) do
+		local w = new_world(t, { tags = false, style = "greek", before_load = function(world)
+			world.G.Managers.font = nil
+			before_load(world)
+		end })
+
+		w:started("a")
+		w:step()
+		t.eq(w:bars().a, "Α a", name)
+
+		if name == "empty" then
+			t.eq(name_fonts(w), "proxima_nova_bold")
+		elseif name == "one" then
+			t.eq(name_fonts(w), "machine_medium proxima_nova_bold")
+		end
+
+		w:set("boss_healthbar_numbering", "off")
+		w:step()
+		t.eq(w:bars().a, SKULL .. "a", name)
+
+		if name == "empty" then
+			t.eq(name_fonts(w), "")
+		elseif name == "one" then
+			t.eq(name_fonts(w), "machine_medium")
+		end
+	end
+
+	-- A game that no longer has the bold font.
+	local without = new_world(t, { tags = false, style = "greek", before_load = function(world)
+		add_font_manager(world, "en")
+		world.env.missing_resources[GREEK_FONT] = true
+	end })
+
+	without:started("a")
+	t.eq(name_fonts(without), "machine_medium darktide_custom_regular")
+	without:set("boss_healthbar_numbering", "off")
+	t.eq(name_fonts(without), "machine_medium darktide_custom_regular")
+
+	-- A list that another mod filled anew without our font.
+	local w = new_world(t, { tags = false, style = "greek" })
+	local fonts = w.G.Managers.font:data_by_type("machine_medium").path
+
+	table.remove(fonts, 2)
+	w:set("boss_healthbar_numbering", "off")
+	t.eq(name_fonts(w), "machine_medium darktide_custom_regular")
+	table.insert(fonts, 2, GREEK_FONT)
+	w:set("boss_healthbar_numbering", "greek")
+	w:set("boss_healthbar_numbering", "off")
+	t.eq(name_fonts(w), "machine_medium proxima_nova_bold darktide_custom_regular", "another mod's own entry stays")
 end)
 
 test("another mod's change function on an icon pass: the pass is left alone", function(t)

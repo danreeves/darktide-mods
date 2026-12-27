@@ -11,6 +11,7 @@ local type = type
 local pairs = pairs
 local string_sub = string.sub
 local table_clear = table.clear
+local table_index_of = table.index_of
 local ScriptUnit_has_extension = ScriptUnit.has_extension
 
 local BossNumbers = {
@@ -30,11 +31,17 @@ local GREEK_ICON_SIZE = 98
 local GREEK_SHIFT_X = 13
 local GREEK_SHIFT_Y = 9
 
+--- The font of the bosses' names, and the game's bold font. The first has only two of the Greek capitals and draws the
+-- others as a box, the second has them all.
+local NAME_FONT = "machine_medium"
+local GREEK_FONT = "content/ui/fonts/proxima_nova_bold"
+
 --- By setting value, a style's symbols by number: `prefix` in front of the name and `icon` on the tag.
 -- `fitted` marks a style whose icons need the size and place above.
+-- `extra_font` marks one whose letters the font of the names lacks.
 local STYLES = {
 	roman = {},
-	greek = { fitted = true },
+	greek = { fitted = true, extra_font = true },
 }
 --- The presets have no icon for VI.
 local ROMAN_NUMERALS = { "I", "II", "III", "IV", "V" }
@@ -70,6 +77,42 @@ local boss_elements, world_markers
 -- func: get_world_markers returns the world marker element or nil
 function BossNumbers.configure(get_boss_elements, get_world_markers)
 	boss_elements, world_markers = get_boss_elements, get_world_markers
+end
+
+--- Whether set_greek_font put the bold font into the list.
+local greek_font_added = false
+
+--- Lets the font of the bosses' names fall back to the bold one, as the game does in Russian, or takes that back.
+-- The game has one list of fonts per font name. It fills it anew when the fonts of a language are loaded, and mods that
+-- add fonts can do that at any time.
+-- bool: wanted
+local function set_greek_font(wanted)
+	if not wanted and not greek_font_added then
+		return
+	end
+
+	local definition = Managers.font and Managers.font:data_by_type(NAME_FONT)
+	local fonts = definition and definition.path
+
+	if type(fonts) ~= "table" then
+		return
+	end
+
+	local index = table_index_of(fonts, GREEK_FONT)
+
+	if wanted then
+		if index == -1 and Application.can_get_resource("slug", GREEK_FONT) then
+			-- Before the last one, the font of the game's symbols, but never first
+			table.insert(fonts, #fonts > 1 and #fonts or #fonts + 1, GREEK_FONT)
+			greek_font_added = true
+		end
+	else
+		if index ~= -1 then
+			table.remove(fonts, index)
+		end
+
+		greek_font_added = false
+	end
 end
 
 --- Returns a boss's number. It ends with the boss extension, as another enemy can get the same unit later.
@@ -441,6 +484,10 @@ function BossNumbers.on_encounter_start(element, unit)
 		return
 	end
 
+	if style.extra_font then
+		set_greek_font(true)
+	end
+
 	if refresh_bars(element, true) then
 		refresh_tags()
 	end
@@ -450,6 +497,8 @@ end
 -- param: style_id value of the setting, or nil for off
 function BossNumbers.set_style(style_id)
 	local new_style = STYLES[style_id]
+
+	set_greek_font(new_style ~= nil and new_style.extra_font == true)
 
 	if new_style == style then
 		return

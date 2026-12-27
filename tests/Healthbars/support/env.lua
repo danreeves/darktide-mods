@@ -116,6 +116,16 @@ local function new_globals(env)
 	G.table = copy(table)
 	G.table.clear = require("table.clear")
 	G.table.new = require("table.new")
+	-- The game's (scripts/foundation/utilities/table.lua:504-512).
+	G.table.index_of = function(t, element)
+		for i = 1, #t do
+			if t[i] == element then
+				return i
+			end
+		end
+
+		return -1
+	end
 	G.table.clone = deep_clone
 	G.table.shallow_copy = copy
 	G.table.enum = enum
