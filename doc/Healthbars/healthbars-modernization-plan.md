@@ -1,6 +1,6 @@
 # Healthbars modernization plan
 
-What was done to Healthbars after version 26.10.24, why, and what is left. State: 2026-12-27, after the final session in the Psykhanium, a recorded mission as a client, two changes that came after both and were looked at in the game, and two additions that have not run in the game: Healthbars' own listener for stagger animations and the boss numbers. The release is still to come.
+What was done to Healthbars after version 26.10.24, why, and what is left. State: 2026-12-27, after the final session in the Psykhanium, a recorded mission as a client, two changes that came after both and were looked at in the game, and two additions that ran in the Psykhanium, but not in a mission: Healthbars' own listener for stagger animations and the boss numbers. The release is still to come.
 
 **The final code is `8010269`.** The final session ran on `d016d17`, the "final build" below, and the mission on `38833b4`. What came after the session:
 
@@ -9,9 +9,9 @@ What was done to Healthbars after version 26.10.24, why, and what is left. State
 
 So the results of the session and of the mission hold for the final code, apart from these two points and, at HUD scale 50 %, the places of those texts and rows.
 
-**After the final code** came Healthbars' own listener for stagger animations (row 19b). **It has not run in the game,** and no result of the session or the mission covers it. With **Show Stagger** off, the default, nothing is hooked for it, and every recorded draw call is identical [measured, offline].
+**After the final code** came Healthbars' own listener for stagger animations (row 19b). No result of the final session or the mission covers it. In the Psykhanium, on 2026-12-27, the game's lookup was right, and so was the listener, with messages fed in as a server sends them [runtime, measured]. **As a client in a mission it has not run.** With **Show Stagger** off, the default, nothing is hooked for it, and every recorded draw call is identical [measured, offline].
 
-Then came the numbers on the boss bars and on the bosses' enemy tags (row 19c). **They have not run in the game either.** They are on by default. With **Boss healthbar numbering** `Off` every recorded draw call is identical [measured, offline].
+Then came the numbers on the boss bars and on the bosses' enemy tags (row 19c). In the same session they were right as host on bars and tags, but most Greek letters on the bars were boxes [runtime]. **Not run in the game: the second font that fixes this, and the numbers in a mission.** They are on by default. With **Boss healthbar numbering** `Off` every recorded draw call is identical [measured, offline].
 
 This is the short version. The [long version](https://github.com/danreeves/darktide-mods/blob/cc00795/doc/Healthbars/healthbars-modernization-plan.md) is the working log of every step. Tests and commit messages cite sections such as "performance report 7.21", "compatibility report 8.9" or "plan, R4 status": these numbers and names always mean the long versions at `cc00795`. Where the two differ, this one is right: the long table still says that increments 2 to 5 and #352 never ran in the game.
 
@@ -118,14 +118,14 @@ All by the maintainer. "Brief" is the project's written assignment.
 | Healthbars listens to the stagger animations itself, the idea of pull request #366 (2026-12-27) | **Stagger** then works in missions without the mod Animation Events. A teammate's hit that only makes an enemy flinch no longer shows the icon, and the code that wrote into the other mod's tables is gone. The pull request plays each stagger animation on a live enemy once to learn its number. This code doesn't, as the game's program has a function for that which the game's own scripts don't use [source] |
 | The boss numbers of #370 go into the coming release, `Roman` by default, for a single boss too (2026-12-27) | The issue asks for this default. It changes the look of every boss bar and of the tags on bosses, so the changelog says it |
 | `Roman` uses the game's presets 21 to 25, and a sixth boss keeps the skull on bar and tag (2026-12-27) | The issue names these pictures. The game also has pictures of the numerals 1 to 50, but each tag would leave two materials behind [measured, offline] |
-| `Greek` comes together with `Roman` (2026-12-27) | It is in the issue. Its letters need a size and place of their own on a tag, and a look in every language |
+| `Greek` comes together with `Roman` (2026-12-27) | It is in the issue. Its letters need a size and place of their own on a tag. On the bars they need a second font, as that of the names has only two of them; it is the one the game itself adds in Russian |
 | The number replaces the tag's icon, on the first tag of a boss alone (2026-12-27) | Tags of one boss stand 30 units apart, so two `I` would read as `II` [inferred]. The colors still tell the kinds of tags apart. A passive Daemonhost that has a bar loses the game's `!` for its number |
 | #352 and #361 were merged into main on 2026-12-27, ahead of this work, and #252 was closed with #361 | This work contains both |
 | One squashed pull request, short reports, short comments in the code (2026-12-26) | Few would read 1.6 MB of log. The long reports and comments stay readable at `cc00795` |
 
 ## Increments
 
-"In the game" means the Psykhanium as host unless it says more, on the build of that day. On 2026-12-27 the final build ran much of it again (row 19). Every step has unit tests: 865 at `8010269`, 886 with row 19b, 927 with row 19c, none failing [measured, offline].
+"In the game" means the Psykhanium as host unless it says more, on the build of that day. On 2026-12-27 the final build ran much of it again (row 19). Every step has unit tests: 865 at `8010269`, 886 with row 19b, 930 with row 19c, none failing [measured, offline].
 
 | # | What | Issue or pull request | State | Main commits |
 |---|---|---|---|---|
@@ -152,8 +152,8 @@ All by the maintainer. "Brief" is the project's written assignment.
 | 18 | Nearest on top, fade behind other enemies | #192 | in the game 2026-12-26, as a client 2026-12-27 | `7d05e3e`, `cbe70b4` |
 | 18b | Sizes, colors, animation and limit of the texts | | in the game in part 2026-12-26. As a client 2026-12-27, at the default sizes and colors | `29445e6` |
 | 19 | Safety switch, short comments, README and reports, the texts' room at a small HUD scale, two fixes after the mission | | in the game 2026-12-27. The final session: most of it right, three cost bounds missed and accepted. The look at the texts' room: right. The mission: right in what showed up, but for two old flaws. Their fixes, the last two commits: right in a look with three Ragers | `a1b3898`, `d016d17`, `38833b4`, `ede91ee`, `8010269` |
-| 19b | A client's **Stagger** without the mod Animation Events | #366 | built with unit tests, **not run in the game** | the commit that added this row |
-| 19c | Numbers on the boss bars and on the bosses' enemy tags | #370 | built with unit tests, **not run in the game** | the commit that added this row |
+| 19b | A client's **Stagger** without the mod Animation Events | #366 | in the game in part 2026-12-27: the lookup, and the listener with messages fed in as a server sends them. **Not run as a client in a mission** | `06683ad` |
+| 19c | Numbers on the boss bars and on the bosses' enemy tags; then a second font for the Greek letters on the bars | #370 | in the game in part 2026-12-27: right, but for the Greek letters on the bars. **Not run: the font that fixes them, and a mission** | `d49cedc`, and the next one for the font |
 | 20 | Release: version, changelog, pull request | | planned | waits for the release |
 
 **What depended on what:** 1 came first, as the choice of the renderer needed measurements. 11, 13 and 14 build on 6 and 7; 14b on 14 and on the attack reports that 9 reads; 17 on the times of 14 and 14b; 18 and 18b on 9 to 12.
@@ -167,8 +167,8 @@ All by the maintainer. "Brief" is the project's written assignment.
 | A client's times against the server's, joining a mission in progress, a client's cost, a rescue as a client | needs a second player in a private mission |
 | Never measured: more than 35 attacking enemies at once, more than 150 standing ones, a fight like those in Havoc, memory over a mission or several. Never run: screens other than 16:9 | open; nothing is claimed about them. The mission was a Havoc one without a Healthbars error, but no cost was measured in it |
 | #157 and #158: close or keep open? | not decided. #157 asks for exact times or none and got marked estimates; #158 is met only with a setting that is off by default |
-| #366: **Stagger** as a client without the mod Animation Events | decided and built (row 19b). Open: the lookup in the Psykhanium, then a mission as a client; and to close the pull request, with credit to its author |
-| #370: the boss numbers | decided and built (row 19c). Open: how the pictures look on a tag; size and place of the Greek ones; Greek letters in the bosses' names in each language; a mission hosted with a solo-play mod, then one as a client with teammates who tag |
+| #366: **Stagger** as a client without the mod Animation Events | decided and built (row 19b), right in the Psykhanium. Open: a mission as a client; and to close the pull request, with credit to its author |
+| #370: the boss numbers | decided and built (row 19c), right in the Psykhanium but for the font. Open: the Greek letters on the bars in their second font; the pictures on bright ground and at HUD scale 50 %; a mission hosted with a solo-play mod, then one as a client with teammates who tag |
 | 15 damage-over-time sources without an indicator, such as burning ground | not decided. They have no duration or stacks, or belong to the ground |
 
 ## Left out on purpose
