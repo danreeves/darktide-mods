@@ -873,7 +873,7 @@ test("a number's last frames: a size and alpha at or below 0 are drawn, as the w
 	t.eq(rec.n_num, 0)
 end)
 
-test("the font size follows RESOLUTION_LOOKUP.scale and the position the HUD scale; the bonus is not scaled", function(t)
+test("the font size and the step between numbers follow RESOLUTION_LOOKUP.scale and the position the HUD scale; the bonus is not scaled", function(t)
 	local Draw, st, e, env = new_draw(t)
 	local rec = give(e, record(env, 0, 10, 2), {
 		{ value = 100, time = 1 }, { value = 99, time = 0.05, etime = 0, expanding = true },
@@ -892,7 +892,8 @@ test("the font size follows RESOLUTION_LOOKUP.scale and the position the HUD sca
 	-- UIWidget's order at P: (960 / P - 60) + 1, then times P; y in its three steps.
 	t.eq(texts[1].pos[1], ((960 * (1 / P) + -60) + 1) * P)
 	t.eq(texts[1].pos[2], (((540 * (1 / P) + -3) + -6) + 15) * P)
-	t.eq(texts[2].pos[1], (((960 * (1 / P) + -60) + 1) + 38) * P)
+	-- 38 at 1.5 is 76 at P.
+	t.eq(texts[2].pos[1], (((960 * (1 / P) + -60) + 1) + 76) * P)
 	t.same(texts[1].size, { 600 * P, 6 * P, 0 })
 end)
 
@@ -1090,7 +1091,8 @@ test("the info label: after the DPS report, has_taken_damage_timer_y_offset abov
 	t.same(d[3].options, { material_flags = 0, flags = 3, color = { 200, 10, 20, 30 }, snap_pixel_positions = false })
 	t.eq(st.n_texts, 3)
 
-	-- RESOLUTION_LOOKUP.scale, the HUD scale, alpha and intensity, as the report.
+	-- RESOLUTION_LOOKUP.scale, the HUD scale, alpha and intensity, as the report. The letters are twice as large against the
+	-- places, so the label goes up by its height (13.5).
 	st.resolution.scale = 1.5
 	draw_texts(Draw, st, e, { rec }, 0.01, nil, renderer({ alpha_multiplier = 0.5 }),
 		settings({ scale = P, inverse_scale = 1 / P, color_intensity_multiplier = 0.8 }))
@@ -1100,7 +1102,7 @@ test("the info label: after the DPS report, has_taken_damage_timer_y_offset abov
 
 	t.near(label.font_size, 14.4 * 1.5, 1e-12)
 	t.eq(label.pos[1], ((960 * (1 / P) + -60) + 1) * P)
-	t.eq(label.pos[2], ((((540 * (1 / P) + -3) + -6) + 15) - 34) * P)
+	t.eq(label.pos[2], ((((540 * (1 / P) + -3) + -6) + 15) - 47.5) * P)
 	t.same(label.color, { 200 * 0.5, 10 * 0.8, 20 * 0.8, 30 * 0.8 })
 end)
 

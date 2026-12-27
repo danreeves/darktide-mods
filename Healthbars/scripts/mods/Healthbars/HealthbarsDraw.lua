@@ -45,6 +45,7 @@ local REPORT = 4
 local LABEL = 5
 
 --- Units the info label and the rows above it go up per 100 % of label size, so the letters' feet stay put (measured).
+-- At a smaller HUD scale they go up as well, as the letters are larger beside the healthbar then (scale_texts).
 local RISE = 13.5
 
 --- The frame's values, set by Draw.begin_frame. Upvalues, as reading a field of the state costs more.
@@ -351,20 +352,9 @@ function Draw.set_texts(st, texts)
 	st.text_I = false
 end
 
---- Returns the room a text needs, as a share of what it needs at size 1.
--- It is 1 at size 1 for every HUD scale, so the template's sizes keep the template's places.
--- number: s text's size
--- number: r resolution scale, which the fonts follow, over the HUD scale, which the places follow
--- treturn: number
-local function room(s, r)
-	if s < 1 then
-		return math_min(1, s * r)
-	end
-
-	return 1 + (s - 1) * r
-end
-
 --- Fills the texts' slots from the template and the settings, after a change of the settings, intensity or a scale.
+-- The fonts follow the resolution, the places the HUD scale. So at a smaller HUD scale the texts need more units of room:
+-- `r` times as many, which is exactly 1 at 100 %.
 -- tab: st drawing state
 -- number: I colour intensity
 -- number: RS resolution scale
@@ -387,13 +377,13 @@ local function scale_texts(st, I, RS, P)
 			slot[7] = st.base_fs_hundreds * s * RS
 			-- A size above 1 adds nothing to the bonus.
 			slot[8] = pop * math_min(s, 1)
-			slot[9] = 38 * room(i == CRITICAL and critical or plain, r)
+			slot[9] = 38 * ((i == CRITICAL and critical or plain) * r)
 		end
 	end
 
 	-- 0.8 is 1.2 / 1.5: the newest number is drawn at 1.5 times its size when critical, else at 1.2 times
-	slots[REPORT][7] = 24 * (texts.report_below and room(math_max(critical, 0.8 * plain), r) or 1)
-	st.text_rise = RISE * (room(sizes[LABEL], r) - 1)
+	slots[REPORT][7] = 24 * (texts.report_below and math_max(critical, 0.8 * plain) * r or 1)
+	st.text_rise = RISE * (sizes[LABEL] * r - 1)
 	slots[LABEL][7] = 34 + st.text_rise
 	-- A text breaks into two lines at the box's end.
 	st.text_box_w = T_W * math_max(1, plain, critical, sizes[REPORT], sizes[LABEL])

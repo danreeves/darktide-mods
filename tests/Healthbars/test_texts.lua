@@ -341,7 +341,7 @@ end
 
 test("at the defaults, unset or broken, every call of a fight is bit for bit the one of a draw that never got a setting", function(t)
 	local FRAMES = 500
-	local today, n_texts = {}, 0
+	local today, below, n_texts, lower = {}, {}, 0, 0
 	local bare = new_screen(t)
 
 	default_fight(bare, 11, FRAMES, function(f, draws)
@@ -350,6 +350,20 @@ test("at the defaults, unset or broken, every call of a fight is bit for bit the
 	end)
 	t.ok(n_texts > 4000, n_texts .. " texts")
 
+	-- With the post-kill display a report makes room for the numbers above it. At a HUD scale of 100 % that is today's
+	-- place, at a smaller one it is lower.
+	bare = new_screen(t)
+	bare.st.texts.report_below = true
+	default_fight(bare, 11, FRAMES, function(f, draws)
+		below[f] = written(draws)
+
+		if below[f] ~= today[f] then
+			lower = lower + 1
+			t.ok(bare.st.P < bare.st.resolution.scale, "frame " .. f .. ": the report moved at a HUD scale of 100 %")
+		end
+	end)
+	t.ok(lower > 50, lower .. " frames with a lower report")
+
 	local cases = { { "unset", {} }, { "the page's defaults", page_defaults(t) } }
 
 	for i, values in ipairs(BROKEN) do
@@ -357,8 +371,6 @@ test("at the defaults, unset or broken, every call of a fight is bit for bit the
 	end
 
 	for _, case in ipairs(cases) do
-		-- The first case with the report's place as without the post-kill display, the others as with it: at the defaults
-		-- both are today's.
 		for _, post_kill in ipairs({ 0, 2 }) do
 			local screen = new_screen(t)
 
@@ -368,8 +380,10 @@ test("at the defaults, unset or broken, every call of a fight is bit for bit the
 			default_fight(screen, 11, FRAMES, function(f, draws)
 				local now = written(draws)
 
-				if now ~= today[f] then
-					t.fail(case[1] .. ", frame " .. f .. ":\n" .. now .. "\ninstead of\n" .. today[f])
+				local want = (post_kill > 0 and below or today)[f]
+
+				if now ~= want then
+					t.fail(case[1] .. ", frame " .. f .. ":\n" .. now .. "\ninstead of\n" .. want)
 				end
 			end)
 		end
@@ -382,7 +396,7 @@ test("at the defaults, unset or broken, every call of a fight is bit for bit the
 	screen:draw(0.01, { RS = 2, P = 1 })
 	screen:set({})
 	default_fight(screen, 11, FRAMES, function(f, draws)
-		t.eq(written(draws), today[f], "back at the defaults, frame " .. f)
+		t.eq(written(draws), below[f], "back at the defaults, frame " .. f)
 	end)
 end)
 
@@ -493,12 +507,16 @@ test("the sizes in numbers: 1080p and 4K at a HUD scale of 100 %, and 1080p at 5
 			600 },
 		{ { info_label_size = 200, damage_number_critical_size = 200 }, 2, 2, { 102, 1, 6 }, { 28.8, 77, 6 }, { 34, 115, 6 },
 			{ 28.8, 1, 54 }, { 57.6, 1, -41.5 }, 2400 },
-		-- At half the HUD scale the letters are twice as large against the places: what 200 % adds is twice as many units, and
-		-- 50 % takes today's place.
-		{ { info_label_size = 200, damage_number_critical_size = 200 }, 1, 0.5, { 51, 1, 6 }, { 14.4, 115, 6 },
-			{ 17, 153, 6 }, { 14.4, 1, 78 }, { 28.8, 1, -55 }, 600 },
-		{ { info_label_size = 50, damage_number_critical_size = 50 }, 1, 0.5, { 12.75, 1, 6 }, { 14.4, 39, 6 }, { 17, 77, 6 },
-			{ 14.4, 1, 30 }, { 7.2, 1, -28 }, 300 },
+		-- At half the HUD scale the letters are twice as large against the places, so they need twice as many units.
+		{ {}, 1, 0.5, { 25.5, 1, 6 }, { 14.4, 77, 6 }, { 17, 153, 6 }, { 14.4, 1, 54 }, { 14.4, 1, -41.5 }, 300 },
+		{ { info_label_size = 200, damage_number_critical_size = 200 }, 1, 0.5, { 51, 1, 6 }, { 14.4, 153, 6 },
+			{ 17, 229, 6 }, { 14.4, 1, 102 }, { 28.8, 1, -68.5 }, 600 },
+		{ { info_label_size = 50, damage_number_critical_size = 50 }, 1, 0.5, { 12.75, 1, 6 }, { 14.4, 39, 6 }, { 17, 115, 6 },
+			{ 14.4, 1, 44.4 }, { 7.2, 1, -28 }, 300 },
+		-- Sizes as small as the HUD scale: the first case at half its size.
+		{ { damage_number_normal_size = 50, damage_number_weakspot_size = 50, damage_number_critical_size = 50,
+			dps_report_size = 50, info_label_size = 50 }, 1, 0.5, { 12.75, 1, 6 }, { 7.2, 39, 6 }, { 8.5, 77, 6 }, { 7.2, 1, 30 },
+			{ 7.2, 1, -28 }, 300 },
 	}
 
 	for i, case in ipairs(CASES) do
@@ -607,6 +625,8 @@ test("the indicator rows above the info label go up and down with it, icons, num
 			screen:set({})
 
 			local today = slots_of(screen:draw(0, o))
+			-- At a smaller HUD scale the rows are higher at the label's default size already.
+			local rise_today = screen.reference.places({}, s.P, s.RS).rise
 
 			t.eq(#today, 2 * (5 + 4 + 4 + ({ 0, 4, 16 })[outline + 1]), "slot calls with Outlined numbers " .. outline)
 
@@ -615,7 +635,7 @@ test("the indicator rows above the info label go up and down with it, icons, num
 				screen:set({ info_label_size = size, damage_number_critical_size = 250 - size, dps_report_size = 250 - size })
 
 				local now = slots_of(screen:draw(0, o))
-				local rise = screen.reference.places(screen.settings, s.P, s.RS).rise
+				local rise = screen.reference.places(screen.settings, s.P, s.RS).rise - rise_today
 
 				t.eq(#now, #today)
 
@@ -695,12 +715,9 @@ test("the info label's foot stays above the bar where it is, and the rows never 
 
 			t.ok(slots_end < top - 0.2, where .. ": the slots end at " .. slots_end .. ", the capitals begin at " .. top)
 
-			if size >= 100 or s.hud == 1 then
-				t.near(foot, foot_today, 0.2, where .. ": the label's foot")
-			else
-				-- With a smaller HUD a label of today's size lies on the bar; a smaller one is no lower.
-				t.ok(foot < foot_today + 0.2, where .. ": the label's foot")
-			end
+			t.near(foot, foot_today, 0.2, where .. ": the label's foot")
+			-- The bar's upper edge is 3 units above its middle; the gap shrinks with the HUD only.
+			t.near(-3 * s.hud - foot, 11.4 * s.hud, 0.2, where .. ": the label's distance to the bar")
 		end
 	end
 end)
@@ -749,7 +766,7 @@ test("a number that merged hits turn from normal to weakspot and back moves no o
 	end
 end)
 
-test("nothing runs into its neighbour or into the report more than at 100 %: at a HUD scale of 100 % settled numbers up to 999 stand free, whatever the sizes",
+test("nothing runs into its neighbour or into the report more than at 100 %: settled numbers up to 999 stand free at every HUD scale, whatever the sizes",
 	function(t)
 	local Reference = reference(t)
 	local TOP, FOOT, DIGIT = Reference.CAPS_TOP, Reference.FOOT, Reference.DIGIT
@@ -757,12 +774,12 @@ test("nothing runs into its neighbour or into the report more than at 100 %: at 
 	local screen = new_screen(t)
 	local checked = 0
 
-	-- Today's largest overlaps, a critical number's, in pixels by the resolution scale: over its neighbour and into the
-	-- report. `grown`: how far its animation is.
+	-- The largest overlaps at a HUD scale of 100 %, a critical number's, in pixels by the resolution scale: over its
+	-- neighbour and into the report. `grown`: how far its animation is.
 	local function today(digits, grown, s)
 		local font = ((digits > 2 and 14.4 or 17) * s.RS + 30 * (1 - grown / 0.2)) * 1.5
 
-		return (digits * DIGIT * font - 38 * s.P) / s.RS, (FOOT * font - 24 * s.P - TOP * 14.4 * s.RS) / s.RS
+		return digits * DIGIT * font / s.RS - 38, FOOT * font / s.RS - 24 - TOP * 14.4
 	end
 
 	-- The same in the frame the screen draws: over the neighbour by the size of the number that runs over it.
@@ -823,7 +840,7 @@ test("nothing runs into its neighbour or into the report more than at 100 %: at 
 					checked = checked + 1
 
 					if side > math.max(side_today, 0) + 0.01 or down > math.max(down_today + letters, 0) + 0.1 or
-						s.hud == 1 and grown == 0.2 and (down >= 0 or digits < 4 and side >= 0) then
+						grown == 0.2 and (down >= 0 or digits < 4 and side >= 0) then
 						t.fail(string.format("%d digits, kinds %s, grown %g, sizes %d %d %d, report %d, 1080p x %g, HUD %g: %.2f sideways, " ..
 							"today %.2f; %.2f into the report, today %.2f", digits, table.concat(kinds, " "), grown, SIZES[i],
 							SIZES[#SIZES + 1 - i], SIZES[j], report, s.RS, s.hud, side, side_today, down, down_today))

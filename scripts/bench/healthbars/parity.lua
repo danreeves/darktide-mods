@@ -733,12 +733,15 @@ end
 -- Path R's record gets the label from HealthbarsRecords.lua (label_text, with its cache) for the
 -- marker's breed, mode and zone after the update, as the records would.
 --
--- Each frame has its own cell: RESOLUTION_LOOKUP.scale {1, 0.75, 1.5} x HUD scale {1, 1.3333, 0.75}
+-- Each frame has its own cell: RESOLUTION_LOOKUP.scale {1, 4 / 3, 2} x the game's HUD scale {100, 80, 50 %}
 -- x renderer alpha {1, 0.5} x pixel snap {none, on} x render pass {none, "rp", "rp" with hdr} x
 -- render pass flag {none, on} x start layer {0, 7} (432 frames); the render settings' alpha, colour
 -- intensity and material flags alternate from frame to frame; RESOLUTION_LOOKUP.scale is set back to
 -- 1 after each frame. The frame time, 1/144 to 1/30 s from a seeded generator, goes to the update,
 -- to the element's draw (ui_renderer.dt, through UIRenderer.begin_pass) and to Path R's draw.
+--
+-- Below a HUD scale of 100 % Healthbars gives the texts more room than 998ccc2 did (scale_texts), so the oracle's markers,
+-- which each have a copy of its template, get its two distances for the frame. At 80 and 50 % they are exact in floating point.
 --
 -- Compared: the call lists, in order; whether each marker Path R projects is in view (marker.draw
 -- against in_view); and after the draw every marker's number list against Path R's, field by field.
@@ -897,15 +900,15 @@ local function run_texts()
 
 	local cells = {}
 
-	for _, res_scale in ipairs({ 1, 0.75, 1.5 }) do
-		for _, scale in ipairs({ 1, 1.3333, 0.75 }) do
+	for _, res_scale in ipairs({ 1, 4 / 3, 2 }) do
+		for _, hud_scale in ipairs({ 1, 0.8, 0.5 }) do
 			for _, renderer_alpha in ipairs({ 1, 0.5 }) do
 				for _, snap in ipairs({ false, true }) do
 					for _, pass in ipairs({ false, "rp", "rp_hdr" }) do
 						for _, pass_flag in ipairs({ false, true }) do
 							for _, start_layer in ipairs({ 0, 7 }) do
 								cells[#cells + 1] = {
-									res_scale = res_scale, scale = scale, renderer_alpha = renderer_alpha, snap = snap,
+									res_scale = res_scale, scale = res_scale * hud_scale, renderer_alpha = renderer_alpha, snap = snap,
 									pass = pass, pass_flag = pass_flag, start_layer = start_layer,
 								}
 							end
@@ -991,7 +994,10 @@ local function run_texts()
 			local unit = units[j]
 			local role = roles[j]
 			local e = entries[j]
+			local marker_settings = marker.template.damage_number_settings
 
+			marker_settings.x_offset_between_numbers = 38 * (cell.res_scale / cell.scale)
+			marker_settings.has_taken_damage_timer_y_offset = 34 + 13.5 * (cell.res_scale / cell.scale - 1)
 			marker.bar_logic.health = state[1]
 			marker.bar_logic.ghost = state[2]
 			content.line_of_sight_progress = state[4]
@@ -1372,6 +1378,8 @@ end
 -- with hdr} x start layer {0, 7} (288 frames), with the material flags and the render pass flag
 -- alternating from frame to frame, then 12 frames at a HUD scale of 0.05, where the slots' places
 -- and font sizes reach the 1-px floor. Line of sight 0 makes some markers transparent (alpha 0).
+-- RESOLUTION_LOOKUP.scale is each cell's scale too, as below a HUD scale of 100 % the label and the rows above it sit
+-- higher than 998ccc2's (--texts has the label's rule, test_texts.lua the rows').
 --
 -- Path R's record gets, after the update, the bar each widget got (as in the bars' run), the label
 -- the records would give it (as in the texts' run), and a slot cache written by
@@ -1797,6 +1805,7 @@ local function run_grid()
 		if f > 0 then
 			local marker_calls = {}
 
+			RESOLUTION_LOOKUP.scale = cell.scale
 			capture, additions = marker_calls, cell
 			world_markers:draw(DT, t, ui_renderer, render_settings, input_service)
 			additions = false
@@ -1807,6 +1816,7 @@ local function run_grid()
 			capture = draw_calls
 			Draw.draw(draw_state, entries, MARKERS, camera, ui_renderer, render_settings, DT, true, nil, 0, true)
 			capture = false
+			RESOLUTION_LOOKUP.scale = 1
 			counts.frames = counts.frames + 1
 			counts.calls = counts.calls + #marker_calls
 

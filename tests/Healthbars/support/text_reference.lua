@@ -2,9 +2,8 @@
 -- from the design's rules alone, in pixels, with an array of numbers for each enemy, the oldest first. Nothing here
 -- reads the mod.
 --
--- A text's font follows the resolution scale RS and its place the HUD scale P. What a size s above 1 adds to a
--- distance is as large in pixels as what it adds to the letters, so it follows RS; a size below 1 takes the distance
--- a text of that size had at a HUD scale of 100 %, never more than today's.
+-- A text's font follows the resolution scale RS and the healthbar the HUD scale P. The room a text takes beside, above or
+-- below another one follows its letters, so RS and its size.
 
 local Reference = {}
 
@@ -28,18 +27,10 @@ Reference.CAPS_TOP = 0.23
 Reference.FOOT = 0.945
 Reference.DIGIT = 0.557
 
--- The distance in pixels that is `units` for a text of size 1, for one of size s.
-local function distance(units, s, P, RS)
-	if s == 1 then
-		return units * P
-	elseif s > 1 then
-		return units * P + units * (s - 1) * RS
-	end
-
-	return math.min(units * P, units * s * RS)
+-- The distance in pixels that is `units` for a text of size 1 at 1080p, for one of size s.
+local function distance(units, s, RS)
+	return units * s * RS
 end
-
-Reference.distance = distance
 
 -- What the settings say, at their defaults where one is missing: sizes (shares) and colors by kind, pop (the pixels
 -- added at the start, for a size of 1) and limit.
@@ -64,14 +55,14 @@ end
 function Reference.places(settings, P, RS, below)
 	local s = Reference.read(settings, RS).sizes
 	local plain = math.max(s[NORMAL], s[WEAKSPOT])
-	local step = distance(38, plain, P, RS)
+	local step = distance(38, plain, RS)
 	-- What the label's letters grow, they grow upwards: 13.5 units at size 1.
-	local rise = distance(13.5, s[LABEL], P, RS) - 13.5 * P
+	local rise = distance(13.5, s[LABEL], RS) - 13.5 * P
 
 	return {
-		step = { step, step, distance(38, s[CRITICAL], P, RS) },
+		step = { step, step, distance(38, s[CRITICAL], RS) },
 		-- The newest number is 1.5 times its size when critical and 1.2 times when not.
-		report = below and distance(24, math.max(s[CRITICAL], plain * 1.2 / 1.5), P, RS) or 24 * P,
+		report = below and distance(24, math.max(s[CRITICAL], plain * 1.2 / 1.5), RS) or 24 * P,
 		label = -34 * P - rise,
 		rise = rise,
 		box = 600 * math.max(1, s[1], s[2], s[3], s[4], s[5]) * P,
