@@ -165,7 +165,7 @@ All by the maintainer. "Brief" is the project's written assignment.
 | Indicators for the Novitiate's taunt, shield blessings, hit mass, double tags | None is a DoT, Brittleness or more damage taken |
 | Damage by type (melee, warp and so on) in **Increased damage taken** | It is one number for every hit, and would be wrong for the other types |
 | `Time (s)` for Electrocuted, Weapon Malfunction, Melee damage taken and Increased damage taken | Many effects with different ends, no duration, or an end or renewal only the server knows |
-| Rays between enemies for the fade; a fade for bosses and tagged enemies | The game's rays pass through enemies, and one per enemy costs too much; bosses and tagged enemies are what players look for |
+| Rays between enemies for the fade; a fade for bosses and tagged enemies | The game's rays passed through the one enemy they were tried on, a Mauler [runtime], and one per enemy would cost too much [expected]; bosses and tagged enemies are what players look for |
 | Boss bars that follow the healthbar width; healthbars while spectating | The setting is for healthbars above enemies; there were none while spectating before |
 | Releasing packages while their icons are off, or trusting `has_loaded()` | The first is the crash of #252 again. The second only says that a package is there, not that Healthbars holds it |
 | Protection around every enemy; a check of every game field at start | It hides errors and costs time. Checked is what would show wrong values without a sign: buffs, times, attack reports |

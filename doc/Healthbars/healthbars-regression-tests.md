@@ -223,7 +223,7 @@ Nothing in this work shows how Healthbars does here:
 - **In large fights, measured:** more than 35 enemies that attack, more than 150 at all, a fight like those in Havoc. The 150 stood still. The mission was a Havoc one, but no cost was measured in it.
 - **Over a long time:** memory over a whole mission or several. The one try ended with the crash after the mission.
 - **On other screens:** anything but 16:9, a zooming scope, and a HUD scale between 50 and 100 % with the texts' new settings.
-- **In the game with** Alf's DMF Extensions, BossHealthFix, HUDTweaker, Literal Blight Marks 1.1.2 with more than two living bosses, and UIThrottle with many healthbars as a test.
+- **In the game with** BossHealthFix, HUDTweaker, the options page in the tabs of Alf's DMF Extensions (the mod itself was loaded in the mission and in the last look), Literal Blight Marks 1.1.2 with more than two living bosses, and UIThrottle with many healthbars as a test.
 - **Only active in Psykhanium** in a mission, and a first start on settings saved by 26.10.24 as a test of its own.
 - **In another language:** the game with Healthbars ran in English, once in Japanese for the boss names.
 
@@ -429,7 +429,7 @@ Ragers are Scab Ragers. "Look" means one reading of an enemy's effects, ten time
 | CMP-01 | **Show Stagger** on without Animation Events, as host and as a client | Works as host; no icon and no warning as a client | Not run | none | The host's half is ST-STG-H. As a client **Show Stagger** was only on together with Animation Events (CMP-02) |
 | CMP-02 | The same with Animation Events | As a client an icon without a time; registered once, removed when Healthbars is off | Passed in part | `38833b4` 2026-12-27 | In the mission the icon came without a time (ST-STG-C), and neither mod logged an error [measured, recording; runtime]. Registered once: read in the Mourningstar before it, two callbacks for two events, both Healthbars', none twice [runtime]. Open: that they are removed, which only the tests show |
 | CMP-03 | The options page with DMF alone | Every setting with title, tooltip and icon | Not run | none | Not as one check. Every picture of the page was taken so (FT-27, FT-28) |
-| CMP-04 | The options page with Alf's DMF Extensions | The same settings in the right tabs | Not run | none | Did not run in the final session either: it takes another start of the game with that mod |
+| CMP-04 | The options page with Alf's DMF Extensions | The same settings in the right tabs | Not run | none | Did not run in the final session either. The mod (3.2.0) was loaded in the mission and in the last look without an error [runtime], but the page was not looked at |
 | CMP-05 | Recolor Boss Health Bars: 1 to 12 bosses | Every bar shows its own icons; Recolor's own overlaps only | Passed in part | older: `62f7b5d` 2026-12-16 | 1 to 6 and 12 bosses right [runtime, screenshots]. The marks sit 7 lower since, checked offline |
 | CMP-06 | Boss bars without Recolor | The game's layout, bars 3 to 6 with icons | Merged into FT-12 | none | The normal case: FT-12 to FT-15 |
 | CMP-07 | 30 enemies at 30 and 60 fps without UIThrottle | The reference for CMP-08 | Merged into CMP-08 | none | No result of its own |
