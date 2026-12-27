@@ -1,8 +1,13 @@
 # Healthbars modernization plan
 
-What was done to Healthbars after version 26.10.24, why, and what is left. State: 2026-12-27, after the final session in the Psykhanium and one change that came after it, before the mission and the release.
+What was done to Healthbars after version 26.10.24, why, and what is left. State: 2026-12-27, after the final session in the Psykhanium, a recorded mission as a client, and two changes that came after both and were looked at in the game, before the release.
 
-**The final code is `38833b4`.** The final session ran on `d016d17`, the "final build" below. `38833b4` came after it and changes only where the texts above enemies stand, and with the info label the rows of icons above it, below a HUD scale of 100 %. At 100 % every recorded draw call is identical, and a frame costs no more [measured, offline; source]. So the session's results at 100 % hold for it.
+**The final code is `8010269`.** The final session ran on `d016d17`, the "final build" below, and the mission on `38833b4`. What came after the session:
+
+- `38833b4` changes only where the texts above enemies stand, and with the info label the rows of icons above it, below a HUD scale of 100 %. At 100 % every recorded draw call is identical, and a frame costs no more [measured, offline; source]. A look in the game at HUD scale 50 and 75 % was right [runtime].
+- `ede91ee` and `8010269` fix two old flaws that the mission showed: a healthbar now fades only when its time is over, and damage numbers also run out while their enemy is out of view. Nothing else that is drawn changes [measured, offline].
+
+So the results of the session and of the mission hold for it, apart from these two points and, at HUD scale 50 %, the places of those texts and rows.
 
 This is the short version. The [long version](https://github.com/danreeves/darktide-mods/blob/cc00795/doc/Healthbars/healthbars-modernization-plan.md) is the working log of every step. Tests and commit messages cite sections such as "performance report 7.21", "compatibility report 8.9" or "plan, R4 status": these numbers and names always mean the long versions at `cc00795`. Where the two differ, this one is right: the long table still says that increments 2 to 5 and #352 never ran in the game.
 
@@ -62,7 +67,7 @@ All files are in `Healthbars/scripts/mods/Healthbars/`.
 
 1. *Update:* the element reads the attack reports since the last frame. An enemy that was hit or died is read at once. One with nothing to show is otherwise read about every 0.2 s, one with a healthbar in every frame as host, and every 0.1 s and after hits as a client.
 2. *Indicators:* an enemy with an indicator turned on is polled every 0.1 s, spread over the frames.
-3. *Draw:* only what is within 25 m, in view and has something to show is drawn. Then at most 10 line-of-sight rays go out.
+3. *Draw:* only what is within 25 m, in view and has something to show is drawn. Damage numbers count down whether they are drawn or not. Then at most 10 line-of-sight rays go out.
 4. *Boss bars* are the game's own. A hook after their update polls the boss every 0.1 s and writes only what changed.
 
 A steady frame with healthbars alone makes no table, function or string [measured; measured, offline].
@@ -101,13 +106,15 @@ All by the maintainer. "Brief" is the project's written assignment.
 | The fade behind other enemies is built, off by default (2026-12-25) | Against the advice to leave it out, after a test version in the game |
 | Sizes, colors, animation and a limit for the texts (2026-12-26) | A player's cluttered screen. The color pickers need a DMF from August 2026 |
 | The safety switch (2026-12-26) | A patch should cost the healthbars, not the game. The brief warns of broad protection; this is two calls a frame, and an error is reported, not hidden |
-| One ordinary public mission with a recording counts as evidence for what needs none of the server's values (2026-12-26) | A private mission needs a second player |
+| One public mission with a recording counts as evidence for what needs none of the server's values (2026-12-26) | A private mission needs a second player. It was played on 2026-12-27, a Havoc one |
 | At a small HUD scale the texts above enemies get the room they have at 100 %, and their letters keep their size (2026-12-27) | In the final session, at HUD scale 50 %, long damage numbers overlapped and the info label touched the healthbar [runtime], as in 26.10.24 [source] |
+| A healthbar fades only when nothing keeps it any more (2026-12-27) | It faded out and jumped back when the last effect ended, at four moments in the recorded mission [measured], as in 26.10.24 [source]. With **Show Stagger** on that is frequent |
+| Damage numbers also run out while their enemy is out of view (2026-12-27) | Their time stood still there, as in 26.10.24 [source], so old ones came up late, one about 23 s after the damage [measured] |
 | One squashed pull request, short reports, short comments in the code (2026-12-26) | Few would read 1.6 MB of log. The long reports and comments stay readable at `cc00795` |
 
 ## Increments
 
-"In the game" means the Psykhanium as host unless it says more, on the build of that day. On 2026-12-27 the final build ran much of it again (row 19). Every step has unit tests: 849 at `38833b4`, none failing [measured, offline].
+"In the game" means the Psykhanium as host unless it says more, on the build of that day. On 2026-12-27 the final build ran much of it again (row 19). Every step has unit tests: 865 at `8010269`, none failing [measured, offline].
 
 | # | What | Issue or pull request | State | Main commits |
 |---|---|---|---|---|
@@ -116,7 +123,7 @@ All by the maintainer. "Brief" is the project's written assignment.
 | - | Base: less waste per frame, still with world markers | #352, open | in the branch; in the game 2026-12-11 | `3b5b42c` |
 | 2 | Hold the icon packages through a reload | #252, #361 (open) | in the game: 24 test reloads without a crash, the last three on 2026-12-27 with all six packages, on the final build | `6b24bd6` |
 | 3 | One clean-up for reload, off and on | | in the game 2026-12-20 | `7948b99` |
-| 4 | Kills with the enemy's own health, the DPS report's clock | | in the game 2026-12-20, not in Havoc | `f3a86b9`, `c18e634` |
+| 4 | Kills with the enemy's own health, the DPS report's clock | | in the game 2026-12-20, and in Havoc as a client 2026-12-27 | `f3a86b9`, `c18e634` |
 | 5 | Settings cache, hooks only when needed | | in the game within later builds | `13ca026` |
 | 6 | Status registry and layout | | in the game 2026-12-12 | `6094604`, `9be1943`, `cbedf5d` |
 | 7 | Values from the game's templates, missing sources of Increased damage taken | | in the game 2026-12-12 | `607420e`, `277d1ce` to `50ea4dd` |
@@ -130,10 +137,10 @@ All by the maintainer. "Brief" is the project's written assignment.
 | 14b | A client's times from the hits, the switch for the `~` | #157 | in the game 2026-12-23, also seen in public missions | `32a9119` to `ba04a1b`, `8fa8973`, `397adb9` |
 | 15 | Width, own width, a tidier options page | #191 | in the game 2026-12-24 | `d02e67e`, `3c07707`, `4b293a3`, `c4bb1ca` |
 | 16 | Outlined numbers, numbers on one line | #158 | in the game 2026-12-25 | `9f08d2a`, `2a888e5`, `09ee7b2` |
-| 17 | Warning before effects end | #160 | in the game 2026-12-25, before it was on by default. As a client: waits for the mission | `cc4e706`, `dd04c7b` |
-| 18 | Nearest on top, fade behind other enemies | #192 | in the game 2026-12-26. As a client: waits for the mission | `7d05e3e`, `cbe70b4` |
-| 18b | Sizes, colors, animation and limit of the texts | | in the game in part 2026-12-26. As a client: waits for the mission | `29445e6` |
-| 19 | Safety switch, short comments, README and reports, the texts' room at a small HUD scale | | in the game 2026-12-27, the final session: most of it right, three cost bounds missed and accepted. The texts' room was built after it: waits for a look right before the mission. The rest waits for the mission | `a1b3898`, `d016d17`, `38833b4` |
+| 17 | Warning before effects end | #160 | in the game 2026-12-25, before it was on by default. As a client 2026-12-27, for three of the five effects | `cc4e706`, `dd04c7b` |
+| 18 | Nearest on top, fade behind other enemies | #192 | in the game 2026-12-26, as a client 2026-12-27 | `7d05e3e`, `cbe70b4` |
+| 18b | Sizes, colors, animation and limit of the texts | | in the game in part 2026-12-26. As a client 2026-12-27, at the default sizes and colors | `29445e6` |
+| 19 | Safety switch, short comments, README and reports, the texts' room at a small HUD scale, two fixes after the mission | | in the game 2026-12-27. The final session: most of it right, three cost bounds missed and accepted. The look at the texts' room: right. The mission: right in what showed up, but for two old flaws. Their fixes, the last two commits: right in a look with three Ragers | `a1b3898`, `d016d17`, `38833b4`, `ede91ee`, `8010269` |
 | 20 | Release: version, changelog, pull request | | planned | waits for the release |
 
 **What depended on what:** 1 came first, as the choice of the renderer needed measurements. 11, 13 and 14 build on 6 and 7; 14b on 14 and on the attack reports that 9 reads; 17 on the times of 14 and 14b; 18 and 18b on 9 to 12.
@@ -142,11 +149,10 @@ All by the maintainer. "Brief" is the project's written assignment.
 
 | Open | Where it stands |
 |---|---|
-| The texts above enemies at a small HUD scale | built after the final session (`38833b4`), not looked at in the game yet. Before it, below 100 % long damage numbers overlapped more and more, and at 50 % the info label touched the healthbar. Now the numbers have the room of 100 % at every HUD scale, and the label stays clear of the healthbar [measured, offline]. A short look right before the mission is planned, at HUD scale 50 and 75 %, also at the DPS report |
 | Left over from the final session: seven of the ten reloads the test asks for, and any reload with the icons of Stagger or Weapon Malfunction; the search and the **Enemies** settings on the options page; single features and texts looked at only at HUD scale 50 %; the page with Alf's DMF Extensions | no run is planned; the [regression tests](healthbars-regression-tests.md#the-final-session) have the list |
-| On a client: the fade, the texts and their colors, the look of the warning | waits for the mission |
+| Left over from the mission as a client: the warning for Thunderstrike and Empyric Shock; tagged enemies and covered bosses with the fade; other sizes and colors of the texts; whether a **Stagger** icon always ends after 5 s; memory after a mission, as the game crashed on the way back | no run is planned; the [regression tests](healthbars-regression-tests.md#the-mission) have the list and the crash |
 | A client's times against the server's, joining a mission in progress, a client's cost, a rescue as a client | needs a second player in a private mission |
-| Never run: more than 35 attacking enemies at once, more than 150 standing ones, Havoc-like stress, memory over several missions, screens other than 16:9 | open; nothing is claimed about them |
+| Never measured: more than 35 attacking enemies at once, more than 150 standing ones, a fight like those in Havoc, memory over a mission or several. Never run: screens other than 16:9 | open; nothing is claimed about them. The mission was a Havoc one without a Healthbars error, but no cost was measured in it |
 | #157 and #158: close or keep open? | not decided. #157 asks for exact times or none and got marked estimates; #158 is met only with a setting that is off by default |
 | #361 and #352: merge them before this work? | not decided. Both are contained here |
 | #366: stagger estimates without the Animation Events mod | open since 2026-12-12, not decided. It changes the same code and would have to be ported |

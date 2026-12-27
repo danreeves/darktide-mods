@@ -24,7 +24,7 @@ After updating from 26.10.24 or older, restart the game once before you reload m
 
 Without changing anything you get healthbars, damage numbers, a DPS report and the armour type on **elites, specials and ritualists**, and all indicators but **Stagger** there and on boss health bars. Hordes, roamers, monsters and captains have no healthbar until you turn them on in the **Enemies** settings.
 
-**When you see a healthbar:** it appears once an enemy takes damage, from you or anyone else, and stays for 5 seconds after the last hit. An enemy with a DoT or debuff that is shown keeps its healthbar as long as the effect lasts. Healthbars reach 25 m, get fainter from about half of that on, and hide behind walls. Where they overlap, the nearest enemy's lies on top.
+**When you see a healthbar:** it appears once an enemy takes damage, from you or anyone else, or gets a DoT or debuff that is shown (**Stagger** too, if you turned it on). It stays as long as such an effect lasts, and for 5 seconds after the last hit or the end of the last effect. Healthbars reach 25 m, get fainter from about half of that on, and hide behind walls. Where they overlap, the nearest enemy's lies on top.
 
 | You want | Do this |
 |---|---|
@@ -127,7 +127,8 @@ The first four also need their switch in **General**. While that is off, the ene
 
 ### Damage numbers, DPS report and info label
 
-- **Damage numbers** show everyone's damage to the enemy, not only yours. Hits within 0.2 seconds of each other add up in one number; a critical hit starts a new one. A critical hit on a weakspot counts as a critical hit. The newest number stays a little larger than the older ones.
+- **Damage numbers** show everyone's damage to the enemy, not only yours. Each number shows for 3 seconds after its last hit, and that time also runs while you look away. The newest number stays a little larger than the older ones.
+- **Hits that add up:** hits within 0.2 seconds of each other become one number; a critical hit starts a new one. A critical hit on a weakspot counts as a critical hit. The number takes the color of its last hit, so a yellow one can turn white when a normal hit is added.
 - **The DPS report** shows after the enemy's death: all damage it took, from everyone, divided by the time from the first hit to its death. A faster kill than one second shows the damage itself.
 - **The armour type** is that of the part last hit in the Psykhanium and in games you host. In missions on Fatshark's servers it is always the armour of the enemy's body.
 - **At a small HUD scale:** the letters of these texts follow the screen's resolution, not the game's HUD scale. At every HUD scale the numbers have the same room and the label stays clear of the healthbar, but at a small one the texts look large beside it. Smaller text sizes in the settings help. Numbers of four and more digits, critical ones above all, can reach into the next number, at a HUD scale of 100 % too.
@@ -268,11 +269,13 @@ The game shows other things at the top of the screen. With many bosses, or while
 - With five or six bosses, the indicators of the outer small bars can meet a long objective list on the right, long kill messages on the left or a very long boss name above them.
 - While the bars are moved down, the names and grudge marks can reach the box of a new objective or the name of a new area for the few seconds it shows. A marked icon on the compass can shade the top edge of the indicators.
 - In the Mortis Trials, a boss's name can meet the titles near the top of the screen.
+- Indicators and texts of enemies near the top of the screen can overlap the boss health bars and the names and grudge marks there. With **Literal Blight Marks** it happens more often, as its lines take more room.
 
 ### Other
 
 - At a small HUD scale, damage numbers, DPS report and info label look large beside the healthbar (see [Damage numbers, DPS report and info label](#damage-numbers-dps-report-and-info-label)).
 - In the Psykhanium and in games you host, the **Stagger** icon can stay on a Beast of Nurgle without a time: the game counts a stagger there that this boss does not carry out. It was the same in 26.10.24.
+- In missions you don't host, the **Stagger** icon (with **Animation Events**) is an estimate, so it can show on an enemy that hardly looks staggered.
 - With **Outlined numbers** off, percentages can be hard to read on light icons and bright backgrounds.
 - Some effects have no indicator: fire on the ground, such as a fire grenade's, and three effects of Mortis Trials boons, two that bleed without an end and a toxin that spreads by itself.
 - With many effects and enemies turned on, big fights put a lot on the screen at once (see [a calmer screen](#getting-started)).
@@ -289,10 +292,10 @@ None of these is needed.
 
 | Mod | With Healthbars |
 |---|---|
-| **Animation Events** | Lets **Stagger** show in missions you don't host, as an estimate: the icon goes when the enemy's animation changes, after five seconds at the latest. |
+| **Animation Events** | Lets **Stagger** show in missions you don't host, as an estimate from the enemies' animations: the icon goes when the animation changes, five seconds after the last stagger at the latest. |
 | **Alf's DMF Extensions** | Shows the same settings in its own tabs. With its tabs on, its colors for the icons in the lists are not used, and a tab opens at its top instead of where you left it. |
 | **Recolor Boss Health Bars** | Every bar shows the indicators of its own boss. Bars below its top row (from the fifth boss at its defaults) have a single row of indicators, DoTs first, which can overlap the boss's name and the grudge marks above. In Expeditions its rightmost bar can reach the objective list. |
-| **Literal Blight Marks** 1.1.2 | Every bar shows the indicators of its own boss. With up to four bosses, its lines move under the boss's name as the grudge marks do. From the fifth boss on it adds a second row of bars, with a single row of indicators that can overlap the boss's name. With three or more bosses its rightmost bar stands where the objective list is, and in Expeditions and while you spectate its lines can reach the box of a new objective. How this looks with several bosses was only worked out outside the game. Version 1.1.1 logs an error of its own in every frame with three or more bosses, so update it. |
+| **Literal Blight Marks** 1.1.2 | Every bar shows the indicators of its own boss. With up to four bosses, its lines move under the boss's name as the grudge marks do. From the fifth boss on it adds a second row of bars, with a single row of indicators that can overlap the boss's name. With three or more bosses its rightmost bar stands where the objective list is, and in Expeditions and while you spectate its lines can reach the box of a new objective. With two bosses at once it looked right in a mission; with more it was tested almost only outside the game. Version 1.1.1 logs an error of its own in every frame with three or more bosses, so update it. |
 | **Compass Range Finder** | Its distance boxes can sit on the boss health bars in Expeditions. Set its **Vertical Position** to at least 0.19; with a captain 0.21, with Literal Blight Marks 0.27, with both 0.28. |
 
 Healthbars leaves the names and grudge marks of the top bars in place if a mod moves the boss's name, changes how it is drawn, or stacks the bars in rows, as Recolor Boss Health Bars and Literal Blight Marks do from the fifth boss on. The indicators of the top bars then stay in two rows left of the name while they fit there, else they move into one row above it, smaller when there are many. They can switch between the two as effects come and go.
@@ -305,6 +308,8 @@ Your settings are kept. This looks different without changing any:
 - Boss health bars 3 to 6 have indicators too. The boss's name and grudge marks now sit under the top bars, and the bars make room for the Expedition compass and the "Awaiting Rescue" banner.
 - `Time (s)` counts until the effect is really gone. In missions it is often an estimate (`~8`).
 - Where healthbars overlap, the nearest enemy's lies on top, and no healthbar covers a number.
+- A healthbar stays steady until it goes. Before, it could fade out and jump back when the last effect on the enemy ended.
+- The time of damage numbers also runs while you look away, so old ones no longer pop up when you look back.
 - At a small HUD scale, damage numbers now have as much room as at 100 %, and the info label no longer touches the healthbar.
 - The options are sorted into groups, every enemy has its own heading, and switches that have no effect are hidden.
 - Healthbars needs much less CPU time. With healthbars only, no texts or indicators, 80 of them on screen took about 0.23 ms per frame, instead of about 6 ms with 26.10.24. Damage numbers, labels and icons cost more: with all of them and six debuffs on each of the 80 enemies it was about 2.6 ms. All of this was measured as host in the Psykhanium on the test PC. Missions you don't host were not measured.

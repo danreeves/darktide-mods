@@ -1,15 +1,21 @@
 # Healthbars: compatibility report
 
-What the overhauled Healthbars relies on in Darktide, in the Darktide Mod Framework (DMF) and in other mods, how that was checked, and what is still open. Written on 2026-12-26 for Darktide 1.14.3, with the results of the final session of 2026-12-27. This is the short report.
+What the overhauled Healthbars relies on in Darktide, in the Darktide Mod Framework (DMF) and in other mods, how that was checked, and what is still open. Written on 2026-12-26 for Darktide 1.14.3, with the results of the final session and the mission of 2026-12-27. This is the short report.
 
 The [long version](https://github.com/danreeves/darktide-mods/blob/cc00795/doc/Healthbars/healthbars-compatibility-report.md) has the reasoning, the places in the source and the history of each step. **Section numbers in tests and commit messages, such as "compatibility report 8.9", mean the long version.** Parts of it are out of date, above all 3.4 (it calls the fix for #252 untested), 8.9 (an older Literal Blight Marks) and the tables in 9.2 and 9.3. Where the two differ, this one counts. Its sections: 2, 8.8 and 9 the final code; 3 the crash #252; 4 damage and DPS; 5 Darktide 1.14; 6 the tracked effects; 7 times; 8 other mods.
 
 Other documents: the [README](README.md) for players, the [performance report](healthbars-performance-report.md), the [regression tests](healthbars-regression-tests.md) (IDs such as LC-11 are rows there) and the [modernization plan](healthbars-modernization-plan.md).
 
 - **Host:** the computer that runs the game's rules. That is yours in the Psykhanium and in a game you host. In missions on Fatshark's servers, private ones too, it is the server, and your game is a **client**: it only knows what the server tells it.
-- **Final code:** `38833b4` on the branch `healthbars-modernization`, with the safety switch described below. The final session ran on `d016d17`. The one change after it gives the texts above enemies more room below a HUD scale of 100 %; at 100 % every recorded draw call is identical, and a frame costs no more [measured, offline; source]. So the session's results at 100 % hold for the final code, and this report counts them for it.
+- **Final code:** `8010269` on the branch `healthbars-modernization`, with the safety switch described below. The final session ran on `d016d17`, the mission on `38833b4`. Three changes lie between the session and the final code:
+  - `38833b4` gives the texts above enemies more room below a HUD scale of 100 %. At 100 % every recorded draw call is identical, and a frame costs no more [measured, offline; source].
+  - `ede91ee` lets a healthbar fade only when its time is over.
+  - `8010269` lets damage numbers run out while their enemy is out of view. The last two change nothing else that is drawn [measured, offline].
+- **The results of the session and the mission** hold for the final code, apart from the last two changes and, at HUD scale 50 %, the places of the texts and of the icons above the label. This report counts them for it.
+- **The last two changes in the game:** right in a look on the final code, with three Ragers. Each healthbar stayed in full for 5 s after its last effect or hit and then faded once, and nine damage numbers had run out by the time the player looked back [runtime, measured].
 - **Labels:** [source] read in the code; [runtime] seen in the running game; [measured] measured in the game or in a recording; [measured, offline] by a test or script outside the game; [inferred] follows from the code, not observed; [expected] not checked.
-- **The final session** ran on 2026-12-27 in the Psykhanium as host, with only DMF, Healthbars and LuaExec. Two runs are still to come: a short look at the texts at a small HUD scale, and right after it an ordinary public mission as a client, recorded. What depends on the mission reads **waits for the mission**.
+- **The final session** ran on 2026-12-27 in the Psykhanium as host, with only DMF, Healthbars and LuaExec.
+- **The mission** ran on the same day: a Havoc mission as a client, about 23 minutes, recorded, with Animation Events and about 70 other mods, frame generation on. The log has no error and no warning of Healthbars [runtime]. On the way back to the Mourningstar the game crashed: the tester left the session with another mod's key while the level was still loading; only the game's own code was on the stack [runtime].
 
 ## In short
 
@@ -82,7 +88,7 @@ There is no general check. What happens if a patch renames one [source, unless l
 
 - **All kept.** A script compared the options of both versions: every old setting has the same name, type, default, range and step, and every old choice is still there. The step that converts settings from before 26.08.21 is unchanged and gave 26.10.24's result in 128 cases [measured, offline].
 - **New:** 23 settings, and two for each enemy. DMF saves their defaults at the first start. The indicators and the enemies only got groups and headings on the page.
-- **What changes for a player who touches nothing:** Sanctification; **Warn before effects end**; indicators on boss bars 3 to 6; the names and grudge marks of the top boss bars under the bar; boss bars that make room for the Expedition compass; the nearest enemy's healthbar on top; times that count to the real end; more room for the texts above enemies below a HUD scale of 100 %. Everything else that is new starts at the old look.
+- **What changes for a player who touches nothing:** Sanctification; **Warn before effects end**; indicators on boss bars 3 to 6; the names and grudge marks of the top boss bars under the bar; boss bars that make room for the Expedition compass; the nearest enemy's healthbar on top; times that count to the real end; more room for the texts above enemies below a HUD scale of 100 %; a healthbar that stays steady when the last effect on the enemy ends; damage numbers that also run out while you look away. Everything else that is new starts at the old look.
 - The maintainer's own settings went through the builds of this work, and each first start only added new ones [runtime]. A separate test that starts the final code on saved settings of 26.10.24 has not run (CMP-11).
 
 ## The crash on a mod reload (#252)
@@ -124,7 +130,7 @@ The game now shows up to six bars instead of two and makes bars 3 to 6 only when
 | Bars 3 and 4, under a top bar with 0, 1, 2 or 3 marks | 12, 32, 49 or 66 lower |
 | The whole display, with both DoTs and debuffs turned on | 58 lower under the Expedition compass (73 with a captain), 41 lower under the "Awaiting Rescue" banner (57 with a captain) |
 
-This ran as host on 2026-12-15 and 2026-12-16 with one to six bosses [runtime]. Afterwards the marks, and bars 3 and 4 with them, moved 7 pixels lower. The final code showed one to four bosses with up to three marks, a captain and an objective's bar among them, at the places above, with nothing covered [runtime, screenshots]. Not run with these places: a captain on bar 3. On a client one boss at a time was seen, never two [measured, recording].
+This ran as host on 2026-12-15 and 2026-12-16 with one to six bosses [runtime]. Afterwards the marks, and bars 3 and 4 with them, moved 7 pixels lower. The final code showed one to four bosses with up to three marks, a captain and an objective's bar among them, at the places above, with nothing covered [runtime, screenshots]. Not run with these places: a captain on bar 3. On a client two bosses at once were seen three times in the mission: each bar had its own boss's icons, also after one of the two had died [measured, recording].
 
 ### Sister Novitiate
 
@@ -155,7 +161,7 @@ A script lists every effect in the game's files that is damage over time, Brittl
 | Damage over time without a decision yet | 15 | 8 are fire on the ground, such as a fire grenade's, 3 come from the Mortis Trials, 3 are never applied by name in the game's scripts, and 1 is what the game uses to clear enemies. They have no duration or no stacks, or belong to the ground, so how to show them is a design question |
 
 - **Values, stack limits and durations come from the game's files at load.** An effect that a patch removes turns off only itself, with one log line [source]. A new one fails a test until somebody has looked at it. The script can miss effects that the game puts together in code; a second look at all loaded effects found no missing debuff [measured, offline].
-- **In the game** every indicator showed the expected values as host, on 2026-12-12 and 2026-12-13, Sanctification on 2026-12-21 [runtime]. As a client they were not checked one by one.
+- **In the game** every indicator showed the expected values as host, on 2026-12-12 and 2026-12-13, Sanctification on 2026-12-21 [runtime]. As a client they were not checked one by one. In the mission the stacks of Burn, Bleed and Sanctification, the time of Phosphor Burn and the percentages and colors of Brittleness followed the game's rules [measured, recording].
 
 ## Times on a host and on a client (#157, #159)
 
@@ -198,6 +204,7 @@ There is no time for **Melee damage taken**, **Weapon Malfunction** and **Electr
 | The same on the final code, 2026-12-27, eleven effects | At most 0.15 s low and 1.09 s high, never `0` or blank, `?` only while the game held an effect still [measured] |
 | A client's rules on the host | 0.11 s low to 1.55 s high; Skullcrusher and Thunderstrike up to 3.9 s high after a hit that renewed nothing [measured] |
 | A real client, recorded missions of 2026-12-23 | Numbers count down by one a second, start again at hits and end at `1`; never `?` or `0` [measured, recording]. A recording cannot show whether a number was right in between |
+| A real client, the mission of 2026-12-27: the end that Healthbars had worked out, by the start of its warning, against the end of the effect on a living enemy | Right within 0.1 s for Brittleness (twice) and Skullcrusher (once), about 0.4 s too late for Phosphor Burn (once). Brittleness at 16 stacks once lasted about 4 s longer than worked out, which fits the case below [measured, recording] |
 
 **Known errors of an estimate,** the largest ones; sizes are [inferred] unless labelled. The icon goes when the effect ends, whatever the number said. The list for players is in the [README](README.md#known-issues).
 
@@ -214,30 +221,33 @@ There is no time for **Melee damage taken**, **Weapon Malfunction** and **Electr
 
 ## Damage, health and DPS
 
-- **Health** is each enemy's own maximum. At a kill 26.10.24 used the standard maximum of its kind, so numbers and DPS were wrong for enemies with more or less, as in Havoc [source].
-- **Damage numbers** show the health an enemy lost, from everyone. Hits within 0.2 s add up; a critical hit starts a new number. The colors come from the enemy's last hit on a host and from the attack reports on a client. They were never on there: **waits for the mission**.
+- **Health** is each enemy's own maximum. At a kill 26.10.24 used the standard maximum of its kind, so numbers and DPS were wrong for enemies with more or less, as in Havoc [source]. In the mission, a Havoc one, the reports of kills within a second showed exactly the enemy's raised health [measured, recording].
+- **Damage numbers** show the health an enemy lost, from everyone. Hits within 0.2 s add up; a critical hit starts a new number. The colors come from the enemy's last hit on a host and from the attack reports on a client, and both were right (R-16, R-18) [measured, recording]. A number takes the color of its last hit, as the game's own do. Its 3 seconds also run while the enemy is out of view; in 26.10.24 they stood still there [source].
 - **The DPS report** is all damage since Healthbars began to follow the enemy, divided by the time from the first damage to the death; at 1 s or less it is the damage itself. The time also runs while the enemy is out of view, which 26.10.24 left out. A 1.14 grudge mark can heal a boss, and the report then reads low [source].
 - **Enemies that were hurt before** start from the damage they have. 26.10.24 could turn it into one huge number, for example after a respawn [source].
-- **Texts at a small HUD scale.** Their letters follow the screen's resolution. Up to `d016d17` their places followed the HUD scale, as in 26.10.24 [source]. In the final session, at 1920x1080 and HUD scale 50 %, long damage numbers overlapped and the info label touched the healthbar [runtime]. Since `38833b4` the places of damage numbers, DPS report and label follow the letters: at every HUD scale the numbers have the room they have at 100 %, and the label stays clear of the healthbar [measured, offline]. The letters keep their size. This was not looked at in the game yet.
-- **The armour type** is that of the part last hit on a host, and always the body's on a client, which is not told where a hit landed [source].
+- **Texts at a small HUD scale.** Their letters follow the screen's resolution. Up to `d016d17` their places followed the HUD scale, as in 26.10.24 [source]. In the final session, at 1920x1080 and HUD scale 50 %, long damage numbers overlapped and the info label touched the healthbar [runtime]. Since `38833b4` the places of damage numbers, DPS report and label follow the letters: at every HUD scale the numbers have the room they have at 100 %, and the label stays clear of the healthbar [measured, offline]. The letters keep their size. A look at HUD scale 50 and 75 % showed the numbers as far apart as at 100 %, and the label clear of the healthbar [measured, screenshots].
+- **The armour type** is that of the part last hit on a host, and always the body's on a client, which is not told where a hit landed [source]. In the mission it was right for about 20 kinds of enemies [measured, recording].
 - **Increased damage taken** is (1 + all additions) x all multipliers, as in the game's own calculation. Rounding can make it differ by 1 % [source; measured, offline].
 
 ## Multiplayer
 
 - **As host:** most tests, in the Psykhanium and in a few missions hosted with a solo-play mod, compared with the game's own values.
 - **As a client:** about twenty public missions between 2026-12-23 and 2026-12-25, on earlier builds. The logs have no script error and no error or warning of Healthbars [runtime]. The recordings showed one mistake, Sanctification one second too high at its start, which was fixed and is right in a later one [measured, recording]. Nothing could be compared with the server.
-- **Never on as a client:** damage numbers, DPS report, info label, the fade behind other enemies, and the new text sizes and colors: **waits for the mission**.
+- **The mission of 2026-12-27** had all displays, the fade and the warning on, on `38833b4`. It is the only evidence for damage numbers, DPS report, info label, the fade and **Stagger** as a client. Damage numbers and healthbars agreed, also for teammates' hits and DoTs. The fade reached the opacity that was set within about 0.3 s, and enemies the tester hit came back as fast [measured, recording]. Not seen as a client: other sizes and colors of the texts, a tagged enemy that comes back from the fade.
+- **The warning in that mission** began and stopped as built for Brittleness and Skullcrusher, and in the one case of Phosphor Burn. Once it came too early, for Brittleness at 16 stacks. Thunderstrike and Empyric Shock did not occur [measured, recording].
 - **Never run:** two players in one test, a join in progress, a rescue as a client, and any measurement of the cost on a client. All of these need a second player: a private mission does not start alone, and nobody can join a game that a solo-play mod hosts [source].
 
 ## Other mods
 
 None of these is needed. The versions are those that this report is about.
 
-- **Animation Events** (Nexus mod 21). Tells a client when a stagger starts and ends, so that **Stagger** can show an icon. Added once and removed when Healthbars is turned off [measured, offline]. Not run with this version: **waits for the mission**, if it is loaded there.
+- **Animation Events** (Nexus mod 21). Tells a client when a stagger starts and ends, so that **Stagger** can show an icon. Added once and removed when Healthbars is turned off [measured, offline]; added once also in the game [runtime]. In the mission the icon never had a time. Where it was followed closely, it came with a visible stagger and went when the enemy recovered. It is an estimate from animations: one of 28 enemies with the icon stood upright, and that it ends after 5 s at the latest is not proven, as every new stagger starts it again [measured, recording; source].
 - **Pull request #366 of this repository,** open since 2026-12-12. Lets Healthbars listen to stagger animations itself, so that Animation Events is no longer needed. It was written for the released version and changes the same code as this overhaul, so it would have to be fitted to the new code. By its own description it has not run in the game.
 - **Alf's DMF Extensions** 3.0.2. Shows the settings in tabs of its own. The new groups and hidden switches should fit [source]; the page was not looked at with it.
 - **Recolor Boss Health Bars** 2.4. Ran together with 1 to 6 and with 12 bosses on 2026-12-16 [runtime], before the marks moved 7 pixels lower. From the fifth boss on, at its defaults, the names stay where the game puts them, and its lower lines have one row of indicators each. Under the Expedition compass its rightmost bar can reach the objective list [measured].
-- **Literal Blight Marks** 1.1.2. Makes every boss bar after the second one itself, up to 12, in the size of the double bars [source]. With this rule in the tests' boss display every bar had its indicators, whichever mod ran first; the names are under the bars with up to four bosses and stay above from the fifth on; no error [measured, offline]. It was loaded in the public missions of 2026-12-23 to 2026-12-25 without an error [runtime], but nobody looked at its bars, and no test ran with several bosses. Version 1.1.1 ran together on 2026-12-16 [runtime]; the cause of its own error with three or more bosses is gone in 1.1.2 [source].
+- **Literal Blight Marks** 1.1.2. Makes every boss bar after the second one itself, up to 12, in the size of the double bars [source]. With this rule in the tests' boss display every bar had its indicators, whichever mod ran first; the names are under the bars with up to four bosses and stay above from the fifth on; no error [measured, offline].
+  - *In the game:* it was loaded in the public missions of 2026-12-23 to 2026-12-25 without an error [runtime]. In the mission of 2026-12-27 its bars were right with two bosses at once. For about 2.5 s there were three bars, one of them of a boss that was already dead; the third lay on the objective text, as its place is there [measured, recording]. More than two living bosses were never seen with this version in the game.
+  - *Version 1.1.1* ran together on 2026-12-16 [runtime]; the cause of its own error with three or more bosses is gone in 1.1.2 [source].
 - **NumericUI** 26.12.22. Its numbers sit beside every boss bar, move with it and come back after a rebuilt HUD: run on 2026-12-16 with 26.12.09.1 [runtime]. Its boss bar code has changed only in comments since [source].
 - **UIThrottle** 1.6. Updates HUD elements less often. For the boss bars it ran at 30 and at 3 updates a second, in version 1.5 [runtime]; what Healthbars relies on is the same in 1.6 [source]. The healthbars above enemies are marked as exempt from it [source]. It was loaded in ten missions as a client without an error [runtime]; how smoothly they move with it was not tested.
 - **BossHealthFix** 1.0.2. Takes bosses that are gone off the list, from which Healthbars works out the bars anew in every frame [source; measured, offline]. Not run together.
@@ -250,10 +260,9 @@ None of these is needed. The versions are those that this report is about.
 | Open | What closes it |
 |---|---|
 | On the final code in the game: a reload with Stagger or Weapon Malfunction on the screen, the packages and what is left of the old HUD after a mission, a captain on boss bar 3, the search on the options page | A look by one player; no run is planned |
-| The look of the texts above enemies at a small HUD scale since `38833b4`, so far only checked offline | A short look in the game right before the mission, at HUD scale 50 and 75 %, also at the DPS report |
-| Fade, damage numbers, DPS report, info label and text settings on a client; **Stagger** there | The mission; Stagger only with Animation Events |
+| As a client: the warning for Thunderstrike and Empyric Shock, tagged enemies with the fade, other sizes and colors of the texts, the removal of the Animation Events callbacks | A look by one player, all but the last in a mission; none is planned |
 | How a client's estimates compare with the server's real times, what network delay does to them, and whether teammates' blessings always reach a client. A join in progress (Healthbars allows two seconds for the effects it brings), a rescue and spectating as a client | A second player |
-| Mods not looked at together: Alf's DMF Extensions, BossHealthFix, HUDTweaker, Literal Blight Marks 1.1.2 with several bosses | A look at each by one player |
+| Mods not looked at together: Alf's DMF Extensions, BossHealthFix, HUDTweaker, Literal Blight Marks 1.1.2 with more than two living bosses | A look at each by one player |
 | 15 effects without an indicator | A design decision |
 
 **After a game patch:** run the [unit tests](../../tests/Healthbars/README.md) with the new game source; they name each changed duration, stack limit, renewal and blessing, and each new effect. Compare the icons with the game's packages, which no test does. Then look in the Psykhanium at healthbars, each kind of text, a boss bar and one reload, and in the log for Healthbars warnings or the safety switch's error.

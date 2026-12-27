@@ -5,7 +5,9 @@ What Healthbars costs per frame, before and after the overhaul of December 2026,
 - **The [long version](https://github.com/danreeves/darktide-mods/blob/cc00795/doc/Healthbars/healthbars-performance-report.md)** holds every session, table and cost model. Tests and commit messages cite sections such as "performance report 7.21": **these numbers mean the long version**, and so does every section number below. The headings here have no numbers.
 - **Where the two differ, this one is right.** The long version's tables 7.2 to 7.7 still say "Pending" where later sections have the number, it still calls [#352](https://github.com/danreeves/darktide-mods/pull/352) "not yet run in the game", and 7.23's "every target and stretch met" is true only while no healthbar is visible.
 - **The final build** was measured in the final session, on 2026-12-27 in the Psykhanium, as `d016d17`. The bounds were fixed before it. "Not measured" means never measured.
-- **One change came after the session,** `38833b4`, the final code. It gives the texts above enemies more room, only below a HUD scale of 100 %. At 100 %, where all costs were measured, every recorded draw call is identical, and at any scale a frame costs no more, as the places are worked out only after a change of a setting or a scale [measured, offline; source]. So the results here hold for it.
+- **Three changes came after the session.** The final code is `8010269`, and the results here hold for it. The cost of the three changes was not measured in the game.
+  - `38833b4` gives the texts above enemies more room, only below a HUD scale of 100 %. At 100 %, where all costs were measured, every recorded draw call is identical, and at any scale a frame costs no more, as the places are worked out only after a change of a setting or a scale [measured, offline; source].
+  - `ede91ee` lets a healthbar fade only when its time is over, and `8010269` lets damage numbers run out while their enemy is out of view. With enemies in view a frame runs slightly fewer instructions than before; numbers out of view now cost a little (see [What each change saved or cost](#what-each-change-saved-or-cost)) [measured, offline].
 
 Words used here:
 
@@ -95,7 +97,7 @@ As host, every healthbar visible unless noted, µs a frame [measured]. The world
 
 ### The build of 26 December against the old builds, offline
 
-A simulated fight outside the game, on 2026-12-26, all builds in turn on one PC, five runs of 3,600 frames each. The newest build in it is `29445e6`: the final code without the safety switch and without the change for small HUD scales. Medians in µs a frame, less the empty HUD's [measured, offline]. This is Lua time only, so compare the columns, not the numbers with those above.
+A simulated fight outside the game, on 2026-12-26, all builds in turn on one PC, five runs of 3,600 frames each. The newest build in it is `29445e6`: the final code without the safety switch and without the three changes made after the final session. Medians in µs a frame, less the empty HUD's [measured, offline]. This is Lua time only, so compare the columns, not the numbers with those above.
 
 | Fight (elites and specials / horde) | What shows | 26.10.24 | #352 | 26 December (`29445e6`) | Against 26.10.24 | Against #352 |
 |---|---|---:|---:|---:|---:|---:|
@@ -220,6 +222,7 @@ Now an enemy with nothing to show costs a few reads now and then, a visible heal
 | **Fade healthbars behind other enemies** | `cbe70b4` | Off: not measurable (offline). On: about +7 with a horde of 35, +2 with 11 elites, the update alone [inferred from measured] | 7.31 |
 | Sizes, colors and a limit for the texts | `29445e6` | At most 0.007 more per text (offline). In the game all texts with 80 enemies took 1,097, not more than the 1,127 of `b3a3e78` | 6 |
 | Safety switch | `a1b3898` | 0.005; 0.01 to 0.03 offline | none |
+| A healthbar that fades only when its time is over; damage numbers that also run out while their enemy is out of view | `ede91ee`, `8010269` | In instructions a frame with 40 healthbars (offline): all in view −0.8 %, with about three numbers each −0.3 %. With all 40 out of view and three numbers each about 3,200 instructions more, a seventh of what 40 healthbars in view take. Engine calls as before | none |
 
 ## Allocation and memory
 
@@ -230,7 +233,7 @@ Now an enemy with nothing to show costs a few reads now and then, a visible heal
 - **After an enemy is gone:** in 100 rounds of spawning and removing or killing 10 enemies, the game's element held no Healthbars widget, and after each removal no table of Healthbars held a removed enemy. Killed ones stayed for their DPS report and were gone by the next reading; after the last kills nothing was read [runtime, `f902fb5`]. An enemy whose icons are looked for has about 3.5 KB of data [measured, offline].
 - **Memory left per enemy that came and went,** final build: 0.020 KB with Healthbars on and 0.017 with it off, so 0.004 KB from Healthbars, where 0.25 was allowed [measured, 640 enemies with it on, 480 with it off]. No table held an enemy that was gone, also not after twice ten that died of Bleed [runtime]; the fade was off. For 26.10.24: not measured.
 - **Many at once:** 30 unhurt enemies that came and went 20 times, so without a healthbar on the screen, cost 17 µs a frame, 38 in the slowest 1 % and 122 at most; the slowest frame took 15.4 ms [measured, final build].
-- **Growth over a long fight or several missions:** not measured, on any build.
+- **Growth over a long fight or several missions:** not measured, on any build. For the mission of 2026-12-27 there is only the reading before it, as the game crashed on the way back to the Mourningstar, with only its own code on the stack [runtime].
 
 ## Bounds that were missed
 
@@ -257,7 +260,7 @@ Now an enemy with nothing to show costs a few reads now and then, a visible heal
 
 ## What the numbers do not show
 
-- **A client's cost.** Health is read through the engine there, 0.17 to 0.24 µs a read [measured], and with `Time (s)` every attack report is read too. A measurement needs a private mission with a second player, as the harness stays out of public ones.
+- **A client's cost.** Health is read through the engine there, 0.17 to 0.24 µs a read [measured], and with `Time (s)` every attack report is read too. A measurement needs a private mission with a second player, as the harness stays out of public ones. So the mission of 2026-12-27, a Havoc one as a client, gave no cost either.
 - **Every feature by itself on the final build.** Many feature costs come from older builds and can't simply be added.
 - **A long fight, a dense horde, Havoc-like stress, several missions in a row.** The timed runs lasted less than a minute or a few minutes, and except for the fade's the enemies stood still, the 150 of the final session too. The one mission in the numbers, hosted with a solo-play mod, had 272 µs as the median of its busiest part, with 7.5 healthbars and 47.5 texts on screen [measured, `f902fb5`].
 - **Small old scenes.** 26.10.24 and #352 ran in the game with 80 enemies and healthbars alone only, on an older game version and another day than the build of 20 December and the final one.
