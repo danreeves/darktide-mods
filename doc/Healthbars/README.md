@@ -130,7 +130,7 @@ The first four also need their switch in **General**. While that is off, the ene
 - **Damage numbers** show everyone's damage to the enemy, not only yours. Hits within 0.2 seconds of each other add up in one number; a critical hit starts a new one. A critical hit on a weakspot counts as a critical hit. The newest number stays a little larger than the older ones.
 - **The DPS report** shows after the enemy's death: all damage it took, from everyone, divided by the time from the first hit to its death. A faster kill than one second shows the damage itself.
 - **The armour type** is that of the part last hit in the Psykhanium and in games you host. In missions on Fatshark's servers it is always the armour of the enemy's body.
-- The size of these texts follows the screen's resolution, not the game's HUD scale. At a small HUD scale they look large beside the healthbar.
+- **At a small HUD scale:** the letters of these texts follow the screen's resolution, not the game's HUD scale. At every HUD scale the numbers have the same room and the label stays clear of the healthbar, but at a small one the texts look large beside it. Smaller text sizes in the settings help. Numbers of four and more digits, critical ones above all, can reach into the next number, at a HUD scale of 100 % too.
 - **Shields:** an enemy with shield health has a thin white line over the healthbar, as wide as what is left of the shield. A hit on the shield shows the healthbar too.
 - **After a kill** everything goes with the enemy's body, whatever the durations say.
 - While you spectate there are no healthbars above enemies, only the indicators on boss health bars.
@@ -271,6 +271,8 @@ The game shows other things at the top of the screen. With many bosses, or while
 
 ### Other
 
+- At a small HUD scale, damage numbers, DPS report and info label look large beside the healthbar (see [Damage numbers, DPS report and info label](#damage-numbers-dps-report-and-info-label)).
+- In the Psykhanium and in games you host, the **Stagger** icon can stay on a Beast of Nurgle without a time: the game counts a stagger there that this boss does not carry out. It was the same in 26.10.24.
 - With **Outlined numbers** off, percentages can be hard to read on light icons and bright backgrounds.
 - Some effects have no indicator: fire on the ground, such as a fire grenade's, and three effects of Mortis Trials boons, two that bleed without an end and a toxin that spreads by itself.
 - With many effects and enemies turned on, big fights put a lot on the screen at once (see [a calmer screen](#getting-started)).
@@ -303,8 +305,9 @@ Your settings are kept. This looks different without changing any:
 - Boss health bars 3 to 6 have indicators too. The boss's name and grudge marks now sit under the top bars, and the bars make room for the Expedition compass and the "Awaiting Rescue" banner.
 - `Time (s)` counts until the effect is really gone. In missions it is often an estimate (`~8`).
 - Where healthbars overlap, the nearest enemy's lies on top, and no healthbar covers a number.
+- At a small HUD scale, damage numbers now have as much room as at 100 %, and the info label no longer touches the healthbar.
 - The options are sorted into groups, every enemy has its own heading, and switches that have no effect are hidden.
-- Healthbars needs much less CPU time. With healthbars only, no texts or indicators, 80 of them on screen took about 0.2 ms per frame, instead of about 6 ms with 26.10.24. Both were measured as host in the Psykhanium on the test PC, the 0.2 ms with a build of 20 December 2026; the value of the final build waits for the final session. Missions you don't host were not measured.
+- Healthbars needs much less CPU time. With healthbars only, no texts or indicators, 80 of them on screen took about 0.23 ms per frame, instead of about 6 ms with 26.10.24. Damage numbers, labels and icons cost more: with all of them and six debuffs on each of the 80 enemies it was about 2.6 ms. All of this was measured as host in the Psykhanium on the test PC. Missions you don't host were not measured.
 
 These are new and change nothing until you use them: **Healthbar width (%)** and **Own width**, sizes and colors for the texts, **Animation of new damage numbers**, **Damage numbers per enemy**, **Fade healthbars behind other enemies**, **Outlined numbers**, and `Time (s)` for **Bleed**, **Burn**, **Toxin** and **Warpfire**.
 
@@ -326,6 +329,6 @@ The first four are short. Each links to its long version, written during the wor
 - **Settings,** defaults and ranges are in `Healthbars_data.lua`, their texts in the game's 12 languages in `Healthbars_localization.lua`.
 - **What each indicator reads,** how it is combined and its colors: `REGISTRY` in `HealthbarsStatus.lua`. Values, stack limits and durations come from the game's buff templates at load. A source the game no longer has only turns itself off.
 - **The healthbars** are drawn by a HUD element of the mod's own, not with the game's world markers. In the Psykhanium Healthbars takes the game's healthbars away from the enemies it draws, and gives them back when it is turned off.
-- **Safety switch:** the element's `update` and `draw` each run in one protected call per frame (`HudElementHealthbarsOverhead.lua`). After an error the healthbars above enemies are off until the next HUD, with one error message, and the call stack in the log. It catches Lua errors only: the engine can still stop the game, for example over an icon that is gone (inferred). Measured outside the game, the two calls take about 0.01 to 0.03 µs a frame and make no garbage. It has not run in the game yet.
+- **Safety switch:** the element's `update` and `draw` each run in one protected call per frame (`HudElementHealthbarsOverhead.lua`). After an error the healthbars above enemies are off until the next HUD, with one error message, and the call stack in the log. It catches Lua errors only: the engine can still stop the game, for example over an icon that is gone (inferred). The two calls take 0.005 µs a frame and make no garbage (measured in the game). An error caused on purpose in the Psykhanium did what is described here, and the next HUD had its healthbars back.
 - **Packages:** Healthbars holds those of its icons for the whole game session, so that a mod reload never unloads an icon the HUD may still draw.
 - **Boss names:** the function that moves them stays in the game's definition until a restart. It does nothing while Healthbars is off.
