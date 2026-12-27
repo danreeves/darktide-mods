@@ -462,10 +462,11 @@ Settings change with `settings_apply` between runs, never during a measured one.
    visible nor hit:
    `{ op = "start", pattern = { "on", "on", "end", "end" }, drop = D, frames = 600, conditions = { on = { renderer = "r", status = "free2" }, ["end"] = { renderer = "r" } } }`,
    then the same with `renderer = "markers"`. In the `on` blocks every Rager in view shows its bar, label and grid
-   (`grid_counters.r_status_only`); record the screen through both `end` blocks (about 13.5 s at 160 fps): fade, shown
-   again, fade. The visits refresh the 5 s debuffs every 2 s, so each Rager's indicators end 3-5 s after the load
-   stops, and its second fade ends about 5.35 s later (0.35 s fade, the rest of the 5 s window, 0.35 s fade): 8.4-10.4 s
-   after the load stops, past the first `end` block (about 6.8 s at 160 fps).
+   (`grid_counters.r_status_only`); record the screen through both `end` blocks (about 13.5 s at 160 fps): bar and label
+   in full after the indicators' end, then one fade (the world markers also fade at the end and show again). The visits
+   refresh the 5 s debuffs every 2 s, so each Rager's indicators end 3-5 s after the load stops, and its fade ends about
+   5.35 s later (the 5 s window, then 0.35 s): 8.4-10.4 s after the load stops, past the first `end` block (about 6.8 s
+   at 160 fps).
 6. **R-24, indicators off:** `free4` on fresh Ragers as in R-21 with `r` alone (`pattern = { "r", "r" }`), then the
    same with each category off alone (`renegade_berzerker_show_dots`, then `renegade_berzerker_show_debuffs`), then with
    both on and every kind's toggle off (`bleed`, `chordclaw_bleed`, `burn`, `phosphor_burn`, `sanctification`,

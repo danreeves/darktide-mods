@@ -1464,9 +1464,10 @@ end
 -- appears on an enemy without a hit, which only a poll of its buffs finds, and ends while nothing
 -- else keeps its bar: in the fight, debuffs come only with hits, which show the bar first. Until its
 -- `tag_quiet_until` a tagged enemy's hits are held off (world_step), so the end is the tag's alone:
--- the world markers fade the bar over 0.35 s, show it again for the rest of the 5 s window the end
--- opened, and fade it once more. The choice has a generator of its own (`rng`), so the fight is the
--- same as without tags until the first hit a tag holds off. `applied` counts the tags of the run;
+-- Path R shows the bar in full for the 5 s window the end opened and then fades it over 0.35 s; the
+-- world markers also fade it at the end, and then show it again. The choice has a generator of its
+-- own (`rng`), so the fight is the same as without tags until the first hit a tag holds off.
+-- `applied` counts the tags of the run;
 -- `shown_status_only` the markers drawn with an active indicator on an enemy never hit, whose bar
 -- only the indicator shows, over the measured frames; `active_frames` and `window_frames` the
 -- markers of tagged enemies never hit drawn with an alpha above 0, with an active indicator and

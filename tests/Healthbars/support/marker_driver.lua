@@ -53,13 +53,16 @@ local function new_marker_cache()
 	return setmetatable({}, { __mode = "k" })
 end
 
--- 998ccc2's marker file with bars `width` UI units wide, as a text: everything it derives from the bar's
--- width (the bar's passes, the texts' left end, the slots' grid) follows its one constant.
-function Driver.wider(root, width)
-	local file = assert(io.open(root .. TEMPLATE_PATH, "rb"))
-	local text = file:read("*a"):gsub("\r\n", "\n")
+-- 998ccc2's marker file, or `text` made of it, with bars `width` UI units wide, as a text: everything it
+-- derives from the bar's width (the bar's passes, the texts' left end, the slots' grid) follows its one
+-- constant.
+function Driver.wider(root, width, text)
+	if not text then
+		local file = assert(io.open(root .. TEMPLATE_PATH, "rb"))
 
-	file:close()
+		text = file:read("*a"):gsub("\r\n", "\n")
+		file:close()
+	end
 
 	local wide, n = text:gsub("\nlocal BAR_WIDTH = 120\n", string.format("\nlocal BAR_WIDTH = %.17g\n", width))
 
@@ -132,7 +135,7 @@ function Driver.new(t, options)
 			sources[path] = text
 		end
 
-		sources[TEMPLATE_PATH] = Driver.wider(t.root, options.bar_width)
+		sources[TEMPLATE_PATH] = Driver.wider(t.root, options.bar_width, sources[TEMPLATE_PATH])
 	end
 
 	local env = Env.new({ settings = options.settings or {}, game_modules = options.game_modules,

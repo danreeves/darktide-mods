@@ -2690,8 +2690,8 @@ local function records_pass(st, dt, t)
 			e.bar_on = bar_on
 			e.w_s = bar_on and shield_frac > 0 and e.W * math_clamp(shield_frac, 0, 1) or 0
 
-			-- A dying record's timers keep it visible, then an active indicator, for which the window stands still.
-			-- After the last indicator the fade runs, then the window its poll opened shows the healthbar again
+			-- A dying record's timers keep it visible, then an active indicator, for which the window stands still, then
+			-- the window. The fade runs only once all of them are over, and a hit during it shows the healthbar in full
 			if force_visible and e.window < 1 then
 				e.window = 1
 			end
@@ -2718,35 +2718,33 @@ local function records_pass(st, dt, t)
 					gonly = gonly + 1
 				end
 			else
-				if status_on and e.had then
-					set_had(st, e, false)
-					e.fade = fade_duration
-				end
-
 				local window = e.window
-				local had_window = window >= 0
-
-				if had_window then
-					window = window - dt
-
-					if window >= 0 then
-						e.window = window
-					else
-						e.window = -1
-						e.fade = fade_duration
-					end
-				end
-
 				local fade = e.fade
 
-				if fade >= 0 then
-					fade = fade - dt
-					e.fade = fade >= 0 and fade or -1
-					vis = math_clamp(fade / fade_duration, 0, 1)
-				elseif had_window then
+				if status_on and e.had then
+					set_had(st, e, false)
+					fade = fade_duration
+				end
+
+				if window >= 0 then
+					window = window - dt
+					fade = fade_duration
+				end
+
+				if window >= 0 then
+					e.window = window
+					e.fade = -1
 					vis = 1
 				else
-					vis = 0
+					e.window = -1
+
+					if fade >= 0 then
+						fade = fade - dt
+						e.fade = fade >= 0 and fade or -1
+						vis = math_clamp(fade / fade_duration, 0, 1)
+					else
+						vis = 0
+					end
 				end
 			end
 

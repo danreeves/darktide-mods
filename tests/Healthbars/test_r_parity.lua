@@ -9,6 +9,12 @@
 -- ghost, background, end cap, shield) whether it is drawn and where. HealthbarMarker.lua below is
 -- that frozen copy.
 --
+-- One rule is Path R's own: while the 5 s window is open the healthbar shows in full, and it fades only
+-- once nothing keeps it any more. The marker faded under an open window too, after its last indicator's
+-- end and on through a hit, and then jumped back. So it runs with that rule put into its text in memory
+-- (support/oracle_corrections.lua's marker list); two tests run it as frozen, and show that the
+-- correction is needed and that a healthbar goes in the same frame either way.
+--
 -- Both sides get the same health, shield, line of sight, deaths and frame times (dt between
 -- 1/144 and 1/30 s, seeded). Hits come with attack reports through a ring like
 -- AttackReportManager's; heals come without one. The host reads records every frame, as the
@@ -100,12 +106,30 @@ end
 -- stand-ins do not place), no_buffs (the unit starts without the fake), damage (taken before the
 -- marker exists), max_health, bar_width (the marker's bars this wide, in UI units, instead of 120; Path R
 -- keeps the mod's own template and gets the width from its setting alone), apart (no comparison until
--- the test ends it: the marker has the width Path R only gets later). The records poll the indicators and keep records visible through them,
--- as the runtime's do (polls_status, draws_status).
+-- the test ends it: the marker has the width Path R only gets later), own_fade (the marker's file as frozen,
+-- without Path R's rule for the fade), count_blinks (with own_fade: the frames in which the marker faded
+-- under an open window are counted in twin.blinks and checked by Twin:blinked, all others compared as ever).
+-- The records poll the indicators and keep records visible through them, as the runtime's do (polls_status,
+-- draws_status).
+local marker_text
+
 local function new_twin(t, options)
 	t.need_game_source()
 
 	local Driver = dofile(t.root .. "tests/Healthbars/support/marker_driver.lua")
+	local sources = options.sources
+
+	if not options.own_fade then
+		marker_text = marker_text or
+			dofile(t.root .. "tests/Healthbars/support/oracle_corrections.lua").marker_text(t)
+		sources = { [MARKER_PATH] = marker_text }
+
+		for path, text in pairs(options.sources or {}) do
+			t.ok(path ~= MARKER_PATH, "a test's own marker text would lack the correction")
+			sources[path] = text
+		end
+	end
+
 	local d = Driver.new(t, {
 		settings = options.settings,
 		features = options.features,
@@ -114,7 +138,7 @@ local function new_twin(t, options)
 		damage = options.damage,
 		game_modules = { HEALTH_BAR_LOGIC },
 		breed = options.breed or BREED,
-		sources = options.sources,
+		sources = sources,
 		bar_width = options.bar_width,
 		localize = LOCALIZE,
 		buff_extension = not options.no_buffs and options.fake or nil,
@@ -266,10 +290,13 @@ local function new_twin(t, options)
 		-- entry (I2: Path R let a one-shot kill go; or the marker's last update after its breed went
 		-- off, whose entry the revision step let go in that frame). Then what the indicators did to
 		-- the visibility: frames with a record visible through an indicator alone (no hit since it
-		-- came) and those of them with a label, fades an indicator's end started, and Path R's
-		-- promotions and windows by a poll (run_status_scenario).
-		status = { frames = 0, shown = 0, slots = 0, polls = 0, apart = 0, only = 0, fades = 0, labels = 0,
+		-- came) and those of them with a label, the last indicator's ends that left the healthbar in full
+		-- for its open window (kept) and those that started the fade as the window was over (fades), and
+		-- Path R's promotions and windows by a poll (run_status_scenario).
+		status = { frames = 0, shown = 0, slots = 0, polls = 0, apart = 0, only = 0, kept = 0, fades = 0, labels = 0,
 			promotions = 0, windows = 0 },
+		count_blinks = options.count_blinks == true,
+		blinks = 0,
 		frame_count = 0,
 		removed_frame = nil,
 		promotions = 0,
@@ -416,6 +443,12 @@ function Twin:compare()
 	end
 
 	t.eq(e.alpha, hm_alpha, where .. ": alpha")
+
+	if e.window >= 0 then
+		t.eq(e.vis, 1, where .. ": in full while the window is open")
+		t.eq(e.fade, -1, where .. ": no fade while the window is open")
+	end
+
 	t.eq(e.los, content.line_of_sight_progress, where .. ": line of sight")
 	t.eq(nil_if_negative(e.window), content.visibility_delay, where .. ": window")
 	t.eq(nil_if_negative(e.fade), content.fade_delay, where .. ": fade")
@@ -470,6 +503,31 @@ function Twin:compare()
 	end
 end
 
+-- With the marker's own fade: whether it faded under an open window in this frame, down to the frame in
+-- which that fade ended at 0. The record shows the healthbar in full then, on the same window.
+function Twin:blinked()
+	local t = self.t_
+	local e = self:entry()
+	local content = self.d.content
+	local hm_alpha = self.d.widget.alpha_multiplier
+
+	if not e or e.state ~= self.Records.REC or content.visibility_delay == nil or
+		(content.fade_delay == nil and hm_alpha == e.alpha) then
+		return false
+	end
+
+	local where = string.format("frame %d (t = %.4f)", self.frame_count, self.d.t)
+
+	t.eq(e.window, content.visibility_delay, where .. ": window")
+	t.eq(e.vis, 1, where .. ": in full while the window is open")
+	t.eq(e.fade, -1, where .. ": no fade while the window is open")
+	t.eq(e.alpha, content.line_of_sight_progress, where .. ": alpha")
+	t.ok(hm_alpha < e.alpha or e.alpha == 0, where .. ": the marker's fade")
+	self.blinks = self.blinks + 1
+
+	return true
+end
+
 -- The DoT and debuff indicators (R3), after both sides' updates: the record's status state against
 -- the marker's (healthbars_status): its poll timer and due ticks bit for bit, its active indicators
 -- in order with their exact values, its signature's and shown counts; and Path R's slot cache against
@@ -500,8 +558,13 @@ function Twin:compare_status()
 		t.eq(e.g_act, d.content.has_active_debuff == true, where .. ": g_act against has_active_debuff")
 		t.eq(e.had, d.marker._had_active_debuff == true, where .. ": had")
 
-		if self.last_had and not e.had and e.fade >= 0 then
-			counts.fades = counts.fades + 1
+		if self.last_had and not e.had and e.state == self.Records.REC and not e.dying then
+			if e.window >= 0 then
+				counts.kept = counts.kept + 1
+			else
+				counts.fades = counts.fades + 1
+				t.ok(e.vis < 1, where .. ": the fade starts in the frame of the last indicator's end")
+			end
 		end
 
 		self.last_had = e.had
@@ -657,7 +720,7 @@ function Twin:frame(dt)
 		self.st.cfg.text, self.st.numc, self.st.n_numc)
 	d:draw_logic(dt, PIXEL_X, PIXEL_Y, 0)
 
-	if not self.apart then
+	if not self.apart and not (self.count_blinks and self:blinked()) then
 		self:compare()
 		self:compare_numbers()
 	end
@@ -899,12 +962,15 @@ local function main_fight(twin, shielded)
 		twin:run(0.1)
 	end
 
-	-- A hit during the fade-out: the bar keeps fading, then pops back to full.
+	-- A hit during the fade-out: the bar is back in full in that frame.
 	twin:run_until(function()
 		return d.content.fade_delay ~= nil
 	end, 6)
 	twin:run(0.15)
+	twin.t_.ok(twin:entry().vis < 1, "fading")
 	twin:hit(75)
+	twin:frame()
+	twin.t_.eq(twin:entry().vis, 1, "in full in the hit's frame")
 
 	-- Window and fade run out, then the record waits a second and goes back to the candidates.
 	twin:run_until(function()
@@ -2271,11 +2337,12 @@ for _, client in ipairs({ false, true }) do
 			string.format("frames with a state %d, with an indicator %d, with slots %d, with a poll %d", totals.frames,
 				totals.shown, totals.slots, totals.polls))
 		-- The indicators' part of the visibility: records visible through an indicator alone (with a
-		-- label among them), fades an indicator's end started, Path R's promotions and windows by a poll.
-		t.ok(totals.only > 10000 and totals.labels > 3000 and totals.fades > 100 and totals.promotions > 50 and
+		-- label among them), last indicators' ends under an open window and after it, Path R's promotions
+		-- and windows by a poll.
+		t.ok(totals.only > 10000 and totals.labels > 3000 and totals.kept > 100 and totals.promotions > 50 and
 			totals.windows > 500, string.format("frames visible through an indicator alone %d, with a label %d; " ..
-			"fades %d, poll promotions %d, poll windows %d", totals.only, totals.labels, totals.fades, totals.promotions,
-			totals.windows))
+			"ends under an open window %d, fades %d, poll promotions %d, poll windows %d", totals.only, totals.labels,
+			totals.kept, totals.fades, totals.promotions, totals.windows))
 	end }
 
 	tests[#tests + 1] = { "R3 twin: random status fights match the marker (" .. where .. ")", function(t)
@@ -2294,10 +2361,10 @@ for _, client in ipairs({ false, true }) do
 		t.eq(totals.apart, 0, "frames of a marker state with no entry on Path R's side")
 		t.ok(totals.shown > 5000 and totals.polls > 1500, string.format("frames with an indicator %d, with a poll %d",
 			totals.shown, totals.polls))
-		t.ok(totals.only > 1000 and totals.labels > 500 and totals.fades > 0 and totals.promotions > 20 and
+		t.ok(totals.only > 1000 and totals.labels > 500 and totals.kept > 0 and totals.promotions > 20 and
 			totals.windows > 1000, string.format("frames visible through an indicator alone %d, with a label %d; " ..
-			"fades %d, poll promotions %d, poll windows %d", totals.only, totals.labels, totals.fades, totals.promotions,
-			totals.windows))
+			"ends under an open window %d, fades %d, poll promotions %d, poll windows %d", totals.only, totals.labels,
+			totals.kept, totals.fades, totals.promotions, totals.windows))
 	end }
 end
 
@@ -2594,7 +2661,7 @@ end }
 
 -- A full-mode status twin whose buffs last until the case removes them (the fake's expire = false),
 -- with Bleed (a DoT), Skullcrusher (a debuff) and the info label (the armour type) on; options.settings
--- and options.features are added.
+-- and options.features are added, options.shield is the enemy's.
 local VIS_DEBUFF = "increase_damage_received_while_staggered"
 
 local function vis_twin(t, client, sources, options)
@@ -2610,7 +2677,8 @@ local function vis_twin(t, client, sources, options)
 		features[k] = v
 	end
 
-	return status_twin(t, { settings = settings, features = features, fake = { expire = false } }, client, sources)
+	return status_twin(t, { settings = settings, features = features, fake = { expire = false }, shield = options.shield },
+		client, sources)
 end
 
 local function run_until_candidate(twin, max_seconds)
@@ -2624,9 +2692,8 @@ end
 local VIS = {}
 
 -- A debuff on an enemy never hit: its first poll promotes the candidate and opens the window, which
--- stands while the debuff is active; a DoT that comes opens it again. The end (HealthbarMarker.lua's
--- visibility, 1651-1692): the 0.35 s fade, the bar again for the rest of the window the end's poll
--- opened, the window's own fade, then the quiet second and the candidates.
+-- stands while the debuff is active; a DoT that comes opens it again. The end: the healthbar in full for
+-- the window the end's poll opened, one fade of 0.35 s, then the quiet second and the candidates.
 VIS.appear_change_end = function(t, client, sources)
 	local twin = vis_twin(t, client, sources)
 	local fake, Records, st = twin.fake, twin.Records, twin.st
@@ -2649,28 +2716,35 @@ VIS.appear_change_end = function(t, client, sources)
 	fake:remove(VIS_DEBUFF, 2)
 	fake:remove("bleed", 3)
 
-	local fade, back, last = 0, 0, 0
+	local t_end, t_fade, t_gone
+	local vis = 1
 
 	twin:run_until(function(tw)
-		local x = tw:entry()
+		local x, now = tw:entry(), tw.d.t
 
 		if x.state ~= Records.REC then
 			return true
 		end
 
 		if not x.g_act then
-			if x.fade >= 0 and x.window >= 0 then
-				fade = fade + 1
-			elseif x.window >= 0 then
-				back = back + 1
-			elseif x.fade >= 0 then
-				last = last + 1
+			t_end = t_end or now
+
+			if x.vis < 1 then
+				t_fade = t_fade or now
+				t.ok(x.vis < vis or x.vis == 0, "it only gets fainter")
+			end
+
+			if x.vis == 0 then
+				t_gone = t_gone or now
 			end
 		end
 
+		vis = x.vis
+
 		return false
 	end, 9)
-	t.ok(fade > 0 and back > fade and last > 0, string.format("fade %d, back %d, last fade %d frames", fade, back, last))
+	t.near(t_fade - t_end, 5, 0.07, "in full for the window's 5 s")
+	t.near(t_gone - t_fade, 0.35, 0.07, "then one fade")
 	t.eq(st.n_swindows, 3, "the end's poll opened the window")
 	t.eq(st.n_demotions, 1)
 
@@ -2692,7 +2766,8 @@ VIS.category_off_on = function(t, client, sources)
 	twin:set_feature("show_debuffs", false)
 	twin:run(0.15)
 	t.eq(st.n_lane, 0, "no category: the clear closed the gate")
-	t.ok(twin:entry().fade > 0, "and started the fade")
+	t.eq(twin:entry().had, false)
+	t.ok(twin:entry().window > 4.5 and twin:entry().vis == 1, "in full: the window goes on from where it stood")
 	run_until_candidate(twin)
 	t.eq(st.n_swindows, 1, "the clear is no change")
 
@@ -2723,8 +2798,8 @@ VIS.category_off_on = function(t, client, sources)
 end
 
 -- A kind's toggle with indicators showing: the next poll finds the list without it, against a
--- signature with it, and opens the window; the last one off empties the list, which starts the
--- fade. The kind back on finds its debuff again: a change.
+-- signature with it, and opens the window; the last one off empties the list, and the healthbar fades
+-- once that window is over. The kind back on finds its debuff again: a change.
 VIS.kind_toggle = function(t, client, sources)
 	local twin = vis_twin(t, client, sources)
 	local fake, Records, st = twin.fake, twin.Records, twin.st
@@ -2747,6 +2822,174 @@ VIS.kind_toggle = function(t, client, sources)
 	t.eq(st.n_swindows, 4)
 
 	return twin
+end
+
+-- A category off while no window is open: the last indicator's end is no change, which opens none, so the
+-- fade starts in that frame and runs once. The category on again during the fade: in full in the frame
+-- that finds the debuff, still without a window.
+VIS.window_over = function(t, client, sources)
+	local twin = vis_twin(t, client, sources, { features = { show_dots = false } })
+	local fake, st = twin.fake, twin.st
+
+	fake:add(VIS_DEBUFF, 0, 2)
+	twin:run(0.5)
+	twin:set_feature("show_debuffs", false)
+	run_until_candidate(twin)
+	twin:set_feature("show_debuffs", true)
+	twin:run(1)
+
+	local e = twin:entry()
+
+	local function last_goes()
+		t.ok(e.g_act and e.vis == 1 and e.window == -1, "visible through the debuff alone, its window over")
+		twin:set_feature("show_debuffs", false)
+		twin:run_until(function()
+			return not e.had
+		end, 0.2)
+		t.ok(e.vis < 1 and e.vis > 0.85, "the fade starts in the frame of its end: " .. e.vis)
+	end
+
+	last_goes()
+	twin:run(0.1)
+	twin:set_feature("show_debuffs", true)
+	twin:run_until(function()
+		return e.g_act
+	end, 0.2)
+	t.eq(e.vis, 1, "in full in the frame that found it again")
+	twin:run(0.5)
+	last_goes()
+
+	local from = twin.d.t
+
+	twin:run_until(function()
+		return e.vis == 0
+	end, 0.5)
+	t.near(twin.d.t - from, 0.35, 0.07, "one fade")
+	run_until_candidate(twin, 1.2)
+	t.eq(st.n_swindows, 1, "no window but the first")
+
+	return twin
+end
+
+-- What opens the window during the fade-out shows the healthbar in full in that frame: a hit, a heal and a
+-- shield change, each with its report, and a debuff at the poll that finds it. After each the window runs
+-- its whole time before the next fade.
+VIS.fade_refilled = function(t, client, sources)
+	local twin = vis_twin(t, client, sources, { shield = { 100, 100 } })
+	local fake = twin.fake
+
+	twin:run(0.3)
+	twin:hit(400)
+	twin:frame()
+
+	local e = twin:entry()
+
+	local function halfway()
+		local from = twin.d.t
+
+		twin:run_until(function()
+			return e.vis < 0.5
+		end, 6)
+		t.ok(e.vis > 0 and twin.d.t - from > 5, "halfway through the fade")
+	end
+
+	for _, event in ipairs({ "hit", "heal", "shield" }) do
+		halfway()
+
+		if event == "hit" then
+			twin:hit(100)
+		elseif event == "heal" then
+			twin:heal(200)
+			twin:report()
+		else
+			twin:shield(60)
+			twin:report()
+		end
+
+		twin:frame()
+		t.eq(e.vis, 1, "in full in the frame of the " .. event)
+	end
+
+	halfway()
+	fake:add(VIS_DEBUFF, twin.d.t, 2)
+	twin:run_until(function()
+		return e.g_act
+	end, 0.15)
+	t.eq(e.vis, 1, "in full in the frame that found the debuff")
+	fake:remove(VIS_DEBUFF, 2)
+	halfway()
+	run_until_candidate(twin)
+
+	return twin
+end
+
+-- An enemy whose healthbar is off, never hit: its record shows its label and indicators alone. The last
+-- indicator's end leaves the label in full for the window, another indicator comes under it, and after its
+-- end the label fades once; one more comes during that fade.
+VIS.only_indicators = function(t, client, sources)
+	local twin = vis_twin(t, client, sources, { features = { show_healthbar = false } })
+	local fake, st = twin.fake, twin.st
+
+	twin:run(0.3)
+
+	local e = twin:entry()
+
+	local function comes(name)
+		fake:add(name, twin.d.t, 2)
+		twin:run_until(function()
+			return e.g_act
+		end, 0.2)
+		t.eq(e.vis, 1, "in full with " .. name)
+	end
+
+	comes(VIS_DEBUFF)
+	twin:run(1)
+	fake:remove(VIS_DEBUFF, 2)
+	twin:run(2)
+	t.ok(not e.g_act and e.window > 2.9 and e.vis == 1 and not e.bar_on, "the label in full after the end")
+	comes("bleed")
+	fake:remove("bleed", 2)
+	twin:run_until(function()
+		return e.vis < 0.7
+	end, 5.5)
+	comes(VIS_DEBUFF)
+	fake:remove(VIS_DEBUFF, 2)
+	run_until_candidate(twin)
+	t.eq(st.n_demotions, 1)
+	t.ok(twin.drawn.bar == 0 and twin.numbers.labels > 0, "compared with the label alone")
+
+	return twin
+end
+
+-- A kill during the fade-out: the corpse shows in full from that frame on, for the post-kill time or, without
+-- one, until its bar has emptied.
+local function vis_death_in_fade(t, client, sources, post_kill)
+	local twin = vis_twin(t, client, sources, { settings = { post_kill_display_duration = post_kill, show_dps = false } })
+
+	twin:run(0.3)
+	twin:hit(400)
+	twin:frame()
+
+	local e = twin:entry()
+
+	twin:run_until(function()
+		return e.vis < 0.5
+	end, 6)
+	t.ok(e.vis > 0)
+	twin:kill()
+	twin:frame()
+	t.ok(e.dying and e.vis == 1, "in full in the kill's frame")
+	twin:run_to_removal(3)
+
+	return twin
+end
+
+VIS.death_in_fade = function(t, client, sources)
+	return vis_death_in_fade(t, client, sources, 2)
+end
+
+VIS.death_in_fade_pk0 = function(t, client, sources)
+	return vis_death_in_fade(t, client, sources, 0)
 end
 
 -- A debuffed record killed at a post-kill time and DPS report: the corpse is polled while its post-kill
@@ -2881,7 +3124,8 @@ VIS.stagger = function(t, client, sources)
 end
 
 local VIS_ORDER = { "appear_change_end", "category_off_on", "kind_toggle", "death_pk2_dps", "death_pk2", "death_pk0_dps",
-	"death_pk0", "corpse", "numbered", "stagger" }
+	"death_pk0", "corpse", "numbered", "stagger", "window_over", "fade_refilled", "only_indicators", "death_in_fade",
+	"death_in_fade_pk0" }
 
 for _, client in ipairs({ false, true }) do
 	tests[#tests + 1] = { "R3 twin: debuffs and Stagger keep records visible as the markers keep their widgets (" ..
@@ -2902,22 +3146,219 @@ for _, client in ipairs({ false, true }) do
 			end
 		end
 
-		t.ok(totals.only > 400 and totals.fades >= 5 and totals.labels > 400 and totals.promotions >= 10,
-			string.format("frames visible through an indicator alone %d, fades %d, label frames %d, poll promotions %d",
-				totals.only or 0, totals.fades or 0, totals.labels or 0, totals.promotions or 0))
+		t.ok(totals.only > 400 and totals.kept >= 10 and totals.fades == 2 and totals.labels > 400 and
+			totals.promotions >= 10, string.format("frames visible through an indicator alone %d, last indicators' ends " ..
+			"under an open window %d, fades %d, label frames %d, poll promotions %d", totals.only or 0, totals.kept or 0,
+			totals.fades or 0, totals.labels or 0, totals.promotions or 0))
 	end }
 end
 
--- Planted defects of the indicators' part of the visibility: each { name, text, planted text, case }
--- in HealthbarsRecords.lua must make its case fail on the host, in the twin's comparison of a frame.
+-- Hits, heals and shield changes (each with its report), debuffs that come and go, both categories off and
+-- on, which opens no window, and stretches of up to 7 s, in which a window runs out and a fade begins or ends.
+local function random_ends(t, seed, client)
+	local rng = 7919 * seed + (client and 1 or 0)
+
+	local function random(n)
+		rng = rng * 16807 % 2147483647
+
+		return rng % n + 1
+	end
+
+	local twin = vis_twin(t, client, nil, { shield = { 100, 100 } })
+	local fake = twin.fake
+	local names = { VIS_DEBUFF, "bleed" }
+	local held = {}
+	local shown = true
+
+	twin:run(0.2)
+
+	for _ = 1, 14 do
+		local op = random(9)
+
+		if op == 1 then
+			twin:hit(random(80))
+		elseif op == 2 then
+			twin:heal(random(80))
+			twin:report()
+		elseif op == 3 then
+			twin:shield(random(100))
+			twin:report()
+		elseif op <= 6 then
+			local name = names[random(2)]
+
+			if held[name] then
+				fake:remove(name, 2)
+			else
+				fake:add(name, twin.d.t, 2)
+			end
+
+			held[name] = not held[name]
+		else
+			shown = not shown
+			twin:set_feature("show_dots", shown)
+			twin:set_feature("show_debuffs", shown)
+		end
+
+		-- Every second wait ends around the end of a window.
+		twin:run(random(2) == 1 and random(20) * 0.1 or 4.9 + random(12) * 0.05)
+	end
+
+	return twin
+end
+
+tests[#tests + 1] = { "random hits, heals, debuffs and their ends around the fade-out match the marker", function(t)
+	t.need_game_source()
+
+	for _, client in ipairs({ false, true }) do
+		local totals = {}
+
+		for seed = 1, 40 do
+			local ok, twin = pcall(random_ends, t, seed, client)
+
+			if ok then
+				status_totals(totals, twin)
+			else
+				t.fail("seed " .. seed .. (client and " (client)" or " (host)") .. ": " .. tostring(twin))
+			end
+		end
+
+		t.ok(totals.kept > 40 and totals.fades >= 3, string.format("last indicators' ends under an open window %d, fades %d",
+			totals.kept or 0, totals.fades or 0))
+	end
+end }
+
+-- Runs fn(...) with the marker's own fade in every twin it builds; with `count`, the frames in which it
+-- faded under an open window are counted, not compared. Returns what pcall does.
+local function with_own_fade(count, fn, ...)
+	local original = new_twin
+
+	new_twin = function(t, options)
+		options.own_fade, options.count_blinks = true, count
+
+		return original(t, options)
+	end
+
+	local ok, result = pcall(fn, ...)
+
+	new_twin = original
+
+	return ok, result
+end
+
+-- A hit whose window runs out, with nothing in its fade.
+local function plain_fade(t, client)
+	local twin = vis_twin(t, client)
+
+	twin:run(0.3)
+	twin:hit(400)
+	twin:frame()
+	run_until_candidate(twin)
+
+	return twin
+end
+
+tests[#tests + 1] = { "the correction of the marker's fade is needed for an indicator's end and for a hit or a kill during the fade-out, and nowhere else", function(t)
+	t.need_game_source()
+
+	for _, client in ipairs({ false, true }) do
+		local where = client and "client" or "host"
+
+		for _, name in ipairs({ "appear_change_end", "category_off_on", "fade_refilled", "only_indicators", "death_in_fade_pk0" }) do
+			local ok, err = with_own_fade(false, VIS[name], t, client)
+
+			t.ok(not ok and tostring(err):find(": frame %d+ %(t = [%d.]+%): alpha: ") ~= nil, name .. " (" .. where ..
+				"): fails in the marker's strength without it: " .. tostring(err))
+		end
+
+		for name, case in pairs({ plain_fade = plain_fade, corpse = VIS.corpse, death_in_fade = VIS.death_in_fade }) do
+			local ok, err = with_own_fade(false, case, t, client)
+
+			t.ok(ok, name .. " (" .. where .. "): the same without it: " .. tostring(err))
+		end
+	end
+end }
+
+-- Beside the marker as frozen, every frame is the same but those in which it fades under an open window: so
+-- the window, and the frame in which the healthbar goes for good, are the marker's.
+tests[#tests + 1] = { "the healthbar goes in the same frame as the marker with its own fade; only the fades under an open window are gone", function(t)
+	t.need_game_source()
+
+	for _, client in ipairs({ false, true }) do
+		local where = client and "client" or "host"
+		local blinks = {}
+
+		for _, name in ipairs(VIS_ORDER) do
+			local ok, twin = with_own_fade(true, VIS[name], t, client)
+
+			t.ok(ok, name .. " (" .. where .. "): " .. tostring(not ok and twin))
+			blinks[name] = ok and twin.blinks
+		end
+
+		local ok, twin = with_own_fade(true, plain_fade, t, client)
+
+		t.ok(ok and twin.blinks == 0, "a plain fade (" .. where .. "): " .. tostring(not ok and twin))
+
+		-- A fade of 0.35 s has 10 frames at least; the kill's ends with the corpse.
+		for name, least in pairs({ appear_change_end = 10, category_off_on = 20, kind_toggle = 10, stagger = 10,
+			window_over = 10, fade_refilled = 20, only_indicators = 20, death_in_fade_pk0 = 1 }) do
+			t.ok((blinks[name] or 0) >= least, name .. " (" .. where .. "): frames in which the marker faded: " ..
+				tostring(blinks[name]))
+		end
+	end
+
+	-- The scripted fight, with a hit during its fade-out, and random ones.
+	local ok, twin = with_own_fade(true, matrix_case, t, 3, 2, true, 3, true, true, false)
+
+	t.ok(ok and twin.blinks > 5, "the scripted fight: " .. tostring(not ok and twin))
+
+	for _, client in ipairs({ false, true }) do
+		local blinks = 0
+
+		for seed = 1, 40 do
+			local ran, result = with_own_fade(true, random_ends, t, seed, client)
+
+			t.ok(ran, "seed " .. seed .. (client and " (client): " or " (host): ") .. tostring(not ran and result))
+			blinks = blinks + (ran and result.blinks or 0)
+		end
+
+		t.ok(blinks > 500, (client and "client" or "host") .. ": frames in which the marker faded: " .. blinks)
+	end
+end }
+
+-- The window's part of the visibility in HealthbarsRecords.lua, and the same with the marker's own rule: a
+-- fade that has begun runs on under the open window.
+local UNDER_WINDOW = "\t\t\t\t\tfade = fade_duration\n\t\t\t\tend\n\n\t\t\t\tif window >= 0 then\n" ..
+	"\t\t\t\t\te.window = window\n\t\t\t\t\te.fade = -1\n\t\t\t\t\tvis = 1\n\t\t\t\telse\n\t\t\t\t\te.window = -1\n"
+local FADES_UNDER_WINDOW = "\t\t\t\t\tfade = window < 0 and fade_duration or fade\n\t\t\t\tend\n\n" ..
+	"\t\t\t\tif window >= 0 and fade < 0 then\n\t\t\t\t\te.window = window\n\t\t\t\t\tvis = 1\n\t\t\t\telse\n" ..
+	"\t\t\t\t\te.window = window >= 0 and window or -1\n"
+
+-- Planted defects of the indicators' and the window's part of the visibility: each { name, text, planted
+-- text, case } in HealthbarsRecords.lua must make its case fail on the host, in the twin's comparison of a
+-- frame.
 local VIS_DEFECTS = {
 	{ "the window counted down while an indicator is active",
 		"\t\t\t\tif not e.had then\n\t\t\t\t\tset_had(st, e, true)\n",
 		"\t\t\t\te.window = e.window >= 0 and e.window - dt or e.window\n\n\t\t\t\tif not e.had then\n" ..
 		"\t\t\t\t\tset_had(st, e, true)\n", "appear_change_end" },
-	{ "no fade when the last indicator goes",
-		"\t\t\t\t\tset_had(st, e, false)\n\t\t\t\t\te.fade = fade_duration\n", "\t\t\t\t\tset_had(st, e, false)\n",
+	{ "no fade when the last indicator goes after its window",
+		"\t\t\t\t\tset_had(st, e, false)\n\t\t\t\t\tfade = fade_duration\n", "\t\t\t\t\tset_had(st, e, false)\n",
+		"window_over" },
+	{ "a window opened by the last indicator's end alone",
+		"\t\t\t\t\tset_had(st, e, false)\n\t\t\t\t\tfade = fade_duration\n",
+		"\t\t\t\t\tset_had(st, e, false)\n\t\t\t\t\twindow = st.window_duration\n", "window_over" },
+	{ "the last indicator's end fades the healthbar under its open window",
+		UNDER_WINDOW, FADES_UNDER_WINDOW, "appear_change_end" },
+	{ "a fade that a hit does not stop", UNDER_WINDOW, FADES_UNDER_WINDOW, "fade_refilled" },
+	{ "a fade that the post-kill time does not stop",
+		"\t\t\tif e.pk_t > 0 or e.dps_t > 0 then\n\t\t\t\te.fade = -1\n\t\t\t\tvis = 1\n",
+		"\t\t\tif e.pk_t > 0 or e.dps_t > 0 then\n\t\t\t\te.fade = e.fade - dt\n\t\t\t\tvis = e.fade > 0 and e.fade / fade_duration or 1\n",
+		"death_in_fade" },
+	{ "no fade at the window's end",
+		"\t\t\t\t\twindow = window - dt\n\t\t\t\t\tfade = fade_duration\n", "\t\t\t\t\twindow = window - dt\n",
 		"appear_change_end" },
+	{ "a stopped fade's rest kept under the window",
+		"\t\t\t\t\te.window = window\n\t\t\t\t\te.fade = -1\n", "\t\t\t\t\te.window = window\n", "fade_refilled" },
 	{ "had not followed while the post-kill time runs",
 		"\t\t\t\tif status_on and e.had ~= act then\n\t\t\t\t\tset_had(st, e, act)\n",
 		"\t\t\t\tif false then\n\t\t\t\t\tset_had(st, e, act)\n", "death_pk2" },
@@ -2960,6 +3401,8 @@ tests[#tests + 1] = { "the R3 twin fails for each planted defect of the indicato
 		if first then
 			local planted = text:sub(1, first - 1) .. new .. text:sub(first + #old)
 			local ok, err = pcall(VIS[case], t, false, { [path] = planted })
+
+			t.ok(loadstring(planted), name .. ": the planted file compiles")
 
 			-- Caught by the twin's comparison of a frame with the marker, not by the case's own
 			-- checks of Path R's counters.

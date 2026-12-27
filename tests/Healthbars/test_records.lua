@@ -1184,7 +1184,7 @@ test("line of sight at promotion: settle, a fresh result, an old one, fade, assu
 	t.eq(cw:entry(cu).alpha, 1)
 end)
 
-test("a quiet record with an old result hides until a new one when its window opens; a fading one does not", function(t)
+test("a quiet record with an old result hides until a new one when its window opens; a fading one is in full at once", function(t)
 	local w = world(t, { settings = settings() })
 	local quiet, fading = w:spawn(), w:spawn()
 
@@ -1222,8 +1222,7 @@ test("a quiet record with an old result hides until a new one when its window op
 	t.eq(f.los_stale, true)
 	t.eq(f.los_on, true)
 	t.eq(f.los, 1)
-	-- The hit during the fade-out keeps it fading (Q1), still drawn.
-	t.ok(f.alpha > 0)
+	t.eq(f.alpha, 1, "in full in the hit's frame")
 end)
 
 test("a ray without a result for 0.5 s is no longer pending", function(t)
@@ -3115,7 +3114,7 @@ local function status_world(t, options)
 
 	return world(t, { settings = settings(over), features = features, polls_status = true, buffs = true,
 		is_server = options.is_server, next_phase = options.next_phase, draws_numbers = options.draws_numbers,
-		draws_status = options.draws_status })
+		draws_status = options.draws_status, draws_grid = options.draws_grid })
 end
 
 -- The poll timer of `unit`'s state, the poll lane's while the state is in it.
@@ -4016,14 +4015,33 @@ end)
 -- Property test
 -- ---------------------------------------------------------------------------
 
+-- Runs frames of `dt` until the record is hidden: it may only ever get fainter. Returns for how long it
+-- showed in full from now on, and when it was gone.
+local function watch_fade(t, w, e, dt, where)
+	local from, full, vis = w.t, 0, e.vis
+
+	for _ = 1, math.floor(12 / dt) do
+		w:frame(dt)
+		t.ok(e.vis <= vis, string.format("%s: back from %.3f to %.3f after %.3f s", where, vis, e.vis, w.t - from))
+		vis = e.vis
+
+		if vis == 1 then
+			full = w.t - from
+		elseif vis == 0 then
+			return full, w.t - from
+		end
+	end
+
+	t.fail(where .. ": never hidden")
+end
+
 -- The indicators keep records visible (draws_status). An enemy never hit gets Focus Target (no
 -- duration): the poll that finds it promotes the candidate and opens the window, which stands while
 -- the debuff is active; the record stays, whatever the time. Its end: the poll opens the window
--- again and the same frame starts the 0.35 s fade; then the bar shows for the window's rest, fades
--- at its end, and after the quiet second the entry is a candidate again [src HM:1409-1412,
--- 1651-1692].
-test("a debuff on an enemy never hit keeps a record; its end fades the bar, shows it again and fades it", function(t)
-	local w = status_world(t, { draws_status = true })
+-- again, the bar shows in full until it is over and fades once, and after the quiet second the entry
+-- is a candidate again.
+local function debuff_only(t, is_server)
+	local w = status_world(t, { draws_status = true, is_server = is_server })
 	local Records, st = w.Records, w.st
 	local dt = 1 / 60
 	local unit = w:spawn()
@@ -4063,37 +4081,35 @@ test("a debuff on an enemy never hit keeps a record; its end fades the bar, show
 	t.eq(st.n_had, 0)
 	t.eq(st.n_gonly, 0)
 	t.eq(st.n_swindows, 2, "the end's poll opened the window")
-	t.ok(e.vis > 0.9 and e.vis < 1, "the fade started in the end's frame: " .. e.vis)
+	t.eq(e.vis, 1, "in full in the end's frame")
 
-	local back, fade2, gone
+	local tol = 2 * dt + 1e-9
+	local full, gone = watch_fade(t, w, e, dt, "after the end")
+
+	t.near(full, 5, tol, "in full for the window")
+	t.near(gone, 5.35, tol, "gone after one fade")
 
 	while e.state == Records.REC and w.t < t_end + 8 do
 		w:frame(dt)
-
-		if not back and e.vis == 1 then
-			back = w.t
-		elseif back and not fade2 and e.vis < 1 then
-			fade2 = w.t
-		elseif fade2 and not gone and e.vis == 0 then
-			gone = w.t
-		end
+		t.ok(e.state ~= Records.REC or e.vis == 0, "hidden from then on")
 	end
 
-	local tol = 2 * dt + 1e-9
-
-	t.ok(back and math.abs(back - t_end - 0.35) <= tol, "shown again 0.35 s after the end: " .. tostring(back and back - t_end))
-	t.ok(fade2 and math.abs(fade2 - t_end - 5) <= tol, "faded at the window's end: " .. tostring(fade2 and fade2 - t_end))
-	t.ok(gone and math.abs(gone - t_end - 5.35) <= tol, "gone 0.35 s later: " .. tostring(gone and gone - t_end))
 	t.eq(e.state, Records.CAND, "a candidate after the quiet second")
 	-- The quiet second counts from the frame the fade ended in.
-	t.ok(math.abs(w.t - gone + dt - 1) <= tol, "demoted after the quiet second: " .. (w.t - gone))
+	t.near(w.t - t_end - gone + dt, 1, tol, "demoted after the quiet second")
 	t.eq(st.n_demotions, 1)
+end
+
+test("a debuff on an enemy never hit keeps a record; its end leaves the bar in full for the window, then it fades once", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		debuff_only(t, is_server)
+	end
 end)
 
 -- A category off and on with the same debuff: the clear kept the signature, so the debuff found again
--- is no change. The clear empties the lane and still starts the fade. The poll promotes the
--- candidate through the active debuff alone, with no window (as the marker opens none), and the
--- record is not demoted while the debuff is active; a hit opens the window, which then stands.
+-- is no change. The clear empties the lane, and the bar stays in full for its open window. The poll
+-- promotes the candidate through the active debuff alone, with no window, and the record is not demoted
+-- while the debuff is active; a hit opens the window, which then stands.
 test("an active indicator alone keeps a record, with no window, and holds off its demotion", function(t)
 	local w = status_world(t, { draws_status = true, features = { show_dots = false } })
 	local Records, st = w.Records, w.st
@@ -4112,10 +4128,10 @@ test("an active indicator alone keeps a record, with no window, and holds off it
 	t.eq(e.status.n, 0, "the categories' clear")
 	t.eq(e.status.sig_n, 1, "keeps the signature")
 	t.eq(st.n_lane, 0)
-	-- The lane is empty, and the record that had the debuff still starts its fade.
 	t.eq(e.had, false)
 	t.eq(st.n_had, 0)
-	t.ok(e.fade > 0, "the clear started the fade")
+	t.eq(e.vis, 1, "in full: its window is open")
+	t.eq(e.fade, -1)
 
 	for _ = 1, 600 do
 		if e.state == Records.CAND then
@@ -4147,6 +4163,294 @@ test("an active indicator alone keeps a record, with no window, and holds off it
 	w:run(1, dt)
 	t.eq(st.n_gonly, 0, "no longer through the debuff alone")
 	t.eq(e.window, 5)
+end)
+
+-- A record with Focus Target found, whose window then stands at `left` s (-1: over). Returns the world, the
+-- record, its unit and a function that ends the indicator as the categories' switch does, which opens no
+-- window: it runs until the frame of the end.
+local function record_with_window(t, is_server, left, dt, options)
+	options = options or {}
+	options.draws_status = true
+	options.is_server = is_server
+	options.features = options.features or {}
+	options.features.show_dots = false
+
+	local w = status_world(t, options)
+	local unit = w:spawn()
+
+	w:add_buff(unit, "veteran_improved_tag_debuff", 1)
+	w:run(0.3, dt)
+
+	local e = w:entry(unit)
+
+	t.ok(e.state == w.Records.REC and e.g_act and e.window == 5, "found, its window open")
+	e.window = left
+	w:run(1, dt)
+	t.eq(e.window, left, "the window stands while the indicator is active")
+	t.eq(e.vis, 1)
+
+	local function last_ends()
+		w.features.show_debuffs = false
+		w:set("show_bar", true)
+
+		for _ = 1, 20 do
+			w:frame(dt)
+
+			if not e.had then
+				return
+			end
+		end
+
+		t.fail("the indicator never ended")
+	end
+
+	return w, e, unit, last_ends
+end
+
+test("after the last indicator's end the bar shows in full for what is left of the window, then fades once: gone after the rest and 0.35 s", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		for _, dt in ipairs({ 1 / 30, 1 / 144 }) do
+			for _, left in ipairs({ 5, 2, 0.35, 0.2, 0, -1 }) do
+				local where = string.format("%s, %.4f s a frame, %.2f s left", is_server and "host" or "client", dt, left)
+				local w, e, _, last_ends = record_with_window(t, is_server, left, dt)
+				local windows = w.st.n_swindows
+
+				last_ends()
+
+				if left > dt then
+					t.eq(e.vis, 1, where .. ": in full in the end's frame")
+				else
+					t.ok(e.vis < 1 and e.vis >= 1 - dt / 0.35 - 1e-9, where .. ": the fade begins in the end's frame, at " .. e.vis)
+				end
+
+				-- The end's frame counts too.
+				local full, gone = watch_fade(t, w, e, dt, where)
+				local rest = math.max(left, 0)
+
+				if left > dt then
+					t.near(full + dt, rest, dt + 1e-9, where .. ": in full")
+				end
+
+				t.near(gone + dt, rest + 0.35, 2 * dt + 1e-9, where .. ": gone")
+				t.eq(w.st.n_swindows, windows, where .. ": the end opened no window")
+				w:check_invariants(t, { after_update = true })
+			end
+		end
+	end
+end)
+
+-- Everything that opens the window, during the fade-out: a host reads its health every frame; a client in
+-- the frames after a report, and else every 0.1 s, so there a heal without one is seen up to that later.
+test("a hit, a heal, a shield change or a new debuff during the fade-out shows the bar in full in the frame that sees it", function(t)
+	local dt = 1 / 60
+
+	for _, is_server in ipairs({ true, false }) do
+		local w = status_world(t, { draws_status = true, is_server = is_server })
+		local unit = w:spawn({ shield = { 100, 100 } })
+
+		w:run(0.3, dt)
+		w:hit(unit, 500)
+		w:frame(dt)
+
+		local e = w:entry(unit)
+
+		for _, event in ipairs({ "hit", "hit without a report", "heal", "shield", "debuff" }) do
+			local where = (is_server and "host, " or "client, ") .. event
+
+			for _ = 1, 400 do
+				if e.vis < 0.7 then
+					break
+				end
+
+				w:frame(dt)
+			end
+
+			t.ok(e.vis > 0.6 and e.vis < 0.7 and e.window == -1, where .. ": fading")
+
+			local damage, shield = e.damage, e.shield_frac
+
+			if event == "hit" then
+				w:hit(unit, 50)
+			elseif event == "hit without a report" then
+				w:hit(unit, 50, { no_report = true })
+			elseif event == "heal" then
+				w:heal(unit, 80)
+			elseif event == "shield" then
+				w:set_shield(unit, 40)
+				w:report(unit)
+			else
+				w:add_buff(unit, "veteran_improved_tag_debuff", 1)
+			end
+
+			local vis, frames = e.vis, 0
+
+			repeat
+				w:frame(dt)
+				frames = frames + 1
+
+				local seen = e.damage ~= damage or e.shield_frac ~= shield or e.g_act
+
+				t.ok(seen or e.vis < vis, where .. ": fading until it is seen")
+				vis = e.vis
+			until seen or frames == 20
+
+			t.eq(e.vis, 1, where .. ": in full in the frame that sees it")
+			t.ok(frames == 1 or frames * dt <= 0.1 + 2 * dt and (event == "debuff" or not is_server and event ~= "hit" and
+				event ~= "shield"), where .. ": seen after " .. frames .. " frames")
+
+			if event ~= "debuff" then
+				t.near(e.window, 5 - dt, 1e-9, where .. ": a whole window")
+
+				local full, gone = 0, false
+
+				-- In full for the whole window, up to the next event.
+				while not gone do
+					w:frame(dt)
+					full = full + dt
+					gone = e.vis < 1
+				end
+
+				t.near(full, 5, 2 * dt, where .. ": in full for it")
+			end
+		end
+	end
+end)
+
+-- The bar and every text off: the record shows its indicators alone.
+test("a record that shows only its indicators never draws one below full strength, whatever ended before", function(t)
+	local dt = 1 / 60
+
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = status_world(t, { draws_status = true, draws_grid = true, is_server = is_server,
+			features = { show_healthbar = false } })
+		local unit = w:spawn()
+
+		w:run(0.3, dt)
+
+		local e = w:entry(unit)
+		local drawn = 0
+
+		local function run(seconds)
+			for _ = 1, math.floor(seconds / dt + 0.5) do
+				w:frame(dt)
+
+				if e.g_n > 0 then
+					drawn = drawn + 1
+					t.eq(e.vis, 1, where .. ": an indicator in full")
+					t.eq(w.st.n_want, 1, where .. ": drawn")
+				end
+			end
+		end
+
+		w:add_buff(unit, "veteran_improved_tag_debuff", 1)
+		run(1)
+		w:remove_buff(unit, "veteran_improved_tag_debuff", 1)
+		run(0.2)
+		t.ok(not e.g_act and e.vis == 1 and not e.bar_on, where .. ": in full after the end")
+		t.eq(w.st.n_want, 0, where .. ": nothing to draw")
+
+		-- Another one 0.2 s after the end, under the open window, then one during the fade-out.
+		w:add_buff(unit, "bleed", 1)
+		run(1)
+		w:remove_buff(unit, "bleed", 1)
+		w:run(0.15, dt)
+
+		local full = watch_fade(t, w, e, dt, where)
+
+		t.near(0.15 + full, 5, 0.1, where .. ": in full for the window")
+		w:add_buff(unit, "veteran_improved_tag_debuff", 1)
+		run(0.5)
+		w:remove_buff(unit, "veteran_improved_tag_debuff", 1)
+		w:run(5.3, dt)
+		t.ok(e.vis > 0 and e.vis < 1, where .. ": fading")
+		w:add_buff(unit, "bleed", 1)
+		run(0.5)
+		t.ok(e.g_act and drawn > 2.5 / dt, where .. ": indicators drawn in " .. drawn .. " frames")
+	end
+end)
+
+test("forced visible: in full through the end of the last indicator and from the middle of a fade, then 1 s and one fade", function(t)
+	local dt = 1 / 60
+
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w, e, _, last_ends = record_with_window(t, is_server, -1, dt)
+
+		last_ends()
+		w:run(0.15, dt)
+		t.ok(e.vis > 0.3 and e.vis < 0.7, where .. ": fading")
+		w.dev.force_visible = true
+		w:frame(dt)
+		t.eq(e.vis, 1, where .. ": in full in the first forced frame")
+		w.features.show_debuffs = true
+		w:set("show_bar", true)
+		w:run(0.5, dt)
+		t.ok(e.g_act, where .. ": the indicator again")
+		last_ends()
+
+		for _ = 1, 480 do
+			t.eq(e.vis, 1, where .. ": in full while forced")
+			w:frame(dt)
+		end
+
+		w.dev.force_visible = false
+
+		local full, gone = watch_fade(t, w, e, dt, where)
+
+		t.near(full, 1, 2 * dt, where .. ": the second its window had left")
+		t.near(gone, 1.35, 3 * dt, where .. ": then one fade")
+	end
+end)
+
+test("a dying record shows in full until it goes: its last indicator's end, a kill during the fade-out", function(t)
+	local dt = 1 / 60
+
+	for _, is_server in ipairs({ true, false }) do
+		for _, case in ipairs({ { 2, false, 2 }, { 0, true, 3 }, { 8, false, 8 }, { 0, false, 0 } }) do
+			for _, ends in ipairs({ "before the kill", "in the kill's frame", "after the kill", "never" }) do
+				local where = string.format("%s, post-kill %d, DPS report %s, the indicator's end %s", is_server and "host" or "client",
+					case[1], tostring(case[2]), ends)
+				local w, e, unit, last_ends = record_with_window(t, is_server, -1, dt,
+					{ settings = { post_kill_display_duration = case[1], show_dps = case[2], dps_report_duration = 3 } })
+
+				w:hit(unit, 100)
+				w:frame(dt)
+				e.window = -1
+
+				if ends == "before the kill" then
+					last_ends()
+					w:run(0.1, dt)
+					t.ok(e.vis > 0 and e.vis < 1, where .. ": fading")
+				end
+
+				w:kill(unit)
+
+				if ends == "in the kill's frame" then
+					w:remove_buff(unit, "veteran_improved_tag_debuff", 1)
+				end
+
+				local from, frames = w.t, 0
+
+				while w:entry(unit) and w.t - from < 10 do
+					w:frame(dt)
+
+					if w:entry(unit) then
+						frames = frames + 1
+						t.ok(e.dying and e.vis == 1, where .. ": in full, " .. e.vis .. " after " .. w.t - from)
+						w:check_invariants(t, { after_update = true })
+					end
+
+					if ends == "after the kill" and frames == 10 then
+						w:remove_buff(unit, "veteran_improved_tag_debuff", 1)
+					end
+				end
+
+				t.ok(frames >= 1, where .. ": it showed")
+				t.near(w.t - from, case[3], 0.25, where .. ": gone")
+			end
+		end
+	end
 end)
 
 -- A candidate killed with the bar, the numbers, the label and the DPS report off, while one of its

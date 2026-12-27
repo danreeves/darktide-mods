@@ -388,7 +388,7 @@ local KILL = {}
 -- released entries' states and slot caches reused by the next spawn; every 500th frame a settings
 -- revision rewrites every lane member's slots, and every 150th one enemy is staggered for 1 s. The
 -- indicators keep records visible (draws_status): every third enemy loses its buffs for 400
--- frames in every 600, so its record fades, shows again and goes back to the candidates between its
+-- frames in every 600, so its record shows for its window, fades and goes back to the candidates between its
 -- hits, and a poll promotes it when they come back. The buff extension makes new buff instances then,
 -- as the game's does at an add; churn.buff_bytes counts their bytes.
 local STATUS_REFRESH = { "bleed", "increase_damage_received_while_staggered", "veteran_improved_tag_debuff", "holy",

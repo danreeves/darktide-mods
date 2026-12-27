@@ -554,8 +554,10 @@ end
 -- are candidates with live numbers, not dying, with their post-kill texts shown and transparent;
 -- every damage number is in one list, an entry's or the pool's free one, and free + live ==
 -- created. options.after_update: the caller checks right after Records.update, with no draw
--- since, when every numbered candidate still has a number (a draw can let its last one expire)
--- and every record's numbers flag is up to date. Returns the number of live entries.
+-- since, when every numbered candidate still has a number (a draw can let its last one expire),
+-- every record's numbers flag is up to date and its visibility follows from what keeps it: in full
+-- with a dying record's timers, an active indicator or an open window, else by its fade alone.
+-- Returns the number of live entries.
 function World:check_invariants(t, options)
 	local st = self.st
 	local Records = self.Records
@@ -605,6 +607,16 @@ function World:check_invariants(t, options)
 		if after_update then
 			t.eq(e.nums_on, st.draws_numbers and e.pk_visible and cfg.show_numbers and
 				(cfg.full_debug or e.features.show_damage_numbers == true) or false, "a record's numbers flag")
+
+			if e.pk_t > 0 or e.dps_t > 0 or st.draws_status and e.g_act or e.window >= 0 then
+				t.eq(e.vis, 1, "a record that something keeps shows in full")
+				t.eq(e.fade, -1, "and does not fade")
+			elseif e.fade >= 0 then
+				t.near(e.vis, e.fade / 0.35, 1e-12, "a fading record's visibility")
+				t.ok(e.vis < 1, "a fade begins below full")
+			else
+				t.eq(e.vis, 0, "a record that nothing keeps is hidden once its fade is over")
+			end
 		end
 
 		last_seq = e.seq

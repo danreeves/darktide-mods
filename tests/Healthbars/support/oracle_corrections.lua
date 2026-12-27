@@ -19,10 +19,15 @@
 -- side's engines read the same clock (Status.set_clock), so a host's drain is exact on both sides,
 -- and an estimate on both without the buff's ticks (the methods-only buffs). The pair runs the
 -- default buff extension, a host.
+--
+-- 998ccc2's marker file, which test_r_parity.lua's twin runs beside Path R, has a list of its own
+-- (MARKER_LIST, in the same form; its `scenarios` name the twin's cases), applied the same way:
+-- Corrections.marker_text. The status parity pair does not need it: both its sides are markers.
 
 local Corrections = {}
 
 Corrections.LEGACY_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_ddf28d8.lua"
+Corrections.MARKER_PATH = "tests/Healthbars/fixtures/legacy/HealthbarMarker_998ccc2.lua"
 
 -- In the order they apply.
 Corrections.LIST = {
@@ -455,6 +460,23 @@ Corrections.LIST = {
 	},
 }
 
+Corrections.MARKER_LIST = {
+	-- The fade waits for the window: while it is open the healthbar shows in full, also after the last
+	-- indicator's end and after a hit during the fade-out, where the marker's fade ran on under the open
+	-- window and the healthbar then jumped back to full strength.
+	{
+		name = "fade_after_window",
+		commit = "blink",
+		scenarios = "appear_change_end, fade_refilled",
+		edits = { {
+			"\t\t\tif not content.visibility_delay then\n" ..
+				"\t\t\t\tcontent.fade_delay = dns.fade_delay\n" ..
+				"\t\t\tend\n",
+			"\t\t\tcontent.fade_delay = not content.visibility_delay and dns.fade_delay or nil -- none under an open window\n",
+		} },
+	},
+}
+
 -- support/status_mutants.lua, loaded on first use: it loads this file in turn.
 local Mutants
 
@@ -500,6 +522,11 @@ end
 -- The oracle's text (LF line ends) with every correction but `skip`.
 function Corrections.text(t, skip)
 	return Corrections.apply(t, mutants(t).text(t, Corrections.LEGACY_PATH), Corrections.LIST, skip)
+end
+
+-- The text of 998ccc2's marker file (LF line ends) with every correction of its own list but `skip`.
+function Corrections.marker_text(t, skip)
+	return Corrections.apply(t, mutants(t).text(t, Corrections.MARKER_PATH), Corrections.MARKER_LIST, skip)
 end
 
 return Corrections
