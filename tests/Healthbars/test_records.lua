@@ -2008,7 +2008,7 @@ test("a record demoted with live numbers keeps them as a numbered candidate, and
 		t.eq(st.n_numbered, 1)
 		t.eq(e.num_head, crit, where .. ": the numbers stay")
 		t.same(values_of(e), { 50, 100 })
-		t.eq(crit.time, 0, "frozen: nothing draws them yet")
+		t.eq(crit.time, 0, "only the draw counts them down, and none runs here")
 		t.eq(e.num_next, true, where .. ": num_next stays")
 		w:check_invariants(t, { after_update = true })
 

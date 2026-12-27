@@ -109,7 +109,6 @@ function Runtime.new(deps)
 		n_drawn = 0,
 		n_texts = 0,
 		n_dps = 0,
-		n_nc_view = 0,
 		n_grid_records = 0,
 		n_grid_icons = 0,
 		n_grid_texts = 0,
@@ -514,7 +513,6 @@ function Runtime.new(deps)
 		R.n_drawn = 0
 		R.n_texts = 0
 		R.n_dps = 0
-		R.n_nc_view = 0
 		R.n_grid_records = 0
 		R.n_grid_icons = 0
 		R.n_grid_texts = 0
@@ -522,7 +520,7 @@ function Runtime.new(deps)
 	end
 
 	--- The element's draw: the bars, texts and status slots, then the rays for the records in view.
-	-- Numbered candidates alone still need it, as their numbers advance only while the draw sees them in view.
+	-- Numbered candidates alone still need it, as it counts their numbers down.
 	-- tab: element
 	-- number: dt
 	-- number: t
@@ -554,7 +552,6 @@ function Runtime.new(deps)
 		R.n_drawn = drawn
 		R.n_texts = drawing.n_texts
 		R.n_dps = drawing.n_dps
-		R.n_nc_view = drawing.n_nc_view
 		R.n_grid_records = drawing.n_grid_records
 		R.n_grid_icons = drawing.n_grid_icons
 		R.n_grid_texts = drawing.n_grid_texts
@@ -627,7 +624,6 @@ function Runtime.new(deps)
 		out.bars_drawn = R.n_drawn
 		out.texts_drawn = R.n_texts
 		out.dps_reports = R.n_dps
-		out.numbered_in_view = R.n_nc_view
 		out.grid_records = R.n_grid_records
 		out.grid_icons = R.n_grid_icons
 		out.grid_texts = R.n_grid_texts

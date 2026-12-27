@@ -2287,7 +2287,7 @@ local function revision_step(st)
 end
 
 --- Checks the candidates with damage numbers: one without any left leaves the list, a dead one is handled at once.
--- So the draw never sees a deleted unit. Backwards, as a removal moves the last one into its place.
+-- Backwards, as a removal moves the last one into its place.
 -- tab: st records state
 -- number: t current time
 -- number: dt frame time
@@ -2751,7 +2751,7 @@ local function records_pass(st, dt, t)
 			e.vis = vis
 			e.alpha = e.los * vis
 
-			-- Damage numbers count whatever shows, as the draw runs their timers while the record is in view
+			-- Damage numbers count whatever shows, as the draw runs their timers
 			if vis > 0 and (bar_on or text and (e.dps_text or e.label) or grid and e.g_n > 0) or
 				text and e.n_num > 0 then
 				want = want + 1

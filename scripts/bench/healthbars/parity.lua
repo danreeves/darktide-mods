@@ -47,7 +47,10 @@
 --   --oracle: the marker file whose template the world-marker element runs, and whose constants and
 --     status engine Path R's draw is handed (default: the folder's HealthbarMarker.lua, while it
 --     holds the world-marker template). It loads the folder's own HealthbarsStatus.lua and
---     HealthbarsLayout.lua through mod:io_dofile, as the mod's core does (HealthbarsCore.lua).
+--     HealthbarsLayout.lua through mod:io_dofile, as the mod's core does (HealthbarsCore.lua). With --texts
+--     it runs with the tests' intended differences from it (tests/Healthbars/support/oracle_corrections.lua's
+--     MARKER_LIST): damage numbers count down out of view too (the other, the fade's, changes nothing here:
+--     the records take the marker's visibility).
 --   --width: the healthbars' width (healthbar_width_scale, default 100): the marker file runs with its one
 --     BAR_WIDTH that wide, and Path R's draw with the file's own template and the width as
 --     HealthbarsRecords.lua hands it over (its span)
@@ -484,7 +487,15 @@ do
 		local text = file:read("*a"):gsub("\r\n", "\n")
 
 		file:close()
-		template = dofile(path)
+
+		if TEXTS and ORACLE then
+			local ROOT = BENCH_DIR .. "/../../../"
+			local Corrections = dofile(ROOT .. "tests/Healthbars/support/oracle_corrections.lua")
+
+			text = Corrections.apply({ root = ROOT }, text, Corrections.MARKER_LIST)
+		end
+
+		template = assert(loadstring(text, "@" .. path))()
 		draw_template = template
 
 		if WIDTH ~= 100 then
@@ -708,11 +719,11 @@ end
 -- The world markers count every marker in view for the layers, Path R only the records it draws, so
 -- the markers that draw nothing come last.
 --
--- Every frame each marker gets a new list of numbers, set before the update, which advances a
--- transparent marker's numbers (HealthbarMarker.lua:1696-1706); Path R's entries get the same lists
--- through HealthbarsNumbers.lua. A number's time is one of 0, 0.05, 0.19, 1, 1.99, 2.5, 2.999, 3 and
--- 3.01 s, its expand time 0, 0.1, 0.2 or 0.25 s, with or without an expand running and a shrink
--- start, with a value of 7, 99, 100 or 2500, with or without a weak spot and a critical hit.
+-- Every frame each marker gets a new list of numbers, set before the update, which advances the numbers of a
+-- transparent marker (HealthbarMarker.lua:1696-1706) and, with --oracle, of one out of view; Path R's entries get the same
+-- lists through HealthbarsNumbers.lua, and its draw advances the numbers it doesn't draw.
+-- A number's time is one of 0, 0.05, 0.19, 1, 1.99, 2.5, 2.999, 3 and 3.01 s, its expand time 0, 0.1, 0.2 or 0.25 s,
+-- with or without an expand running and a shrink start, with a value of 7, 99, 100 or 2500, with or without a weak spot and a critical hit.
 --
 -- Markers 2 to 32 are dead in some frames, set before the update as its death branch left them
 -- (HealthbarMarker.lua:1590-1640): their unit out of HEALTH_ALIVE, the damage at the max health, a
@@ -744,7 +755,7 @@ end
 -- which each have a copy of its template, get its two distances for the frame. At 80 and 50 % they are exact in floating point.
 --
 -- Compared: the call lists, in order; whether each marker Path R projects is in view (marker.draw
--- against in_view); and after the draw every marker's number list against Path R's, field by field.
+-- against in_view; it projects no other); and after the draw every marker's number list against Path R's, field by field.
 local function run_texts()
 	local dns = template.damage_number_settings
 	local BREED_TEXT = { name = "chaos_ogryn_executor", display_name = "loc_breed_display_name_chaos_ogryn_executor",
@@ -929,7 +940,7 @@ local function run_texts()
 	local frames = MAX_FRAMES and math.min(MAX_FRAMES, #cells) or #cells
 	local counts = {
 		frames = 0, numbers = 0, crit = 0, weakspot = 0, expand = 0, shrink = 0, below_zero = 0, removal = 0, order8 = 0,
-		text_only = 0, transparent_in_view = 0, numbered = 0, numbered_in_view = 0, capped = 0, calls = 0,
+		text_only = 0, transparent_in_view = 0, out_of_view = 0, numbered = 0, numbered_out_of_view = 0, capped = 0, calls = 0,
 		dps = 0, dps_total = 0, dps_alone = 0, dps_ended = 0, post_kill_bars = 0,
 		labels = 0, labels_armour = 0, labels_name = 0, labels_super_armour = 0, labels_spaced = 0, labels_none = 0,
 		labels_only = 0,
@@ -1198,15 +1209,9 @@ local function run_texts()
 			local e = entries[j]
 			local role = roles[j]
 			local n = before[j]
-			-- Whether Path R projected it: a record with something to show or numbers, a candidate
-			-- with numbers.
-			local projected
-
-			if role == NUMBERED then
-				projected = n > 0
-			else
-				projected = e.vis > 0 and (e.bar_on or n > 0 or e.dps_text or e.label) or n > 0
-			end
+			-- Whether Path R projected it: a record with something to show. Never a candidate, nor a record for
+			-- its numbers alone.
+			local projected = role ~= NUMBERED and e.vis > 0 and (e.bar_on or n > 0 or e.dps_text or e.label)
 
 			-- The labels on and drawn, or with no text.
 			if marker.draw and widget.visible and widget.content.healthbars_show_info_label == true and
@@ -1232,13 +1237,19 @@ local function run_texts()
 				end
 			end
 
-			if projected and marker.draw ~= e.in_view then
+			if e.in_view ~= (projected and marker.draw or false) then
 				counts.view_differences = counts.view_differences + 1
 				report(format("frame %d marker %d: in view %s, world marker drawn %s", f, j, tostring(e.in_view),
 					tostring(marker.draw)))
 			end
 
-			-- The number states this frame reached, on numbers that advanced.
+			-- Lists that only counted down out of view.
+			if not marker.draw and n > 0 then
+				counts.out_of_view = counts.out_of_view + 1
+				counts.numbered_out_of_view = counts.numbered_out_of_view + (role == NUMBERED and 1 or 0)
+			end
+
+			-- The number states this frame reached in view.
 			if marker.draw and n > 0 then
 				local drawn = widget.visible
 
@@ -1246,8 +1257,6 @@ local function run_texts()
 					counts.text_only = counts.text_only + 1
 				elseif role == TRANSPARENT then
 					counts.transparent_in_view = counts.transparent_in_view + 1
-				elseif role == NUMBERED then
-					counts.numbered_in_view = counts.numbered_in_view + 1
 				end
 
 				if drawn and n >= 9 then
@@ -1316,13 +1325,13 @@ local function run_texts()
 
 	local text = format(
 		"parity-texts: frames=%d numbers=%d crit=%d weakspot=%d expand=%d shrink=%d below_zero=%d removal=%d " ..
-		"order8=%d text_only=%d transparent_in_view=%d numbered=%d numbered_in_view=%d capped_frames=%d " ..
+		"order8=%d text_only=%d transparent_in_view=%d out_of_view=%d numbered=%d numbered_out_of_view=%d capped_frames=%d " ..
 		"dps=%d dps_total=%d dps_alone=%d dps_ended=%d post_kill_bars=%d labels=%d labels_armour=%d " ..
 		"labels_name=%d labels_super_armour=%d labels_spaced=%d labels_none=%d labels_only=%d calls=%d " ..
 		"differences=%d view_differences=%d list_differences=%d",
 		counts.frames, counts.numbers, counts.crit, counts.weakspot, counts.expand, counts.shrink, counts.below_zero,
-		counts.removal, counts.order8, counts.text_only, counts.transparent_in_view, counts.numbered,
-		counts.numbered_in_view, counts.capped, counts.dps, counts.dps_total, counts.dps_alone, counts.dps_ended,
+		counts.removal, counts.order8, counts.text_only, counts.transparent_in_view, counts.out_of_view, counts.numbered,
+		counts.numbered_out_of_view, counts.capped, counts.dps, counts.dps_total, counts.dps_alone, counts.dps_ended,
 		counts.post_kill_bars, counts.labels, counts.labels_armour, counts.labels_name, counts.labels_super_armour,
 		counts.labels_spaced, counts.labels_none, counts.labels_only, counts.calls, counts.differences,
 		counts.view_differences, counts.list_differences)

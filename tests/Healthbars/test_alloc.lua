@@ -27,9 +27,10 @@
 --
 -- The churn again with damage numbers and the info label on: hits that make and merge numbers in
 -- the measured frames;
--- with the element, a camera that looks away for 10 s in every 20, so records go back to the
--- candidates with their numbers frozen, those numbered candidates are hit (and come back) or die,
--- and in view their numbers advance and run out. A number the pool makes is event-rate; the
+-- with the element, a camera that looks away for 5 s in every 20, so numbers count down and run out unseen, and none at
+-- all for another 7.5 s, in which nothing is drawn and no number counts down: records go back to the
+-- candidates with their numbers, and those numbered candidates are hit (and come back) or die,
+-- and once the camera is back their numbers count down and run out. A number the pool makes is event-rate; the
 -- element's pool must make none after the warm-up, as numbers there run out. The records alone
 -- never draw, so their numbers never run out and the pool grows with every hit: those bytes are
 -- counted apart.
@@ -371,8 +372,8 @@ local KILL = {}
 --   and released; 300 frames later the same unit handle spawns again into an entry from the pool.
 -- `revive(unit)` runs the health extension's init hook for a unit that spawns again.
 --
--- With `look_away`, the camera looks away from every enemy for 300 frames in every 600, and a second
--- hit two frames after each hit merges into its number.
+-- With `look_away`, of every 600 frames the camera looks away from every enemy for 150 and is gone for the 225 after them,
+-- and a second hit two frames after each hit merges into its number.
 --
 -- With `status`, every enemy carries Bleed at its cap, Skullcrusher counting down in Time (s), Focus
 -- Target, 5 stacks of Sanctification, 6 of Chordclaw Bleed and Phosphor Burn, those three in Time (s)
@@ -402,6 +403,7 @@ local function new_churn(w, units, shielded, revive, look_away, status)
 		shielded = shielded,
 		revive = revive,
 		look_away = look_away,
+		camera = w.camera,
 		status = status == true,
 		-- With `status` on a client: windows outlasted (above).
 		tails = status == true and not w.is_server,
@@ -411,11 +413,13 @@ local function new_churn(w, units, shielded, revive, look_away, status)
 		fading = 0,
 		dying = 0,
 		animating = 0,
-		-- Bars, texts and status slots drawn and numbered candidates advanced in view, over the frames.
+		-- Bars, texts and status slots drawn, over the frames; then, over the frames with a camera, numbered candidates and
+		-- records out of view with numbers, which only count down.
 		bars = 0,
 		texts = 0,
 		slots = 0,
-		nc_view = 0,
+		members = 0,
+		unseen = 0,
 		-- With `status`: the enemies whose buffs are taken away now, and the bytes of the buff
 		-- instances made when they come back.
 		off = {},
@@ -477,8 +481,11 @@ local function churn_frame(churn)
 		end
 	end
 
-	if churn.look_away and f % 300 == 0 then
-		w.camera.pos[2] = (f / 300) % 2 == 1 and 100 or 0
+	if churn.look_away and f % 75 == 0 then
+		local phase = f % 600
+
+		churn.camera.pos[2] = (phase == 150 or phase == 225) and 100 or 0
+		w.camera = (phase < 300 or phase >= 525) and churn.camera
 	end
 
 	if churn.status then
@@ -585,9 +592,14 @@ local function churn_frame(churn)
 
 	local st = w.st
 	local fading, dying, animating = false, false, false
+	local unseen = 0
 
 	for i = 1, st.n_recs do
 		local e = st.recs[i]
+
+		if e.n_num > 0 and not e.in_view then
+			unseen = unseen + 1
+		end
 
 		fading = fading or e.fade >= 0
 		dying = dying or e.dying
@@ -615,7 +627,11 @@ local function churn_frame(churn)
 		churn.bars = churn.bars + runtime.n_drawn
 		churn.texts = churn.texts + runtime.n_texts
 		churn.slots = churn.slots + runtime.n_grid_icons + runtime.n_grid_texts
-		churn.nc_view = churn.nc_view + runtime.n_nc_view
+
+		if w.camera then
+			churn.members = churn.members + st.n_numc
+			churn.unseen = churn.unseen + unseen
+		end
 	end
 end
 
@@ -894,7 +910,8 @@ local function measure_churn(t, is_server, element, numbers, status, warn, text_
 	local promotions, demotions, releases = st.n_promotions, st.n_demotions, st.n_releases
 	local fading, dying, animating = churn.fading, churn.dying, churn.animating
 	local added, merged, created = pool.n_added, pool.n_merged, pool.n_created
-	local numbered, nc_view, bars, texts, slots = st.n_numbered, churn.nc_view, churn.bars, churn.texts, churn.slots
+	local numbered, bars, texts, slots = st.n_numbered, churn.bars, churn.texts, churn.slots
+	local members, unseen = churn.members, churn.unseen
 	local polls, repacks, states, created_entries = st.n_sticks, st.n_repacks, st.n_states, st.n_created
 	local poll_promotions, poll_windows, buff_bytes = st.n_spromotions, st.n_swindows, churn.buff_bytes
 	local warned, warnings = churn.warned, churn.warnings
@@ -945,7 +962,8 @@ local function measure_churn(t, is_server, element, numbers, status, warn, text_
 
 		if element then
 			t.ok(st.n_numbered - numbered >= 5, where .. ": numbered candidates")
-			t.ok(churn.nc_view - nc_view > 0, where .. ": numbered candidates advanced in view")
+			t.ok(churn.members - members >= 100, where .. ": numbered candidates that counted down: " .. churn.members - members)
+			t.ok(churn.unseen - unseen >= 1000, where .. ": records out of view that counted down: " .. churn.unseen - unseen)
 			t.ok(churn.texts - texts > 0, where .. ": texts drawn in the measured frames")
 			t.eq(pool.n_created, created, where .. ": no number made after the warm-up")
 			t.eq(made_bytes, 0)

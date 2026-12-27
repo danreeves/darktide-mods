@@ -25,9 +25,11 @@ local UNITS = setmetatable({}, {
 -- flags value from the wrong source shows.
 local FONT_DATA = { path = { "content/ui/fonts/proxima_nova_bold" }, render_flags = 3 }
 
-local function new_draw(t)
+-- sources: Env.new's, text that runs instead of a mod file (none by default).
+local function new_draw(t, sources)
 	-- The game's background colour (ui_hud_settings.lua:70-75).
-	local env = t.Env.new({ modules = { ["scripts/settings/ui/ui_hud_settings"] = { color_tint_0 = { 150, 0, 0, 0 } } } })
+	local env = t.Env.new({ modules = { ["scripts/settings/ui/ui_hud_settings"] = { color_tint_0 = { 150, 0, 0, 0 } } },
+		sources = sources })
 
 	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
 	-- The damage numbers' named colours, as the game's Color has them (color.lua).
@@ -1233,50 +1235,80 @@ test("a record with numbers and its bar off takes a layer; the records' layers c
 	t.eq(st.n_seen, 1)
 end)
 
-test("numbers advance in every frame their record is in view, drawn or not, and stay out of view", function(t)
+-- Where an enemy at (0, 10, 2) can go: `place` moves its unit, the others change the record. In all of them its bar and
+-- its numbers are not drawn. `calls`: the engine calls to place it, with or without numbers.
+local NOT_DRAWN = {
+	{ name = "behind the camera", place = { 0, -5 }, calls = 2 },
+	{ name = "beyond 25 m", place = { 0, 30 }, calls = 2 },
+	{ name = "at the camera", place = { 0, 0.05 }, calls = 2 },
+	{ name = "off the screen", place = { 15, 10 }, calls = 5 },
+	{ name = "behind a wall", fields = { alpha = 0 }, calls = 5, in_view = true },
+	{ name = "with its window over", fields = { vis = 0, alpha = 0 }, calls = 0 },
+	{ name = "with its window over and its bar off", fields = { vis = 0, alpha = 0, bar_on = false }, calls = 0 },
+	{ name = "no longer ALIVE", gone = true, calls = 0 },
+}
+
+local function not_drawn(env, case)
+	local place = case.place or { 0, 10 }
+	local rec = record(env, place[1], place[2], 2, case.fields)
+
+	if case.gone then
+		env.G.ALIVE[rec.unit] = nil
+	end
+
+	return rec
+end
+
+test("a record is in view only while it has something to show there, whatever it was before", function(t)
 	local Draw, st, e, env = new_draw(t)
-	local cases = {
-		-- Transparent (window closed, line of sight 0) and a closed window: advanced, not drawn, not
-		-- listed for rays.
-		{ record(env, 0, 10, 2, { alpha = 0 }), true, true },
-		{ record(env, 0, 10, 2, { vis = 0, alpha = 0 }), true, false },
-		{ record(env, 0, 10, 2, { vis = 0, alpha = 0, bar_on = false }), true, false },
-		-- Out of view: behind, beyond reach, off the screen; and a unit no longer ALIVE.
-		{ record(env, 0, -5, 2), false, true },
-		{ record(env, 0, 30, 2), false, true },
-		{ record(env, 15, 10, 2), false, true },
-		{ record(env, 0, 10, 2), false, false },
-	}
-
-	env.G.ALIVE[cases[7][1].unit] = nil
-
-	local recs = {}
-
-	for i = 1, #cases do
-		recs[i] = give(e, cases[i][1], { { value = 5, time = 1 } })
-	end
-
-	draw_texts(Draw, st, e, recs, 0.01)
-	t.eq(#calls_of(e, "text"), 0, "nothing drawn")
-	t.eq(st.n_drawn, 0)
-
-	for i = 1, #cases do
-		local rec, advanced = cases[i][1], cases[i][2]
-
-		t.eq(rec.num_head.time, advanced and 1.01 or 1, "case " .. i)
-		t.eq(rec.in_view, advanced, "case " .. i)
-	end
-
-	-- Listed for rays only with something to show: the transparent one with its window open.
-	t.eq(st.n_seen, 1)
-	t.eq(st.seen[1], cases[1][1])
-
-	-- Under a HUD alpha of 0 too.
 	local rec = give(e, record(env, 0, 10, 2), { { value = 5, time = 1 } })
 
-	draw_texts(Draw, st, e, { rec }, 0.01, nil, renderer(), settings({ alpha_multiplier = 0 }))
-	t.eq(#e.draws, 0)
-	t.eq(rec.num_head.time, 1.01)
+	draw_texts(Draw, st, e, { rec }, 0.01)
+	t.eq(rec.in_view, true)
+	rec.vis, rec.alpha = 0, 0
+	draw_texts(Draw, st, e, { rec }, 0.01)
+	t.eq(rec.in_view, false, "its window over, its numbers still counting down")
+	t.eq(rec.num_head.time, 1.02)
+end)
+
+test("numbers count down once a frame while their record is not drawn, in view or not", function(t)
+	for _, nearest in ipairs({ false, true }) do
+		local Draw, st, e, env = new_draw(t)
+		local recs = {}
+
+		st.nearest = nearest
+
+		for i, case in ipairs(NOT_DRAWN) do
+			recs[i] = give(e, not_drawn(env, case), { { value = 5, time = 1 }, { value = 6, time = 0.5, etime = 0.1, expanding = true } })
+		end
+
+		for frame = 1, 3 do
+			draw_texts(Draw, st, e, recs, 0.01)
+			t.eq(#e.draws, 0, "nothing drawn")
+			t.eq(st.n_drawn, 0)
+
+			for i, case in ipairs(NOT_DRAWN) do
+				local newest, older = numbers_of(recs[i])[1], numbers_of(recs[i])[2]
+
+				t.near(newest.time, 0.5 + 0.01 * frame, 1e-12, case.name)
+				t.near(newest.etime, 0.1 + 0.01 * frame, 1e-12, case.name .. ": its expand")
+				t.near(older.time, 1 + 0.01 * frame, 1e-12, case.name .. ": the older one")
+				t.eq(recs[i].in_view, case.in_view == true, case.name .. ": in view")
+			end
+
+			-- Listed for rays only with something to show: the one behind a wall.
+			t.eq(st.n_seen, 1)
+			t.eq(st.seen[1].alpha, 0)
+			t.eq(st.seen[1].vis, 1)
+		end
+
+		-- Under a HUD alpha of 0 too.
+		local rec = give(e, record(env, 0, 10, 2), { { value = 5, time = 1 } })
+
+		draw_texts(Draw, st, e, { rec }, 0.01, nil, renderer(), settings({ alpha_multiplier = 0 }))
+		t.eq(#e.draws, 0)
+		t.eq(rec.num_head.time, 1.01)
+	end
 end)
 
 test("engine calls: 2 per text with the frame's shared colours and box, 3 at another alpha", function(t)
@@ -1368,7 +1400,10 @@ test("with texts off nothing reads a record's numbers, and the calls are R1's", 
 	end
 
 	t.eq(reads, 0, "no text field read")
-	t.eq(st.n_nc_view, 0)
+
+	for i = 1, 3 do
+		t.eq(numbered[i].num_head.time, 1, "and no number older")
+	end
 end)
 
 -- ---------------------------------------------------------------------------
@@ -1380,46 +1415,83 @@ local function member(e, env, x, y, z, specs)
 	return give(e, record(env, x, y, z, { vis = 0, alpha = 0, bar_on = false, state = 1 }), specs or { { value = 5, time = 1 } })
 end
 
-test("a numbered candidate in view advances its numbers, draws nothing, takes no layer and gets no ray", function(t)
-	local Draw, st, e, env = new_draw(t)
-	local candidate = member(e, env, 0, 10, 2, { { value = 5, time = 1 }, { value = 6, time = 0.5 } })
-	local bar = record(env, 1, 10, 2)
+-- The engine calls of one frame.
+local function engine_calls(Draw, st, e, recs, numc)
+	local total = 0
 
-	t.eq(draw_texts(Draw, st, e, { bar }, 0.01, { candidate }), 1)
-	t.eq(#calls_of(e, "text"), 0)
-	t.eq(#e.draws, 2, "the bar's fill and end cap only")
-	t.eq(e.draws[1].pos[3], 6, "the bar's layer is the first")
-	t.eq(st.n_seen, 1)
-	t.eq(st.seen[1], bar)
-	t.eq(candidate.in_view, true)
-	t.eq(st.n_nc_view, 1)
-	t.same({ numbers_of(candidate)[1].time, numbers_of(candidate)[2].time }, { 0.51, 1.01 })
-end)
-
-test("a numbered candidate out of view, beyond reach, off the screen or not ALIVE keeps its numbers as they are", function(t)
-	local Draw, st, e, env = new_draw(t)
-	local candidates = {
-		member(e, env, 0, -5, 2),
-		member(e, env, 0, 30, 2),
-		member(e, env, 15, 10, 2),
-		member(e, env, 0, 10, 2),
-		member(e, env, 0, 0.05, 2),
-	}
-
-	env.G.ALIVE[candidates[4].unit] = nil
-	draw_texts(Draw, st, e, {}, 0.01, candidates)
-
-	for i = 1, #candidates do
-		t.eq(candidates[i].num_head.time, 1, "candidate " .. i)
-		t.eq(candidates[i].in_view, false, "candidate " .. i)
+	for name in pairs(e.counts) do
+		e.counts[name] = nil
 	end
 
-	t.eq(st.n_nc_view, 0)
-	t.eq(e.counts["Unit.world_position"], 4, "the one not ALIVE is not placed")
-	t.eq(e.counts["Camera.world_to_screen"], 1, "the pixel only in reach and in front")
+	draw_texts(Draw, st, e, recs, 0, numc)
+
+	for _, n in pairs(e.counts) do
+		total = total + n
+	end
+
+	return total
+end
+
+test("a numbered candidate counts its numbers down wherever it is, draws nothing, takes no layer and gets no ray", function(t)
+	for _, nearest in ipairs({ false, true }) do
+		local Draw, st, e, env = new_draw(t)
+		local bar = record(env, 1, 10, 2)
+		local candidates = { member(e, env, 0, 10, 2, { { value = 5, time = 1 }, { value = 6, time = 0.5 } }) }
+
+		for i, case in ipairs(NOT_DRAWN) do
+			local place = case.place or { 0, 10 }
+
+			candidates[i + 1] = member(e, env, place[1], place[2], 2, { { value = 5, time = 1 }, { value = 6, time = 0.5 } })
+			env.G.ALIVE[candidates[i + 1].unit] = not case.gone or nil
+		end
+
+		st.nearest = nearest
+
+		for frame = 1, 3 do
+			t.eq(draw_texts(Draw, st, e, { bar }, 0.01, candidates), 1)
+			t.eq(#calls_of(e, "text"), 0)
+			t.eq(#e.draws, 2, "the bar's fill and end cap only")
+			t.eq(e.draws[1].pos[3], 6, "the bar's layer is the first")
+			t.eq(st.n_drawn, 1)
+			t.eq(st.n_seen, 1)
+			t.eq(st.seen[1], bar)
+
+			for i = 1, #candidates do
+				t.near(numbers_of(candidates[i])[1].time, 0.5 + 0.01 * frame, 1e-12, "candidate " .. i)
+				t.near(numbers_of(candidates[i])[2].time, 1 + 0.01 * frame, 1e-12, "candidate " .. i .. ": the older one")
+				t.eq(candidates[i].in_view, false, "candidate " .. i)
+			end
+		end
+	end
 end)
 
-test("numbered candidates are in view exactly where records are, over the culling grid", function(t)
+-- What an enemy costs while its numbers only count down: nothing as a candidate, and as a record what it costs
+-- without numbers. Used by the planted defects below as well.
+local function check_engine_calls(t, sources)
+	local Draw, st, e, env = new_draw(t, sources)
+
+	-- 6 for the camera.
+	t.eq(engine_calls(Draw, st, e, {}, {}), 6)
+
+	for _, case in ipairs(NOT_DRAWN) do
+		local place = case.place or { 0, 10 }
+		local with, without = give(e, not_drawn(env, case), { { value = 5 }, { value = 6 } }), not_drawn(env, case)
+		local candidate = member(e, env, place[1], place[2], 2)
+
+		-- The first frame of a record that is placed also looks its head node up.
+		engine_calls(Draw, st, e, { with, without }, {})
+		t.eq(engine_calls(Draw, st, e, { without }, {}), 6 + case.calls, case.name)
+		t.eq(engine_calls(Draw, st, e, { with }, {}), 6 + case.calls, case.name .. ", with numbers")
+		t.eq(engine_calls(Draw, st, e, {}, { candidate }), 6, case.name .. ", a candidate")
+		t.eq(candidate.node, 0, "its head node is not looked up")
+	end
+end
+
+test("engine calls: none for a numbered candidate, and none for the numbers of a record that is not drawn", function(t)
+	check_engine_calls(t)
+end)
+
+test("over the culling grid numbers count down once a frame, in view or not, and only the records are placed", function(t)
 	local Draw, st, e, env = new_draw(t)
 	local recs, candidates = {}, {}
 
@@ -1428,7 +1500,7 @@ test("numbered candidates are in view exactly where records are, over the cullin
 
 		for _, kx in ipairs({ -1.5, -1.01, -0.99, -0.5, 0, 0.5, 0.99, 1.01, 1.5 }) do
 			for _, kz in ipairs({ -0.7, -0.57, -0.55, 0, 0.55, 0.57, 0.7 }) do
-				recs[#recs + 1] = record(env, kx * depth, dy, 2 + kz * depth)
+				recs[#recs + 1] = give(e, record(env, kx * depth, dy, 2 + kz * depth), { { value = 5, time = 1 } })
 				candidates[#candidates + 1] = member(e, env, kx * depth, dy, 2 + kz * depth)
 			end
 		end
@@ -1446,43 +1518,202 @@ test("numbered candidates are in view exactly where records are, over the cullin
 	local in_view = 0
 
 	for i = 1, #recs do
-		t.eq(candidates[i].in_view, recs[i].in_view, "anchor " .. i)
+		t.near(recs[i].num_head.time, 1.02, 1e-12, "record " .. i)
+		t.near(candidates[i].num_head.time, 1.01, 1e-12, "candidate " .. i)
+		t.eq(candidates[i].in_view, false, "candidate " .. i)
 		in_view = in_view + (recs[i].in_view and 1 or 0)
 	end
 
-	t.ok(in_view >= 60, "anchors in view: " .. in_view)
-	t.eq(st.n_nc_view, in_view)
+	t.ok(in_view >= 60 and in_view <= #recs - 60, "records in view: " .. in_view)
+	t.eq(#calls_of(e, "text"), in_view, "a number drawn for each record in view")
 	t.ok(record_checks > 0)
-	t.eq(st.n_frustum_checks, 2 * record_checks, "the candidates in reach are counted as the records are")
+	t.eq(st.n_frustum_checks, record_checks, "no check for a candidate")
 	t.eq(st.n_frustum_mismatches, 0)
 end)
 
-test("a numbered candidate looks its head node up once and costs 2 or 5 engine calls", function(t)
-	local Draw, st, e, env = new_draw(t)
-	local near = member(e, env, 0, 10, 2)
-	local behind = member(e, env, 0, -5, 2)
-	local counts = e.counts
+-- Two enemies with the same random numbers: one stays in view and is drawn in every frame, the other is in and out of it,
+-- transparent, no longer ALIVE or a numbered candidate for random stretches. After every frame their lists are the same,
+-- field by field, so the other's count down once a frame, no more and no less, also in the frames in which it changes; and
+-- when both are drawn, so are their texts, but for the place. The pool gets every number back. Used by the planted
+-- defects below as well.
+local function check_countdown(t, sources)
+	local rng = 20261227
 
-	draw_texts(Draw, st, e, {}, 0, { near, behind })
-	t.eq(counts["Unit.has_node"], 2)
+	local function random(n)
+		rng = rng * 16807 % 2147483647
 
-	for name in pairs(counts) do
-		counts[name] = nil
+		return rng % n + 1
 	end
 
-	draw_texts(Draw, st, e, {}, 0, { near, behind })
+	local ways = #NOT_DRAWN + 1
+	local reached, returns, crits, gone_away = {}, 0, 0, 0
 
-	local total = 0
+	for fight = 1, 60 do
+		local Draw, st, e, env = new_draw(t, sources)
+		local specs = {}
 
-	for _, n in pairs(counts) do
-		total = total + n
+		st.nearest = fight % 2 == 0
+
+		for i = 1, random(5) do
+			local crit = random(4) == 1
+
+			specs[i] = { value = random(300), time = (random(301) - 1) / 100, etime = (random(26) - 1) / 100, expanding = crit or random(2) == 1,
+				shrink = random(2) == 1, ws = random(3) == 1, crit = crit }
+			crits = crits + (crit and 1 or 0)
+		end
+
+		local stays, other = give(e, record(env, -2, 10, 2), specs), give(e, record(env, 2, 10, 2), specs)
+		local unit = other.unit
+		local way, left = false, 10
+
+		for frame = 1, 200 do
+			local where = "fight " .. fight .. ", frame " .. frame
+
+			if left == 0 then
+				-- Every other stretch it is in view.
+				way = not way and random(ways) or false
+				left = random(40)
+				returns = returns + (not way and other.n_num > 0 and 1 or 0)
+			end
+
+			left = left - 1
+
+			local case = way and NOT_DRAWN[way] or {}
+			local candidate = way == ways
+
+			unit.x, unit.y = case.place and case.place[1] or 2, case.place and case.place[2] or 10
+			env.G.ALIVE[unit] = not case.gone or nil
+			other.vis, other.alpha, other.bar_on = 1, 1, true
+
+			for name, value in pairs(case.fields or candidate and { vis = 0, alpha = 0, bar_on = false } or {}) do
+				other[name] = value
+			end
+
+			local before = other.n_num
+			local dt = (random(28) + 4) / 1000
+
+			draw_texts(Draw, st, e, candidate and { stays } or { stays, other }, dt, candidate and { other } or {})
+			t.eq(other.n_num, stays.n_num, where)
+			reached[way or 0] = true
+			gone_away = gone_away + (way and before - other.n_num or 0)
+
+			local a, b = numbers_of(stays), numbers_of(other)
+
+			for i = 1, #a do
+				t.same({ b[i].value, b[i].time, b[i].etime, b[i].expanding, b[i].shrink, b[i].ws, b[i].crit },
+					{ a[i].value, a[i].time, a[i].etime, a[i].expanding, a[i].shrink, a[i].ws, a[i].crit }, where .. ": number " .. i)
+			end
+
+			local texts = calls_of(e, "text")
+
+			t.eq(#texts, way and before or 2 * before, where .. ": texts")
+
+			for i = 1, way and 0 or before do
+				local first, second = texts[i], texts[before + i]
+
+				t.same({ second.text, second.font_size, second.color }, { first.text, first.font_size, first.color }, where)
+			end
+		end
+
+		t.eq(stays.n_num, 0, "all ran out")
+		t.eq(e.pool.n_live, 0)
+		t.eq(e.pool.n_free, e.pool.n_created, "every number is back in the pool")
 	end
 
-	-- 6 for the camera; in view 5 (position and its elements, the anchor, the pixel and its
-	-- elements), behind the camera 2.
-	t.eq(total, 6 + 5 + 2)
-	t.eq(counts["Unit.has_node"], nil)
-	t.eq(near.node, 7)
+	for way = 0, ways do
+		t.ok(reached[way], "reached: " .. way)
+	end
+
+	t.ok(returns > 20 and crits > 20 and gone_away > 20, "drawn again " .. returns .. ", critical " .. crits ..
+		", run out unseen " .. gone_away)
+end
+
+test("numbers out of view are as old as in view, in every frame, and drawn again as if never away", function(t)
+	check_countdown(t)
+end)
+
+test("back in view after more than 3 s nothing is left of the numbers, back earlier each has the rest of its time, at its plain size", function(t)
+	for _, nearest in ipairs({ false, true }) do
+		local Draw, st, e, env = new_draw(t)
+		-- A hit in the frame in which the enemy leaves the view: its number has not popped in yet.
+		local new = { value = 50, time = 0, etime = 0, expanding = true }
+		local rec = give(e, record(env, 0, 10, 2), { new })
+		local crit = give(e, record(env, 1, 10, 2), { { value = 70, time = 0, etime = 0, expanding = true, crit = true } })
+
+		st.nearest = nearest
+
+		-- 64 frames a second, so 3 s are exact: 192 frames.
+		local function frames(count, y)
+			rec.unit.y, crit.unit.y = y, y
+
+			for _ = 1, count do
+				draw_texts(Draw, st, e, { rec, crit }, 1 / 64)
+			end
+		end
+
+		frames(96, -5)
+		t.eq(#calls_of(e, "text"), 0)
+		frames(1, 10)
+
+		local texts = calls_of(e, "text")
+
+		t.eq(#texts, 2)
+		t.near(texts[1].font_size, 17 * 1.2, 1e-12, "no bonus: it does not pop in when it comes back")
+		t.near(texts[2].font_size, 17 * 1.5, 1e-12, "nor does a critical one")
+		-- The other half of its time: drawn once more in the frame in which it is over, then gone.
+		frames(95, 10)
+		t.eq(rec.n_num + crit.n_num, 2)
+		frames(1, 10)
+		t.eq(#calls_of(e, "text"), 2)
+		t.eq(rec.n_num + crit.n_num, 0)
+		frames(1, 10)
+		t.eq(#calls_of(e, "text"), 0)
+
+		-- Away for longer than its time.
+		give(e, rec, { new, new })
+		frames(193, 30)
+		t.eq(rec.n_num, 0, "run out beyond 25 m")
+		t.eq(e.pool.n_live, 0)
+		frames(1, 10)
+		t.eq(#calls_of(e, "text"), 0, "no old number")
+	end
+end)
+
+-- Each { name, text, planted text, check }: HealthbarsDraw.lua with it must fail the check.
+test("planted defects of the numbers' countdown each fail the checks", function(t)
+	local path = MOD_DIR .. "HealthbarsDraw.lua"
+	local file = assert(io.open(t.root .. path, "rb"))
+	local text = file:read("*a"):gsub("\r\n", "\n")
+
+	file:close()
+
+	local shows = "\t\tif e.vis > 0 and (e.bar_on or n_num > 0 or text and (e.dps_text or e.label) or grid and e.g_n > 0) then\n"
+	local count = "\t\tif n_num > 0 and not (A > 0) then\n"
+	local member_count = "\t\t\tnumbers(numc[i], dt)\n"
+	local DEFECTS = {
+		{ "a record placed for its numbers alone", shows, "\t\tif n_num > 0 or" .. shows:sub(5), check_engine_calls },
+		{ "a candidate placed", member_count, "\t\t\tst.Unit_world_position(numc[i].unit, 1)\n" .. member_count, check_engine_calls },
+		{ "numbers that stand still out of view", count, "\t\tif n_num > 0 and in_view and not (A > 0) then\n", check_countdown },
+		{ "numbers that stand still in view when not drawn", count, "\t\tif n_num > 0 and not in_view then\n", check_countdown },
+		{ "numbers that stand still for a record without a window", count,
+			"\t\tif n_num > 0 and e.vis > 0 and not (A > 0) then\n", check_countdown },
+		{ "numbers that stand still once the unit is no longer ALIVE", count,
+			"\t\tif n_num > 0 and alive[e.unit] and not (A > 0) then\n", check_countdown },
+		{ "drawn numbers counted down twice", count, "\t\tif n_num > 0 then\n", check_countdown },
+		{ "candidates' numbers that stand still", member_count, "", check_countdown },
+		{ "candidates' numbers counted down twice", member_count, member_count .. member_count, check_countdown },
+	}
+
+	for i = 1, #DEFECTS do
+		local name, old, new, check = DEFECTS[i][1], DEFECTS[i][2], DEFECTS[i][3], DEFECTS[i][4]
+		local first = text:find(old, 1, true)
+
+		t.ok(first and not text:find(old, first + 1, true), name .. ": the defect's text is in the file once")
+
+		local ok, err = pcall(check, t, { [path] = text:sub(1, first - 1) .. new .. text:sub(first + #old) })
+
+		t.ok(not ok and tostring(err):find("expected") ~= nil, name .. ": a check fails: " .. tostring(err))
+	end
 end)
 
 test("a numbered candidate's last number goes back to the pool in the frame it runs out; nothing without texts", function(t)
@@ -1494,7 +1725,6 @@ test("a numbered candidate's last number goes back to the pool in the frame it r
 	Draw.draw(st, {}, 0, e.camera, renderer(), settings(), 0.01, nil, { candidate }, 1)
 	Draw.draw(st, {}, 0, e.camera, renderer(), settings(), 0.01, true, { candidate }, 0)
 	t.eq(candidate.n_num, 1)
-	t.eq(e.counts["Unit.world_position"], nil)
 
 	draw_texts(Draw, st, e, {}, 0.01, { candidate })
 	t.eq(candidate.n_num, 0)
@@ -1502,11 +1732,10 @@ test("a numbered candidate's last number goes back to the pool in the frame it r
 	t.eq(e.pool.n_live, 0)
 	t.eq(e.pool.n_free + e.pool.n_live, e.pool.n_created)
 
-	-- A list member with no numbers left is not placed.
-	e.counts["Unit.world_position"] = nil
+	-- A list member with no numbers left changes nothing.
 	draw_texts(Draw, st, e, {}, 0.01, { candidate })
-	t.eq(e.counts["Unit.world_position"], nil)
-	t.eq(candidate.in_view, false)
+	t.eq(candidate.n_num, 0)
+	t.eq(e.pool.n_free, e.pool.n_created)
 end)
 
 -- ---------------------------------------------------------------------------
@@ -2589,7 +2818,7 @@ local function distance_sq(e, template, rec)
 	return x * x + y * y + z * z
 end
 
-local SCENE_COUNTERS = { "n_drawn", "n_bars", "n_texts", "n_dps", "n_nc_view", "n_seen", "n_grid_records", "n_grid_icons",
+local SCENE_COUNTERS = { "n_drawn", "n_bars", "n_texts", "n_dps", "n_seen", "n_grid_records", "n_grid_icons",
 	"n_grid_texts", "n_grid_glyphs", "n_frustum_checks", "n_frustum_mismatches" }
 
 -- A fight of random healthbars in a draw state of its own, with the nearest on top or not: the same seed gives
@@ -3550,7 +3779,7 @@ test("the nearest on top: the list holds the records drawn, each once, as they a
 	t.same(frame({ b }, { b }, "and the one after"), { 6 })
 end)
 
-test("the nearest on top: every record's numbers advance once a frame, drawn, transparent or a candidate's", function(t)
+test("the nearest on top: every record's numbers count down once a frame, drawn, transparent, out of view or a candidate's", function(t)
 	local Draw, st, e, env = new_text_draw(t)
 	local specs = { { value = 5, time = 0.4 }, { value = 6, time = 0.1, etime = 0.02, expanding = true } }
 	local drawn = give(e, record(env, 0, 10, 2), specs)
@@ -3565,15 +3794,13 @@ test("the nearest on top: every record's numbers advance once a frame, drawn, tr
 		draw_texts(Draw, st, e, { away, drawn, transparent, text_only }, 0.01, { candidate })
 		t.eq(st.n_texts, 4)
 
-		for name, rec in pairs({ drawn = drawn, text_only = text_only, transparent = transparent, candidate = candidate }) do
+		for name, rec in pairs({ drawn = drawn, text_only = text_only, transparent = transparent, away = away, candidate = candidate }) do
 			local newest, older = numbers_of(rec)[1], numbers_of(rec)[2]
 
 			t.near(newest.time, 0.1 + 0.01 * frame, 1e-12, name .. ", frame " .. frame)
 			t.near(newest.etime, 0.02 + 0.01 * frame, 1e-12, name .. ": its growth, frame " .. frame)
 			t.near(older.time, 0.4 + 0.01 * frame, 1e-12, name .. ": the older one, frame " .. frame)
 		end
-
-		t.eq(numbers_of(away)[1].time, 0.1, "out of view")
 	end
 
 	-- Run out: drawn once more, then gone.
@@ -3759,8 +3986,8 @@ test("drawing allocates nothing per frame", function(t)
 
 	-- With texts: every record has damage numbers in every state (expanding, shrinking, critical,
 	-- weak spot, running out), a third of them with the bar off, a quarter a DPS report, four in five
-	-- a label, and 40 numbered candidates, half in view and half behind the camera. A list that ran
-	-- out gets new numbers from the pool.
+	-- a label; and of the records with numbers every tenth goes behind the camera and every tenth has its window over, whose
+	-- numbers only count down, as those of 40 numbered candidates do. A list that ran out gets new numbers from the pool.
 	deps.Gui2_slug_text = function()
 		draws = draws + 1
 	end
@@ -3779,23 +4006,34 @@ test("drawing allocates nothing per frame", function(t)
 		recs[i].dps_text = i % 4 == 0 and i .. " DPS" or false
 		recs[i].label = i % 5 ~= 0 and "Flak Armour" or false
 		give(e, recs[i], specs)
+
+		if i % 10 == 0 then
+			recs[i].unit.y = -9
+		elseif i % 10 == 5 then
+			recs[i].vis, recs[i].alpha = 0, 0
+		end
 	end
 
 	for i = 1, 40 do
 		numc[i] = member(e, env, (i - 20) * 0.1, i % 2 == 0 and 9 or -9, 2, specs)
 	end
 
+	-- How often the numbers ran out of a record that is not drawn, and of a candidate.
+	local unseen_out, member_out = 0, 0
+
 	local function text_frames(count)
 		for _ = 1, count do
 			for i = 1, 80 do
 				if recs[i].n_num == 0 then
 					give(e, recs[i], specs)
+					unseen_out = unseen_out + (i % 5 == 0 and 1 or 0)
 				end
 			end
 
 			for i = 1, 40 do
 				if numc[i].n_num == 0 then
 					give(e, numc[i], specs)
+					member_out = member_out + 1
 				end
 			end
 
@@ -3812,12 +4050,14 @@ test("drawing allocates nothing per frame", function(t)
 	local created = e.pool.n_created
 
 	before = collectgarbage("count")
+	unseen_out, member_out = 0, 0
 	text_frames(1000)
 	after = collectgarbage("count")
 	collectgarbage("restart")
 	t.ok(st.n_texts > 100, "texts were drawn: " .. st.n_texts)
 	t.ok(st.n_dps > 10, "DPS reports were drawn: " .. st.n_dps)
-	t.eq(st.n_nc_view, 20, "the candidates in front of the camera")
+	-- 3 s a list, over 16.7 s of frames.
+	t.ok(unseen_out >= 16 * 5 and member_out >= 40 * 5, "lists run out unseen: " .. unseen_out .. ", candidates' " .. member_out)
 	t.eq(e.pool.n_created, created, "no number made in the measured frames")
 	t.eq((after - before) * 1024, 0, "bytes allocated in 1,000 frames with texts")
 
@@ -4058,13 +4298,13 @@ test("parity.lua --texts: the damage numbers, DPS reports and labels are the wor
 
 	-- Every counted state was reached.
 	for _, name in ipairs({ "numbers", "crit", "weakspot", "expand", "shrink", "below_zero", "removal", "order8",
-		"text_only", "transparent_in_view", "numbered", "numbered_in_view", "capped_frames", "dps", "dps_total",
+		"text_only", "transparent_in_view", "out_of_view", "numbered", "numbered_out_of_view", "capped_frames", "dps", "dps_total",
 		"dps_alone", "dps_ended", "post_kill_bars", "labels", "labels_armour", "labels_name", "labels_super_armour",
 		"labels_spaced", "labels_none", "labels_only" }) do
 		t.ok(count(name) > 0, name .. ": " .. line)
 	end
 
-	t.ok(count("numbered") > count("numbered_in_view"), "numbered candidates out of view too: " .. line)
+	t.ok(count("numbered") > count("numbered_out_of_view"), "numbered candidates in view too: " .. line)
 end)
 
 -- The healthbars' width (healthbar_width_scale): the marker file built that wide against Path R's draw with

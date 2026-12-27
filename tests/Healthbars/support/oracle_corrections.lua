@@ -20,9 +20,10 @@
 -- and an estimate on both without the buff's ticks (the methods-only buffs). The pair runs the
 -- default buff extension, a host.
 --
--- 998ccc2's marker file, which test_r_parity.lua's twin runs beside Path R, has a list of its own
--- (MARKER_LIST, in the same form; its `scenarios` name the twin's cases), applied the same way:
--- Corrections.marker_text. The status parity pair does not need it: both its sides are markers.
+-- MARKER_LIST holds the same for 998ccc2's marker file (fixtures/legacy/HealthbarMarker_998ccc2.lua), which the twin of
+-- test_r_parity.lua and the bench's parity.lua --texts run against Path R. There `scenarios` names the twin's scripted
+-- cases, separated by commas, each of which shows that the correction is needed. The status parity pair does not need it:
+-- both its sides are markers.
 
 local Corrections = {}
 
@@ -461,18 +462,29 @@ Corrections.LIST = {
 }
 
 Corrections.MARKER_LIST = {
-	-- The fade waits for the window: while it is open the healthbar shows in full, also after the last
+	-- Increment 19: the fade waits for the window. While it is open the healthbar shows in full, also after the last
 	-- indicator's end and after a hit during the fade-out, where the marker's fade ran on under the open
 	-- window and the healthbar then jumped back to full strength.
 	{
 		name = "fade_after_window",
-		commit = "blink",
+		commit = "19",
 		scenarios = "appear_change_end, fade_refilled",
 		edits = { {
 			"\t\t\tif not content.visibility_delay then\n" ..
 				"\t\t\t\tcontent.fade_delay = dns.fade_delay\n" ..
 				"\t\t\tend\n",
 			"\t\t\tcontent.fade_delay = not content.visibility_delay and dns.fade_delay or nil -- none under an open window\n",
+		} },
+	},
+	-- Increment 19: damage numbers count down whether they are drawn or not, where the marker's stood still while it was
+	-- out of view (marker.draw false). marker.hb_no_draw is the twin's: a frame in which nothing is drawn at all.
+	{
+		name = "numbers_out_of_view",
+		commit = "19",
+		scenarios = "out_of_view",
+		edits = { {
+			"\tif transparent and marker.draw then\n",
+			"\tif (transparent or not marker.draw) and not marker.hb_no_draw then -- increment 19\n",
 		} },
 	},
 }
@@ -524,7 +536,7 @@ function Corrections.text(t, skip)
 	return Corrections.apply(t, mutants(t).text(t, Corrections.LEGACY_PATH), Corrections.LIST, skip)
 end
 
--- The text of 998ccc2's marker file (LF line ends) with every correction of its own list but `skip`.
+-- 998ccc2's marker file's text (LF line ends) with every correction of its own but `skip`.
 function Corrections.marker_text(t, skip)
 	return Corrections.apply(t, mutants(t).text(t, Corrections.MARKER_PATH), Corrections.MARKER_LIST, skip)
 end

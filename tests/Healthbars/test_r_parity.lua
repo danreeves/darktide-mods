@@ -9,11 +9,12 @@
 -- ghost, background, end cap, shield) whether it is drawn and where. HealthbarMarker.lua below is
 -- that frozen copy.
 --
--- One rule is Path R's own: while the 5 s window is open the healthbar shows in full, and it fades only
--- once nothing keeps it any more. The marker faded under an open window too, after its last indicator's
--- end and on through a hit, and then jumped back. So it runs with that rule put into its text in memory
--- (support/oracle_corrections.lua's marker list); two tests run it as frozen, and show that the
--- correction is needed and that a healthbar goes in the same frame either way.
+-- Two rules are Path R's own, and the marker runs with both put into its text in memory
+-- (support/oracle_corrections.lua's MARKER_LIST). While the 5 s window is open the healthbar shows in
+-- full, and it fades only once nothing keeps it any more; the marker faded under an open window too,
+-- after its last indicator's end and on through a hit, and then jumped back. And damage numbers count
+-- down out of view as well, where the marker's stood still. Some tests run the marker without a
+-- correction, and show that it is needed and that a healthbar goes in the same frame either way.
 --
 -- Both sides get the same health, shield, line of sight, deaths and frame times (dt between
 -- 1/144 and 1/30 s, seeded). Hits come with attack reports through a ring like
@@ -28,7 +29,8 @@
 -- The texts too: after the update, the marker's logic pass runs as the world-marker element's draw
 -- runs it (support/marker_driver.lua's draw_logic), and Path R's own draw (HealthbarsDraw.lua, with
 -- support/draw_stubs.lua's engine stand-ins) runs over the records and the numbered candidates, so
--- whether a number is drawn, only advanced or frozen is each side's own decision. The enemy stands
+-- whether a number is drawn or only counts down is each side's own decision. Numbers stand still in a
+-- frame that draws nothing at all (Twin:without_draw) and while the HUD is hidden. The enemy stands
 -- 5 m ahead of the camera, on the screen's centre at a distance fade of 1, or 5 m behind it while
 -- off screen (the marker's marker.draw false). Every frame the number lists are compared field by
 -- field, num_next against add_on_next_number, and every text drawn, damage numbers, DPS reports and
@@ -76,6 +78,19 @@ local PIXEL_X, PIXEL_Y = 960, 540
 local Twin = {}
 Twin.__index = Twin
 
+-- The marker file's text with its intended differences but `skip` (support/oracle_corrections.lua), made once each.
+local marker_texts = {}
+
+local function marker_text(t, skip)
+	local key = skip or ""
+
+	if not marker_texts[key] then
+		marker_texts[key] = dofile(t.root .. "tests/Healthbars/support/oracle_corrections.lua").marker_text(t, skip)
+	end
+
+	return marker_texts[key]
+end
+
 -- Path R's own poll phases: a counter with the status engine's formula and schedule switch
 -- (HealthbarsStatus.lua's Status.next_phase). Path R updates before the marker in a twin frame, so on
 -- the engine's one counter the record would take the k-th phase and the marker the next; with its own,
@@ -99,35 +114,28 @@ local function phase_counter(Status)
 end
 
 -- options: settings, features, full_debug, shield = { health, max }, seed, client (a client's
--- records and colours), sources (Env.new's: text that runs instead of a mod file), breed (default
+-- records and colours), sources (Env.new's: text that runs instead of a mod file), skip_correction (the name of an
+-- intended difference that the marker file runs without), breed (default
 -- BREED), fake (a buff extension, support/fake_buff_extension.lua, the unit's on both sides; it
 -- updates at the start of every frame), mode ("state": only the DoT and debuff indicators' states and
 -- slots are compared, not the visibility and the texts, for a twin whose extra markers the draw
 -- stand-ins do not place), no_buffs (the unit starts without the fake), damage (taken before the
 -- marker exists), max_health, bar_width (the marker's bars this wide, in UI units, instead of 120; Path R
 -- keeps the mod's own template and gets the width from its setting alone), apart (no comparison until
--- the test ends it: the marker has the width Path R only gets later), own_fade (the marker's file as frozen,
--- without Path R's rule for the fade), count_blinks (with own_fade: the frames in which the marker faded
--- under an open window are counted in twin.blinks and checked by Twin:blinked, all others compared as ever).
+-- the test ends it: the marker has the width Path R only gets later), count_blinks (with skip_correction
+-- "fade_after_window": the frames in which the marker faded under an open window are counted in twin.blinks and
+-- checked by Twin:blinked, all others compared as ever).
 -- The records poll the indicators and keep records visible through them, as the runtime's do (polls_status,
 -- draws_status).
-local marker_text
-
 local function new_twin(t, options)
 	t.need_game_source()
 
 	local Driver = dofile(t.root .. "tests/Healthbars/support/marker_driver.lua")
-	local sources = options.sources
+	local sources = { [MARKER_PATH] = marker_text(t, options.skip_correction) }
 
-	if not options.own_fade then
-		marker_text = marker_text or
-			dofile(t.root .. "tests/Healthbars/support/oracle_corrections.lua").marker_text(t)
-		sources = { [MARKER_PATH] = marker_text }
-
-		for path, text in pairs(options.sources or {}) do
-			t.ok(path ~= MARKER_PATH, "a test's own marker text would lack the correction")
-			sources[path] = text
-		end
+	for path, text in pairs(options.sources or {}) do
+		t.ok(path ~= MARKER_PATH, "a test's own marker text would lack the corrections")
+		sources[path] = text
 	end
 
 	local d = Driver.new(t, {
@@ -285,6 +293,8 @@ local function new_twin(t, options)
 		bar_width = options.bar_width or 120,
 		-- The unit left the game: its marker runs no update any more.
 		gone = false,
+		-- Nothing is drawn in these frames (Twin:without_draw).
+		no_draw = false,
 		-- What the status comparison covered: frames with a state on both sides, with an indicator,
 		-- with slots, due polls of the record, and frames in which the marker had a state and Path R no
 		-- entry (I2: Path R let a one-shot kill go; or the marker's last update after its breed went
@@ -305,10 +315,10 @@ local function new_twin(t, options)
 		-- Frames in which each pass was drawn, so a test can show the comparison covered it.
 		drawn = { bar = 0, ghost_bar = 0, background = 0, shield_bar = 0, bar_end = 0, hidden_after_kill = 0 },
 		-- What the number comparison covered: numbers drawn, by colour and state, frames in which
-		-- numbers only advanced (in view, not drawn) or stayed frozen (out of view or hidden), and
+		-- numbers only counted down, in view or out of it, or stood still (nothing drawn at all), and
 		-- frames with a numbered candidate.
 		numbers = {
-			drawn = 0, crit = 0, weakspot = 0, merged = 0, shrinking = 0, advanced = 0, frozen = 0, numbered = 0,
+			drawn = 0, crit = 0, weakspot = 0, merged = 0, shrinking = 0, advanced = 0, out_of_view = 0, held = 0, numbered = 0,
 			removed = 0, dps = 0, labels = 0, super_armour = 0, names = 0,
 		},
 	}, Twin)
@@ -716,9 +726,16 @@ function Twin:frame(dt)
 	local stubs = self.stubs
 
 	stubs.draws = {}
-	self.Draw.draw(self.drawing, self.st.recs, self.st.n_recs, stubs.camera, self.renderer, self.render_settings, dt,
-		self.st.cfg.text, self.st.numc, self.st.n_numc)
-	d:draw_logic(dt, PIXEL_X, PIXEL_Y, 0)
+
+	if self.no_draw then
+		for i = #d.texts, 1, -1 do
+			d.texts[i] = nil
+		end
+	else
+		self.Draw.draw(self.drawing, self.st.recs, self.st.n_recs, stubs.camera, self.renderer, self.render_settings, dt,
+			self.st.cfg.text, self.st.numc, self.st.n_numc)
+		d:draw_logic(dt, PIXEL_X, PIXEL_Y, 0)
+	end
 
 	if not self.apart and not (self.count_blinks and self:blinked()) then
 		self:compare()
@@ -757,6 +774,19 @@ function Twin:offscreen(seconds, behind)
 	self:go_off_screen(behind)
 	self:run(seconds)
 	self:come_back()
+end
+
+-- `seconds` in which the records are updated and nothing is drawn, as in HealthbarsRuntime.lua while the HUD has no
+-- camera: no number counts down. Only so does a number outlive its record's window, fade and quiet second.
+function Twin:set_no_draw(on)
+	self.no_draw = on
+	self.d.marker.hb_no_draw = on or nil
+end
+
+function Twin:without_draw(seconds)
+	self:set_no_draw(true)
+	self:run(seconds)
+	self:set_no_draw(false)
 end
 
 -- The HUD hides the element for `seconds`: neither side updates or draws, the time goes on.
@@ -892,10 +922,12 @@ function Twin:compare_numbers()
 	end
 
 	if #list > 0 and numbers_drawn == 0 then
-		if d.marker.draw then
+		if self.no_draw then
+			counts.held = counts.held + 1
+		elseif d.marker.draw then
 			counts.advanced = counts.advanced + 1
 		else
-			counts.frozen = counts.frozen + 1
+			counts.out_of_view = counts.out_of_view + 1
 		end
 	end
 end
@@ -1313,20 +1345,36 @@ local function numbers_twin(t, options)
 	return new_twin(t, options)
 end
 
--- Goes off the screen until the record is a numbered candidate (its window, fade and quiet second
--- are over), and stays off `extra` seconds more.
-local function demote_off_screen(twin, extra)
+-- Draws nothing until the record is a numbered candidate (its window, fade and quiet second are over), and for `extra`
+-- seconds more. Its numbers are as old as before.
+local function demote_without_draw(twin, extra)
 	local t = twin.t_
 
-	twin:go_off_screen()
+	twin:set_no_draw(true)
 	twin:run_until(function()
 		local e = twin:entry()
 
 		return e and e.state == twin.Records.CAND
 	end, 9)
 	twin:run(extra or 0)
-	twin:come_back()
+	twin:set_no_draw(false)
 	t.ok(twin:entry().ni > 0, "a numbered candidate")
+end
+
+-- Runs until condition() holds, 9 s at most, and checks that the entry's newest number, which nothing merges into and
+-- which does not run out meanwhile, grows older by the frame's time in each frame.
+local function count_down(twin, condition, what)
+	local t = twin.t_
+	local number = twin:entry().num_head
+	local stop = twin.d.t + 9
+
+	repeat
+		local time, now = number.time, twin.d.t
+
+		twin:frame()
+		t.near(number.time, time + (twin.d.t - now), 1e-9, what .. ": once a frame")
+		t.ok(twin.d.t < stop, what .. ": not reached in time")
+	until condition(number)
 end
 
 -- The scripted cases, each run on the host and a client; a planted defect runs some of them again.
@@ -1445,55 +1493,206 @@ CASES.switches = function(t, client)
 	return twin
 end
 
--- Numbers frozen off the screen and while the HUD is hidden, back in view as they were.
-CASES.frozen = function(t, client)
+-- Numbers count down off the screen and behind the camera as in view, and stand still only while the HUD is hidden. Back
+-- in view within its 3 s a number is drawn for the rest of them; back later nothing is left.
+CASES.out_of_view = function(t, client)
 	local twin = numbers_twin(t, { client = client, seed = 36 })
+	local counts = twin.numbers
 
 	twin:run(0.2)
+
+	local start = twin.d.t
+
 	twin:hit(100)
 	twin:run(0.5)
-	twin:offscreen(1)
-	twin:offscreen(1, true)
-	t.ok(twin.numbers.frozen > 0, "frozen frames")
-	twin:run(0.5)
+
+	local drawn = counts.drawn
+	local number = twin:entry().num_head
+
+	twin:offscreen(0.7)
+	twin:offscreen(0.7, true)
+	t.eq(counts.drawn, drawn, "not drawn out of view")
+	t.ok(counts.out_of_view > 0, "frames out of view")
+	t.eq(twin:entry().num_head, number)
+	t.near(number.time, twin.d.t - start, 1e-9, "as old as the time since its hit")
+	t.eq(number.expanding, false, "it popped in long ago")
+	twin:frame()
+	t.eq(counts.drawn, drawn + 1, "drawn again")
+
+	local time = number.time
+
 	twin:hidden(2)
+	t.eq(number.time, time, "a hidden HUD's numbers stand still")
+	twin:run_until(function()
+		return twin:entry().n_num == 0
+	end, 2)
+	t.ok(twin.d.t - start - 2 >= 3 and twin.d.t - start - 2 < 3.1, "gone 3 s of shown HUD after the hit")
+
+	-- A critical number and one after it, both gone when the enemy comes back.
+	twin:hit(40, { crit = true })
+	twin:frame()
+	twin:hit(30)
+	twin:run(0.2)
+	drawn = counts.drawn
+	twin:offscreen(3.1)
+	t.eq(twin:entry().n_num, 0, "run out off the screen")
 	twin:run(0.5)
+	t.eq(counts.drawn, drawn, "no old number")
 	twin:hit(40)
-	twin:run(3)
+	twin:run(3.2)
+	t.eq(twin:entry().n_num, 0)
 
 	return twin
 end
 
--- A number frozen through a demotion, then 1.5 s in view (the marker advances it in its update, Path
--- R in the numbered candidates' draw), then a hit brings the record back with it.
-CASES.demotion = function(t, client)
-	local twin = numbers_twin(t, { client = client, seed = 37 })
+-- Hits that land out of view, one of them critical: each number's expand is over when the enemy comes back, so it is
+-- drawn at its plain size and doesn't pop in then.
+CASES.pop_in = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 51 })
+
+	twin:run(0.2)
+
+	for _, crit in ipairs({ false, true }) do
+		twin:go_off_screen()
+		twin:hit(50, { crit = crit })
+		twin:run(0.5)
+		twin:come_back()
+		t.eq(twin.numbers.drawn, 0, "not drawn yet")
+		twin:frame()
+
+		local texts = twin.stubs.draws
+
+		t.eq(texts[1].kind, "text")
+		t.near(texts[1].font_size, 17 * (crit and 1.5 or 1.2), 1e-9, "its plain size")
+		twin:run(3)
+		t.eq(twin:entry().n_num, 0)
+		twin.numbers.drawn = 0
+	end
+
+	return twin
+end
+
+-- A hit off the screen during the fade-out: back in view after a second the healthbar is in full, and the hit's number is
+-- drawn for the rest of its 3 s. Then number and window run out off the screen, and a hit after the fade shows both again.
+CASES.hit_in_fade_out_of_view = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 52 })
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:frame()
+
+	local e = twin:entry()
+
+	twin:run_until(function()
+		return e.vis < 0.5
+	end, 6)
+	t.ok(e.vis > 0 and e.n_num == 0, "halfway through the fade, the first number gone")
+	twin:go_off_screen()
+
+	local start, drawn = twin.d.t, twin.numbers.drawn
+
+	twin:hit(60)
+	twin:frame()
+	t.eq(e.vis, 1, "in full in the hit's frame, out of view too")
+	twin:run(1)
+	twin:come_back()
+	twin:frame()
+	t.eq(e.vis, 1)
+	t.eq(twin.numbers.drawn, drawn + 1, "its number is drawn")
+	t.near(e.num_head.time, twin.d.t - start, 1e-9, "as old as the time since the hit")
+	twin:run(1)
+	twin:offscreen(3.1)
+	t.ok(e.n_num == 0 and e.vis < 1, "its number and its window ran out off the screen")
+	twin:run_until(function()
+		return e.vis == 0
+	end, 0.4)
+	twin:hit(30)
+	twin:frame()
+	t.ok(e.vis == 1 and e.n_num == 1, "in full again with a new number")
+	twin:run(3.2)
+	t.eq(e.n_num, 0)
+
+	return twin
+end
+
+-- A dead enemy's numbers count down out of view and behind a wall as well, for its post-kill time.
+CASES.corpse_out_of_view = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 53, settings = { post_kill_display_duration = 8, show_dps = false } })
 
 	twin:run(0.2)
 	twin:hit(100)
 	twin:run(0.3)
-	demote_off_screen(twin, 0.5)
-	twin:run(1.5)
-	t.ok(twin.numbers.advanced > 0, "advanced in view, not drawn")
-	t.ok(twin:entry().n_num > 0, "still there after 1.5 s in view")
+	twin:kill()
+	twin:frame()
+
+	local number = twin:entry().num_head
+	local time, now = number.time, twin.d.t
+
+	twin:offscreen(0.6)
+	twin:offscreen(0.6, true)
+	twin:ray(true)
+	twin:run(0.6)
+	t.ok(twin:entry().dying and twin.d.widget.alpha_multiplier == 0, "a corpse behind a wall")
+	t.near(number.time, time + (twin.d.t - now), 1e-9, "as old as in view")
+	twin:ray(false)
+	twin:run_to_removal(10)
+
+	return twin
+end
+
+-- A number that is still there when its record becomes a candidate, which takes some seconds without a draw. The last
+-- frames before the demotion are drawn again: its number counts down once a frame as the record's, in the frame of the
+-- demotion and as the candidate's (the marker does it in its update, Path R from the draw's list), in view, off the
+-- screen and in the frames in which a hit brings the record back.
+CASES.demotion = function(t, client)
+	local twin = numbers_twin(t, { client = client, seed = 37 })
+	local Records = twin.Records
+
+	twin:run(0.2)
+	twin:hit(100)
+	twin:run(0.3)
+	twin:set_no_draw(true)
+	twin:run_until(function()
+		return twin:entry().quiet_t > 0.9
+	end, 9)
+	twin:set_no_draw(false)
+	t.ok(twin.numbers.held > 0, "stood still without a draw")
+	count_down(twin, function()
+		return twin:entry().state == Records.CAND
+	end, "to the demotion")
+	t.ok(twin:entry().ni > 0, "a numbered candidate")
+	count_down(twin, function(number)
+		return number.time > 1
+	end, "a candidate in view")
+	twin:go_off_screen()
+	count_down(twin, function(number)
+		return number.time > 1.5
+	end, "a candidate off the screen")
+	twin:come_back()
+	t.ok(twin.numbers.advanced > 0 and twin.numbers.out_of_view > 0, "in view, not drawn, and out of view")
+
+	local number = twin:entry().num_head
+	local time, now = number.time, twin.d.t
+
 	twin:hit(60)
 	twin:run(0.2)
-	t.eq(twin:entry().state, twin.Records.REC)
-	t.eq(twin:entry().n_num, 2, "the frozen number and the new one")
+	t.eq(twin:entry().state, Records.REC)
+	t.eq(twin:entry().n_num, 2, "the old number and the new one")
+	t.near(number.time, time + (twin.d.t - now), 1e-9, "once a frame over the promotion too")
 	twin:run(3)
 
 	return twin
 end
 
--- A frozen critical number through a demotion: num_next stays as add_on_next_number does, while a
--- candidate; the hit then starts a number of its own (the newest is 6.35 s old).
-CASES.frozen_crit = function(t, client)
+-- A critical number kept through a demotion: num_next stays as add_on_next_number does, while a
+-- candidate; the hit then starts a number of its own (the newest's hit was over 6 s ago).
+CASES.crit_through_demotion = function(t, client)
 	local twin = numbers_twin(t, { client = client, seed = 38 })
 
 	twin:run(0.2)
 	twin:hit(100, { crit = true })
 	twin:run(0.2)
-	demote_off_screen(twin, 1)
+	demote_without_draw(twin, 1)
 	t.eq(twin:entry().num_next, true)
 	twin:hit(30)
 	twin:run(0.5)
@@ -1503,17 +1702,18 @@ CASES.frozen_crit = function(t, client)
 	return twin
 end
 
--- A numbered candidate whose numbers run out in view, then a hit.
+-- A numbered candidate whose numbers run out, off the screen and in view, then a hit.
 CASES.expiry = function(t, client)
 	local twin = numbers_twin(t, { client = client, seed = 39 })
 
 	twin:run(0.2)
 	twin:hit(100)
 	twin:run(0.3)
-	demote_off_screen(twin)
+	demote_without_draw(twin)
+	twin:offscreen(1)
 	twin:run_until(function()
 		return twin:entry().n_num == 0
-	end, 4)
+	end, 1.8)
 	twin:frame()
 	t.eq(twin:entry().ni, 0, "off the list at the next update")
 	twin:hit(50)
@@ -1532,7 +1732,7 @@ CASES.off_on_member = function(t, client)
 	twin:run(0.3)
 	twin:hit(80, { crit = true })
 	twin:run(0.2)
-	demote_off_screen(twin)
+	demote_without_draw(twin)
 	twin:set("show_damage_numbers", false)
 	twin:run(0.2)
 	t.eq(twin:entry() and twin:entry().n_num or 0, 0)
@@ -1570,14 +1770,14 @@ CASES.expiry_under_crit = function(t, client)
 end
 
 -- A numbered candidate dies at post-kill 2 with DPS off: read at once, the kill number beside the
--- frozen ones.
+-- old one.
 CASES.member_death = function(t, client)
 	local twin = numbers_twin(t, { client = client, seed = 42, settings = { post_kill_display_duration = 2 } })
 
 	twin:run(0.2)
 	twin:hit(100)
 	twin:run(0.3)
-	demote_off_screen(twin)
+	demote_without_draw(twin)
 	twin:run(0.3)
 	twin:kill()
 	twin:frame()
@@ -1596,7 +1796,7 @@ CASES.member_events = function(t, client)
 	twin:run(0.2)
 	twin:hit(100)
 	twin:run(0.3)
-	demote_off_screen(twin)
+	demote_without_draw(twin)
 	twin:hidden(1.5)
 	twin:run(0.3)
 	twin:heal(50)
@@ -1604,7 +1804,7 @@ CASES.member_events = function(t, client)
 	twin:run(0.2)
 	t.eq(twin:entry().state, twin.Records.REC, "the heal brings it back")
 	twin:run(0.3)
-	demote_off_screen(twin)
+	demote_without_draw(twin)
 	twin:shield(60)
 	twin:report(0)
 	twin:run(0.2)
@@ -1667,7 +1867,7 @@ CASES.member_dps_kill = function(t, client)
 	twin:run(0.2)
 	twin:hit(100)
 	twin:run(0.3)
-	demote_off_screen(twin)
+	demote_without_draw(twin)
 	twin:run(0.3)
 	twin:kill()
 	twin:frame()
@@ -1696,7 +1896,7 @@ CASES.breed_toggle = function(t, client)
 	twin:run(0.2)
 	twin:hit(100)
 	twin:run(0.3)
-	demote_off_screen(twin)
+	demote_without_draw(twin)
 	twin:run(0.1)
 	twin:set_feature("enabled", false)
 	twin:frame()
@@ -1764,7 +1964,7 @@ CASES.labels = function(t, client)
 	twin:set("show_damage_numbers", true)
 	twin:hit(40, { zone = "head" })
 	twin:run(0.3)
-	demote_off_screen(twin)
+	demote_without_draw(twin)
 	twin:set_feature("info_label_content", "enemy_name")
 	twin:run(0.2)
 	twin:hit(30)
@@ -1795,7 +1995,7 @@ CASES.zone_shield = function(t, client)
 	twin:run(0.2)
 	twin:hit(100)
 	twin:run(0.3)
-	demote_off_screen(twin)
+	demote_without_draw(twin)
 
 	if not client then
 		twin.d:set_last_hit("teammate", "head", false)
@@ -1991,7 +2191,7 @@ tests[#tests + 1] = { "a numbered candidate killed with nothing to draw is relea
 	twin:run(0.2)
 	twin:hit(100)
 	twin:run(0.3)
-	demote_off_screen(twin)
+	demote_without_draw(twin)
 
 	local pool = twin.st.num_pool
 
@@ -2010,10 +2210,10 @@ tests[#tests + 1] = { "a numbered candidate killed with nothing to draw is relea
 	t.ok(#d.content.damage_numbers == 2 and d.widget.alpha_multiplier > 0, "the marker's flash")
 end }
 
--- Random fights with off-screen stretches: hits (some critical or on the head), heals and shield
--- changes with reports, quiet gaps and stretches of 0 to 10 s behind the camera, so records go back
+-- Random fights: hits (some critical or on the head), heals and shield changes with reports, quiet gaps, stretches of 0
+-- to 3 s off the screen or behind the camera, and of 0 to 10 s without a draw, so records go back
 -- to the candidates with their numbers. 100 on the host, 100 on a client.
-tests[#tests + 1] = { "random fights with numbers frozen, numbered candidates and records coming back match the marker", function(t)
+tests[#tests + 1] = { "random fights with numbers out of view, numbered candidates and records coming back match the marker", function(t)
 	t.need_game_source()
 
 	local rng = 777
@@ -2024,7 +2224,7 @@ tests[#tests + 1] = { "random fights with numbers frozen, numbered candidates an
 		return rng % n + 1
 	end
 
-	local numbered, merged, drawn = 0, 0, 0
+	local numbered, merged, drawn, out_of_view, held, back = 0, 0, 0, 0, 0, 0
 
 	for seed = 1, 200 do
 		local client = seed > 100
@@ -2034,7 +2234,7 @@ tests[#tests + 1] = { "random fights with numbers frozen, numbered candidates an
 			twin:run(0.2)
 
 			for _ = 1, 10 do
-				local op = random(6)
+				local op = random(7)
 
 				if op == 1 or op == 2 then
 					local roll = random(6)
@@ -2047,7 +2247,10 @@ tests[#tests + 1] = { "random fights with numbers frozen, numbered candidates an
 					twin:shield(random(100))
 					twin:report(0)
 				elseif op == 5 then
-					twin:offscreen(random(11) - 1)
+					twin:offscreen((random(7) - 1) * 0.5, random(2) == 1)
+					back = back + (twin:entry().n_num > 0 and 1 or 0)
+				elseif op == 6 then
+					twin:without_draw(random(11) - 1)
 				else
 					twin:run(random(8))
 				end
@@ -2063,6 +2266,8 @@ tests[#tests + 1] = { "random fights with numbers frozen, numbered candidates an
 			numbered = numbered + twin.st.n_numbered
 			merged = merged + twin.st.num_pool.n_merged
 			drawn = drawn + twin.numbers.drawn
+			out_of_view = out_of_view + twin.numbers.out_of_view
+			held = held + twin.numbers.held
 		end)
 
 		if not ok then
@@ -2073,6 +2278,8 @@ tests[#tests + 1] = { "random fights with numbers frozen, numbered candidates an
 	t.ok(numbered > 0, "demotions that kept numbers: " .. numbered)
 	t.ok(merged > 0, "merged numbers: " .. merged)
 	t.ok(drawn > 1000, "numbers drawn: " .. drawn)
+	t.ok(out_of_view > 1000 and held > 1000, "frames out of view: " .. out_of_view .. ", without a draw: " .. held)
+	t.ok(back > 10, "back in view with numbers left: " .. back)
 end }
 
 -- ---------------------------------------------------------------------------
@@ -3071,7 +3278,7 @@ VIS.corpse = function(t, client, sources)
 	return twin
 end
 
--- A numbered candidate (its numbers kept off the screen) that a debuff makes a record again: its
+-- A numbered candidate (a number kept through frames without a draw) that a debuff makes a record again: its
 -- numbers carry on as the record's and are drawn again.
 VIS.numbered = function(t, client, sources)
 	local twin = vis_twin(t, client, sources, {
@@ -3083,7 +3290,7 @@ VIS.numbered = function(t, client, sources)
 	twin:run(0.2)
 	twin:hit(100)
 	twin:run(0.3)
-	demote_off_screen(twin)
+	demote_without_draw(twin)
 
 	local drawn = twin.numbers.drawn
 
@@ -3227,13 +3434,14 @@ tests[#tests + 1] = { "random hits, heals, debuffs and their ends around the fad
 	end
 end }
 
--- Runs fn(...) with the marker's own fade in every twin it builds; with `count`, the frames in which it
--- faded under an open window are counted, not compared. Returns what pcall does.
-local function with_own_fade(count, fn, ...)
+-- Runs fn(...) without the intended difference `skip` of the marker's file in every twin it builds; with
+-- `count`, the frames in which the marker faded under an open window are counted, not compared. Returns what
+-- pcall does.
+local function without_correction(skip, count, fn, ...)
 	local original = new_twin
 
 	new_twin = function(t, options)
-		options.own_fade, options.count_blinks = true, count
+		options.skip_correction, options.count_blinks = skip, count
 
 		return original(t, options)
 	end
@@ -3244,6 +3452,37 @@ local function with_own_fade(count, fn, ...)
 
 	return ok, result
 end
+
+-- The same with the marker's own fade.
+local function with_own_fade(count, fn, ...)
+	return without_correction("fade_after_window", count, fn, ...)
+end
+
+-- 998ccc2's file on disk has none of them: each case runs again without the difference it shows.
+tests[#tests + 1] = { "each intended difference of the marker file applies exactly once and is needed: without it its cases fail", function(t)
+	t.need_game_source()
+
+	local Corrections = dofile(t.root .. "tests/Healthbars/support/oracle_corrections.lua")
+
+	t.eq(Corrections.MARKER_PATH, MARKER_PATH)
+
+	for _, correction in ipairs(Corrections.MARKER_LIST) do
+		local cases = 0
+
+		for name in correction.scenarios:gmatch("[%w_]+") do
+			cases = cases + 1
+
+			for _, client in ipairs({ false, true }) do
+				local ok, err = without_correction(correction.name, false, CASES[name] or VIS[name], t, client)
+
+				t.ok(not ok and tostring(err):find(": frame %d+ %(t = ") ~= nil, correction.name .. ", " .. name ..
+					": the twin's comparison fails without it: " .. tostring(err))
+			end
+		end
+
+		t.ok(cases > 0, correction.name .. ": a case that shows it")
+	end
+end }
 
 -- A hit whose window runs out, with nothing in its fade.
 local function plain_fade(t, client)
@@ -3257,7 +3496,7 @@ local function plain_fade(t, client)
 	return twin
 end
 
-tests[#tests + 1] = { "the correction of the marker's fade is needed for an indicator's end and for a hit or a kill during the fade-out, and nowhere else", function(t)
+tests[#tests + 1] = { "the correction of the marker's fade is needed for an indicator's end and for a hit, or a kill without a post-kill time, during the fade-out, and nowhere else", function(t)
 	t.need_game_source()
 
 	for _, client in ipairs({ false, true }) do
@@ -3278,7 +3517,7 @@ tests[#tests + 1] = { "the correction of the marker's fade is needed for an indi
 	end
 end }
 
--- Beside the marker as frozen, every frame is the same but those in which it fades under an open window: so
+-- Beside the marker with its own fade, every frame is the same but those in which it fades under an open window: so
 -- the window, and the frame in which the healthbar goes for good, are the marker's.
 tests[#tests + 1] = { "the healthbar goes in the same frame as the marker with its own fade; only the fades under an open window are gone", function(t)
 	t.need_game_source()
@@ -3413,7 +3652,7 @@ tests[#tests + 1] = { "the R3 twin fails for each planted defect of the indicato
 end }
 
 -- Planted defects: each { name, file, text, planted text, case } must make its case fail on the
--- host.
+-- host. The text is in its file once.
 local function check_defects(t, DEFECTS)
 	t.need_game_source()
 
@@ -3431,7 +3670,7 @@ local function check_defects(t, DEFECTS)
 		local text = source(file)
 		local first = text:find(old, 1, true)
 
-		t.ok(first, name .. ": the defect's text is in " .. file)
+		t.ok(first and not text:find(old, first + 1, true), name .. ": the defect's text is in " .. file .. " once")
 
 		if first then
 			local planted = text:sub(1, first - 1) .. new .. text:sub(first + #old)
@@ -3457,9 +3696,10 @@ tests[#tests + 1] = { "the number comparison fails for each planted defect of th
 	check_defects(t, {
 		{ "demote without the push", "HealthbarsRecords.lua",
 			"\tif e.n_num > 0 then\n\t\tpush_numc(st, e)\n", "\tif false then\n\t\tpush_numc(st, e)\n", "demotion" },
-		{ "members advanced out of view", "HealthbarsDraw.lua",
-			"\t\t\t\t\tif in_view then\n\t\t\t\t\t\tnumbers(e, dt)\n",
-			"\t\t\t\t\tnumbers(e, dt)\n\n\t\t\t\t\tif in_view then\n", "demotion" },
+		{ "candidates' numbers that stand still", "HealthbarsDraw.lua",
+			"\tif text and n_numc then\n", "\tif false then\n", "demotion" },
+		{ "candidates' numbers counted down twice a frame", "HealthbarsDraw.lua",
+			"\t\t\tnumbers(numc[i], dt)\n", "\t\t\tnumbers(numc[i], dt)\n\t\t\tnumbers(numc[i], dt)\n", "demotion" },
 		{ "promote without the removal", "HealthbarsRecords.lua",
 			"\tif e.ni > 0 then\n\t\tremove_numc(st, e)\n\tend\n\n\tif e.trev ~= st.cfg.rev then",
 			"\tif e.trev ~= st.cfg.rev then", "demotion" },
@@ -3471,6 +3711,26 @@ tests[#tests + 1] = { "the number comparison fails for each planted defect of th
 			"off_on_member" },
 		{ "NUM.drop resetting num_next", "HealthbarsNumbers.lua",
 			"\te.n_num = e.n_num - 1\n", "\te.n_num = e.n_num - 1\n\te.num_next = false\n", "expiry_under_crit" },
+	})
+end }
+
+tests[#tests + 1] = { "the number comparison fails for each planted defect of the countdown out of view", function(t)
+	check_defects(t, {
+		{ "records' numbers that stand still out of view", "HealthbarsDraw.lua",
+			"\t\tif n_num > 0 and not (A > 0) then\n", "\t\tif n_num > 0 and in_view and not (A > 0) then\n", "out_of_view" },
+		{ "drawn numbers counted down twice a frame", "HealthbarsDraw.lua",
+			"\t\tif n_num > 0 and not (A > 0) then\n", "\t\tif n_num > 0 then\n", "out_of_view" },
+		{ "numbers that count down only while the record is visible", "HealthbarsDraw.lua",
+			"\t\tif n_num > 0 and not (A > 0) then\n", "\t\tif n_num > 0 and e.vis > 0 and not (A > 0) then\n", "demotion" },
+		{ "a dead enemy's numbers that stand still while they are not drawn", "HealthbarsDraw.lua",
+			"\t\tif n_num > 0 and not (A > 0) then\n", "\t\tif n_num > 0 and not e.dying and not (A > 0) then\n",
+			"corpse_out_of_view" },
+		{ "an expand that waits for the number to be drawn", "HealthbarsDraw.lua",
+			"\t\t\t\tnode.etime = etime + dt\n\t\t\tend\n\t\tend\n\n\t\tif time >= 3 then\n\t\t\tf_num_drop(f_pool, e, prev, node)\n",
+			"\t\t\tend\n\t\tend\n\n\t\tif time >= 3 then\n\t\t\tf_num_drop(f_pool, e, prev, node)\n", "pop_in" },
+		{ "a number that stays when its time ran out unseen", "HealthbarsDraw.lua",
+			"\t\tif time >= 3 then\n\t\t\tf_num_drop(f_pool, e, prev, node)\n",
+			"\t\tif false then\n\t\t\tf_num_drop(f_pool, e, prev, node)\n", "out_of_view" },
 	})
 end }
 

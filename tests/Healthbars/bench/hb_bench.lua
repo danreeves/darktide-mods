@@ -88,7 +88,6 @@ local PROBES = {
 	"r_texts", -- texts drawn (dev_snapshot's texts_drawn)
 	"r_numbers", -- damage numbers live (numbers_live)
 	"r_numbered", -- numbered candidates (numbered_candidates)
-	"r_numbered_view", -- numbered candidates in view (numbered_in_view)
 	"r_dps", -- DPS reports drawn (dps_reports)
 	-- Path R's status counters after its draw (R3), only in recorded frames (sample_r_grid):
 	"r_grid_records", -- records whose status slots were drawn (dev_snapshot's grid_records)
@@ -1510,8 +1509,8 @@ end
 -- Path R's text counters for the frame (R2), from the Path R draw swap after its timed section,
 -- for its attached element only, and only while a block records: the frame boundary commits them
 -- with the frame. They are the runtime's own fields, which dev_snapshot copies as texts_drawn,
--- dps_reports, numbered_in_view, numbered_candidates and numbers_live
--- (Healthbars/scripts/mods/Healthbars/HealthbarsRuntime.lua:430-433, 494-496, 523, 526): read
+-- dps_reports, numbered_candidates and numbers_live
+-- (Healthbars/scripts/mods/Healthbars/HealthbarsRuntime.lua:553-554, 625-626, 656, 659): read
 -- directly, as dev_snapshot writes some thirty fields. Reads only, so nothing is allocated; 0 for a
 -- Healthbars without them.
 local function sample_r_texts(runtime)
@@ -1523,7 +1522,6 @@ local function sample_r_texts(runtime)
 
 	acc.r_texts = runtime.n_texts or 0
 	acc.r_dps = runtime.n_dps or 0
-	acc.r_numbered_view = runtime.n_nc_view or 0
 
 	local records = runtime.records
 	local pool = records and records.num_pool
@@ -2983,7 +2981,7 @@ local SCALE = {
 	upd = 1000, calc = 1000, fn = 1000, drw = 1000, boss = 1000, boss_upd = 1000, boss_drw = 1000, atk = 1000,
 	r_upd = 1000, r_drw = 1000, -- ms to µs
 	fn_calls = 1, kb = 1, boss_kb = 1, gc_ms = 1, frame_ms = 1, r_drawn = 1, ring = 1,
-	r_texts = 1, r_numbers = 1, r_numbered = 1, r_numbered_view = 1, r_dps = 1,
+	r_texts = 1, r_numbers = 1, r_numbered = 1, r_dps = 1,
 	r_grid_records = 1, r_grid_icons = 1, r_grid_texts = 1, r_grid_glyphs = 1, r_lane = 1, r_status_only = 1,
 	m_grid_records = 1, m_grid_icons = 1, m_grid_texts = 1, m_grid_glyphs = 1,
 }
@@ -2994,7 +2992,6 @@ local R_TEXT_COUNTERS = {
 	{ "texts_drawn", "r_texts" },
 	{ "numbers_live", "r_numbers" },
 	{ "numbered_candidates", "r_numbered" },
-	{ "numbered_in_view", "r_numbered_view" },
 	{ "dps_reports", "r_dps" },
 }
 

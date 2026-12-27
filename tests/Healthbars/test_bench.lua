@@ -4685,7 +4685,7 @@ return {
 		-- texts_drawn is the square of the frame's number, so the series shows which frames were read
 		-- and its median and mean differ, and its reads are counted. The other counters, in the
 		-- runtime's own fields, follow the frame's number too, each with its own min, median, max
-		-- and mean, one of them falling. The draw costs (frame % 3) µs more, so Path R's time per
+		-- and mean. The draw costs (frame % 3) µs more, so Path R's time per
 		-- frame has a median apart from its mean.
 		game.on_r_draw = function(r)
 			local frame = game.frames
@@ -4693,7 +4693,6 @@ return {
 			game.texts_value = frame * frame
 			game.now = game.now + 0.001 * (frame % 3)
 			rawset(r, "n_dps", frame % 4)
-			rawset(r, "n_nc_view", (10 - frame) * (10 - frame))
 			rawset(r, "records", { n_numc = frame * frame % 7, num_pool = { n_live = 3 * frame % 11 } })
 		end
 		setmetatable(runtime, {
@@ -4726,13 +4725,12 @@ return {
 		-- frames 4 to 8 recorded; the off block has no Path R element.
 		t.eq(reads, 5, "read in the recorded frames only")
 		t.same(game.exec({ op = "raw", block = 1 }).series.r_texts, { 16, 25, 36, 49, 64 })
-		-- Frames 4 to 8: numbers_live 1, 4, 7, 10, 2; numbered_candidates 2, 4, 1, 0, 1; numbered_in_view
-		-- 36, 25, 16, 9, 4; dps_reports 0, 1, 2, 3, 0.
+		-- Frames 4 to 8: numbers_live 1, 4, 7, 10, 2; numbered_candidates 2, 4, 1, 0, 1; dps_reports
+		-- 0, 1, 2, 3, 0.
 		t.same(vis.r_text_counters, {
 			texts_drawn = { min = 16, median = 36, max = 64, mean = 38 },
 			numbers_live = { min = 1, median = 4, max = 10 },
 			numbered_candidates = { min = 0, median = 1, max = 4 },
-			numbered_in_view = { min = 4, median = 16, max = 36 },
 			dps_reports = { min = 0, median = 1, max = 3 },
 		})
 		-- Path R's 4 µs update and 3 µs draw (4 bars), plus 1, 2, 0, 1 and 2 µs: 8, 9, 7, 8 and 9 µs a

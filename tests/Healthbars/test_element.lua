@@ -2309,7 +2309,163 @@ local function look_away(w, away)
 	w.camera.pos[2] = away and 100 or 0
 end
 
-test("a record that goes back to the candidates keeps its numbers, frozen out of view, advancing in view", function(t)
+-- `seconds` in which the HUD has no camera: the records are updated and nothing is drawn, so no number counts down. Only so
+-- does one outlive its record's window, fade and quiet second.
+local function without_camera(w, seconds)
+	local camera = w.camera
+
+	w.camera = nil
+	w:run(seconds)
+	w.camera = camera
+end
+
+test("numbers of an enemy out of view run out in their 3 s: back earlier the rest of its time is drawn, back later nothing", function(t)
+	for _, is_server in ipairs({ true, false }) do
+		local where = is_server and "host" or "client"
+		local w = numbers_world(t, { is_server = is_server })
+		local unit, other = w:spawn({ position = { 0, 8, 0 } }), w:spawn({ position = { 1, 8, 0 } })
+		local out = {}
+
+		w:create_hud()
+		w:frames(2)
+		w:hit(unit, 100)
+		w:frames(3)
+
+		local e = w:entry(unit)
+		local number = e.num_head
+		local time, now = number.time, w.t
+
+		-- 2 s behind the camera, and in the first of them a critical hit on another enemy that is there.
+		look_away(w, true)
+		w:run(0.5)
+		w:hit(other, 80, { critical = true })
+		w:run(1.5)
+		t.eq(w.runtime.n_texts, 0, where)
+		t.eq(e.num_head, number, where)
+		t.near(number.time, time + (w.t - now), 1e-9, where .. ": as old as in view")
+		look_away(w, false)
+		w:clear_counts()
+		w:frame()
+
+		local texts = texts_of(w)
+
+		t.eq(#texts, 1, where .. ": drawn again at once")
+		t.eq(texts[1].text, 100, where)
+		t.near(texts[1].font_size, 14.4 * 1.2 * (1 - (number.time - 2)), 1e-9, where .. ": as far into its shrinking")
+
+		-- The other enemy's first ray goes out now, as it was not in view before.
+		w:frames(9)
+		w:clear_counts()
+		w:frame()
+		texts = texts_of(w)
+		t.eq(#texts, 2, where)
+
+		-- The scan at the HUD's creation gives the enemies their order, which is any.
+		local critical = texts[1].text == 80 and texts[1] or texts[2]
+
+		t.eq(critical.text, 80, where)
+		t.near(critical.font_size, 17 * 1.5, 1e-9, where .. ": a critical one, long done with popping in")
+		w:run(0.8)
+		t.eq(e.n_num, 0, where .. ": 3 s after its hit")
+		t.eq(w:entry(other).n_num, 1, where)
+
+		-- Four hits, then away for longer than their time, but not than the window: nothing pops up with the healthbar.
+		for _ = 1, 4 do
+			w:hit(unit, 50)
+			w:run(0.25)
+		end
+
+		t.ok(e.n_num >= 3, where .. ": " .. e.n_num .. " numbers")
+		look_away(w, true)
+		w:run(3.1)
+		t.eq(e.n_num, 0, where)
+		t.eq(w.st.num_pool.n_live, 0, where .. ": all back in the pool")
+		t.eq(w.st.num_pool.n_free, w.st.num_pool.n_created, where)
+		look_away(w, false)
+		w:clear_counts()
+		w:frame()
+		t.eq(e.state, w.Records.REC, where)
+		t.ok(w.counts["Gui2.rect"], where .. ": its healthbar")
+		t.eq(#texts_of(w), 0, where .. ": and no number")
+
+		-- So a record out of view goes back to the candidates without numbers.
+		w:hit(unit, 50)
+		w:frames(3)
+		look_away(w, true)
+		w:run(7)
+		t.eq(e.state, w.Records.CAND, where)
+		t.eq(e.ni, 0, where)
+		w.runtime.dev_snapshot(out)
+		t.eq(out.numbered_demotions, 0, where)
+		w:check_invariants(t)
+	end
+end)
+
+test("the limit of numbers holds out of view too, and the numbers that are left run out there", function(t)
+	local w = numbers_world(t, { settings = { damage_number_limit = 2 } })
+	local unit = w:spawn({ position = { 0, 8, 0 } })
+
+	w:create_hud()
+	w:frames(2)
+	w:hit(unit, 5)
+	w:frames(12)
+	look_away(w, true)
+
+	for i = 1, 5 do
+		w:hit(unit, 10 * i)
+		w:run(0.3)
+		t.ok(w:entry(unit).n_num <= 2, "hit " .. i)
+	end
+
+	local e = w:entry(unit)
+
+	t.eq(w.st.num_pool.n_live, 2, "the older ones are back in the pool")
+	look_away(w, false)
+	w:clear_counts()
+	w:frame()
+
+	local texts = texts_of(w)
+
+	t.eq(#texts, 2)
+	t.same({ texts[1].text, texts[2].text }, { 50, 40 }, "the two newest")
+	look_away(w, true)
+	w:run(2.75)
+	t.eq(e.n_num, 0)
+	t.eq(w.st.num_pool.n_live, 0)
+	w:check_invariants(t)
+end)
+
+test("a hidden HUD's numbers stand still, in view and out of it", function(t)
+	for _, away in ipairs({ false, true }) do
+		local w = numbers_world(t)
+		local unit = w:spawn({ position = { 0, 8, 0 } })
+
+		w:create_hud()
+		w:frames(2)
+		w:hit(unit, 100)
+		w:frames(3)
+		look_away(w, away)
+		w:frames(3)
+
+		local number = w:entry(unit).num_head
+		local time = number.time
+
+		-- UIHud updates and draws no element meanwhile (the tactical overlay), while the time goes on.
+		local hud = w.hud
+
+		w.hud = nil
+		w:run(4)
+		w.hud = hud
+		t.eq(number.time, time)
+		look_away(w, false)
+		w:clear_counts()
+		w:frame()
+		t.near(number.time, time + 1 / 60, 1e-12, "one frame more")
+		t.eq(#texts_of(w), 1, "drawn for the rest of its time")
+	end
+end)
+
+test("a record that goes back to the candidates keeps its numbers, which count down once a frame wherever it is, with no engine call", function(t)
 	local w = numbers_world(t)
 	local unit = w:spawn({ position = { 0, 8, 0 } })
 	local out = {}
@@ -2323,40 +2479,69 @@ test("a record that goes back to the candidates keeps its numbers, frozen out of
 	local number = e.num_head
 	local time = number.time
 
-	t.ok(time > 0, "the number advanced while in view")
+	t.ok(time > 0, "the number counted down while in view")
 
-	-- Turned away within its 3 s: after the window, the fade and the quiet second it is a candidate
-	-- with its number, frozen.
-	look_away(w, true)
-	w:run(7)
-	t.eq(e.state, w.Records.CAND)
+	-- After the window and the fade the camera is back within the quiet second, so the frame of the demotion is drawn.
+	without_camera(w, 6)
+	t.eq(e.state, w.Records.REC)
+	t.eq(number.time, time, "nothing drawn, nothing counted down")
+
+	local frames = 0
+
+	while e.state == w.Records.REC do
+		w:frame()
+		frames = frames + 1
+		t.near(number.time, time + frames / 60, 1e-9, "frame " .. frames)
+		t.ok(frames < 60, "within the quiet second")
+	end
+
+	t.ok(frames > 1)
 	t.ok(e.ni > 0, "numbered")
-	t.eq(e.num_head, number)
-	t.eq(number.time, time, "frozen out of view")
 	w.runtime.dev_snapshot(out)
 	t.eq(out.numbered_candidates, 1)
 	t.eq(out.numbered_demotions, 1)
-	t.eq(out.numbered_in_view, 0)
-	t.eq(out.wanted, 0)
 	w:check_invariants(t)
 
-	-- Nothing is wanted, but the draw runs for the candidate: the camera is read, nothing is drawn.
+	-- Nothing is wanted, but the draw runs for the candidate: the camera is read, the enemy is not placed and nothing drawn.
+	for _, away in ipairs({ false, true }) do
+		look_away(w, away)
+		w:clear_counts()
+
+		local queued = w.game_mode.queued
+
+		w:frame()
+		frames = frames + 1
+		t.near(number.time, time + frames / 60, 1e-9, "a candidate's")
+		t.eq(w.st.n_want, 0)
+		t.eq(w.counts["Camera.local_position"], 1)
+		t.eq(w.counts["Unit.world_position"], nil)
+		t.eq(w.counts["Camera.world_to_screen"], nil)
+		t.eq(w.counts["Gui2.slug_text"], nil)
+		t.eq(w.counts["Gui2.rect"], nil)
+		t.eq(w.game_mode.queued, queued, "no ray for it")
+	end
+
+	-- A hit makes it a record again, and both numbers are drawn once its ray is back: the old one for the rest of its time.
 	look_away(w, false)
-	w:clear_counts()
+	w:hit(unit, 30)
 
-	local queued = w.game_mode.queued
+	repeat
+		w:clear_counts()
+		w:frame()
+		frames = frames + 1
+		t.near(number.time, time + frames / 60, 1e-9, "over the promotion and the first texts")
+		t.ok(frames < 120, "drawn")
+	until #texts_of(w) > 0
 
-	w:frame()
-	t.eq(w.counts["Camera.local_position"], 1)
-	t.eq(w.counts["Gui2.slug_text"], nil)
-	t.eq(w.counts["Gui2.rect"], nil)
-	t.eq(w.game_mode.queued, queued, "no ray for it")
-	t.near(number.time, time + 1 / 60, 1e-12, "advanced in view")
-	w.runtime.dev_snapshot(out)
-	t.eq(out.numbered_in_view, 1)
+	t.eq(e.state, w.Records.REC)
+	t.eq(e.n_num, 2)
+	t.eq(#texts_of(w), 2)
 
-	-- In view it runs out within 3 s; the next update takes the candidate off the list.
-	w:run(3)
+	-- A candidate again, behind the camera it runs out within 3 s; the next update takes it off the list.
+	without_camera(w, 6.6)
+	t.ok(e.ni > 0)
+	look_away(w, true)
+	w:run(3.05)
 	t.eq(e.n_num, 0)
 	t.eq(e.ni, 0)
 	t.eq(e.state, w.Records.CAND)
@@ -2372,7 +2557,7 @@ end)
 -- The quiet second after the window and the fade, before the demotion: the record shows nothing, and
 -- with no other record and no numbered candidate only its numbers keep the runtime's draw running
 -- (HealthbarsRuntime.lua R.draw's n_want gate).
-test("a record in its quiet second with numbers is wanted, so they advance in view with nothing else to draw", function(t)
+test("a record in its quiet second with numbers is wanted, so they count down with nothing else to draw", function(t)
 	local w = numbers_world(t)
 	local unit = w:spawn({ position = { 0, 8, 0 } })
 
@@ -2383,28 +2568,30 @@ test("a record in its quiet second with numbers is wanted, so they advance in vi
 
 	local e = w:entry(unit)
 
-	look_away(w, true)
-
 	for _ = 1, 900 do
 		if e.vis == 0 then
 			break
 		end
 
-		w:frame()
+		without_camera(w, 1 / 60)
 	end
 
 	t.eq(e.vis, 0, "the window and the fade ran out")
-	w:frames(6)
+	without_camera(w, 0.1)
 	t.eq(e.state, w.Records.REC, "not demoted yet")
 	t.eq(e.n_num, 1)
 	t.eq(w.st.n_numc, 0)
-	look_away(w, false)
 
-	local time = e.num_head.time
+	for _, away in ipairs({ false, true }) do
+		local time = e.num_head.time
 
-	w:frame()
-	t.eq(w.st.n_want, 1)
-	t.near(e.num_head.time, time + 1 / 60, 1e-12, "advanced in view")
+		look_away(w, away)
+		w:clear_counts()
+		w:frame()
+		t.eq(w.st.n_want, 1)
+		t.near(e.num_head.time, time + 1 / 60, 1e-12, away and "out of view" or "in view")
+		t.eq(w.counts["Unit.world_position"], nil, "not placed for them")
+	end
 end)
 
 -- R2's fields of an entry, as test_records.lua counts them.
@@ -2458,7 +2645,7 @@ test("with every text off, the runtime's update and draw read no text field of a
 	t.eq(reads, 0, "no text field read")
 end)
 
-test("sleep freezes the numbered candidates' numbers as the records'", function(t)
+test("the knob sleep holds the records' numbers and the numbered candidates'", function(t)
 	local w = numbers_world(t)
 	local unit = w:spawn({ position = { 0, 8, 0 } })
 
@@ -2466,21 +2653,21 @@ test("sleep freezes the numbered candidates' numbers as the records'", function(
 	w:frames(2)
 	w:hit(unit, 100)
 	w:frame()
-	look_away(w, true)
-	w:run(7)
 
 	local e = w:entry(unit)
-	local time = e.num_head.time
+	local number = e.num_head
+	local time = number.time
 
-	t.ok(e.ni > 0)
-	look_away(w, false)
 	w.runtime.dev.sleep = true
 	w:frames(5)
-	t.eq(e.num_head.time, time)
-	t.eq(w.runtime.n_nc_view, 0)
+	t.eq(e.state, w.Records.REC)
+	t.eq(number.time, time, "a record's")
+	w:run(7)
+	t.ok(e.ni > 0)
+	t.eq(number.time, time, "a candidate's")
 	w.runtime.dev.sleep = false
 	w:frame()
-	t.eq(w.runtime.n_nc_view, 1)
+	t.near(number.time, time + 1 / 60, 1e-12)
 end)
 
 test("detach, a HUD rebuild and a second element each let go of the numbered candidates and their numbers", function(t)
@@ -2495,11 +2682,9 @@ test("detach, a HUD rebuild and a second element each let go of the numbered can
 		end
 
 		w:frame()
-		look_away(w, true)
-		w:run(7)
+		without_camera(w, 7)
 		t.eq(w.st.n_numc, 2)
 		t.eq(w.st.num_pool.n_live, 2)
-		look_away(w, false)
 	end
 
 	-- Detach (the HUD is destroyed).
@@ -2531,8 +2716,7 @@ test("a numbered candidate whose handle comes back as a unit without health or h
 	w:frames(2)
 	w:hit(unit, 100)
 	w:frame()
-	look_away(w, true)
-	w:run(7)
+	without_camera(w, 7)
 
 	local e = w:entry(unit)
 
@@ -2545,7 +2729,6 @@ test("a numbered candidate whose handle comes back as a unit without health or h
 	w.G.ALIVE[unit] = 1
 	w.env.units[unit] = {}
 	w.headless[unit] = true
-	look_away(w, false)
 	w:clear_counts()
 	w:frame()
 	t.eq(w:entry(unit), nil, "released by the update")
@@ -2999,7 +3182,6 @@ test("dev_snapshot copies the counters into the caller's table", function(t)
 	t.eq(out.numbers_free, 64)
 	t.eq(out.numbered_candidates, 0)
 	t.eq(out.numbered_demotions, 0)
-	t.eq(out.numbered_in_view, 0)
 	-- R3: no indicator enabled, no state.
 	t.eq(out.status_states, 0)
 	t.eq(out.status_lane, 0)
@@ -3034,15 +3216,19 @@ test("dev_snapshot copies the counters into the caller's table", function(t)
 	t.eq(out.texts_drawn, 1)
 	t.eq(out.numbers_live, 1)
 	t.eq(out.numbers_free, 63)
-	look_away(w, true)
-	w:run(7)
+	without_camera(w, 7)
 	w.runtime.dev_snapshot(out)
 	t.eq(out.numbered_candidates, 1)
 	t.eq(out.numbered_demotions, 1)
-	look_away(w, false)
-	w:frame()
+	t.eq(out.numbers_live, 1)
+
+	-- Behind the camera its number runs out as well.
+	look_away(w, true)
+	w:run(3.1)
 	w.runtime.dev_snapshot(out)
-	t.eq(out.numbered_in_view, 1)
+	t.eq(out.numbered_candidates, 0)
+	t.eq(out.numbers_live, 0)
+	t.eq(out.numbers_free, 64)
 end)
 
 -- R3: the element's records poll the DoT and debuff indicators (polls_status), the indicators keep

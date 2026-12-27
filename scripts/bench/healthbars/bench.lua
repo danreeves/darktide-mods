@@ -1885,7 +1885,7 @@ local snapshot = {}
 local r_sums = {
 	names = { { "r_records", "records" }, { "r_candidates", "candidates" }, { "r_bars_drawn", "bars_drawn" },
 		{ "r_texts", "texts_drawn" }, { "r_numbers_live", "numbers_live" }, { "r_numbered", "numbered_candidates" },
-		{ "r_numbered_in_view", "numbered_in_view" }, { "r_dps", "dps_reports" }, { "r_status_only", "status_only" },
+		{ "r_dps", "dps_reports" }, { "r_status_only", "status_only" },
 		{ "r_grid_records", "grid_records" }, { "r_grid_icons", "grid_icons" }, { "r_grid_texts", "grid_texts" },
 		{ "r_grid_glyphs", "grid_glyphs" } },
 }
@@ -2158,7 +2158,7 @@ if MODE == "count" then
 	result.natives_per_bar = caps_shown > 0 and total / caps_shown or nil
 end
 
-local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "reports", "schedule", "cover", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "r_faded", "r_looks", "r_texts", "r_numbers_live", "r_numbered", "r_numbered_in_view", "r_dps", "r_status_only", "r_grid_records", "r_grid_icons", "r_grid_texts", "r_grid_glyphs", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "shown_status_only_bars", "tags", "tag_active_frames", "tag_window_frames", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
+local keys = { "mod", "scenario", "config", "mode", "renderer", "los", "peer", "reports", "schedule", "cover", "boss", "occupant", "marks", "frames", "mean_us", "median_us", "p95_us", "p99_us", "boss_us", "boss_update_us", "boss_update_median_us", "boss_update_p99_us", "boss_draw_us", "boss_draw_median_us", "boss_draw_p99_us", "boss_writes", "boss_shrinks", "markers", "markers_drawn", "r_records", "r_candidates", "r_bars_drawn", "r_faded", "r_looks", "r_texts", "r_numbers_live", "r_numbered", "r_dps", "r_status_only", "r_grid_records", "r_grid_icons", "r_grid_texts", "r_grid_glyphs", "truth_on_screen", "truth_damaged_on_screen", "truth_debuffed_on_screen", "truth_debuffs_on_screen", "shown_debuff_bars", "shown_debuffs", "shown_status_only_bars", "tags", "tag_active_frames", "tag_window_frames", "status_polls", "status_buffs", "raycasts", "bars_shown", "natives_per_bar", "natives_per_frame", "natives" }
 local out = {}
 
 for _, k in ipairs(keys) do

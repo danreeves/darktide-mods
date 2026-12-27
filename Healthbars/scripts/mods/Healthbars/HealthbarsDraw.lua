@@ -320,12 +320,11 @@ function Draw.new(deps)
 		drawn = deps.new_array(128),
 		order = deps.new_array(128),
 		n_order = 0,
-		-- The last frame's counts; n_nc_view is the numbered candidates in view
+		-- The last frame's counts
 		n_drawn = 0,
 		n_bars = 0,
 		n_texts = 0,
 		n_dps = 0,
-		n_nc_view = 0,
 		n_grid_records = 0,
 		n_grid_icons = 0,
 		n_grid_texts = 0,
@@ -877,7 +876,7 @@ local function shared_color(slot, A)
 	return color
 end
 
---- Advances the timers of damage numbers that are in view but not drawn, by the same rules as texts().
+--- Advances the timers of damage numbers that are not drawn in this frame, by the same rules as texts().
 -- tab: e record or numbered candidate
 -- number: dt frame's time step
 local function numbers(e, dt)
@@ -1572,7 +1571,7 @@ end
 --- Draws the records that are in view, and lists those with something to show for HealthbarsSight.lua's rays.
 -- In view is what it is for a world marker: in reach, in front of the camera and on screen. That is tested on the pixel
 -- the bar needs anyway, as Camera.inside_frustum is the dearest engine call of a bar.
--- Damage numbers only advance in view, so records and candidates with numbers are placed whatever they show.
+-- Damage numbers count down whether they are drawn or not, so an enemy that comes into view shows no old ones.
 -- tab: st drawing state
 -- tab: recs records in the order in which the enemies appeared
 -- int: n number of records
@@ -1581,7 +1580,7 @@ end
 -- tab: render_settings HUD's render settings
 -- number: dt frame's time step
 -- ?bool: text whether the settings allow texts
--- ?tab: numc numbered candidates: enemies without a visible bar that still have damage numbers
+-- ?tab: numc numbered candidates: enemies without a visible bar that still have damage numbers, which only count down
 -- ?int: n_numc number of numbered candidates
 -- ?bool: grid whether any record has slots to draw
 -- treturn: int bars drawn
@@ -1633,11 +1632,9 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 		local e = recs[i]
 		local in_view = false
 		local n_num = text and e.n_num or 0
-		-- Something to draw at an alpha above 0; numbers are projected for their timers anyway.
-		local shows = e.vis > 0 and
-			(e.bar_on or n_num > 0 or text and (e.dps_text or e.label) or grid and e.g_n > 0)
+		local A = 0
 
-		if shows or n_num > 0 then
+		if e.vis > 0 and (e.bar_on or n_num > 0 or text and (e.dps_text or e.label) or grid and e.g_n > 0) then
 			local unit = e.unit
 
 			if alive[unit] then
@@ -1673,31 +1670,25 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 					end
 
 					if in_view then
-						local a = 0
-						local A = 0
+						e.ax, e.ay, e.az, e.d2 = x, y, z, d2
+						n_seen = n_seen + 1
+						seen[n_seen] = e
 
-						if shows then
-							e.ax, e.ay, e.az, e.d2 = x, y, z, d2
-							n_seen = n_seen + 1
-							seen[n_seen] = e
+						local alpha = e.alpha
 
-							local alpha = e.alpha
+						if alpha > 0 then
+							local distance = math_sqrt(d2)
+							local fade
 
-							if alpha > 0 then
-								local distance = math_sqrt(d2)
-								local fade
-
-								if distance > fade_max then
-									fade = fade_from
-								elseif distance < fade_min then
-									fade = fade_to
-								else
-									fade = fade_from + ease(1 - (distance - fade_min) / fade_span) * fade_delta
-								end
-
-								a = alpha * fade
-								A = f_A0 * a
+							if distance > fade_max then
+								fade = fade_from
+							elseif distance < fade_min then
+								fade = fade_to
+							else
+								fade = fade_from + ease(1 - (distance - fade_min) / fade_span) * fade_delta
 							end
+
+							A = f_A0 * (alpha * fade)
 						end
 
 						if A > 0 and drawn then
@@ -1736,9 +1727,6 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 							end
 
 							k = k + 1
-						elseif n_num > 0 then
-							-- In view but transparent, or under a HUD alpha of 0.
-							numbers(e, dt)
 						end
 					end
 				elseif check and d2 <= max_distance_sq then
@@ -1749,6 +1737,10 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 		end
 
 		e.in_view = in_view
+
+		if n_num > 0 and not (A > 0) then
+			numbers(e, dt)
+		end
 	end
 
 	if m > 0 then
@@ -1756,55 +1748,9 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 		bars, gr, gi, gt, gg = draw_nearest(st, m, dt, text, grid)
 	end
 
-	-- Numbered candidates draw nothing and take no ray and no layer, but in view their numbers advance. The projection
-	-- is the records loop's, written out.
-	local n_nc_view = 0
-
-	if text and n_numc and n_numc > 0 then
+	if text and n_numc then
 		for i = 1, n_numc do
-			local e = numc[i]
-			local unit = e.unit
-			local in_view = false
-
-			if e.n_num > 0 and alive[unit] then
-				local node = e.node
-
-				if node == 0 then
-					local unit_node = st.unit_node
-
-					node = st.Unit_has_node(unit, unit_node) and st.Unit_node(unit, unit_node) or 1
-					e.node = node
-				end
-
-				local x, y, z = to_elements(Unit_world_position(unit, node))
-
-				x = x + offset_x
-				y = y + offset_y
-				z = z + offset_z
-
-				local dx, dy, dz = x - cx, y - cy, z - cz
-				local d2 = dx * dx + dy * dy + dz * dz
-
-				if d2 <= max_distance_sq and fx * dx + fy * dy + fz * dz > near then
-					local anchor = Vector3(x, y, z)
-					local X, Y = to_elements(Camera_world_to_screen(camera, anchor))
-
-					in_view = X >= 0 and X <= screen_w and Y >= 0 and Y <= screen_h
-
-					if check then
-						check_frustum(st, camera, anchor, in_view, false)
-					end
-
-					if in_view then
-						numbers(e, dt)
-						n_nc_view = n_nc_view + 1
-					end
-				elseif check and d2 <= max_distance_sq then
-					check_frustum(st, camera, Vector3(x, y, z), false, true)
-				end
-			end
-
-			e.in_view = in_view
+			numbers(numc[i], dt)
 		end
 	end
 
@@ -1813,7 +1759,6 @@ function Draw.draw(st, recs, n, camera, ui_renderer, render_settings, dt, text, 
 	st.n_bars = bars
 	st.n_texts = f_n_texts + f_n_dps
 	st.n_dps = f_n_dps
-	st.n_nc_view = n_nc_view
 	st.n_grid_records = gr
 	st.n_grid_icons = gi
 	st.n_grid_texts = gt
