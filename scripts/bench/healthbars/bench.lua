@@ -30,6 +30,8 @@
 --       appeared, for comparisons with trees before the nearest lay on top (see README.md)
 --     cover=default | on: on turns Fade healthbars behind other enemies on, with stand-ins for what it
 --       reads of the game (see README.md)
+--     numbers=default | off: off turns the numbers of the boss bars off, for comparisons with trees before
+--       them (see README.md)
 -- The fight is the same in every config: enemies carry debuffs whether or not the mod shows them.
 -- The status configs add tags, debuffs on enemies never hit (see tag_step).
 local SOURCE_ROOT, MOD_ROOT = arg[1], arg[2]
@@ -62,7 +64,7 @@ local ORDER = OPTIONS.order or "default"
 local BENCH_DIR = arg[0]:match("^(.*)[/\\]") or "."
 
 if not SOURCE_ROOT or not MOD_ROOT then
-	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy] [boss=N] [occupant=compass] [marks=N] [reports=default|full] [warning=default|off] [order=default|spawn] [cover=default|on]\n")
+	io.stderr:write("usage: luajit -joff bench.lua <game source> <Healthbars folder | none> [scenario] [config] [frames] [mode] [renderer=markers|r] [los=default|assume_clear] [peer=default|client] [schedule=staggered|legacy] [boss=N] [occupant=compass] [marks=N] [reports=default|full] [warning=default|off] [order=default|spawn] [cover=default|on] [numbers=default|off]\n")
 	os.exit(1)
 end
 
@@ -77,7 +79,7 @@ for name in pairs(RENDER_CONFIGS) do
 end
 
 local KNOWN_OPTIONS = { renderer = true, los = true, peer = true, schedule = true, boss = true, occupant = true, marks = true,
-	reports = true, warning = true, order = true, cover = true }
+	reports = true, warning = true, order = true, cover = true, numbers = true }
 local bad_option
 
 for key in pairs(OPTIONS) do
@@ -94,8 +96,9 @@ if not KNOWN_SCENARIOS[SCENARIO] or not KNOWN_CONFIGS[CONFIG] or not FRAMES or (
 	or (OCCUPANT ~= nil and OCCUPANT ~= "compass") or not MARKS or MARKS < 0 or MARKS > 3 or MARKS % 1 ~= 0
 	or ((OCCUPANT ~= nil or MARKS > 0) and BOSS == 0) or (REPORTS ~= "default" and REPORTS ~= "full")
 	or (WARNING ~= "default" and WARNING ~= "off") or (ORDER ~= "default" and ORDER ~= "spawn")
-	or (OPTIONS.cover ~= nil and OPTIONS.cover ~= "default" and OPTIONS.cover ~= "on") then
-	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | text | text_alt | status | status_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12, occupant=compass and marks=0..3 (both with boss=1 or more), reports=default|full, warning=default|off, order=default|spawn, cover=default|on\n")
+	or (OPTIONS.cover ~= nil and OPTIONS.cover ~= "default" and OPTIONS.cover ~= "on")
+	or (OPTIONS.numbers ~= nil and OPTIONS.numbers ~= "default" and OPTIONS.numbers ~= "off") then
+	io.stderr:write("scenario: light | heavy | extreme; config: bars | debuffs | full | full_alt | text | text_alt | status | status_alt | hudscale | alpha | intensity | snap | renderpass | layer7; frames: a number; mode: time | count; options: renderer=markers|r, los=default|assume_clear, peer=default|client, schedule=staggered|legacy, boss=0..12, occupant=compass and marks=0..3 (both with boss=1 or more), reports=default|full, warning=default|off, order=default|spawn, cover=default|on, numbers=default|off\n")
 	os.exit(1)
 end
 
@@ -233,7 +236,21 @@ EngineOptimized = setmetatable({}, { __index = function() return function() end 
 require("table.clear")
 require("scripts/foundation/utilities/class")
 -- The game's class registry as DMF and mods read it (CLASS.Name); unknown classes get a placeholder.
+-- A loaded class is in it with rawget too, as with the mod loader.
 CLASS = setmetatable({}, { __index = function(_, k) return CLASSES[k] or class(k) end })
+
+do
+	local game_class = class
+
+	class = function(name, ...)
+		local result = game_class(name, ...)
+
+		rawset(CLASS, name, result)
+
+		return result
+	end
+end
+
 require("scripts/foundation/utilities/settings")
 require("scripts/foundation/utilities/callback")
 require("scripts/foundation/utilities/table")
@@ -1245,6 +1262,10 @@ if WITH_MOD then
 		mod_settings.expiry_warning = false
 	end
 
+	if OPTIONS.numbers == "off" then
+		mod_settings.boss_healthbar_numbering = "off"
+	end
+
 	-- cover=on, before the mod reads the camera's functions. The option has no local of its own, as this chunk is
 	-- at Lua's limit.
 	if OPTIONS.cover == "on" then
@@ -2089,6 +2110,7 @@ local result = {
 	reports = REPORTS_FULL and REPORTS or nil,
 	schedule = OPTIONS.schedule,
 	cover = OPTIONS.cover,
+	numbers = OPTIONS.numbers,
 	r_faded = OPTIONS.cover == "on" and runtime and runtime.cover and (r_sums.faded or 0) / counted_frames or nil,
 	r_looks = OPTIONS.cover == "on" and runtime and runtime.cover and runtime.cover.look or nil,
 	boss = OPTIONS.boss,

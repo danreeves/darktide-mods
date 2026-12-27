@@ -1,12 +1,12 @@
 # Healthbars: regression tests
 
-What was tested on the overhauled Healthbars, how, with which result, and what never ran. State: 2026-12-27, after the final session in the Psykhanium, a recorded mission as a client, two changes that came after both, and Healthbars' own listener for stagger animations, which has not run in the game.
+What was tested on the overhauled Healthbars, how, with which result, and what never ran. State: 2026-12-27, after the final session in the Psykhanium, a recorded mission as a client, two changes that came after both, and two additions that have not run in the game: Healthbars' own listener for stagger animations and the boss numbers.
 
-This is the short version. The [long version](https://github.com/danreeves/darktide-mods/blob/cc00795/doc/Healthbars/healthbars-regression-tests.md) has the full steps and every run with its numbers. **Row IDs are the same in both.** Tests and commit messages cite sections such as "performance report 7.21" or "compatibility report 8.9", and names such as "checkpoint A", "D2", "R4" or "Path R": these always mean the long versions. Where a status differs, this one counts.
+This is the short version. The [long version](https://github.com/danreeves/darktide-mods/blob/cc00795/doc/Healthbars/healthbars-regression-tests.md) has the full steps and every run with its numbers. **Row IDs are the same in both;** the rows ISS-370-1 to ISS-370-10 came later and are only here. Tests and commit messages cite sections such as "performance report 7.21" or "compatibility report 8.9", and names such as "checkpoint A", "D2", "R4" or "Path R": these always mean the long versions. Where a status differs, this one counts.
 
 Other documents: [README](README.md) for players, [performance report](healthbars-performance-report.md), [compatibility report](healthbars-compatibility-report.md), [modernization plan](healthbars-modernization-plan.md).
 
-**In short:** of 218 rows 94 passed, 67 passed in part, 4 missed a bound and were accepted, and 6 need a second player. 26 were never run, and of these only CMP-01 is planned, 4 no longer apply, and 17 are merged into others. The unit tests all pass.
+**In short:** of 228 rows 95 passed, 67 passed in part, 4 missed a bound and were accepted, and 6 need a second player. 35 were never run, and of these only CMP-01 and nine rows for the boss numbers are planned, 4 no longer apply, and 17 are merged into others. The unit tests all pass.
 
 - **The final session** ran on 2026-12-27 on `d016d17`. Of the 47 rows that waited for it 23 passed, 19 passed in part and 2 missed a bound, which the maintainer accepted. FT-28 failed at HUD scale 50 %; that was fixed in `38833b4`, and a look at 50 and 75 % was right. CMP-04 did not run.
 - **The mission** ran the same day on `38833b4`. Of the 10 rows that waited for it 4 passed and 5 passed in part, MEM-01 was not measured, and MP-07 passed as well. It showed two old flaws, which the final code, `8010269`, fixes.
@@ -22,7 +22,7 @@ Contents:
 - [The mission](#the-mission)
 - [Never run](#never-run)
 - [What is still to come](#what-is-still-to-come)
-- The rows: [LC](#lc-loading-hud-missions-reloads), [MP](#mp-playing-with-others), [FT](#ft-features), [ST](#st-status-icons), [ISS](#iss-the-seven-github-issues), [PF](#pf-cost), [MEM](#mem-memory-and-packages), [CMP](#cmp-other-mods-old-settings), [R](#r-the-new-drawing-of-the-healthbars), [UT](#ut-unit-tests-offline)
+- The rows: [LC](#lc-loading-hud-missions-reloads), [MP](#mp-playing-with-others), [FT](#ft-features), [ST](#st-status-icons), [ISS](#iss-the-github-issues), [PF](#pf-cost), [MEM](#mem-memory-and-packages), [CMP](#cmp-other-mods-old-settings), [R](#r-the-new-drawing-of-the-healthbars), [UT](#ut-unit-tests-offline)
 - [The session with a second player](#the-session-with-a-second-player)
 
 ## How to use it
@@ -35,7 +35,7 @@ One table row is one check: what is done, when it is right, how it stands, on wh
 | Passed in part | What ran was right, or the whole row passed before its code changed again. The evidence names what is missing. No run is planned for it alone |
 | Failed (accepted) | It missed a bound that was set before the run, and the maintainer accepted that |
 | Needs a second player | Can only run in a private mission with two people. No date |
-| Not run | Never ran as written, and no run is planned. The evidence gives the reason, or what is known from elsewhere |
+| Not run | Never ran as written. No run is planned unless the evidence starts with "Planned". Otherwise it gives the reason, or what is known from elsewhere |
 | Not applicable | What it checks no longer exists or can't matter |
 | Merged into (ID) | The same check as that row, whose status counts for both |
 
@@ -49,7 +49,9 @@ One table row is one check: what is done, when it is right, how it stands, on wh
 
 The last two change nothing else that is drawn: `38833b4` with both rules added by hand gives the same recordings as the final code [measured, offline]. So what the session and the mission showed holds for the final code, apart from these two points and, at HUD scale 50 %, the places of the texts and rows named above. A look on `8010269` itself showed these two points right.
 
-**After the final code** came Healthbars' own listener for stagger animations, so that a client's **Stagger** needs no other mod. **It has not run in the game.** It concerns three rows: ST-STG-C, CMP-01 and CMP-02. For the first and the last `38833b4` is therefore an older build. A run is planned for the first two, although the words for their status above say that none is (see [What is still to come](#what-is-still-to-come)). With **Show Stagger** off, the default, nothing is hooked for it, and the 19 recordings of draw calls and 4 logs are byte-identical [measured, offline].
+**After the final code** came Healthbars' own listener for stagger animations, so that a client's **Stagger** needs no other mod. **It has not run in the game.** It concerns three rows: ST-STG-C, CMP-01 and CMP-02. For the first and the last `38833b4` is therefore an older build. A run is planned for the first two (see [What is still to come](#what-is-still-to-come)), although "Passed in part", the status of ST-STG-C, says above that none is. With **Show Stagger** off, the default, nothing is hooked for it, and the 19 recordings of draw calls and 4 logs are byte-identical [measured, offline].
+
+Then came **the boss numbers** (#370), on the bosses' bars and enemy tags. **They have not run in the game either.** They are on by default, so the boss bars in the rows of older builds looked different from today's in one point: the skull in front of the name. Their own rows are ISS-370-1 to ISS-370-10, and runs are planned for all but the first. The numbers change nothing else: with **Boss healthbar numbering** `Off` the recordings are byte-identical too [measured, offline].
 
 **Labels:** [runtime] seen in the running game, [measured] a number from the game, from a screenshot or from a recording, [measured, offline] a number from a test outside the game, [source] read in the code, [inferred] follows from the others, [expected] not checked. Words after a label say where it comes from: a recording, screenshots, or "client's rules" (see below). "Not counted" marks what was seen in public missions before the maintainer decided that a mission may count.
 
@@ -114,7 +116,7 @@ All in December 2026. "Right" means as the rows expected.
 
 **What the 18b session did not show.** Critical numbers were seen only at 150 % and in orange. No enemy died in the scenes with 50 % and with other colors, so the DPS report was not seen there. Not looked at: a picture from before beside one at the defaults; the other texts at 150 %; opacity 0 for critical hits, DPS report and label; a change, a slider or a reset with enemies in view; a second language; a mission. The final session added 50, 100 and 200 % at 1080p and HUD scale 50 %, and the cost of all texts at their defaults (R-17). The mission added the default sizes and colors as a client, critical numbers and DPS reports among them, with a limit of four numbers (R-18, FT-28).
 
-**Unit tests** [measured, offline]: on 2026-12-27 all 865 passed on the final code, `8010269`, with the game's code of 1.14.3. With the listener for stagger animations it was all 886: 22 new ones in `test_stagger.lua`, and one less in `test_lifecycle.lua`, whose subject is gone.
+**Unit tests** [measured, offline]: on 2026-12-27 all 865 passed on the final code, `8010269`, with the game's code of 1.14.3. With the listener for stagger animations it was all 886: 22 new ones in `test_stagger.lua`, and one less in `test_lifecycle.lua`, whose subject is gone. With the boss numbers it was all 927: 41 new ones in `test_boss_numbers.lua`.
 
 ## Counts
 
@@ -126,18 +128,18 @@ Counted by script from the tables below.
 | MP: Playing with others | 8 | 3 | 1 | 0 | 2 | 1 | 0 | 1 |
 | FT: Features | 28 | 9 | 14 | 0 | 0 | 3 | 1 | 1 |
 | ST: Status icons | 44 | 19 | 13 | 0 | 0 | 11 | 1 | 0 |
-| ISS: The seven GitHub issues | 22 | 7 | 9 | 0 | 1 | 1 | 1 | 3 |
+| ISS: The GitHub issues | 32 | 8 | 9 | 0 | 1 | 10 | 1 | 3 |
 | PF: Cost | 18 | 5 | 6 | 2 | 1 | 2 | 0 | 2 |
 | MEM: Memory and packages | 6 | 2 | 2 | 0 | 0 | 1 | 0 | 1 |
 | CMP: Other mods, old settings | 14 | 0 | 5 | 0 | 0 | 6 | 0 | 3 |
 | R: The new drawing of the healthbars | 30 | 8 | 11 | 2 | 1 | 1 | 1 | 6 |
 | UT: Unit tests (offline) | 34 | 32 | 2 | 0 | 0 | 0 | 0 | 0 |
-| **All** | **218** | **94** | **67** | **4** | **6** | **26** | **4** | **17** |
+| **All** | **228** | **95** | **67** | **4** | **6** | **35** | **4** | **17** |
 
-**The 94 that passed:**
+**The 95 that passed:**
 - 32 are unit tests, on the final code.
 - 58 ran in the game: 34 on `d016d17` or `38833b4`, which count as the final code (29 in the final session, 5 in the mission), 19 of them with some steps from older builds, and 24 on older builds only: 8 on `f902fb5`, 5 on `017dbe2`, 5 on `306816e`, 2 on `7d05e3e`, and one each on `b3a3e78`, `1d94c6a`, `a7da46b`, `fd96d37`.
-- 2 compare recordings of draw calls offline (ISS-160-1, ISS-191-1), 1 shows the old crash on 26.10.24 (ISS-252-1), and 1 was a reading (ISS-157-3).
+- 3 compare recordings of draw calls offline (ISS-160-1, ISS-191-1, ISS-370-1), 1 shows the old crash on 26.10.24 (ISS-252-1), and 1 was a reading (ISS-157-3).
 - The oldest 10 are from before the new element and today's layout of the boss bars: FT-11, FT-15, ST-STG-H, ST-DMT-H, ST-RDT-H, ST-NXH-H, ST-MDT-H, ST-WMF-H, ST-REG-H, MEM-06.
 
 **The 6 that need a second player:** for 2 something ran before and was right. These 4 never had a run that counts, though parts of some were seen in other rows: MP-04, MP-08, PF-16, R-04.
@@ -229,14 +231,17 @@ Nothing in this work shows how Healthbars does here:
 - **Only active in Psykhanium** in a mission, and a first start on settings saved by 26.10.24 as a test of its own.
 - **In another language:** the game with Healthbars ran in English, once in Japanese for the boss names.
 - **Stagger as a client by Healthbars' own listener.** The mission had the events from the mod Animation Events.
+- **The boss numbers,** on bars or tags, with any language or mod.
 
 On a client the texts were only seen at their default sizes and colors, and the fade at 40 %.
 
-The rows that say Not run: MP-06, FT-05, FT-09, FT-17, ST-CCB-C, ST-TOX-C, ST-SAN-C, ST-DMT-C, ST-ENF-C, ST-RDT-C, ST-IOP-C, ST-NXH-C, ST-MDT-C, ST-ELC-C, ST-WMF-C, ISS-252-6, PF-09, PF-15, MEM-01, CMP-01, CMP-03, CMP-04, CMP-08, CMP-10, CMP-11, R-11.
+The rows that say Not run: MP-06, FT-05, FT-09, FT-17, ST-CCB-C, ST-TOX-C, ST-SAN-C, ST-DMT-C, ST-ENF-C, ST-RDT-C, ST-IOP-C, ST-NXH-C, ST-MDT-C, ST-ELC-C, ST-WMF-C, ISS-252-6, ISS-370-2, ISS-370-3, ISS-370-4, ISS-370-5, ISS-370-6, ISS-370-7, ISS-370-8, ISS-370-9, ISS-370-10, PF-09, PF-15, MEM-01, CMP-01, CMP-03, CMP-04, CMP-08, CMP-10, CMP-11, R-11.
 
 ## What is still to come
 
 **One player:** Healthbars' own listener for stagger animations. First, in the Psykhanium, whether the game's lookup gives the right numbers; then a mission as a client with **Show Stagger** on and without Animation Events (ST-STG-C, CMP-01).
+
+**One player:** the boss numbers. First in a mission hosted with a solo-play mod, as the game shows no boss bars in the Psykhanium (ISS-370-2 to ISS-370-9), then in a mission as a client (ISS-370-10).
 
 **A second player:** LC-04, MP-04, MP-08, ISS-157-2, PF-16, R-04. The steps are at the [end](#the-session-with-a-second-player).
 
@@ -364,7 +369,7 @@ Ragers are Scab Ragers. "Look" means one reading of an enemy's effects, ten time
 | ST-REG-H | The values Healthbars reads from the game after a fresh start | Equal to the tests' stored values; no warning | Passed | older: `306816e` 2026-12-12 | All 40 sources of that build equal [runtime] |
 | ST-NIC-H | Healthbars and boss bars of enemies without effects | No icon, no text, no placeholder | Passed in part | older: `306816e` 2026-12-12, `017dbe2` 2026-12-13 | Right [runtime]. Healthbars above enemies have no such slots any more; only the boss bars' part is left |
 
-### ISS: the seven GitHub issues
+### ISS: the GitHub issues
 
 | ID | What is done | Right when | Status | Build | Evidence |
 |---|---|---|---|---|---|
@@ -390,6 +395,16 @@ Ragers are Scab Ragers. "Look" means one reading of an enemy's effects, ten time
 | ISS-192-2 | #192: the nearest healthbar on top, with a horde and with elites | No bar covers a nearer one, an icon or a number; no flicker | Passed in part | older: `7d05e3e` 2026-12-25; `d016d17` 2026-12-27 | With all texts on and five tags the order of eleven elites was right in all 262 readings [runtime]. Horde and elites right on `7d05e3e`, no bar over an icon or number in ten stills [measured, recording]. Open: a picture with damage numbers on that shows whether a healthbar covers one, as the readings only give the order |
 | ISS-192-3 | #192: a test version of the fade | The maintainer decides | Passed | older: `7d05e3e` 2026-12-25 | They had it built, off by default. Kept as history |
 | ISS-192-4 | #192: **Fade healthbars behind other enemies** off and at 40, 0 and 90 %; hits, tags, bosses; then a mission | Covered enemies fade within about a second; hit or tagged ones and bosses stay | Passed in part | older: `cbe70b4` 2026-12-26; `d016d17` 2026-12-27; `38833b4` 2026-12-27 | As host at 40 %: three hits and one tag on faded enemies, back after 0.31 and 0.40 s at most, none faded again within 3 s of a hit [measured]. A horde, and elites at 0, on `cbe70b4`. As a client at 40 %: 7 enemies followed frame by frame faded to 35 to 41 % in about 0.3 s, two that the tester hit were back in 0.3 s, and two beside them stayed faint; boss bars never faded [measured, recording]. Open: tags and a covered boss as a client, 90 % |
+| ISS-370-1 | #370: **Boss healthbar numbering** `Off` | Nothing of it is hooked or drawn | Passed | the commit that added this row | 19 recordings and 4 logs byte-identical, four of them with two to seven bosses [measured, offline]. With `Roman` only the start of the bosses' names differs in those four |
+| ISS-370-2 | #370: a tagged boss with `Roman` and `Greek`, near and far, in red, amber and magenta, on dark and bright ground, at HUD scale 100 and 50 % | The number is easy to read, as large as the skull and in its place, also in the first second | Not run | none | Planned. Size and place of the Greek letters are worked out from pictures |
+| ISS-370-3 | #370, in a mission hosted with a solo-play mod: one boss, then three of a kind, each tagged; the second dies and another comes | `I`, then `I` to `III`, the same on bar and tag; the new one gets `II`, the others keep theirs | Not run | none | Planned. The rules hold in 490,000 random steps against a model, with the game's own code for bars and tags [measured, offline] |
+| ISS-370-4 | #370: a boss tagged before its first damage | The skull on the tag changes to the number when the bar comes | Not run | none | Planned. Right offline on the tags of all classes [measured, offline] |
+| ISS-370-5 | #370: six bosses, with `Roman` and `Greek`, and one of the Twins; bars that move while a boss dies | The sixth has the skull on both with `Roman` and `Ζ` with `Greek`; the boss that lost its bar keeps its number and has it again with its next bar; no bar shows another boss's number | Not run | none | Planned. Right offline, also with 12 and 26 bars [measured, offline] |
+| ISS-370-6 | #370: up to four tags on one boss, from different classes; the first one ends; the boss tagged again; tags on an ordinary enemy and on a passive Daemonhost without a bar | Only the first shows the number, then the next one, and a new tag the same number; arrow, distance, colors and entry animation as without Healthbars; the other two have the game's icons | Not run | none | Planned. Offline a numbered tag draws the same as another one but for its picture [measured, offline] |
+| ISS-370-7 | #370: with bars and tags there, `Greek`, `Off` and `Roman`; Healthbars off and on; a rebuilt HUD; death and spectating; one mod reload | The change shows at once, the game's skull and icon come back, and every boss keeps its number | Not run | none | Planned. Right offline [measured, offline] |
+| ISS-370-8 | #370: `Greek` in each of the game's languages, in the bosses' names and in the name of the option on the options page; long names in Japanese, Russian and German with both | Letters and no boxes; no new line break and no new overlap | Not run | none | Planned. Whether each language's font has the letters is not known |
+| ISS-370-9 | #370: together with NumericUI's hidden tag skull, UIThrottle, Recolor Boss Health Bars and Literal Blight Marks | No error; bar and tag agree where both can be seen | Not run | none | Planned. NumericUI's option and up to 26 bars are right offline [measured, offline] |
+| ISS-370-10 | #370: a mission as a client with two or more bosses and teammates who tag, and a second one right after it; if it comes about, one joined while a boss has its bar | As ISS-370-3 to ISS-370-6; the second starts with `I` again; no error or warning in the log | Not run | none | Planned. A client gets the bars and tags through the same events [source] |
 
 ### PF: cost
 
@@ -431,7 +446,7 @@ Ragers are Scab Ragers. "Look" means one reading of an enemy's effects, ten time
 
 | ID | What is done | Right when | Status | Build | Evidence |
 |---|---|---|---|---|---|
-| CMP-01 | **Show Stagger** on without Animation Events, as host and as a client | Works as host; an icon without a time as a client | Not run | none | The host's half is ST-STG-H. As a client **Show Stagger** was only on together with Animation Events (CMP-02); without it no icon showed until Healthbars got its own listener, which has not run in the game |
+| CMP-01 | **Show Stagger** on without Animation Events, as host and as a client | Works as host; an icon without a time as a client | Not run | none | Planned. The host's half is ST-STG-H. As a client **Show Stagger** was only on together with Animation Events (CMP-02); without it no icon showed until Healthbars got its own listener, which has not run in the game |
 | CMP-02 | The same with Animation Events | As a client the same icon; Healthbars registers nothing with the other mod | Passed in part | older: `38833b4` 2026-12-27 | In the mission the icon came without a time (ST-STG-C), and neither mod logged an error [measured, recording; runtime]. Its events then came from Animation Events. Open: both mods together since Healthbars has its own listener |
 | CMP-03 | The options page with DMF alone | Every setting with title, tooltip and icon | Not run | none | Not as one check. Every picture of the page was taken so (FT-27, FT-28) |
 | CMP-04 | The options page with Alf's DMF Extensions | The same settings in the right tabs | Not run | none | Did not run in the final session either. The mod (3.2.0) was loaded in the mission and in the last look without an error [runtime], but the page was not looked at |
@@ -485,7 +500,7 @@ Since 2026-12-20 Healthbars draws the healthbars with its own HUD element instea
 
 ### UT: unit tests (offline)
 
-All [measured, offline] with the game's code of 1.14.3. The tests of the listener for stagger animations came after `8010269` and have no row: 22 in `test_stagger.lua`, and `test_lifecycle.lua` has 22 since, not 23.
+All [measured, offline] with the game's code of 1.14.3. The tests of the listener for stagger animations came after `8010269` and have no row: 22 in `test_stagger.lua`, and `test_lifecycle.lua` has 22 since, not 23. The 41 tests of the boss numbers in `test_boss_numbers.lua` have none either.
 
 | ID | What is done | Right when | Status | Build | Evidence |
 |---|---|---|---|---|---|

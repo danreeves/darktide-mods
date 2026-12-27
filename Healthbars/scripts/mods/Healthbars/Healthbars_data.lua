@@ -329,6 +329,17 @@ local widgets = {
 						default_value = true,
 					},
 					{
+						setting_id = "boss_healthbar_numbering",
+						type = "dropdown",
+						default_value = "roman",
+						tooltip = "boss_healthbar_numbering_tooltip",
+						options = {
+							{ text = "boss_healthbar_numbering_roman", value = "roman" },
+							{ text = "boss_healthbar_numbering_greek", value = "greek" },
+							{ text = "boss_healthbar_numbering_off", value = "off" },
+						},
+					},
+					{
 						setting_id = "post_kill_display_duration",
 						type = "numeric",
 						default_value = 0,

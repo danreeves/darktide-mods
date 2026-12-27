@@ -193,7 +193,7 @@ return {
 		end
 	end },
 
-	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~, the healthbars' width and each enemy's own, Outlined numbers, the warning before an effect's end with its seconds, the fade behind other enemies with its opacity, and the twelve of the texts, with their defaults (UT-03)",
+	{ "the settings beyond 26.10.24's are Sanctification's three, Warpfire's display, the estimates' ~, the healthbars' width and each enemy's own, Outlined numbers, the warning before an effect's end with its seconds, the fade behind other enemies with its opacity, the numbers of the boss bars, and the twelve of the texts, with their defaults (UT-03)",
 		function(t)
 		local Settings, data = load(t)
 		local released = {}
@@ -229,7 +229,7 @@ return {
 			sanctification_color_option = "sanctification_color_option_one", warpfire_display = "stacks",
 			show_time_estimate_symbol = true, healthbar_width_scale = 100, outlined_numbers = "off",
 			expiry_warning = true, expiry_warning_seconds = 2, fade_covered_healthbars = false,
-			covered_healthbar_opacity = 40, damage_number_animation = "full", damage_number_limit = "all",
+			covered_healthbar_opacity = 40, boss_healthbar_numbering = "roman", damage_number_animation = "full", damage_number_limit = "all",
 			damage_number_normal_size = 100, damage_number_normal_color = { 255, 255, 255, 255 },
 			damage_number_critical_size = 100, damage_number_critical_color = { 255, 255, 165, 0 },
 			damage_number_weakspot_size = 100, damage_number_weakspot_color = { 255, 255, 255, 0 },

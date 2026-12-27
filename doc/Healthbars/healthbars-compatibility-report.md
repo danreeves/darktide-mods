@@ -11,7 +11,9 @@ Other documents: the [README](README.md) for players, the [performance report](h
   - `38833b4` gives the texts above enemies more room below a HUD scale of 100 %. At 100 % every recorded draw call is identical, and a frame costs no more [measured, offline; source].
   - `ede91ee` lets a healthbar fade only when its time is over.
   - `8010269` lets damage numbers run out while their enemy is out of view. The last two change nothing else that is drawn [measured, offline].
-- **After the final code** came one more change: Healthbars' own listener for stagger animations (see [Other mods](#other-mods)). It has not run in the game, and no result from the session or the mission covers it. With **Show Stagger** off, the default, nothing is hooked for it, and every recorded draw call is identical [measured, offline].
+- **After the final code** came two more changes. Neither has run in the game, and no result from the session or the mission covers them:
+  - Healthbars' own listener for stagger animations (see [Other mods](#other-mods)). With **Show Stagger** off, the default, nothing is hooked for it, and every recorded draw call is identical [measured, offline].
+  - The numbers of the boss bars and of the enemy tags on bosses (see [Boss numbers](#boss-numbers-370)). With **Boss healthbar numbering** `Off` every recorded draw call is identical; at the default, `Roman`, only the start of the bosses' names differs [measured, offline; the recordings have no enemy tags].
 - **The results of the session and the mission** hold for the final code, apart from the last two changes and, at HUD scale 50 %, the places of the texts and of the icons above the label. This report counts them for it.
 - **The last two changes in the game:** right in a look on the final code, with three Ragers. Each healthbar stayed in full for 5 s after its last effect or hit and then faded once, and nine damage numbers had run out by the time the player looked back [runtime, measured].
 - **Labels:** [source] read in the code; [runtime] seen in the running game; [measured] measured in the game or in a recording; [measured, offline] by a test or script outside the game; [inferred] follows from the code, not observed; [expected] not checked.
@@ -39,17 +41,18 @@ Other documents: the [README](README.md) for players, the [performance report](h
 
 ### Hooks
 
-Thirteen, where 26.10.24 had nine. Only one runs in every frame. Healthbars learns of hits from the game's own list of attack reports, without a hook [source].
+Fourteen, where 26.10.24 had nine. Only one runs in every frame. Healthbars learns of hits from the game's own list of attack reports, without a hook [source].
 
 | Hooked | Runs | DMF catches an error |
 |---|---|---|
 | `HudElementBossHealth.update` | Every frame; returns at once without a boss bar | yes |
 | `HudElementBossHealth.event_boss_hud_update_dynamic_bar_anchors` | When the game adds one of the boss bars 3 to 6 | yes |
+| `HudElementBossHealth.event_boss_encounter_start` | When a boss's bar starts, and again for each boss in a new HUD; only once **Boss healthbar numbering** has been on in a mission | yes |
 | `HudElementBossHealth.destroy`, `HudElementWorldMarkers.init` and `.destroy` | Once per HUD | yes |
 | `HealthExtension.init`, `HuskHealthExtension.init` | Once per unit with health, on a host or a client | yes |
 | `BtStaggerAction.enter` and `.leave` | Each stagger, on a host; only once **Show Stagger** has been on | yes |
 | `AnimationSystem.rpc_minion_anim_event` | Each animation event of an enemy, on a client; only once **Show Stagger** has been on, and only while the game has the lookup it needs (see below) | yes |
-| `HudElementWorldMarkers.event_add_world_marker_unit` | Each marker on a unit; keeps the Psykhanium's own healthbars off the enemies Healthbars draws | no |
+| `HudElementWorldMarkers.event_add_world_marker_unit` | Each marker on a unit; keeps the Psykhanium's own healthbars off the enemies Healthbars draws, and puts a boss's number on a new tag | no |
 | The definitions file of the boss bars | When a script loads it, also while Healthbars is off | no |
 | DMF's `update_mod_options_visibility` | When the options page opens or changes; hides switches that have no effect | no |
 
@@ -62,7 +65,7 @@ The game calls a HUD element's `update` and `draw` without protection, so an err
 - An error was planted at every line that runs in the update and draw of a simulated fight, about 6,800 runs as host and 2,600 as a client. Each time the next HUD drew exactly what it draws without an error before it [measured, offline; the script is not in the repository, the cases it found are unit tests].
 - **In the game** one error was caused on purpose in the drawing, in the final session. The game went on, the healthbars were gone, one message and the call stack came, and the boss bar kept its indicators. A new enemy and a changed setting did no harm meanwhile. After a HUD rebuild the healthbars were back, without a second message [runtime].
 - In the Psykhanium the game's own healthbars stay away meanwhile. They come back when Healthbars is turned off [measured, offline].
-- Still unprotected [source]: the three hooks marked "no", three small event functions (an enemy's death, a new HUD, the result of a line-of-sight ray), the element's clean-up when a HUD ends, and the two functions that draw the dark edge and the outlines on boss bars, which the game's own boss element calls. The function that moves a boss's name has its own protection.
+- Still unprotected [source]: the three hooks marked "no", three small event functions (an enemy's death, a new HUD, the result of a line-of-sight ray), the element's clean-up when a HUD ends, the two functions that draw the dark edge and the outlines on boss bars, which the game's own boss element calls, and the two small functions that choose the icon of a numbered tag, which the game calls when it draws the tag. The function that moves a boss's name has its own protection.
 
 ### Game fields that are not a public interface
 
@@ -73,16 +76,19 @@ There is no general check. What happens if a patch renames one [source, unless l
 | Buffs: lists, stacks, durations, ticks | Checked. The public method is used where there is one, else only what needs the field turns off, mostly with one log line |
 | The list of attack reports | Checked. Healthbars looks at every enemy's health twice as often instead, with one warning. A renamed field inside a report is not noticed |
 | The boss element: bars, targets, positions | Partly checked. No indicators or no move, without a log line |
+| The skull in front of a boss's name | Checked. The name stays as the game wrote it, while the tag still shows the number. No log line |
+| Enemy tags: the markers' list, their unit and data, the icon passes, the mark of the first tag | Checked. The tag keeps the game's icon; without the mark every tag of a boss shows its number. No log line |
+| The boss extension, `boss_system` | No boss gets a number. No log line |
 | The health system's list of units | Enemies that are there before the HUD get no healthbar, new ones do. No log line |
 | The world markers' lists | In the Psykhanium the game's healthbars are not taken away or given back. No log line |
 | The list of the player's enemies | No fade behind other enemies, with one warning |
 | Renderer, camera, health and the game's healthbar animation, used in every frame | The safety switch acts. Tests break the camera and the health [measured, offline], not each field |
 | The engine's lookup of an animation event's number, `Unit.index_by_animation_event`, which the game's own scripts don't use | Checked once **Show Stagger** is on. No **Stagger** icon as a client, with one warning. As host nothing changes |
-| The names of the icons | Not checked. The engine stops the game over an icon it does not have [inferred]. 26.10.24 had this risk too |
+| The names of the icons | Only those of the boss numbers are checked, once each: a number whose icon is missing keeps the skull on bar and tag. For the others the engine stops the game over an icon it does not have [inferred]. 26.10.24 had this risk too |
 
 ### Reload, rebuilt HUD, enemies that are gone
 
-- **One clean-up** serves a mod reload and turning Healthbars off: it removes the element and its events, hides the boss indicators, puts moved names, marks and bars back, and in the Psykhanium gives enemies the game's healthbars back [source]. Two things stay in the game's boss bar definitions until it restarts, without an effect on the screen.
+- **One clean-up** serves a mod reload and turning Healthbars off: it removes the element and its events, hides the boss indicators, puts moved names, marks and bars back, gives numbered names and tags the game's skull and icon again, and in the Psykhanium gives enemies the game's healthbars back [source]. Two things stay in the game's boss bar definitions until it restarts, without an effect on the screen.
 - **In the game as host,** on 2026-12-20: 13 reloads with one element and one healthbar per enemy after each, off and on again, and HUDs rebuilt in a fight that kept each enemy's damage, also the way some other mods rebuild them (LC-11, LC-10, LC-06) [runtime]. **On the final code,** on 2026-12-27: 3 reloads, 3 HUDs rebuilt with 8 enemies and 6 boss bars, off and on again, all with the same result, and one reference of its own to each package at every reading [runtime]. While Healthbars is off one hook stays on on purpose, the one for the options page [source].
 - **Deleted objects.** Healthbars uses an enemy's health extension only while the game says that the enemy and its health are alive, and fetches buffs again for every look. A boss bar can outlive its boss, so it tests for the deleted object first [source]. As host an enemy that died in the frame of a HUD rebuild, 90 removals (and 1,240 on the final code), and two deaths with spectating and a rescue gave no error (LC-05, MEM-02, R-14) [runtime]. No such test has run as a client.
 - **Memory over reloads** was not measured. DMF issue 67 lists ways in which a reload keeps old mods in memory; Healthbars removes its event listener, and its HUD class holds no reference to the mod [source].
@@ -90,8 +96,8 @@ There is no general check. What happens if a patch renames one [source, unless l
 ### Settings of 26.10.24
 
 - **All kept.** A script compared the options of both versions: every old setting has the same name, type, default, range and step, and every old choice is still there. The step that converts settings from before 26.08.21 is unchanged and gave 26.10.24's result in 128 cases [measured, offline].
-- **New:** 23 settings, and two for each enemy. DMF saves their defaults at the first start. The indicators and the enemies only got groups and headings on the page.
-- **What changes for a player who touches nothing:** Sanctification; **Warn before effects end**; indicators on boss bars 3 to 6; the names and grudge marks of the top boss bars under the bar; boss bars that make room for the Expedition compass; the nearest enemy's healthbar on top; times that count to the real end; more room for the texts above enemies below a HUD scale of 100 %; a healthbar that stays steady when the last effect on the enemy ends; damage numbers that also run out while you look away. Everything else that is new starts at the old look.
+- **New:** 24 settings, and two for each enemy. DMF saves their defaults at the first start. The indicators and the enemies only got groups and headings on the page.
+- **What changes for a player who touches nothing:** Sanctification; **Warn before effects end**; indicators on boss bars 3 to 6; a number instead of the skull on every boss bar and on the first enemy tag of its boss, with a single boss too; the names and grudge marks of the top boss bars under the bar; boss bars that make room for the Expedition compass; the nearest enemy's healthbar on top; times that count to the real end; more room for the texts above enemies below a HUD scale of 100 %; a healthbar that stays steady when the last effect on the enemy ends; damage numbers that also run out while you look away. Everything else that is new starts at the old look.
 - The maintainer's own settings went through the builds of this work, and each first start only added new ones [runtime]. A separate test that starts the final code on saved settings of 26.10.24 has not run (CMP-11).
 
 ## The crash on a mod reload (#252)
@@ -103,11 +109,11 @@ There is no general check. What happens if a patch renames one [source, unless l
 | Package | Needed for |
 |---|---|
 | `player_weapon` | Stagger |
-| `inventory_background_view` | Nine icons, Bleed, Burn and Brittleness among them |
+| `inventory_background_view` | Nine icons, Bleed, Burn and Brittleness among them, and the Roman numerals of the boss numbers |
 | `character_appearance_view` | Chordclaw Bleed |
 | `material_sets/circumstances` | Phosphor Burn, Warpfire, Toxin, Weapon Malfunction [inferred] |
 | `world_markers`, not declared in `Healthbars.mod` | Sanctification |
-| `player_compass`, not declared in `Healthbars.mod` | The soft shadow of **Outlined numbers** |
+| `player_compass`, not declared in `Healthbars.mod` | The soft shadow of **Outlined numbers**, and the Greek letters of the boss numbers |
 
 **Evidence,** with only DMF, Healthbars and LuaExec loaded (the mod through which the [test tool](../../tests/Healthbars/bench/README.md) runs in the game) unless named:
 
@@ -134,6 +140,19 @@ The game now shows up to six bars instead of two and makes bars 3 to 6 only when
 | The whole display, with both DoTs and debuffs turned on | 58 lower under the Expedition compass (73 with a captain), 41 lower under the "Awaiting Rescue" banner (57 with a captain) |
 
 This ran as host on 2026-12-15 and 2026-12-16 with one to six bosses [runtime]. Afterwards the marks, and bars 3 and 4 with them, moved 7 pixels lower. The final code showed one to four bosses with up to three marks, a captain and an objective's bar among them, at the places above, with nothing covered [runtime, screenshots]. Not run with these places: a captain on bar 3. On a client two bosses at once were seen three times in the mission: each bar had its own boss's icons, also after one of the two had died [measured, recording].
+
+### Boss numbers (#370)
+
+With **Boss healthbar numbering** at `Roman` or `Greek` a boss's number stands on its bar and on its enemy tag. **This has not run in the game.** What follows is [source; measured, offline] unless labelled: the unit tests run the game's own boss element and its enemy tags, with stand-ins for the engine.
+
+- **The number** belongs to the boss, not to a bar. It is the lowest free one when the boss gets a bar, and it stays through a changed order of the bars, a bar lost to one of the Twins, a rebuilt HUD, spectating, a mod reload and Healthbars off and on. It counts only while the unit has its boss extension, so an enemy that gets a gone boss's unit has none. 490,000 random steps against a simple model gave no missing, double or changed number of a living boss.
+- **On the bar** only the skull and the space after it are replaced, in the string that the game keeps for that bar. The boss's name elsewhere is untouched, so kill feeds and scoreboards don't show the number.
+- **A dying boss's bar** can show another boss's name in the unmodded game, when the bars move during its death. With the numbers on, Healthbars writes the right name there. When they go off, it also gives the skull back to the bars that no boss has at that moment, as a dying boss's bar can move there later.
+- **On the tag** the game's marker, its colors, sizes, entry animation, arrow and distance text stay. Only the picture is another one, taken from a field of Healthbars' own, and only on the first of up to four tags. So a passive Daemonhost that has a bar shows its number and not the game's `!`; the color still tells it. The three kinds of enemy tags need no code of their own. No tag leaves a material behind.
+- **The pictures** are the game's presets 21 to 25 and the scanner's Greek letters 01 to 24. There is no preset for VI. The Greek letters are small and sit off the middle of their square, so they get a size and place of their own, worked out from pictures [inferred].
+- **What a client knows** is enough: the start and the end of a boss's bar come through the same events as on a host [source].
+- **More than six bosses:** if a boss is removed while it is alive and a waiting one takes its bar in that moment, the waiting one gets the next number and not the one that is about to be free. With `Roman` and six bars that is mostly a number above `V`, so this boss keeps the skull as long as it lives.
+- **Not known:** how the pictures look on a tag, near and far, on bright ground, and how large a Greek letter should be. Whether the font of the bosses' names has the Greek capitals in every language, and that of the options page for the name of the option; the last font the game tries probably has them [inferred]. Healthbars can't tell whether a font has a letter, so nothing falls back to the skull for a missing one.
 
 ### Sister Novitiate
 
@@ -253,10 +272,11 @@ None of these is needed. The versions are those that this report is about.
 - **Literal Blight Marks** 1.1.2. Makes every boss bar after the second one itself, up to 12, in the size of the double bars [source]. With this rule in the tests' boss display every bar had its indicators, whichever mod ran first; the names are under the bars with up to four bosses and stay above from the fifth on; no error [measured, offline].
   - *In the game:* it was loaded in the public missions of 2026-12-23 to 2026-12-25 without an error [runtime]. In the mission of 2026-12-27 its bars were right with two bosses at once. For about 2.5 s there were three bars, one of them of a boss that was already dead; the third lay on the objective text, as its place is there [measured, recording]. More than two living bosses were never seen with this version in the game.
   - *Version 1.1.1* ran together on 2026-12-16 [runtime]; the cause of its own error with three or more bosses is gone in 1.1.2 [source].
-- **NumericUI** 26.12.22. Its numbers sit beside every boss bar, move with it and come back after a rebuilt HUD: run on 2026-12-16 with 26.12.09.1 [runtime]. Its boss bar code has changed only in comments since [source].
-- **UIThrottle** 1.6. Updates HUD elements less often. For the boss bars it ran at 30 and at 3 updates a second, in version 1.5 [runtime]; what Healthbars relies on is the same in 1.6 [source]. The healthbars above enemies are marked as exempt from it [source]. It was loaded in ten missions as a client without an error [runtime]; how smoothly they move with it was not tested.
-- **BossHealthFix** 1.0.2. Takes bosses that are gone off the list, from which Healthbars works out the bars anew in every frame [source; measured, offline]. Not run together.
+- **NumericUI** 26.12.22. Its numbers sit beside every boss bar, move with it and come back after a rebuilt HUD: run on 2026-12-16 with 26.12.09.1 [runtime]. Its boss bar code has changed only in comments since [source]. With its option for the skull of enemy tags off, a tag's icons have no size, and a boss's number there has none either [source; measured, offline].
+- **UIThrottle** 1.6. Updates HUD elements less often. For the boss bars it ran at 30 and at 3 updates a second, in version 1.5 [runtime]; what Healthbars relies on is the same in 1.6 [source]. The healthbars above enemies are marked as exempt from it [source]. It was loaded in ten missions as a client without an error [runtime]; how smoothly they move with it was not tested. It wraps the update of enemy tags, which the boss numbers don't touch [source].
+- **BossHealthFix** 1.0.2. Takes bosses that are gone off the list, from which Healthbars works out the bars anew in every frame [source; measured, offline]. A bar that a boss leaves behind when it is removed alive, which this mod takes away, holds no boss number [measured, offline]. Not run together.
 - **Radar** 4.1.0. Declares 23 packages and holds none itself, so it can crash a reload as described under #252 [source; runtime: once]. Healthbars' references protect the three packages that both use, not the other 20 [source].
+- **Mods that change the icon of enemy tags,** such as Remove Tag Skulls, Better Enemy Tag and CustomEnemyTag, and **BossNameFix,** which renames bosses. Not installed, and their code was not read. Expected: whoever writes last wins, so the bar and the tag of a boss may not match; no error [expected]. An icon with a function of another mod is left alone, and a mod that puts its function over Healthbars' can call that at any time, also after the numbers went off [measured, offline].
 - **HUDTweaker** 26.09.05. A boss name that it moves stays where it puts it, and the indicators make room for it [source; measured, offline]. Not run together.
 - **Compass Range Finder** 1.3.3 and **PingMonitor** 26.11.02. Can draw over the boss bars at the top of the screen. Both have settings for their place [source].
 
@@ -266,6 +286,7 @@ None of these is needed. The versions are those that this report is about.
 |---|---|
 | On the final code in the game: a reload with Stagger or Weapon Malfunction on the screen, the packages and what is left of the old HUD after a mission, a captain on boss bar 3, the search on the options page | A look by one player; no run is planned |
 | As a client: the warning for Thunderstrike and Empyric Shock, tagged enemies with the fade, other sizes and colors of the texts | A look by one player in a mission; none is planned |
+| The boss numbers, which have not run in the game: the look of the pictures, Greek in the bosses' names in each language, bars and tags in a fight, together with mods that touch them | One player: a mission hosted with a solo-play mod, as the Psykhanium has no boss bars of its own, then a mission as a client with teammates who tag |
 | Healthbars' own listener for stagger animations, which has not run in the game | One player: the lookup in the Psykhanium, then a mission as a client with **Show Stagger** on |
 | How a client's estimates compare with the server's real times, what network delay does to them, and whether teammates' blessings always reach a client. A join in progress (Healthbars allows two seconds for the effects it brings), a rescue and spectating as a client | A second player |
 | Mods not looked at together: BossHealthFix, HUDTweaker, the options page in the tabs of Alf's DMF Extensions, Literal Blight Marks 1.1.2 with more than two living bosses | A look at each by one player |

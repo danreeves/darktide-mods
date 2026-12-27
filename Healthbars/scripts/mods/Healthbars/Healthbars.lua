@@ -17,6 +17,7 @@ local HealthbarsSight = mod:io_dofile("Healthbars/scripts/mods/Healthbars/Health
 local HealthbarsCover = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsCover")
 local HealthbarsDraw = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsDraw")
 local HealthbarsRuntime = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsRuntime")
+local BossNumbers = mod:io_dofile("Healthbars/scripts/mods/Healthbars/HealthbarsBossNumbers")
 local HudHealthBarLogic = require("scripts/ui/hud/elements/hud_health_bar_logic")
 
 --- Development flags. They outlast a hot reload but are never saved, so a restart clears them.
@@ -30,12 +31,14 @@ Core.get_status().set_schedule(dev_flags.status_schedule == "legacy" and "legacy
 -- on a reload, so without these references they could unload while in use, which fails an engine assert.
 local HELD_PACKAGES = {
 	"packages/ui/hud/player_weapon/player_weapon",
+	-- Also the Roman numerals of the boss numbers
 	"packages/ui/views/inventory_background_view/inventory_background_view",
 	"packages/ui/views/character_appearance_view/character_appearance_view",
 	"packages/ui/material_sets/circumstances",
 	-- Sanctification's icon is only in this one, and the spectator HUD doesn't load it
 	"packages/ui/hud/world_markers/world_markers",
-	-- The soft shadow of Outlined numbers. A mission's HUD loads it, the Psykhanium's doesn't
+	-- The soft shadow of Outlined numbers and the Greek letters of the boss numbers. A mission's HUD loads it, the
+	-- Psykhanium's doesn't
 	"packages/ui/hud/player_compass/player_compass",
 }
 local held_packages = mod:persistent_table("held_packages")
@@ -1905,18 +1908,50 @@ local function hud_elements(element_name)
 	return hud and hud:element(element_name), spectator_hud and spectator_hud:element(element_name)
 end
 
---- Hides the indicators on the boss elements of both HUDs and on the last one updated.
-local function hide_existing_boss_indicators()
+--- Returns the boss elements of both HUDs and the last one updated. Each is nil if there is none.
+-- treturn: ?tab from the player's HUD
+-- treturn: ?tab from the spectator HUD
+-- treturn: ?tab the last one updated, nil if it is one of these
+local function boss_elements()
 	local own, spectator = hud_elements("HudElementBossHealth")
+	local tracked = mod._boss_health_element
+
+	return usable_element(own) and own or nil, usable_element(spectator) and spectator or nil,
+		tracked ~= own and tracked ~= spectator and usable_element(tracked) and tracked or nil
+end
+
+--- Hides the indicators on every boss element.
+local function hide_existing_boss_indicators()
+	local own, spectator, tracked = boss_elements()
 
 	hide_boss_indicators_of(own)
 	hide_boss_indicators_of(spectator)
+	hide_boss_indicators_of(tracked)
+end
 
-	local tracked = mod._boss_health_element
+BossNumbers.configure(boss_elements, function()
+	return usable_element(mod._world_markers) and mod._world_markers or current_world_markers()
+end)
 
-	if tracked ~= own and tracked ~= spectator then
-		hide_boss_indicators_of(tracked)
-	end
+--- Turns the boss numbers on or off by their setting. Like the indicators, they follow both Psykhanium settings.
+local function refresh_boss_numbers()
+	local shown = mod:is_enabled() and not mod._inactive_outside_psykhanium and not mod._psykhanium_vanilla_only
+
+	BossNumbers.set_style(shown and mod:get("boss_healthbar_numbering") or nil)
+end
+
+--- Returns whether the boss numbers need their hook. The first mission's HUD loads the class. Before that DMF would
+-- keep the hook and its switches and run them in reverse, so one that was turned off again would be on.
+-- treturn: bool
+local function boss_numbers_hookable()
+	return BossNumbers.shown and rawget(CLASS, "HudElementBossHealth") ~= nil
+end
+
+--- Gives a boss with a new bar its number.
+-- tab: self boss element
+-- param: unit boss unit
+local function on_boss_encounter_start(self, unit)
+	BossNumbers.on_encounter_start(self, unit)
 end
 
 --- Stops the healthbars above enemies.
@@ -1966,6 +2001,8 @@ end
 --- Removes Healthbars from the HUDs, when the mod is disabled and before a reload.
 -- bool: restore_vanilla_bars as in teardown_r. Not for a reload, where the new load takes the enemies over
 local function teardown(restore_vanilla_bars)
+	-- First, while the elements are still known
+	BossNumbers.set_style(nil)
 	teardown_r(restore_vanilla_bars)
 
 	mod._world_markers = nil
@@ -2029,6 +2066,10 @@ local OPTIONAL_HOOKS = {
 		needed = stagger_estimate_enabled,
 		targets = { { "AnimationSystem", "rpc_minion_anim_event", on_minion_anim_event } },
 	},
+	{
+		needed = boss_numbers_hookable,
+		targets = { { "HudElementBossHealth", "event_boss_encounter_start", on_boss_encounter_start } },
+	},
 }
 
 --- Registers, enables or disables the optional hooks as their features need them.
@@ -2091,6 +2132,7 @@ mod.on_setting_changed = function(setting_id)
 	end
 
 	runtime.refresh_cfg()
+	refresh_boss_numbers()
 	sync_optional_hooks()
 
 	if setting_id == "stagger" then
@@ -2169,6 +2211,7 @@ mod.on_enabled = function()
 	Core.on_settings_changed()
 	refresh_cached_settings()
 	current_psykhanium_behavior()
+	refresh_boss_numbers()
 	set_optional_hooks_active(true)
 	sync_optional_hooks()
 
@@ -2197,11 +2240,16 @@ mod:hook_safe("HudElementWorldMarkers", "init", function(self)
 	track_world_markers(self)
 	reset_unit_caches()
 	current_psykhanium_behavior()
+	refresh_boss_numbers()
 	-- on_game_state_changed may have read a changed setting without switching these, and the first level has loaded
 	-- AnimationSystem by now
 	sync_optional_hooks()
 	resync_existing_healthbars()
 end)
+
+--- A HUD is complete, the player's or the spectator's. The boss element's class is loaded by now, for the hook of the
+-- boss numbers, and no boss has started in this HUD yet.
+runtime.on_hud_created = sync_optional_hooks
 
 --- Element references must not outlive their HUD.
 mod:hook_safe("HudElementWorldMarkers", "destroy", function(self)
@@ -2259,6 +2307,7 @@ mod:hook_require("scripts/ui/hud/elements/boss_health/hud_element_boss_health_de
 	end
 end)
 
+local update_dead_boss_bar = BossNumbers.update_dead_bar
 local update_vanilla_boss_indicator = Core.update_vanilla_boss_indicator
 local boss_indicators_shown = Core.boss_indicators_shown
 local refresh_boss_status = Core.refresh_boss_status
@@ -2371,6 +2420,7 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt, t, ui_rendere
 	local two_rows = under_on and any[1] == true and any[2] == true
 	local lower = under_on and num_bars > 2 and boss_lower_line(widget_groups, num_bars)
 	local record = boss_push_record(self)
+	local numbers_shown = BossNumbers.shown
 
 	if not under_on and record.under then
 		-- Every kind just went off, or a Psykhanium setting took the indicators away: put every group back, once
@@ -2401,6 +2451,10 @@ mod:hook_safe("HudElementBossHealth", "update", function(self, dt, t, ui_rendere
 
 		local target = active_targets_array[i]
 		local top_key, rel
+
+		if numbers_shown and target and not HEALTH_ALIVE[target.unit] then
+			update_dead_boss_bar(widget_group, target)
+		end
 
 		if widget_group then
 			top_key, rel = boss_top_mode(widget_group, widget, target, under_on, lower, two_rows)
@@ -2500,7 +2554,6 @@ mod:hook_safe(
 	end
 )
 
-
 mod:hook("HudElementWorldMarkers", "event_add_world_marker_unit", function(func, self, marker_type, unit, callback, data)
 	if marker_type == "damage_indicator" then
 		local behavior = current_psykhanium_behavior()
@@ -2508,6 +2561,12 @@ mod:hook("HudElementWorldMarkers", "event_add_world_marker_unit", function(func,
 		if behavior and should_enable_marker(unit, behavior) then
 			return
 		end
+	elseif BossNumbers.shown and data ~= nil then
+		local result = func(self, marker_type, unit, callback, data)
+
+		BossNumbers.on_marker_added(self, unit, data)
+
+		return result
 	end
 
 	return func(self, marker_type, unit, callback, data)

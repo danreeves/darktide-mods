@@ -442,6 +442,7 @@ return {
 		-- the top bars' layout decisions, the move of the boss HUD and its readers and writers, the
 		-- restores, and the draw-time mover with its trampoline (8i). Each with a count its code is
 		-- above, so that a stub fails the check.
+		local set_tag_symbol = upvalue(upvalue(update, "BossNumbers").on_marker_added, "set_tag_symbol")
 		local functions = {
 			{ "the update hook", update, 20 },
 			{ "update_vanilla_boss_indicator", template.update_vanilla_boss_indicator, 20 },
@@ -479,6 +480,12 @@ return {
 			{ "move_mark", upvalue(move_boss_top or print, "move_mark"), 15 },
 			{ "boss_marks_dy", upvalue(move_boss_top or print, "boss_marks_dy"), 15 },
 			{ "the trampoline", boss_marks.trampoline, 6 },
+			-- The boss numbers (#370): a dead boss's bar, and what the game's draw calls on a numbered tag.
+			{ "update_dead_boss_bar", chain(update, "update_dead_boss_bar"), 8 },
+			{ "write_name", chain(update, "update_dead_boss_bar", "write_name"), 6 },
+			{ "number_of", chain(update, "update_dead_boss_bar", "number_of"), 8 },
+			{ "pick_icon", chain(set_tag_symbol, "pick_icon"), 8 },
+			{ "pick_fitted_icon", chain(set_tag_symbol, "pick_fitted_icon"), 20 },
 			{ "the trampoline the installer puts on",
 				chain(update, "boss_top_mode", "marks_movable", "MARK_TRAMPOLINE"), 6 },
 		}

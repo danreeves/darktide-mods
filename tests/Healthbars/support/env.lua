@@ -231,6 +231,12 @@ local function add_engine_globals(env, G)
 		super = true }
 
 	G.CLASSES = {}
+	-- The mod loader's: a class that is not loaded reads as its name.
+	G.CLASS = setmetatable({}, {
+		__index = function(_, class_name)
+			return class_name
+		end,
+	})
 	G.class = function(class_name, super_name)
 		local classes = G.CLASSES
 		local class_table = classes[class_name]
@@ -254,6 +260,7 @@ local function add_engine_globals(env, G)
 				end
 			end
 			classes[class_name] = class_table
+			G.CLASS[class_name] = class_table
 		end
 
 		if super then

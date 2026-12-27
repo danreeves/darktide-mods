@@ -2,7 +2,7 @@
 -- session, so a DMF hot reload never unloads one while the HUD still uses its icons (GitHub
 -- issue #252, PR #361), one to the world markers' package, the only one with Sanctification's icon
 -- (increment 13), and one to the compass's, the only one with the soft shadow of Outlined numbers (increment
--- 16), which the .mod file does not declare.
+-- 16) and the Greek letters of the boss numbers (#370), which the .mod file does not declare.
 
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 

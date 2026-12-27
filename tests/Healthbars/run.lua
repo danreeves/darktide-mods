@@ -34,6 +34,7 @@ local TEST_FILES = {
 	"test_alloc",
 	"test_layout",
 	"test_boss",
+	"test_boss_numbers",
 	"test_status",
 	"test_status_parity",
 	"test_renewals",

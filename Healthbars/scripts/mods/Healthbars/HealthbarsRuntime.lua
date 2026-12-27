@@ -101,6 +101,8 @@ function Runtime.new(deps)
 		listening = false,
 		warned_attach = false,
 		hud_warned = false,
+		-- Called for each created HUD, the spectator's too. Healthbars.lua sets it.
+		on_hud_created = false,
 		-- Counters for the tests, from n_drawn on of the last draw.
 		n_attaches = 0,
 		n_detaches = 0,
@@ -590,6 +592,10 @@ function Runtime.new(deps)
 		[HUD_CREATED_EVENT] = function()
 			check_hud()
 			mark_session()
+
+			if R.on_hud_created then
+				R.on_hud_created()
+			end
 		end,
 	}
 

@@ -200,7 +200,12 @@
 -- for a mod loaded later (a reload), at once on the loaded table, as DMF's does.
 --
 -- BossWorld.new(t, options) needs the game source (it skips the test otherwise). Options:
---   settings  = settings over the mod's defaults
+--   settings  = settings over the mod's defaults. The boss numbers are off unless they turn them on, so
+--               that every other test has the game's names (test_boss_numbers.lua tests the numbers)
+--   enabled   = true: the mod starts as DMF starts it, with on_enabled after every load of its files,
+--               the first one before the boss element's class is loaded; and every new HUD sends
+--               event_player_hud_created once its elements are made, before the encounters start again
+--               in it (ui_manager.lua:464-494; boss_extension.lua:80-84)
 --   mode      = the game mode's name (default "coop_complete_objective")
 --   spectator = true: a spectator HUD with its own element (and a banner, see above) as well
 --   banner    = false: no banner in the spectator HUD
@@ -795,12 +800,22 @@ local function dispatch(world, method)
 	end
 end
 
+-- The mod's hooks on the element from its calls so far, and the switches of single hooks
+-- (hook_enable, hook_disable), each once.
 local function install_hooks(world, env, mod)
 	for i = 1, #env.calls do
 		local call = env.calls[i]
+		local on_element = call.mod == mod._name and call.args[1] == "HudElementBossHealth" and not world.installed[call]
 
-		if call.mod == mod._name and call.kind == "hook_safe" and call.args[1] == "HudElementBossHealth" and
-			not world.installed[call] then
+		if on_element and (call.kind == "hook_enable" or call.kind == "hook_disable") then
+			world.installed[call] = true
+
+			for _, hook in ipairs(world.hooks[call.args[2]] or {}) do
+				if hook.mod == mod then
+					hook.active = call.kind == "hook_enable"
+				end
+			end
+		elseif on_element and call.kind == "hook_safe" then
 			world.installed[call] = true
 			dispatch(world, call.args[2])
 
@@ -1146,7 +1161,7 @@ function BossWorld.new(t, options)
 	options = options or {}
 
 	local Parity = dofile(t.root .. "tests/Healthbars/support/status_parity.lua")
-	local settings = merge(Parity.defaults(t), options.settings)
+	local settings = merge(merge(Parity.defaults(t), { boss_healthbar_numbering = "off" }), options.settings)
 	local world = setmetatable({
 		t = t,
 		mode = options.mode or "coop_complete_objective",
@@ -1228,6 +1243,10 @@ function BossWorld.new(t, options)
 
 	world.mod = load_mod(world, env)
 
+	if options.enabled then
+		world.mod.on_enabled()
+	end
+
 	if Settings then
 		Settings.size_extra = size_extra
 	end
@@ -1303,7 +1322,17 @@ function BossWorld.new(t, options)
 		env.G.Managers.ui._spectator_hud = world.spectator_hud
 	end
 
+	world:hud_created()
+
 	return world
+end
+
+-- A HUD's elements are made (option enabled; see the header).
+function BossWorld:hud_created()
+	if self.options.enabled then
+		self.G.Managers.event:trigger("event_player_hud_created")
+		install_hooks(self, self.env, self.mod)
+	end
 end
 
 -- An occupant stand-in in `hud` (see the header): { __class_name = class_name, _parent = hud } with
@@ -1517,6 +1546,7 @@ function BossWorld:new_own_hud()
 	end
 
 	self.element = self:new_element(self.hud)
+	self:hud_created()
 
 	for _, unit in ipairs(self.order) do
 		if active[unit] then
@@ -2277,6 +2307,7 @@ end
 function BossWorld:set(setting_id, value)
 	self.env.settings[setting_id] = value
 	self.mod.on_setting_changed(setting_id)
+	install_hooks(self, self.env, self.mod)
 end
 
 -- DMF disables the mod's hooks, then calls on_disabled (toggling.lua:19-21); enabling calls
@@ -2288,7 +2319,17 @@ end
 
 function BossWorld:enable()
 	self.mod._enabled = true
+
+	for _, hooks in pairs(self.hooks) do
+		for i = 1, #hooks do
+			if hooks[i].mod == self.mod then
+				hooks[i].active = true
+			end
+		end
+	end
+
 	self.mod.on_enabled()
+	install_hooks(self, self.env, self.mod)
 end
 
 -- A mod reload: the old load's on_unload(false) tears down, its hooks go, and Healthbars.lua runs
@@ -2316,6 +2357,11 @@ function BossWorld:reload()
 	self.mod = load_mod(self, env)
 	self.mover_failed_at = nil
 	run_definitions_hooks(self, env, self.definitions, false)
+
+	if self.options.enabled then
+		self.mod.on_enabled()
+	end
+
 	install_hooks(self, env, self.mod)
 end
 
@@ -2338,6 +2384,8 @@ function BossWorld:rebuild()
 	if self.spectator then
 		self.spectator = self:new_element(self.spectator_hud)
 	end
+
+	self:hud_created()
 
 	for _, unit in ipairs(self.order) do
 		if active[unit] then
