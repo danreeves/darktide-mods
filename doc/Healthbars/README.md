@@ -16,7 +16,6 @@ Healthbars shows healthbars above enemies in missions, like the ones in the Psyk
 ## Requirements
 
 - [Darktide Mod Framework](https://www.nexusmods.com/warhammer40kdarktide/mods/8) (DMF) **from August 2026 or later**. With an older one Healthbars does not load at all.
-- Optional: **Animation Events**, only for the **Stagger** icon in missions you don't host (see [Other mods](#other-mods)).
 
 After updating from 26.10.24 or older, restart the game once before you reload mods in it.
 
@@ -202,7 +201,7 @@ All numbers are those of Darktide 1.14.3.
 | <img src="icons/sanctification_color_option_one.png" width="50" alt=""> | **Sanctification** | The Sister Novitiate's damage over time: up to 20 stacks. From about a second after the last hit on it loses one per second. |
 | <img src="icons/warpfire_color_option_three.png" width="50" alt=""> | **Warpfire (Soulblaze)** | Up to 31 stacks, 8 seconds, then one every 0.75. |
 | <img src="icons/toxin.png" width="50" alt=""> | **Toxin** | The toxins of Hive Scum's weapons, grenades and talents on the enemy, added up. |
-| <img src="icons/stagger.png" width="50" alt=""> | **Stagger** | The enemy is staggered, in the Psykhanium and in games you host with the time left. In other missions it needs [Animation Events](#other-mods) and shows an estimate, always as an icon alone. |
+| <img src="icons/stagger.png" width="50" alt=""> | **Stagger** | The enemy is staggered, in the Psykhanium and in games you host with the time left. In other missions it is an estimate from the enemy's animations, always as an icon without a time: it goes when the animation changes, five seconds after the last stagger at the latest. It needs no other mod. Hounds don't show it for some staggers, for example those by electricity. |
 | <img src="icons/brittleness_white.png" width="50" alt=""> | **Brittleness** | The Brittleness on the enemy from all sources, added up, at most 100 %. One stack stands for 2.5 %. Only on enemies with Flak, Carapace, Maniac or Unyielding armour, where it matters. |
 | <img src="icons/damage_taken_white.png" width="50" alt=""> | **Increased damage taken** | What makes the enemy take more damage of every kind, worked out as the game does (list below). |
 | <img src="icons/melee_damage_taken_white.png" width="50" alt=""> | **Melee damage taken** | +15 % each from the Ogryn's Hard Knocks and the Arbitrator's Target the Weak. |
@@ -275,7 +274,7 @@ The game shows other things at the top of the screen. With many bosses, or while
 
 - At a small HUD scale, damage numbers, DPS report and info label look large beside the healthbar (see [Damage numbers, DPS report and info label](#damage-numbers-dps-report-and-info-label)).
 - In the Psykhanium and in games you host, the **Stagger** icon can stay on a Beast of Nurgle without a time: the game counts a stagger there that this boss does not carry out. It was the same in 26.10.24.
-- In missions you don't host, the **Stagger** icon (with **Animation Events**) is an estimate, so it can show on an enemy that hardly looks staggered.
+- In missions you don't host, the **Stagger** icon is an estimate, so it can show on an enemy that hardly looks staggered. Hounds don't show it for some staggers, such as those by electricity or by a chain weapon that saws into them: the game uses the same animations for a short flinch at a normal hit.
 - With **Outlined numbers** off, percentages can be hard to read on light icons and bright backgrounds.
 - Some effects have no indicator: fire on the ground, such as a fire grenade's, and three effects of Mortis Trials boons, two that bleed without an end and a toxin that spreads by itself.
 - With many effects and enemies turned on, big fights put a lot on the screen at once (see [a calmer screen](#getting-started)).
@@ -292,7 +291,6 @@ None of these is needed.
 
 | Mod | With Healthbars |
 |---|---|
-| **Animation Events** | Lets **Stagger** show in missions you don't host, as an estimate from the enemies' animations: the icon goes when the animation changes, five seconds after the last stagger at the latest. |
 | **Alf's DMF Extensions** | Shows the same settings in its own tabs. With its tabs on, its colors for the icons in the lists are not used, and a tab opens at its top instead of where you left it. |
 | **Recolor Boss Health Bars** | Every bar shows the indicators of its own boss. Bars below its top row (from the fifth boss at its defaults) have a single row of indicators, DoTs first, which can overlap the boss's name and the grudge marks above. In Expeditions its rightmost bar can reach the objective list. |
 | **Literal Blight Marks** 1.1.2 | Every bar shows the indicators of its own boss. With up to four bosses, its lines move under the boss's name as the grudge marks do. From the fifth boss on it adds a second row of bars, with a single row of indicators that can overlap the boss's name. With three or more bosses its rightmost bar stands where the objective list is, and in Expeditions and while you spectate its lines can reach the box of a new objective. With two bosses at once it looked right in a mission; with more it was tested almost only outside the game. Version 1.1.1 logs an error of its own in every frame with three or more bosses, so update it. |
@@ -316,6 +314,8 @@ Your settings are kept. This looks different without changing any:
 
 These are new and change nothing until you use them: **Healthbar width (%)** and **Own width**, sizes and colors for the texts, **Animation of new damage numbers**, **Damage numbers per enemy**, **Fade healthbars behind other enemies**, **Outlined numbers**, and `Time (s)` for **Bleed**, **Burn**, **Toxin** and **Warpfire**.
 
+If you use **Stagger**: in missions you don't host it no longer needs the mod Animation Events. If you installed that mod only for Healthbars, you can remove it. The icon can show less often than before, as a hit that only makes an enemy flinch no longer counts.
+
 The [changelog](../../Healthbars/CHANGELOG.md) has the full list, with everything that was fixed.
 
 ## For maintainers
@@ -330,7 +330,7 @@ The [changelog](../../Healthbars/CHANGELOG.md) has the full list, with everythin
 
 The first four are short. Each links to its long version, written during the work. Section numbers in tests and commit messages, such as "performance report 7.21", mean the long versions.
 
-- **After a game patch,** run `HB_GAME_SOURCE=<game source> luajit tests/Healthbars/run.lua` with a copy of the new game source. The tests name changed durations, stack limits and renewals, and effects that are new. `luajit tests/Healthbars/tools/status_values.lua <game source>` lists every effect with its values, and what no longer counts.
+- **After a game patch,** run `HB_GAME_SOURCE=<game source> luajit tests/Healthbars/run.lua` with a copy of the new game source. The tests name changed durations, stack limits and renewals, and effects that are new. `luajit tests/Healthbars/tools/status_values.lua <game source>` lists every effect with its values, and what no longer counts. The tests can't tell whether the game still has the function that **Stagger** needs in missions: turn **Show Stagger** on and look for a warning of Healthbars in the log.
 - **Settings,** defaults and ranges are in `Healthbars_data.lua`, their texts in the game's 12 languages in `Healthbars_localization.lua`.
 - **What each indicator reads,** how it is combined and its colors: `REGISTRY` in `HealthbarsStatus.lua`. Values, stack limits and durations come from the game's buff templates at load. A source the game no longer has only turns itself off.
 - **The healthbars** are drawn by a HUD element of the mod's own, not with the game's world markers. In the Psykhanium Healthbars takes the game's healthbars away from the enemies it draws, and gives them back when it is turned off.

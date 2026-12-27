@@ -125,7 +125,7 @@ function World.new(t, options)
 		buff_exts = {},
 	}, World)
 
-	-- The Stagger provider's Unit calls (Animation Events' estimate), which raise for a unit outside
+	-- The Stagger provider's Unit calls (a client's estimate), which raise for a unit outside
 	-- ALIVE, as the engine does for a deleted unit.
 	G.Unit.has_animation_state_machine = function(unit)
 		assert(G.ALIVE[unit], "Unit.has_animation_state_machine on a unit outside ALIVE")

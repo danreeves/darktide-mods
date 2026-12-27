@@ -157,10 +157,10 @@ left out for a Healthbars without the counters, and while the status engine is.
 - Settings may change while the swaps are installed and during a run, through `settings_apply` or the mod options.
   Healthbars' setting handler (`Healthbars.lua`, `mod.on_setting_changed`) adds or removes no HUD element (before R4
   only markers in the world-marker element, through its resync) and hooks none of the swapped functions: the hooks it
-  switches at runtime are on `BtStaggerAction`, and before R4 also on `AttackReportManager.add_attack_result`'s class
-  field, which the harness's instance wrapper calls through. The conditions change no setting. A block that records
-  across a change mixes two configurations, so measured runs change settings only between runs (R-17); during a run,
-  only in one whose blocks are not used (R-19's toggles).
+  switches at runtime are on `BtStaggerAction` and `AnimationSystem.rpc_minion_anim_event`, and before R4 also on
+  `AttackReportManager.add_attack_result`'s class field, which the harness's instance wrapper calls through. The
+  conditions change no setting. A block that records across a change mixes two configurations, so measured runs change
+  settings only between runs (R-17); during a run, only in one whose blocks are not used (R-19's toggles).
 - A DMF reload and a game-state change (into or out of a mission, the Psykhanium or the Mourningstar) both save the
   mod settings, so `settings_restore` comes before either, and the settings file is checked afterwards. In R4's
   session a mission's text settings were still on when the tester left it, and the game saved them; they were

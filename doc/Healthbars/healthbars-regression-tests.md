@@ -1,12 +1,12 @@
 # Healthbars: regression tests
 
-What was tested on the overhauled Healthbars, how, with which result, and what never ran. State: 2026-12-27, after the final session in the Psykhanium, a recorded mission as a client, and two changes that came after both.
+What was tested on the overhauled Healthbars, how, with which result, and what never ran. State: 2026-12-27, after the final session in the Psykhanium, a recorded mission as a client, two changes that came after both, and Healthbars' own listener for stagger animations, which has not run in the game.
 
 This is the short version. The [long version](https://github.com/danreeves/darktide-mods/blob/cc00795/doc/Healthbars/healthbars-regression-tests.md) has the full steps and every run with its numbers. **Row IDs are the same in both.** Tests and commit messages cite sections such as "performance report 7.21" or "compatibility report 8.9", and names such as "checkpoint A", "D2", "R4" or "Path R": these always mean the long versions. Where a status differs, this one counts.
 
 Other documents: [README](README.md) for players, [performance report](healthbars-performance-report.md), [compatibility report](healthbars-compatibility-report.md), [modernization plan](healthbars-modernization-plan.md).
 
-**In short:** of 218 rows 94 passed, 67 passed in part, 4 missed a bound and were accepted, and 6 need a second player. 26 were never run and are not planned, 4 no longer apply, and 17 are merged into others. The unit tests all pass.
+**In short:** of 218 rows 94 passed, 67 passed in part, 4 missed a bound and were accepted, and 6 need a second player. 26 were never run, and of these only CMP-01 is planned, 4 no longer apply, and 17 are merged into others. The unit tests all pass.
 
 - **The final session** ran on 2026-12-27 on `d016d17`. Of the 47 rows that waited for it 23 passed, 19 passed in part and 2 missed a bound, which the maintainer accepted. FT-28 failed at HUD scale 50 %; that was fixed in `38833b4`, and a look at 50 and 75 % was right. CMP-04 did not run.
 - **The mission** ran the same day on `38833b4`. Of the 10 rows that waited for it 4 passed and 5 passed in part, MEM-01 was not measured, and MP-07 passed as well. It showed two old flaws, which the final code, `8010269`, fixes.
@@ -48,6 +48,8 @@ One table row is one check: what is done, when it is right, how it stands, on wh
 - `8010269`: the 3 seconds of a damage number also run while its enemy is out of view. Before, they stood still there, so old numbers came up late. While the whole HUD is hidden they still stand still.
 
 The last two change nothing else that is drawn: `38833b4` with both rules added by hand gives the same recordings as the final code [measured, offline]. So what the session and the mission showed holds for the final code, apart from these two points and, at HUD scale 50 %, the places of the texts and rows named above. A look on `8010269` itself showed these two points right.
+
+**After the final code** came Healthbars' own listener for stagger animations, so that a client's **Stagger** needs no other mod. **It has not run in the game.** It concerns three rows: ST-STG-C, CMP-01 and CMP-02. For the first and the last `38833b4` is therefore an older build. A run is planned for the first two, although the words for their status above say that none is (see [What is still to come](#what-is-still-to-come)). With **Show Stagger** off, the default, nothing is hooked for it, and the 19 recordings of draw calls and 4 logs are byte-identical [measured, offline].
 
 **Labels:** [runtime] seen in the running game, [measured] a number from the game, from a screenshot or from a recording, [measured, offline] a number from a test outside the game, [source] read in the code, [inferred] follows from the others, [expected] not checked. Words after a label say where it comes from: a recording, screenshots, or "client's rules" (see below). "Not counted" marks what was seen in public missions before the maintainer decided that a mission may count.
 
@@ -112,7 +114,7 @@ All in December 2026. "Right" means as the rows expected.
 
 **What the 18b session did not show.** Critical numbers were seen only at 150 % and in orange. No enemy died in the scenes with 50 % and with other colors, so the DPS report was not seen there. Not looked at: a picture from before beside one at the defaults; the other texts at 150 %; opacity 0 for critical hits, DPS report and label; a change, a slider or a reset with enemies in view; a second language; a mission. The final session added 50, 100 and 200 % at 1080p and HUD scale 50 %, and the cost of all texts at their defaults (R-17). The mission added the default sizes and colors as a client, critical numbers and DPS reports among them, with a limit of four numbers (R-18, FT-28).
 
-**Unit tests** [measured, offline]: on 2026-12-27 all 865 passed on the final code, `8010269`, with the game's code of 1.14.3.
+**Unit tests** [measured, offline]: on 2026-12-27 all 865 passed on the final code, `8010269`, with the game's code of 1.14.3. With the listener for stagger animations it was all 886: 22 new ones in `test_stagger.lua`, and one less in `test_lifecycle.lua`, whose subject is gone.
 
 ## Counts
 
@@ -192,7 +194,7 @@ PF-02, PF-03, PF-04, R-03 and R-20 were measured again and passed again, and so 
 - **The options page:** the pictures show the **General** settings only. There is no evidence for the search and for the **Enemies** settings.
 - **CMP-04 did not run.**
 - **The first try with 150 enemies** stopped before it measured anything, as there was no ground for ten of them. The second one, from another place, is the one that counts.
-- **One check of the script expected the wrong thing:** with Healthbars off it wanted every hook off, and one of the nine it counted was on. (Healthbars has twelve. The two for Stagger did not exist, as **Show Stagger** was off, and the one on the boss bars' definitions file is not in the list that the script reads [source].) That is on purpose: the hook on the options page stays, so that the page goes on hiding switches without an effect [source]. The row's words were older than that hook, which came with `3c07707`; they are corrected now. The script counted the hooks and did not read which one it was, so LC-10 passed only in part.
+- **One check of the script expected the wrong thing:** with Healthbars off it wanted every hook off, and one of the nine it counted was on. (Healthbars had twelve then. The two for Stagger did not exist, as **Show Stagger** was off, and the one on the boss bars' definitions file is not in the list that the script reads [source].) That is on purpose: the hook on the options page stays, so that the page goes on hiding switches without an effect [source]. The row's words were older than that hook, which came with `3c07707`; they are corrected now. The script counted the hooks and did not read which one it was, so LC-10 passed only in part.
 
 ## The mission
 
@@ -226,12 +228,15 @@ Nothing in this work shows how Healthbars does here:
 - **In the game with** BossHealthFix, HUDTweaker, the options page in the tabs of Alf's DMF Extensions (the mod itself was loaded in the mission and in the last look), Literal Blight Marks 1.1.2 with more than two living bosses, and UIThrottle with many healthbars as a test.
 - **Only active in Psykhanium** in a mission, and a first start on settings saved by 26.10.24 as a test of its own.
 - **In another language:** the game with Healthbars ran in English, once in Japanese for the boss names.
+- **Stagger as a client by Healthbars' own listener.** The mission had the events from the mod Animation Events.
 
 On a client the texts were only seen at their default sizes and colors, and the fade at 40 %.
 
 The rows that say Not run: MP-06, FT-05, FT-09, FT-17, ST-CCB-C, ST-TOX-C, ST-SAN-C, ST-DMT-C, ST-ENF-C, ST-RDT-C, ST-IOP-C, ST-NXH-C, ST-MDT-C, ST-ELC-C, ST-WMF-C, ISS-252-6, PF-09, PF-15, MEM-01, CMP-01, CMP-03, CMP-04, CMP-08, CMP-10, CMP-11, R-11.
 
 ## What is still to come
+
+**One player:** Healthbars' own listener for stagger animations. First, in the Psykhanium, whether the game's lookup gives the right numbers; then a mission as a client with **Show Stagger** on and without Animation Events (ST-STG-C, CMP-01).
 
 **A second player:** LC-04, MP-04, MP-08, ISS-157-2, PF-16, R-04. The steps are at the [end](#the-session-with-a-second-player).
 
@@ -329,7 +334,7 @@ Ragers are Scab Ragers. "Look" means one reading of an enemy's effects, ten time
 | ST-SAN-H | Sanctification to 5, then 20 stacks; all displays; its switch | A gold wreath after Phosphor Burn; one less every second; gone with the switch | Passed | older: `b1048ed` 2026-12-21; `d016d17` 2026-12-27 | Everything but the time right on `b1048ed`. 4,505 frames of the time on the final code, all within the bounds [measured] |
 | ST-SAN-C | A Sister Novitiate's sources on an elite | `~N`: the stacks after a fresh hit, one more at most between ticks; never 0 | Not run | none | Not as written. In the mission it showed its stacks: 8 ran out at one per second [measured, recording]. Its time only in a public mission on `397adb9`: about 20,000 numbers, each step down by one, gone at `1` 19 times [measured, recording, not counted] |
 | ST-STG-H | A Rager staggered, and again meanwhile | The game's time left; starts again; the icon goes with the stagger | Passed | older: `306816e` 2026-12-12 | 3, 2, 1, back to 3; gone in time [runtime] |
-| ST-STG-C | Stagger, without and with Animation Events | Without: no icon. With: an icon without a time, for 5 s at most | Passed in part | `38833b4` 2026-12-27 | With Animation Events, in the mission: the icon alone, never with a number, in 120 rows of icons picked at random. Where it was followed closely, it came with a visible stagger and went when the enemy recovered. One of 28 enemies with the icon stood upright [measured, recording]. Open: the 5 s, as on boss bars it stayed for up to 10.9 s, which takes a new stagger in between [source]; and the half without Animation Events |
+| ST-STG-C | **Stagger** as a client | An icon without a time, for 5 s at most; none for a hit that only makes an enemy flinch | Passed in part | older: `38833b4` 2026-12-27 | In the mission, when the events still came from the mod Animation Events: the icon alone, never with a number, in 120 rows of icons picked at random. Where it was followed closely, it came with a visible stagger and went when the enemy recovered. One of 28 enemies with the icon stood upright [measured, recording]. Open: **all of it with Healthbars' own listener, which has not run in the game** and has only unit tests (`test_stagger.lua`); and the 5 s, as on boss bars it stayed for up to 10.9 s, which takes a new stagger in between [source] |
 | ST-BRT-H | Brittleness from four sources on a Crusher and a Poxwalker | 20, 35, 60, at most 100 %, color by strength; nothing on the Poxwalker; the time of the source that ends first | Passed | older: `306816e` 2026-12-12; `d016d17` 2026-12-27 | Values and colors right on `306816e`. With those of ST-HSB-H 2,701 frames of the time on the final code, all within the bounds [measured] |
 | ST-BRT-C | A Brittleness blessing or talent on an armoured elite | The same total as on a host; exact below the maximum, `~N` at it | Passed in part | older: `ba04a1b` 2026-12-22 to 23; `38833b4` 2026-12-27 | 111 of 111 renewals by three sources had their hit [measured, client's rules]. In the mission the percentages rose in the game's steps with the right colors, and the parts of two sources ended separately [measured, recording]. Other sources not tried |
 | ST-HSB-H | A Hive Scum's two Brittleness effects, then a third source | 20, 40, 60 %; the shortest time left | Passed | older: `306816e` 2026-12-12; `d016d17` 2026-12-27 | Values right on `306816e`. The times of the two effects among the 2,701 frames, all within the bounds, and never blank [measured]. No talent tree places these talents today |
@@ -426,8 +431,8 @@ Ragers are Scab Ragers. "Look" means one reading of an enemy's effects, ten time
 
 | ID | What is done | Right when | Status | Build | Evidence |
 |---|---|---|---|---|---|
-| CMP-01 | **Show Stagger** on without Animation Events, as host and as a client | Works as host; no icon and no warning as a client | Not run | none | The host's half is ST-STG-H. As a client **Show Stagger** was only on together with Animation Events (CMP-02) |
-| CMP-02 | The same with Animation Events | As a client an icon without a time; registered once, removed when Healthbars is off | Passed in part | `38833b4` 2026-12-27 | In the mission the icon came without a time (ST-STG-C), and neither mod logged an error [measured, recording; runtime]. Registered once: read in the Mourningstar before it, two callbacks for two events, both Healthbars', none twice [runtime]. Open: that they are removed, which only the tests show |
+| CMP-01 | **Show Stagger** on without Animation Events, as host and as a client | Works as host; an icon without a time as a client | Not run | none | The host's half is ST-STG-H. As a client **Show Stagger** was only on together with Animation Events (CMP-02); without it no icon showed until Healthbars got its own listener, which has not run in the game |
+| CMP-02 | The same with Animation Events | As a client the same icon; Healthbars registers nothing with the other mod | Passed in part | older: `38833b4` 2026-12-27 | In the mission the icon came without a time (ST-STG-C), and neither mod logged an error [measured, recording; runtime]. Its events then came from Animation Events. Open: both mods together since Healthbars has its own listener |
 | CMP-03 | The options page with DMF alone | Every setting with title, tooltip and icon | Not run | none | Not as one check. Every picture of the page was taken so (FT-27, FT-28) |
 | CMP-04 | The options page with Alf's DMF Extensions | The same settings in the right tabs | Not run | none | Did not run in the final session either. The mod (3.2.0) was loaded in the mission and in the last look without an error [runtime], but the page was not looked at |
 | CMP-05 | Recolor Boss Health Bars: 1 to 12 bosses | Every bar shows its own icons; Recolor's own overlaps only | Passed in part | older: `62f7b5d` 2026-12-16 | 1 to 6 and 12 bosses right [runtime, screenshots]. The marks sit 7 lower since, checked offline |
@@ -480,7 +485,7 @@ Since 2026-12-20 Healthbars draws the healthbars with its own HUD element instea
 
 ### UT: unit tests (offline)
 
-All [measured, offline] with the game's code of 1.14.3.
+All [measured, offline] with the game's code of 1.14.3. The tests of the listener for stagger animations came after `8010269` and have no row: 22 in `test_stagger.lua`, and `test_lifecycle.lua` has 22 since, not 23.
 
 | ID | What is done | Right when | Status | Build | Evidence |
 |---|---|---|---|---|---|
@@ -530,7 +535,7 @@ A private mission runs on Fatshark's server, so **both players are clients** [so
 - Both are in one strike team; a private mission can't be started alone [source].
 - Both bring something that burns and something with Skullcrusher, for example a flamer and a blessed maul. A Sister Novitiate with Sanctification, a Psyker with Enfeeble or a Skitarius would answer more `-C` rows.
 - A difficulty with Crushers that both can hold easily.
-- The tester turns on: damage numbers, DPS report, label (**Armour type**), the fade, the warning, `Time (s)` wherever it exists, **Show ~**, and **Show Stagger** with Animation Events. Own settings are copied first.
+- The tester turns on: damage numbers, DPS report, label (**Armour type**), the fade, the warning, `Time (s)` wherever it exists, **Show ~**, and **Show Stagger**, without the mod Animation Events. Own settings are copied first.
 - The test tool only listens: it measures and counts, and changes nothing. The tester records a video.
 
 **The steps** (their order can change; most begin with a call)
@@ -538,7 +543,7 @@ A private mission runs on Fatshark's server, so **both players are clients** [so
 | # | Min | The tester | The second player | Right when | Rows |
 |---|---:|---|---|---|---|
 | 1 | 4 | Starts the mission, looks at the first enemies | Joins the strike team | Healthbars from the first damage on, no debug display | LC-09 |
-| 2 | 12 | Plays; for one minute only watches; once holds the tactical overlay for 3 s in a fight. The tool measures ten minutes | Plays; in that minute fights elites, some of them behind others | Colors fit the hits; healthbars follow everybody's damage; a covered enemy that only the other player hits stays faded; the cost per healthbar is known | R-04, PF-16; again MP-02, MP-03, MP-05, FT-06, R-08, R-12, R-18, ISS-160-2, ISS-192-4, CMP-02, ST-STG-C |
+| 2 | 12 | Plays; for one minute only watches; once holds the tactical overlay for 3 s in a fight. The tool measures ten minutes | Plays; in that minute fights elites, some of them behind others | Colors fit the hits; healthbars follow everybody's damage; a covered enemy that only the other player hits stays faded; the cost per healthbar is known | R-04, PF-16, CMP-01; again MP-02, MP-03, MP-05, FT-06, R-08, R-12, R-18, ISS-160-2, ISS-192-4, ST-STG-C |
 | 3 | 5 | Finds a Crusher; watches first, then burns and hammers it too; says "stop" and looks until every icon is gone. Twice, if possible | Burns and hammers it alone for ten seconds, goes on when the tester joins, stops at "stop" | One icon per effect with the stacks of both; `~` numbers start again with the hits of either and end at `1`, never `0` | MP-04, ISS-157-2; `-C` rows of Burn, Skullcrusher, Brittleness |
 | 4 | 5 | Dies, watches the other one for 60 s, is rescued, fights on | Helps only once the tester is dead; fights in view; then frees them | No healthbars above enemies while watching; after the rescue at once, also on enemies that came meanwhile; no false kill numbers | LC-04, R-14, LC-13 |
 | 5 | 6 | Leaves the mission in a fight, up to the main menu, and takes the offer to reconnect | Keeps one big enemy burning and alive meanwhile | Healthbars with the damage so far; effects from before show `?` until a stack or hit comes, then `~` | MP-08, ISS-157-2, LC-07 |

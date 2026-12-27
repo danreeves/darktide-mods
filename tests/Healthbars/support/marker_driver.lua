@@ -529,8 +529,8 @@ end
 -- The Stagger sources the template reads:
 --   "end", seconds    -- the host's stagger end time, `seconds` from now (mod._stagger_end_times)
 --   "blackboard", n   -- BLACKBOARDS[unit].stagger.num_triggered_staggers = n; false removes it
---   "estimate", state -- Animation Events' client estimate starts now, with the base layer in
---                        `state` (mod._animation_events_available, the start time, the state)
+--   "estimate", state -- a client's estimate starts now, with the base layer in `state` (the start
+--                        time, the state, and mod._animation_events_available for 998ccc2's file)
 --   "anim_state", state -- the base layer's state changes
 function Driver:stagger(kind, value)
 	local env, G, mod, unit = self.env, self.G, self.env.mod, self.unit

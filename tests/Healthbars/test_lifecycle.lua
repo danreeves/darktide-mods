@@ -1,6 +1,6 @@
 -- Lifecycle: what Healthbars leaves behind when it is disabled or reloaded, the resync after a
--- HUD rebuild, the registration with the optional Animation Events mod, and Path R's element
--- through the same events (a fresh start, disable and enable, reload).
+-- HUD rebuild, and Path R's element through the same events (a fresh start, disable and enable,
+-- reload).
 --
 -- The fakes follow the game's own code: markers are registered and removed like
 -- scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:106-227 does, and HUD
@@ -880,118 +880,22 @@ return {
 		t.eq(next(husk), nil)
 	end },
 
-	{ "the stagger estimates register once with Animation Events, whatever the load order", function(t)
-		for _, animation_events_first in ipairs({ true, false }) do
-			local game = new_game()
-
-			game.settings.stagger = true
-
-			-- Shaped like the Animation Events mod's own tables and its initialize() (animation_events.lua:97-136).
-			local animation_events = { packs = {}, events = {}, callbacks = {}, all_events = {}, cleared = 0 }
-
-			function animation_events:register_callback(event_name, callback)
-				self.callbacks[#self.callbacks + 1] = { event_name = event_name, callback = callback }
-			end
-
-			function animation_events:initialize()
-				for _, event in pairs(self.events) do
-					for event_name, callback in pairs(event) do
-						self:register_callback(event_name, callback)
-					end
-				end
-			end
-
-			function animation_events:clear_indices()
-				self.cleared = self.cleared + 1
-			end
-
-			animation_events.minion_handle_event = function() end
-			animation_events.handle_callbacks = function() end
-
-			local env = load_healthbars(t, game, {})
-
-			if animation_events_first then
-				env.mods.animation_events = animation_events
-			end
-
-			env.mod.on_enabled()
-
-			if not animation_events_first then
-				env.mods.animation_events = animation_events
-			end
-
-			animation_events:initialize()
-			env.mod.on_all_mods_loaded()
-
-			local ours = 0
-
-			for i = 1, #animation_events.callbacks do
-				if animation_events.callbacks[i].event_name == "healthbars_stagger" then
-					ours = ours + 1
-				end
-			end
-
-			t.eq(ours, 1, "Animation Events loaded first: " .. tostring(animation_events_first))
-			t.eq(#animation_events.packs, 1)
-			t.eq(env.mod.animation_events_add_packs, nil)
-			t.eq(env.mod.animation_events_add_callbacks, nil)
-
-			env.mod.on_disabled()
-			t.eq(#animation_events.callbacks, 0)
-			t.eq(#animation_events.packs, 0)
-		end
-	end },
-
-	{ "the stagger estimates stay with Animation Events while the setting is on; the setting takes them and what they recorded", function(t)
+	{ "turning Show Stagger off takes what the hooks and the estimates recorded", function(t)
 		local game = new_game()
 
 		game.settings.stagger = true
 
-		local animation_events = { packs = {}, events = {}, callbacks = {}, all_events = {} }
-
-		function animation_events:register_callback(event_name, callback)
-			self.callbacks[#self.callbacks + 1] = { event_name = event_name, callback = callback }
-		end
-
-		function animation_events:clear_indices() end
-
-		animation_events.minion_handle_event = function() end
-		animation_events.handle_callbacks = function() end
-
 		local env = load_healthbars(t, game, {})
 
-		env.mods.animation_events = animation_events
 		env.mod.on_enabled()
-		t.eq(#animation_events.packs, 1, "registered")
-
-		local callbacks = #animation_events.callbacks
-
-		t.ok(callbacks > 0)
-
-		-- The estimate's start, as Animation Events calls it for a minion's stagger animation.
-		local function start(unit)
-			for i = 1, #animation_events.callbacks do
-				local entry = animation_events.callbacks[i]
-
-				if entry.event_name == "healthbars_stagger" then
-					entry.callback("an_animation", 1, unit, false, "minion")
-				end
-			end
-		end
-
-		start("staggered_unit")
-		t.ok(env.mod._estimated_stagger_start_times.staggered_unit ~= nil, "Path R's states get the estimate")
-
-		-- The setting takes them away, and what the hooks and the estimates recorded.
 		env.mod._stagger_end_times.some_unit = 12
+		env.mod._estimated_stagger_start_times.staggered_unit = 1
+		env.mod._estimated_stagger_states.staggered_unit = "state"
 		game.settings.stagger = false
 		env.mod.on_setting_changed("stagger")
-		t.eq(#animation_events.packs, 0, "gone with the setting")
-		t.eq(#animation_events.callbacks, 0)
 		t.eq(env.mod._stagger_end_times.some_unit, nil, "what the hooks recorded goes")
 		t.eq(env.mod._estimated_stagger_start_times.staggered_unit, nil, "and what the estimates recorded")
-		start("other_unit")
-		t.eq(env.mod._estimated_stagger_start_times.other_unit, nil)
+		t.eq(env.mod._estimated_stagger_states.staggered_unit, nil)
 	end },
 
 	-- -------------------------------------------------------------------------------------------

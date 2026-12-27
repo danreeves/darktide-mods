@@ -23,6 +23,10 @@ local function load(t, settings, game_mode, is_server)
 		}
 	end
 
+	-- The engine's lookup and the class, without which the client's estimate has no hook
+	-- (test_stagger.lua).
+	env.G.Unit.index_by_animation_event = function() end
+	env.G.CLASS = { AnimationSystem = {} }
 	env.mod._localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
 	env:load(MOD_DIR .. "Healthbars.lua")
 
@@ -89,6 +93,7 @@ return {
 		t.eq(count(env, "hook_safe", "AttackReportManager", "add_attack_result"), 0)
 		t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 0)
 		t.eq(count(env, "hook_safe", "BtStaggerAction", "leave"), 0)
+		t.eq(count(env, "hook_safe", "AnimationSystem", "rpc_minion_anim_event"), 0)
 	end },
 
 	-- Path R reads the attack reports from the manager's own ring (HealthbarsRecords.lua, on_report),
@@ -134,14 +139,18 @@ return {
 		env.mod:set("stagger", true, true)
 		t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 1)
 		t.eq(count(env, "hook_safe", "BtStaggerAction", "leave"), 1)
+		t.eq(count(env, "hook_safe", "AnimationSystem", "rpc_minion_anim_event"), 1)
 
 		env.mod:set("stagger", false, true)
 		t.eq(count(env, "hook_disable", "BtStaggerAction", "enter"), 1)
 		t.eq(count(env, "hook_disable", "BtStaggerAction", "leave"), 1)
+		t.eq(count(env, "hook_disable", "AnimationSystem", "rpc_minion_anim_event"), 1)
 
 		env.mod:set("stagger", true, true)
 		t.eq(count(env, "hook_enable", "BtStaggerAction", "enter"), 1)
 		t.eq(count(env, "hook_safe", "BtStaggerAction", "enter"), 1)
+		t.eq(count(env, "hook_enable", "AnimationSystem", "rpc_minion_anim_event"), 1)
+		t.eq(count(env, "hook_safe", "AnimationSystem", "rpc_minion_anim_event"), 1)
 	end },
 
 	{ "Stagger on at the start is hooked once; its hooks record the end time, and the setting switches them", function(t)

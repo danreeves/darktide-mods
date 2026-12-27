@@ -1,13 +1,15 @@
 # Healthbars modernization plan
 
-What was done to Healthbars after version 26.10.24, why, and what is left. State: 2026-12-27, after the final session in the Psykhanium, a recorded mission as a client, and two changes that came after both and were looked at in the game, before the release.
+What was done to Healthbars after version 26.10.24, why, and what is left. State: 2026-12-27, after the final session in the Psykhanium, a recorded mission as a client, two changes that came after both and were looked at in the game, and Healthbars' own listener for stagger animations, which has not run in the game. The release is still to come.
 
 **The final code is `8010269`.** The final session ran on `d016d17`, the "final build" below, and the mission on `38833b4`. What came after the session:
 
 - `38833b4` changes only where the texts above enemies stand, and with the info label the rows of icons above it, below a HUD scale of 100 %. At 100 % every recorded draw call is identical, and a frame costs no more [measured, offline; source]. A look in the game at HUD scale 50 and 75 % was right [runtime].
 - `ede91ee` and `8010269` fix two old flaws that the mission showed: a healthbar now fades only when its time is over, and damage numbers also run out while their enemy is out of view. Nothing else that is drawn changes [measured, offline].
 
-So the results of the session and of the mission hold for it, apart from these two points and, at HUD scale 50 %, the places of those texts and rows.
+So the results of the session and of the mission hold for the final code, apart from these two points and, at HUD scale 50 %, the places of those texts and rows.
+
+**After the final code** came Healthbars' own listener for stagger animations (row 19b). **It has not run in the game,** and no result of the session or the mission covers it. With **Show Stagger** off, the default, nothing is hooked for it, and every recorded draw call is identical [measured, offline].
 
 This is the short version. The [long version](https://github.com/danreeves/darktide-mods/blob/cc00795/doc/Healthbars/healthbars-modernization-plan.md) is the working log of every step. Tests and commit messages cite sections such as "performance report 7.21", "compatibility report 8.9" or "plan, R4 status": these numbers and names always mean the long versions at `cc00795`. Where the two differ, this one is right: the long table still says that increments 2 to 5 and #352 never ran in the game.
 
@@ -19,7 +21,7 @@ Companions: [performance](healthbars-performance-report.md), [compatibility](hea
 
 ## Goals and targets
 
-In order: (1) no crash and nothing left over after reloads, deaths, HUD rebuilds or turning the mod off; (2) less CPU time and garbage, so that players pay only for the features they use; (3) Darktide 1.14; (4) correct health, damage, DPS, DoT and debuff values; (5) no feature or setting lost; (6) the open issues #252, #157, #158, #159, #160, #191 and #192; (7) easy to keep up with game patches.
+In order: (1) no crash and nothing left over after reloads, deaths, HUD rebuilds or turning the mod off; (2) less CPU time and garbage, so that players pay only for the features they use; (3) Darktide 1.14; (4) correct health, damage, DPS, DoT and debuff values; (5) no feature or setting lost; (6) the issues that were open then: #252 (closed on 2026-12-27 with #361), #157, #158, #159, #160, #191 and #192; (7) easy to keep up with game patches.
 
 Targets with healthbars alone, in µs a frame. They come from a benchmark that another mod's author published on 2026-11-18, from another PC and fights whose details are not known. The local numbers are from the Psykhanium as host with passive enemies [measured]. "Idle": nobody was hit yet, so no healthbar shows. "Shown": every healthbar was forced visible.
 
@@ -82,7 +84,7 @@ A steady frame with healthbars alone makes no table, function or string [measure
 
 **The safety switch.** The game calls a HUD element's update and draw without protection (`ui_hud.lua:392, 445` [source]), so an error there would stop the game [inferred]. Each now runs in one protected call per frame, and so does the element's start. After an error everything above enemies is off until the next HUD (respawn or next mission), with one message and the call stack in the log. Boss bars go on. It costs 0.005 µs and 0 bytes a frame [measured]. It catches Lua errors only: an icon the engine does not have would still stop the game [inferred]. In the final session an error was caused on purpose: the game went on, the healthbars were gone, one message came, the boss bar kept its icons, and the next HUD had its healthbars back [runtime].
 
-**Why features that are off cost next to nothing.** Settings are read when they change, not per frame. With the texts off none is made, with all indicators off no enemy is polled [measured]. The stagger hooks come with **Show Stagger**. The fade's file runs only while it is on, and **Outlined numbers** at `Off` costs one comparison per number [source]. One hook runs in every frame, on the boss display, and returns at once without a boss.
+**Why features that are off cost next to nothing.** Settings are read when they change, not per frame. With the texts off none is made, with all indicators off no enemy is polled [measured]. The stagger hooks, one of them for clients, come with **Show Stagger**. The fade's file runs only while it is on, and **Outlined numbers** at `Off` costs one comparison per number [source]. One hook runs in every frame, on the boss display, and returns at once without a boss.
 
 ## Decisions
 
@@ -110,18 +112,20 @@ All by the maintainer. "Brief" is the project's written assignment.
 | At a small HUD scale the texts above enemies get the room they have at 100 %, and their letters keep their size (2026-12-27) | In the final session, at HUD scale 50 %, long damage numbers overlapped and the info label touched the healthbar [runtime], as in 26.10.24 [source] |
 | A healthbar fades only when nothing keeps it any more (2026-12-27) | It faded out and jumped back when the last effect ended, at four moments in the recorded mission [measured], as in 26.10.24 [source]. With **Show Stagger** on that is frequent |
 | Damage numbers also run out while their enemy is out of view (2026-12-27) | Their time stood still there, as in 26.10.24 [source], so old ones came up late, one about 23 s after the damage [measured] |
+| Healthbars listens to the stagger animations itself, the idea of pull request #366 (2026-12-27) | **Stagger** then works in missions without the mod Animation Events. A teammate's hit that only makes an enemy flinch no longer shows the icon, and the code that wrote into the other mod's tables is gone. The pull request plays each stagger animation on a live enemy once to learn its number. This code doesn't, as the game's program has a function for that which the game's own scripts don't use [source] |
+| #352 and #361 were merged into main on 2026-12-27, ahead of this work, and #252 was closed with #361 | This work contains both |
 | One squashed pull request, short reports, short comments in the code (2026-12-26) | Few would read 1.6 MB of log. The long reports and comments stay readable at `cc00795` |
 
 ## Increments
 
-"In the game" means the Psykhanium as host unless it says more, on the build of that day. On 2026-12-27 the final build ran much of it again (row 19). Every step has unit tests: 865 at `8010269`, none failing [measured, offline].
+"In the game" means the Psykhanium as host unless it says more, on the build of that day. On 2026-12-27 the final build ran much of it again (row 19). Every step has unit tests: 865 at `8010269`, 886 with row 19b, none failing [measured, offline].
 
 | # | What | Issue or pull request | State | Main commits |
 |---|---|---|---|---|
 | 0 | First documents and unit tests | | done | `78c1ef4` |
 | 1 | Bench in the game, offline bench with a recorder of draw calls | #360, merged | done | `d210d56`, `bdd96e9` |
-| - | Base: less waste per frame, still with world markers | #352, open | in the branch; in the game 2026-12-11 | `3b5b42c` |
-| 2 | Hold the icon packages through a reload | #252, #361 (open) | in the game: 24 test reloads without a crash, the last three on 2026-12-27 with all six packages, on the final build | `6b24bd6` |
+| - | Base: less waste per frame, still with world markers | #352, merged 2026-12-27 | in the branch; in the game 2026-12-11 | `3b5b42c` |
+| 2 | Hold the icon packages through a reload | #361, merged 2026-12-27; #252, closed with it | in the game: 24 test reloads without a crash, the last three on 2026-12-27 with all six packages, on the final build | `6b24bd6` |
 | 3 | One clean-up for reload, off and on | | in the game 2026-12-20 | `7948b99` |
 | 4 | Kills with the enemy's own health, the DPS report's clock | | in the game 2026-12-20, and in Havoc as a client 2026-12-27 | `f3a86b9`, `c18e634` |
 | 5 | Settings cache, hooks only when needed | | in the game within later builds | `13ca026` |
@@ -141,6 +145,7 @@ All by the maintainer. "Brief" is the project's written assignment.
 | 18 | Nearest on top, fade behind other enemies | #192 | in the game 2026-12-26, as a client 2026-12-27 | `7d05e3e`, `cbe70b4` |
 | 18b | Sizes, colors, animation and limit of the texts | | in the game in part 2026-12-26. As a client 2026-12-27, at the default sizes and colors | `29445e6` |
 | 19 | Safety switch, short comments, README and reports, the texts' room at a small HUD scale, two fixes after the mission | | in the game 2026-12-27. The final session: most of it right, three cost bounds missed and accepted. The look at the texts' room: right. The mission: right in what showed up, but for two old flaws. Their fixes, the last two commits: right in a look with three Ragers | `a1b3898`, `d016d17`, `38833b4`, `ede91ee`, `8010269` |
+| 19b | A client's **Stagger** without the mod Animation Events | #366 | built with unit tests, **not run in the game** | the commit that added this row |
 | 20 | Release: version, changelog, pull request | | planned | waits for the release |
 
 **What depended on what:** 1 came first, as the choice of the renderer needed measurements. 11, 13 and 14 build on 6 and 7; 14b on 14 and on the attack reports that 9 reads; 17 on the times of 14 and 14b; 18 and 18b on 9 to 12.
@@ -154,8 +159,7 @@ All by the maintainer. "Brief" is the project's written assignment.
 | A client's times against the server's, joining a mission in progress, a client's cost, a rescue as a client | needs a second player in a private mission |
 | Never measured: more than 35 attacking enemies at once, more than 150 standing ones, a fight like those in Havoc, memory over a mission or several. Never run: screens other than 16:9 | open; nothing is claimed about them. The mission was a Havoc one without a Healthbars error, but no cost was measured in it |
 | #157 and #158: close or keep open? | not decided. #157 asks for exact times or none and got marked estimates; #158 is met only with a setting that is off by default |
-| #361 and #352: merge them before this work? | not decided. Both are contained here |
-| #366: stagger estimates without the Animation Events mod | open since 2026-12-12, not decided. It changes the same code and would have to be ported |
+| #366: **Stagger** as a client without the mod Animation Events | decided and built (row 19b). Open: the lookup in the Psykhanium, then a mission as a client; and to close the pull request, with credit to its author |
 | 15 damage-over-time sources without an indicator, such as burning ground | not decided. They have no duration or stacks, or belong to the ground |
 
 ## Left out on purpose
@@ -181,7 +185,8 @@ All by the maintainer. "Brief" is the project's written assignment.
 2. **Values:** `luajit tests/Healthbars/tools/status_values.lua <folder>`. `logs` names the sources that no longer count.
 3. **New effects:** `luajit tests/Healthbars/tools/audit_buffs.lua <folder>`. Note each verdict in `tests/Healthbars/fixtures/audit_review.lua`.
 4. **Icons:** compare `mod.textures` in `Healthbars.lua` with the packages of the new build. A moved icon can stop the game [inferred], and the safety switch does not catch it.
-5. **A short look in the Psykhanium:** healthbars, each kind of text, a boss bar, one reload, then the log. "The healthbars above enemies are off" there means that the safety switch acted.
+5. **The stagger lookup:** a client's **Stagger** needs `Unit.index_by_animation_event`. It is a function of the game's program that the game's own scripts don't use, so the source can't show whether a patch removed it. Turn **Show Stagger** on and look in the log: a warning names the function if it is gone. Then the icon is missing in missions you don't host, and nothing else changes. The unit tests check the names of the staggers and flinches.
+6. **A short look in the Psykhanium:** healthbars, each kind of text, a boss bar, one reload, then the log. "The healthbars above enemies are off" there means that the safety switch acted.
 
 ## Conventions for new settings
 

@@ -8,6 +8,7 @@ What Healthbars costs per frame, before and after the overhaul of December 2026,
 - **Three changes came after the session.** The final code is `8010269`, and the results here hold for it. The cost of the three changes was not measured in the game.
   - `38833b4` gives the texts above enemies more room, only below a HUD scale of 100 %. At 100 %, where all costs were measured, every recorded draw call is identical, and at any scale a frame costs no more, as the places are worked out only after a change of a setting or a scale [measured, offline; source].
   - `ede91ee` lets a healthbar fade only when its time is over, and `8010269` lets damage numbers run out while their enemy is out of view. With enemies in view a frame runs slightly fewer instructions than before; numbers out of view now cost a little (see [What each change saved or cost](#what-each-change-saved-or-cost)) [measured, offline].
+- **Healthbars' own listener for stagger animations** came after the final code, and nothing below covers it: it has not run in the game. With **Show Stagger** off, the default, nothing is hooked for it. With it on, each animation event of an enemy costs a client about 0.5 µs of Lua, about half of it for the hook itself [measured, offline]. How many such events a second a large fight has is not known.
 
 Words used here:
 

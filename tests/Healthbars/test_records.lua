@@ -3848,7 +3848,6 @@ test("polls run through deaths, buff extensions removed first, deleted units and
 		local dt = 1 / 60
 
 		until_due(t, w, deleted, dt)
-		w.env.mod._animation_events_available = true
 		w.env.mod._estimated_stagger_start_times[deleted] = w.t - 1
 		w.G.ALIVE[deleted] = nil
 		w:frame(dt)

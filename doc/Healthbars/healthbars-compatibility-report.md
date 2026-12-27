@@ -11,6 +11,7 @@ Other documents: the [README](README.md) for players, the [performance report](h
   - `38833b4` gives the texts above enemies more room below a HUD scale of 100 %. At 100 % every recorded draw call is identical, and a frame costs no more [measured, offline; source].
   - `ede91ee` lets a healthbar fade only when its time is over.
   - `8010269` lets damage numbers run out while their enemy is out of view. The last two change nothing else that is drawn [measured, offline].
+- **After the final code** came one more change: Healthbars' own listener for stagger animations (see [Other mods](#other-mods)). It has not run in the game, and no result from the session or the mission covers it. With **Show Stagger** off, the default, nothing is hooked for it, and every recorded draw call is identical [measured, offline].
 - **The results of the session and the mission** hold for the final code, apart from the last two changes and, at HUD scale 50 %, the places of the texts and of the icons above the label. This report counts them for it.
 - **The last two changes in the game:** right in a look on the final code, with three Ragers. Each healthbar stayed in full for 5 s after its last effect or hit and then faded once, and nine damage numbers had run out by the time the player looked back [runtime, measured].
 - **Labels:** [source] read in the code; [runtime] seen in the running game; [measured] measured in the game or in a recording; [measured, offline] by a test or script outside the game; [inferred] follows from the code, not observed; [expected] not checked.
@@ -38,7 +39,7 @@ Other documents: the [README](README.md) for players, the [performance report](h
 
 ### Hooks
 
-Twelve, where 26.10.24 had nine. Only one runs in every frame. Healthbars learns of hits from the game's own list of attack reports, without a hook [source].
+Thirteen, where 26.10.24 had nine. Only one runs in every frame. Healthbars learns of hits from the game's own list of attack reports, without a hook [source].
 
 | Hooked | Runs | DMF catches an error |
 |---|---|---|
@@ -47,6 +48,7 @@ Twelve, where 26.10.24 had nine. Only one runs in every frame. Healthbars learns
 | `HudElementBossHealth.destroy`, `HudElementWorldMarkers.init` and `.destroy` | Once per HUD | yes |
 | `HealthExtension.init`, `HuskHealthExtension.init` | Once per unit with health, on a host or a client | yes |
 | `BtStaggerAction.enter` and `.leave` | Each stagger, on a host; only once **Show Stagger** has been on | yes |
+| `AnimationSystem.rpc_minion_anim_event` | Each animation event of an enemy, on a client; only once **Show Stagger** has been on, and only while the game has the lookup it needs (see below) | yes |
 | `HudElementWorldMarkers.event_add_world_marker_unit` | Each marker on a unit; keeps the Psykhanium's own healthbars off the enemies Healthbars draws | no |
 | The definitions file of the boss bars | When a script loads it, also while Healthbars is off | no |
 | DMF's `update_mod_options_visibility` | When the options page opens or changes; hides switches that have no effect | no |
@@ -60,7 +62,7 @@ The game calls a HUD element's `update` and `draw` without protection, so an err
 - An error was planted at every line that runs in the update and draw of a simulated fight, about 6,800 runs as host and 2,600 as a client. Each time the next HUD drew exactly what it draws without an error before it [measured, offline; the script is not in the repository, the cases it found are unit tests].
 - **In the game** one error was caused on purpose in the drawing, in the final session. The game went on, the healthbars were gone, one message and the call stack came, and the boss bar kept its indicators. A new enemy and a changed setting did no harm meanwhile. After a HUD rebuild the healthbars were back, without a second message [runtime].
 - In the Psykhanium the game's own healthbars stay away meanwhile. They come back when Healthbars is turned off [measured, offline].
-- Still unprotected [source]: the three hooks marked "no", the calls from Animation Events, three small event functions (an enemy's death, a new HUD, the result of a line-of-sight ray), the element's clean-up when a HUD ends, and the two functions that draw the dark edge and the outlines on boss bars, which the game's own boss element calls. The function that moves a boss's name has its own protection.
+- Still unprotected [source]: the three hooks marked "no", three small event functions (an enemy's death, a new HUD, the result of a line-of-sight ray), the element's clean-up when a HUD ends, and the two functions that draw the dark edge and the outlines on boss bars, which the game's own boss element calls. The function that moves a boss's name has its own protection.
 
 ### Game fields that are not a public interface
 
@@ -75,6 +77,7 @@ There is no general check. What happens if a patch renames one [source, unless l
 | The world markers' lists | In the Psykhanium the game's healthbars are not taken away or given back. No log line |
 | The list of the player's enemies | No fade behind other enemies, with one warning |
 | Renderer, camera, health and the game's healthbar animation, used in every frame | The safety switch acts. Tests break the camera and the health [measured, offline], not each field |
+| The engine's lookup of an animation event's number, `Unit.index_by_animation_event`, which the game's own scripts don't use | Checked once **Show Stagger** is on. No **Stagger** icon as a client, with one warning. As host nothing changes |
 | The names of the icons | Not checked. The engine stops the game over an icon it does not have [inferred]. 26.10.24 had this risk too |
 
 ### Reload, rebuilt HUD, enemies that are gone
@@ -179,11 +182,13 @@ A script lists every effect in the game's files that is damage over time, Brittl
 | Brittleness, until the first of its effects ends | 5, 8 or 20 s | all at once | Known until an effect at its maximum could end first, then `~` |
 | Skullcrusher, Thunderstrike | 5 s | all at once | Known below 8 stacks, `~` at 8 |
 | Empyric Shock | 10 s | all at once | Known below 5 stacks, `~` at 5 |
-| Stagger | | | An icon without a time, only with Animation Events |
+| Stagger | | | An icon without a time |
 
 There is no time for **Melee damage taken**, **Weapon Malfunction** and **Electrocuted**, whose end a client cannot always know, or for **Increased damage taken**, one number for 17 effects.
 
 **Known limit of Stagger:** as host its icon can stay on a Beast of Nurgle without a time, because the game counts a stagger there that this boss does not carry out; as in 26.10.24 [source]. It was seen in the final session [runtime, screenshots].
+
+**Known gap of Stagger:** as a client the three kinds of Hounds show no icon for staggers of the types `electrocuted`, `blinding` and `sticky`. The game uses the same four animations when a hit only makes an enemy flinch (`impact_effect.lua:50-86`), so the animation doesn't tell which of the two it was [source].
 
 **How renewals are counted.** The server reports every attack on a living enemy to every client, those of teammates and bots included [source]. So the hit that renews an effect starts its countdown again. For 13 effects Healthbars has rules that say which hits do that: by weapon, special ammunition, the attacker's talent, or a blessing on the weapon in their hand. An effect that outlasts its time, or that was there before you joined a mission in progress, shows `?` until the next hit or stack. Tests hold 1,448 places in the game's files on which this rests; a patch that changes one fails a test [measured, offline].
 
@@ -233,7 +238,7 @@ There is no time for **Melee damage taken**, **Weapon Malfunction** and **Electr
 
 - **As host:** most tests, in the Psykhanium and in a few missions hosted with a solo-play mod, compared with the game's own values.
 - **As a client:** about twenty public missions between 2026-12-23 and 2026-12-25, on earlier builds. The logs have no script error and no error or warning of Healthbars [runtime]. The recordings showed one mistake, Sanctification one second too high at its start, which was fixed and is right in a later one [measured, recording]. Nothing could be compared with the server.
-- **The mission of 2026-12-27** had all displays, the fade and the warning on, on `38833b4`. It is the only evidence for damage numbers, DPS report, info label, the fade and **Stagger** as a client. Damage numbers and healthbars agreed, also for teammates' hits and DoTs. The fade reached the opacity that was set within about 0.3 s, and enemies the tester hit came back as fast [measured, recording]. Not seen as a client: other sizes and colors of the texts, a tagged enemy that comes back from the fade.
+- **The mission of 2026-12-27** had all displays, the fade and the warning on, on `38833b4`. It is the only evidence for damage numbers, DPS report, info label, the fade and **Stagger** as a client (that one still with the events from Animation Events). Damage numbers and healthbars agreed, also for teammates' hits and DoTs. The fade reached the opacity that was set within about 0.3 s, and enemies the tester hit came back as fast [measured, recording]. Not seen as a client: other sizes and colors of the texts, a tagged enemy that comes back from the fade.
 - **The warning in that mission** began and stopped as built for Brittleness and Skullcrusher, and in the one case of Phosphor Burn. Once it came too early, for Brittleness at 16 stacks. Thunderstrike and Empyric Shock did not occur [measured, recording].
 - **Never run:** two players in one test, a join in progress, a rescue as a client, and any measurement of the cost on a client. All of these need a second player: a private mission does not start alone, and nobody can join a game that a solo-play mod hosts [source].
 
@@ -241,8 +246,8 @@ There is no time for **Melee damage taken**, **Weapon Malfunction** and **Electr
 
 None of these is needed. The versions are those that this report is about.
 
-- **Animation Events** (Nexus mod 21). Tells a client when a stagger starts and ends, so that **Stagger** can show an icon. Added once and removed when Healthbars is turned off [measured, offline]; added once also in the game [runtime]. In the mission the icon never had a time. Where it was followed closely, it came with a visible stagger and went when the enemy recovered. It is an estimate from animations: one of 28 enemies with the icon stood upright, and that it ends after 5 s at the latest is not proven, as every new stagger starts it again [measured, recording; source].
-- **Pull request #366 of this repository,** open since 2026-12-12. Lets Healthbars listen to stagger animations itself, so that Animation Events is no longer needed. It was written for the released version and changes the same code as this overhaul, so it would have to be fitted to the new code. By its own description it has not run in the game.
+- **Animation Events** (Nexus mod 21). No longer needed and no longer used: a client gets the **Stagger** icon without it. Both can be installed, as Healthbars registers nothing with it and plays no animation on an enemy [source]. In the mission of 2026-12-27 the events still came from it: the icon never had a time, and where it was followed closely, it came with a visible stagger and went when the enemy recovered. It is an estimate from animations: one of 28 enemies with the icon stood upright, and that it ends after 5 s at the latest is not proven, as every new stagger starts it again [measured, recording; source].
+- **Pull request #366 of this repository** brought the idea that Healthbars listens to the stagger animations itself. It was written for the released version, so the listener was built anew on 2026-12-27; the setting's tooltips are the pull request's. It differs mainly in three points [source]. No animation is played on an enemy to learn its number, as the game's program has a function for that which the game's own scripts don't use. Animations of a flinch don't count, so a teammate's ordinary hit no longer shows the icon. And it is hooked only once **Show Stagger** is on. It has unit tests, one of them with the staggers of every enemy of 1.14.3 [measured, offline]. **It has not run in the game.**
 - **Alf's DMF Extensions** 3.0.2. Shows the settings in tabs of its own. The new groups and hidden switches should fit [source]. Version 3.2.0 was loaded in the mission of 2026-12-27 and in the last look, without an error [runtime]; the page was not looked at with it.
 - **Recolor Boss Health Bars** 2.4. Ran together with 1 to 6 and with 12 bosses on 2026-12-16 [runtime], before the marks moved 7 pixels lower. From the fifth boss on, at its defaults, the names stay where the game puts them, and its lower lines have one row of indicators each. Under the Expedition compass its rightmost bar can reach the objective list [measured].
 - **Literal Blight Marks** 1.1.2. Makes every boss bar after the second one itself, up to 12, in the size of the double bars [source]. With this rule in the tests' boss display every bar had its indicators, whichever mod ran first; the names are under the bars with up to four bosses and stay above from the fifth on; no error [measured, offline].
@@ -260,9 +265,10 @@ None of these is needed. The versions are those that this report is about.
 | Open | What closes it |
 |---|---|
 | On the final code in the game: a reload with Stagger or Weapon Malfunction on the screen, the packages and what is left of the old HUD after a mission, a captain on boss bar 3, the search on the options page | A look by one player; no run is planned |
-| As a client: the warning for Thunderstrike and Empyric Shock, tagged enemies with the fade, other sizes and colors of the texts, the removal of the Animation Events callbacks | A look by one player, all but the last in a mission; none is planned |
+| As a client: the warning for Thunderstrike and Empyric Shock, tagged enemies with the fade, other sizes and colors of the texts | A look by one player in a mission; none is planned |
+| Healthbars' own listener for stagger animations, which has not run in the game | One player: the lookup in the Psykhanium, then a mission as a client with **Show Stagger** on |
 | How a client's estimates compare with the server's real times, what network delay does to them, and whether teammates' blessings always reach a client. A join in progress (Healthbars allows two seconds for the effects it brings), a rescue and spectating as a client | A second player |
 | Mods not looked at together: BossHealthFix, HUDTweaker, the options page in the tabs of Alf's DMF Extensions, Literal Blight Marks 1.1.2 with more than two living bosses | A look at each by one player |
 | 15 effects without an indicator | A design decision |
 
-**After a game patch:** run the [unit tests](../../tests/Healthbars/README.md) with the new game source; they name each changed duration, stack limit, renewal and blessing, and each new effect. Compare the icons with the game's packages, which no test does. Then look in the Psykhanium at healthbars, each kind of text, a boss bar and one reload, and in the log for Healthbars warnings or the safety switch's error.
+**After a game patch:** run the [unit tests](../../tests/Healthbars/README.md) with the new game source; they name each changed duration, stack limit, renewal and blessing, and each new effect. Compare the icons with the game's packages, which no test does. The lookup that **Stagger** needs is not in the game's scripts, so no test notices when it goes: with **Show Stagger** on, a warning in the log does. Then look in the Psykhanium at healthbars, each kind of text, a boss bar and one reload, and in the log for Healthbars warnings or the safety switch's error.

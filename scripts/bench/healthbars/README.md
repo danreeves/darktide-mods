@@ -234,7 +234,7 @@ That `HealthbarsRecords.lua` gives each record the same bar the template's updat
 
 - **Not engine time.** The renderer, text layout, raycasts and every other native cost nothing here. A change that removes engine calls saves more in the game than the Lua time says.
 - **Not a frame rate.** It says how many microseconds of Lua the mod adds to a frame on your PC, not what the game's FPS becomes.
-- **Not the whole mod.** Without `boss=N` there is no boss bar, so the vanilla boss bar indicators do not run. Nothing staggers, so the stagger indicator never shows. Animation Events is absent.
+- **Not the whole mod.** Without `boss=N` there is no boss bar, so the vanilla boss bar indicators do not run. Nothing staggers, so the stagger indicator never shows.
 - **Not DMF's dispatch.** The fake DMF calls a hook's handler directly. DMF itself allocates on every call of a hooked function a table for its return values and, while no mod has a normal hook on the function, a forwarding closure, the boss element's update included; the bench does not count that.
 - **Not every setting.** One fight shape, one resolution (1920x1080), and the configs above.
 - **Not proof of what the player sees.** The same draw calls mean the same picture only as far as the stand-ins carry the arguments. Look at a change in the game as well.

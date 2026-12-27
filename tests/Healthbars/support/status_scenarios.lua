@@ -31,7 +31,7 @@
 --      changes during effects
 --   E  breeds: Brittleness on armoured and Infested enemies, Weapon Malfunction on listed and
 --      unlisted ones
---   F  Stagger: the host's end time, the blackboard, Animation Events' estimate, and the setting off
+--   F  Stagger: the host's end time, the blackboard, a client's estimate, and the setting off
 --      under full debug
 --   G  boss bars: the setting off and on, a non-boss breed, a dead unit, no buff extension, a target
 --      moved to another widget, a moved bar, three bars, a state from an older load, widgets without
@@ -1186,7 +1186,7 @@ function Scenarios.group_f()
 		at(60, { "stagger", "anim_state", "idle" })
 		at(100, { "stagger", "estimate", "stagger_b" })
 		at(150, { "add", "bleed", 2 })
-		list[#list + 1] = { name = "F Animation Events estimate", group = "F",
+		list[#list + 1] = { name = "F client estimate", group = "F",
 			options = { settings = { stagger = true }, bosses = { { 305, 0 } } }, frames = 480, events = events }
 	end
 

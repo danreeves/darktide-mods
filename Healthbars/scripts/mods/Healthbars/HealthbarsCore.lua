@@ -536,10 +536,6 @@ end
 -- ?number: t gameplay time
 -- treturn: bool
 local function _estimated_stagger_status(unit, t)
-	if mod._animation_events_available ~= true then
-		return false
-	end
-
 	local start_times = mod._estimated_stagger_start_times
 	local started_at = start_times and start_times[unit]
 
@@ -547,7 +543,7 @@ local function _estimated_stagger_status(unit, t)
 		return false
 	end
 
-	if type(started_at) ~= "number" or not t then
+	if not t then
 		_clear_estimated_stagger(unit)
 
 		return false
@@ -615,7 +611,6 @@ local function _stagger_status(unit)
 			return true, mode == "time" and stagger_end_time - t or nil
 		elseif t then
 			stagger_end_times[unit] = nil
-			_clear_estimated_stagger(unit)
 		end
 	end
 
@@ -628,7 +623,7 @@ local function _stagger_status(unit)
 		return true
 	end
 
-	-- Public clients don't receive the stagger state, so it is estimated from the Animation Events mod's events.
+	-- Public clients don't receive the stagger state, so it is estimated from the enemy's animation events.
 	return _estimated_stagger_status(unit, t)
 end
 

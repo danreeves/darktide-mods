@@ -88,7 +88,6 @@ local math_ceil = math.ceil
 local math_abs = math.abs
 local rawget = rawget
 local setmetatable = setmetatable
-local table_remove = table.remove
 local type = type
 local string_find = string.find
 local string_match = string.match
@@ -122,11 +121,10 @@ local function reset_unit_caches()
 end
 
 reset_unit_caches()
-mod._animation_events_available = false
 
 local stagger_setting_enabled = false
 
---- Caches the Stagger setting, which every stagger and animation event asks for.
+--- Caches the Stagger setting, which every stagger asks for.
 local function refresh_cached_settings()
 	stagger_setting_enabled = mod:get("stagger") == true
 end
@@ -139,35 +137,28 @@ local function stagger_feature_enabled()
 	return stagger_setting_enabled
 end
 
-local STAGGER_ANIMATION_EVENT_PACK = "healthbars_stagger"
-local stagger_animation_events = {}
-local stagger_animation_event_lookup = {}
+local stagger_events_readable
 
---- Adds the event names in a stagger action's data to the list of stagger events, each only once.
--- ?param: value event name or table of them
-local function collect_stagger_animation_events(value)
-	local value_type = type(value)
+--- Returns whether to estimate staggers from animation events: the setting is on, the engine names their indices and
+-- the class that receives them is loaded.
+-- The game's own scripts never call the engine's function, so a patch could remove it. Its absence is logged once.
+-- treturn: bool
+local function stagger_estimate_enabled()
+	if not stagger_setting_enabled then
+		return false
+	end
 
-	if value_type == "string" then
-		if not stagger_animation_event_lookup[value] then
-			stagger_animation_event_lookup[value] = true
-			stagger_animation_events[#stagger_animation_events + 1] = value
-		end
-	elseif value_type == "table" then
-		for _, child in pairs(value) do
-			collect_stagger_animation_events(child)
+	if stagger_events_readable == nil then
+		stagger_events_readable = type(Unit.index_by_animation_event) == "function"
+
+		if not stagger_events_readable then
+			mod:warning("Unit.index_by_animation_event is missing; Stagger only shows in the Psykhanium and as host")
 		end
 	end
-end
 
-for _, breed_actions in pairs(BreedActions) do
-	for _, action_data in pairs(breed_actions) do
-		if type(action_data) == "table" then
-			collect_stagger_animation_events(action_data.stagger_anims)
-			collect_stagger_animation_events(action_data.running_stagger_anim_left)
-			collect_stagger_animation_events(action_data.running_stagger_anim_right)
-		end
-	end
+	-- The first level loads the class. DMF would keep hook calls until then and run them in reverse, so a hook that was
+	-- turned off again would be on
+	return stagger_events_readable and rawget(CLASS, "AnimationSystem") ~= nil
 end
 
 --- Drops a unit's estimated stagger.
@@ -177,216 +168,101 @@ local function clear_estimated_stagger(unit)
 	mod._estimated_stagger_states[unit] = nil
 end
 
---- Animation Events callback: an enemy's stagger animation started, so the estimate starts.
--- string: _event_name unused
--- ?int: _event_index unused
--- param: unit animated unit
--- bool: _first_person unused
--- string: context "minion" for enemies
-local function on_stagger_animation_started(_event_name, _event_index, unit, _first_person, context)
-	if context == "minion" and unit and stagger_feature_enabled() then
+--- What an animation event tells about an enemy's stagger.
+local STAGGER_STARTED, STAGGER_FINISHED = 1, 2
+--- Per breed, STAGGER_STARTED or STAGGER_FINISHED by event index. State machines number their events differently.
+local stagger_events_by_breed = {}
+
+--- Adds the indices of the events named in a stagger action's data.
+-- tab: events what to add to, by event index
+-- param: unit enemy unit with an animation state machine
+-- ?param: value event name or table of them
+local function add_stagger_events(events, unit, value)
+	local value_type = type(value)
+
+	if value_type == "string" then
+		-- An enemy also flinches at hits that don't stagger it, with these animations. Hounds use some for both
+		if string_find(value, "hit_reaction_", 1, true) then
+			return
+		end
+
+		local event_index = Unit.index_by_animation_event(unit, value)
+
+		if event_index then
+			events[event_index] = STAGGER_STARTED
+		end
+	elseif value_type == "table" then
+		for _, child in pairs(value) do
+			add_stagger_events(events, unit, child)
+		end
+	end
+end
+
+--- Reads which events start and end a breed's staggers, from the first of its enemies that plays any event.
+-- param: unit enemy unit with an animation state machine
+-- tab: breed enemy breed
+-- treturn: tab STAGGER_STARTED or STAGGER_FINISHED by event index
+local function read_stagger_events(unit, breed)
+	local events = {}
+
+	-- Kept first, so an error below is logged once per breed and not with every event
+	stagger_events_by_breed[breed] = events
+
+	local finished_index = Unit.index_by_animation_event(unit, "stagger_finished")
+
+	for _, action_data in pairs(BreedActions[breed.behavior_tree_name] or {}) do
+		if type(action_data) == "table" then
+			add_stagger_events(events, unit, action_data.stagger_anims)
+			add_stagger_events(events, unit, action_data.running_stagger_anim_left)
+			add_stagger_events(events, unit, action_data.running_stagger_anim_right)
+			-- A hound's, in its leap
+			add_stagger_events(events, unit, action_data.in_air_staggers)
+		end
+	end
+
+	if finished_index then
+		events[finished_index] = STAGGER_FINISHED
+	end
+
+	return events
+end
+
+--- Follows an enemy's stagger as a client, which gets no stagger state, only animation events by index.
+-- tab: _self unused
+-- int: _channel_id unused
+-- int: unit_id enemy's network id
+-- int: event_index event's index in the enemy's state machine
+local function on_minion_anim_event(_self, _channel_id, unit_id, event_index)
+	local unit = Managers.state.unit_spawner:unit(unit_id)
+	local unit_data_extension = ScriptUnit.has_extension(unit, "unit_data_system")
+	local breed = unit_data_extension and unit_data_extension:breed()
+
+	if not breed then
+		return
+	end
+
+	local events = stagger_events_by_breed[breed]
+
+	if not events then
+		if not Unit.has_animation_state_machine(unit) then
+			return
+		end
+
+		events = read_stagger_events(unit, breed)
+	end
+
+	local kind = events[event_index]
+
+	if kind == STAGGER_STARTED then
 		local time_manager = Managers.time
 
-		mod._estimated_stagger_start_times[unit] = time_manager and time_manager:time("gameplay") or true
-		mod._estimated_stagger_states[unit] = nil
-	end
-end
-
---- Animation Events callback: an enemy's stagger is over.
--- string: _event_name unused
--- ?int: _event_index unused
--- param: unit animated unit
--- bool: _first_person unused
--- string: context "minion" for enemies
-local function on_stagger_animation_finished(_event_name, _event_index, unit, _first_person, context)
-	if context == "minion" and unit then
-		mod._stagger_end_times[unit] = nil
+		-- A client gets the timer only once its clock is synced
+		if time_manager:has_timer("gameplay") then
+			mod._estimated_stagger_start_times[unit] = time_manager:time("gameplay")
+			mod._estimated_stagger_states[unit] = nil
+		end
+	elseif kind == STAGGER_FINISHED then
 		clear_estimated_stagger(unit)
-	end
-end
-
-local animation_events_pack_definition = {
-	[STAGGER_ANIMATION_EVENT_PACK] = stagger_animation_events,
-}
-local animation_events_callback_definition = {
-	[STAGGER_ANIMATION_EVENT_PACK] = on_stagger_animation_started,
-	stagger_finished = on_stagger_animation_finished,
-}
-
---- Returns whether an array holds a value.
--- ?tab: array array to search
--- param: wanted value to find
--- treturn: bool
-local function contains_reference(array, wanted)
-	if array then
-		for i = 1, #array do
-			if array[i] == wanted then
-				return true
-			end
-		end
-	end
-
-	return false
-end
-
---- Removes a value from an array wherever it occurs.
--- ?tab: array array to change
--- param: wanted value to remove
-local function remove_reference(array, wanted)
-	if array then
-		for i = #array, 1, -1 do
-			if array[i] == wanted then
-				table_remove(array, i)
-			end
-		end
-	end
-end
-
---- Returns whether anything registered with Animation Events still uses an event.
--- tab: animation_events Animation Events mod
--- string: wanted event name
--- treturn: bool
-local function animation_event_still_registered(animation_events, wanted)
-	for _, pack_definition in pairs(animation_events.packs) do
-		for _, event_names in pairs(pack_definition) do
-			for i = 1, #event_names do
-				if event_names[i] == wanted then
-					return true
-				end
-			end
-		end
-	end
-
-	for _, callback_definition in pairs(animation_events.events) do
-		if callback_definition[wanted] then
-			return true
-		end
-	end
-
-	for i = 1, #animation_events.callbacks do
-		if animation_events.callbacks[i].event_name == wanted then
-			return true
-		end
-	end
-
-	return false
-end
-
---- Returns whether a callback is already registered for an event.
--- tab: callbacks callbacks registered with Animation Events
--- string: event_name event name
--- func: callback callback to find
--- treturn: bool
-local function has_callback(callbacks, event_name, callback)
-	for i = 1, #callbacks do
-		local entry = callbacks[i]
-
-		if entry.event_name == event_name and entry.callback == callback then
-			return true
-		end
-	end
-
-	return false
-end
-
---- Registers the stagger pack and callbacks with Animation Events, each only once.
--- Don't list them in animation_events.events, as its initialize() registers every callback there again.
--- tab: animation_events Animation Events mod
-local function register_animation_events_definitions(animation_events)
-	local changed = false
-
-	if not contains_reference(animation_events.packs, animation_events_pack_definition) then
-		animation_events.packs[#animation_events.packs + 1] = animation_events_pack_definition
-		changed = true
-	end
-
-	for i = 1, #stagger_animation_events do
-		animation_events.all_events[stagger_animation_events[i]] = true
-	end
-
-	for event_name, callback in pairs(animation_events_callback_definition) do
-		animation_events.all_events[event_name] = true
-
-		if not has_callback(animation_events.callbacks, event_name, callback) then
-			animation_events:register_callback(event_name, callback)
-			changed = true
-		end
-	end
-
-	if changed and type(animation_events.clear_indices) == "function" then
-		animation_events:clear_indices()
-	end
-end
-
---- Removes the stagger pack and callbacks from Animation Events, with the events nobody else uses.
--- ?tab: animation_events Animation Events mod
-local function unregister_animation_events_definitions(animation_events)
-	if not animation_events or type(animation_events.packs) ~= "table" then
-		return
-	end
-
-	remove_reference(animation_events.packs, animation_events_pack_definition)
-	-- Older Healthbars versions also listed the callbacks there
-	remove_reference(animation_events.events, animation_events_callback_definition)
-
-	local callbacks = animation_events.callbacks
-
-	for i = #callbacks, 1, -1 do
-		local callback = callbacks[i].callback
-
-		if callback == on_stagger_animation_started or callback == on_stagger_animation_finished then
-			table_remove(callbacks, i)
-		end
-	end
-
-	for event_name in pairs(stagger_animation_event_lookup) do
-		if not animation_event_still_registered(animation_events, event_name) then
-			animation_events.all_events[event_name] = nil
-		end
-	end
-
-	for event_name in pairs(animation_events_callback_definition) do
-		if not animation_event_still_registered(animation_events, event_name) then
-			animation_events.all_events[event_name] = nil
-		end
-	end
-
-	if type(animation_events.clear_indices) == "function" then
-		animation_events:clear_indices()
-	end
-end
-
---- Checks whether Animation Events has everything the stagger estimates need, and drops the estimates if not.
--- treturn: bool
-local function refresh_animation_events_availability()
-	local animation_events = get_mod("animation_events")
-	local available = animation_events and type(animation_events.minion_handle_event) == "function" and
-		type(animation_events.handle_callbacks) == "function" and type(animation_events.register_callback) == "function" and
-		type(animation_events.packs) == "table" and type(animation_events.events) == "table" and
-		type(animation_events.callbacks) == "table" and type(animation_events.all_events) == "table"
-
-	mod._animation_events_available = available == true
-
-	if not available then
-		mod._estimated_stagger_start_times = new_marker_cache()
-		mod._estimated_stagger_states = new_marker_cache()
-	end
-
-	return available == true
-end
-
---- Registers the stagger estimates while the mod and the Stagger indicator are on, and removes them otherwise.
-local function sync_animation_events()
-	if not refresh_animation_events_availability() then
-		return
-	end
-
-	local animation_events = get_mod("animation_events")
-
-	if mod:is_enabled() and stagger_feature_enabled() then
-		register_animation_events_definitions(animation_events)
-	else
-		unregister_animation_events_definitions(animation_events)
 	end
 end
 
@@ -418,11 +294,6 @@ local function refresh_colors()
 end
 
 refresh_colors()
-
---- DMF event: every mod is loaded, so Animation Events can be found now.
-function mod.on_all_mods_loaded()
-	sync_animation_events()
-end
 
 local breed_features_by_breed = {}
 local breed_features_by_setting_breed = {}
@@ -2092,14 +1963,13 @@ local function teardown_r(restore_vanilla_bars)
 	end)
 end
 
---- Removes Healthbars from the HUDs and Animation Events, when the mod is disabled and before a reload.
+--- Removes Healthbars from the HUDs, when the mod is disabled and before a reload.
 -- bool: restore_vanilla_bars as in teardown_r. Not for a reload, where the new load takes the enemies over
 local function teardown(restore_vanilla_bars)
 	teardown_r(restore_vanilla_bars)
 
 	mod._world_markers = nil
 	reset_unit_caches()
-	unregister_animation_events_definitions(get_mod("animation_events"))
 	hide_existing_boss_indicators()
 	mod._boss_health_element = nil
 	-- The trampoline stays in vanilla's definitions and does nothing without a mover
@@ -2142,7 +2012,6 @@ end
 local function on_stagger_leave(_self, unit)
 	if unit then
 		mod._stagger_end_times[unit] = nil
-		clear_estimated_stagger(unit)
 	end
 end
 
@@ -2151,7 +2020,14 @@ end
 local OPTIONAL_HOOKS = {
 	{
 		needed = stagger_feature_enabled,
-		targets = { { "BtStaggerAction", "enter", on_stagger_enter }, { "BtStaggerAction", "leave", on_stagger_leave } },
+		targets = {
+			{ "BtStaggerAction", "enter", on_stagger_enter },
+			{ "BtStaggerAction", "leave", on_stagger_leave },
+		},
+	},
+	{
+		needed = stagger_estimate_enabled,
+		targets = { { "AnimationSystem", "rpc_minion_anim_event", on_minion_anim_event } },
 	},
 }
 
@@ -2221,7 +2097,6 @@ mod.on_setting_changed = function(setting_id)
 		mod._stagger_end_times = new_marker_cache()
 		mod._estimated_stagger_start_times = new_marker_cache()
 		mod._estimated_stagger_states = new_marker_cache()
-		sync_animation_events()
 	end
 
 	if setting_id == "show_vanilla_boss_bar_indicators" then
@@ -2296,7 +2171,6 @@ mod.on_enabled = function()
 	current_psykhanium_behavior()
 	set_optional_hooks_active(true)
 	sync_optional_hooks()
-	sync_animation_events()
 
 	local world_markers = current_world_markers()
 
@@ -2323,7 +2197,8 @@ mod:hook_safe("HudElementWorldMarkers", "init", function(self)
 	track_world_markers(self)
 	reset_unit_caches()
 	current_psykhanium_behavior()
-	-- on_game_state_changed may have read a changed setting without switching these
+	-- on_game_state_changed may have read a changed setting without switching these, and the first level has loaded
+	-- AnimationSystem by now
 	sync_optional_hooks()
 	resync_existing_healthbars()
 end)
