@@ -1,6 +1,6 @@
 # Healthbars modernization plan
 
-What was done to Healthbars after version 26.10.24, why, and what is left. State: 2026-12-28, after the final session in the Psykhanium, a recorded mission as a client, two changes that came after both and were looked at in the game, and two additions that ran in the Psykhanium and in a second recorded mission as a client: Healthbars' own listener for stagger animations and the boss numbers. The digits, the default of the boss numbers since 2026-12-28, have not run in the game. The release is still to come.
+What was done to Healthbars after version 26.10.24, why, and what is left. State: 2026-12-28, after the final session in the Psykhanium, a recorded mission as a client, two changes that came after both and were looked at in the game, and two additions that ran in the Psykhanium and in a second recorded mission as a client: Healthbars' own listener for stagger animations and the boss numbers. The digits, the default of the boss numbers since 2026-12-28, were right in the Psykhanium the same day. The release is still to come.
 
 **The final code is `8010269`.** The final session ran on `d016d17`, the "final build" below, and the mission on `38833b4`. "The mission" always means that one, not the second one on `4d19273`. What came after the session:
 
@@ -13,7 +13,7 @@ So the results of the session and of the mission hold for the final code, apart 
 
 Then came the numbers on the boss bars and on the bosses' enemy tags (row 19c). In the same session they were right as host on bars and tags, but most Greek letters on the bars were boxes [runtime]. A second font fixes this: in a look on `4d19273` there were letters and no boxes [runtime, screenshots]. In the second mission five bosses, one after the other, had the right number on bar and tag [measured, recording]. **Not run: two or more bosses at once in a mission.** The numbers are on by default. With **Boss healthbar numbering** `Off` every recorded draw call is identical [measured, offline].
 
-On 2026-12-28 the digits `1` to `8` became a third style of these numbers and their default (row 19d). Only `Roman` and `Greek` ran in the game. **The digits have not run there.**
+On 2026-12-28 the digits `1` to `8` became a third style of these numbers and their default (row 19d). In the Psykhanium they were right the same day, with up to eight bosses at once. **In a mission only `Roman` ran.**
 
 This is the short version. The [long version](https://github.com/danreeves/darktide-mods/blob/cc00795/doc/Healthbars/healthbars-modernization-plan.md) is the working log of every step. Tests and commit messages cite sections such as "performance report 7.21", "compatibility report 8.9" or "plan, R4 status": these numbers and names always mean the long versions at `cc00795`. Where the two differ, this one is right: the long table still says that increments 2 to 5 and #352 never ran in the game.
 
@@ -157,7 +157,7 @@ All by the maintainer. "Brief" is the project's written assignment.
 | 19 | Safety switch, short comments, README and reports, the texts' room at a small HUD scale, two fixes after the mission | | in the game 2026-12-27. The final session: most of it right, three cost bounds missed and accepted. The look at the texts' room: right. The mission: right in what showed up, but for two old flaws. Their fixes, the last two commits: right in a look with three Ragers | `a1b3898`, `d016d17`, `38833b4`, `ede91ee`, `8010269` |
 | 19b | A client's **Stagger** without the mod Animation Events | #366 | in the game 2026-12-27: the lookup, the listener with messages fed in as a server sends them, and then as a client in the second mission. Right, but the icon can go early on an enemy on the ground | `06683ad` |
 | 19c | Numbers on the boss bars and on the bosses' enemy tags; then a second font for the Greek letters on the bars | #370 | in the game in part 2026-12-27: right, but for the Greek letters on the bars; these right the same day in their second font. As a client in the second mission, one boss at a time: right. **Not run: two or more bosses at once in a mission** | `d49cedc`, `4d19273` |
-| 19d | The digits `1` to `8` as a third style of the boss numbers and as their default; the Greek letters on the tags two units higher | #370 | built 2026-12-28. **Not run in the game** | the commit that adds this row |
+| 19d | The digits `1` to `8` as a third style of the boss numbers and as their default; the Greek letters on the tags two units higher | #370 | in the Psykhanium 2026-12-28, with two and with eight bosses: right. **Not run: a mission** | `7c64ba2` |
 | 20 | Release: version, changelog, pull request | | planned | waits for the release |
 
 **What depended on what:** 1 came first, as the choice of the renderer needed measurements. 11, 13 and 14 build on 6 and 7; 14b on 14 and on the attack reports that 9 reads; 17 on the times of 14 and 14b; 18 and 18b on 9 to 12.
@@ -173,7 +173,7 @@ All by the maintainer. "Brief" is the project's written assignment.
 | #157 and #158: close or keep open? | not decided. #157 asks for exact times or none and got marked estimates; #158 is met only with a setting that is off by default |
 | #366: **Stagger** as a client without the mod Animation Events | decided and built (row 19b), right in the Psykhanium and as a client in the second mission. Open: to close the pull request, with credit to its author |
 | A client's **Stagger** icon goes too early on some enemies. Twice in the second mission it went while an enemy still lay on the ground, once about 1 s after the throw [measured, recording], most likely because the enemy's animation changes then [inferred]. And its limit of 5 s is shorter than the stagger of an explosion, which lasts 5.5 to 8.3 s on most human-sized enemies [source] | not decided. The README says it. The icon could end only with the game's own event for the end of a stagger, which Healthbars already follows. That needs a test with an explosion in the Psykhanium, with the estimate beside the host's real time |
-| #370: the boss numbers | decided and built (rows 19c and 19d). `Roman` and `Greek` were right in the Psykhanium, and `Roman` as a client in the second mission, with one boss at a time. Open: the digits in the game, first in the Psykhanium; two or more bosses at once, in a mission hosted with a solo-play mod; magenta tags; HUD scale 50 %; the Greek letters in a game in another language |
+| #370: the boss numbers | decided and built (rows 19c and 19d). All three styles were right in the Psykhanium, and `Roman` as a client in the second mission, with one boss at a time. Open: the digits in a mission; two or more bosses at once, in a mission hosted with a solo-play mod; magenta tags; HUD scale 50 %; the Greek letters in a game in another language |
 | 15 damage-over-time sources without an indicator, such as burning ground | not decided. They have no duration or stacks, or belong to the ground |
 
 ## Left out on purpose
