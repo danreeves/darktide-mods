@@ -23,7 +23,6 @@ local tostring = tostring
 local rawget = rawget
 local type = type
 local Color = Color
-local Localize = Localize
 local Managers = Managers
 local GameSession_game_object_field = GameSession.game_object_field
 local ScriptUnit_extension = ScriptUnit.extension
@@ -81,7 +80,41 @@ template.on_settings_changed = function()
 	settings_revision = settings_revision + 1
 end
 
-local size = { 120, 6 }
+-- The bar's look, in UI units before the HUD scale, with ARGB colours. The marker widget is built
+-- from it (create_widget_defintion), and a renderer that draws the bars without world markers can
+-- read the same values, so both look alike.
+--
+-- It is handed out by template.get_bar_style rather than kept on the template: the world-marker
+-- element copies the template for every marker with table.clone, which copies every nested table
+-- and only the reference of a function (hud_element_world_markers.lua:76-78, 118-119; table.lua:
+-- 37-52), so a table here would cost each spawn nine tables. The widget clones its style, so the
+-- colours are never written through it (ui_widget.lua:31-33).
+local BAR_WIDTH = 120
+local BAR_HEIGHT = 6
+
+local BAR_STYLE = {
+	width = BAR_WIDTH,
+	height = BAR_HEIGHT,
+	-- Taken off the background's and the max-health marker's width, as a gap next to the fill.
+	spacing = 2,
+	shield_height = 2,
+	cap_size = { 12, BAR_HEIGHT + 12 },
+	cap_material = "content/ui/materials/bars/simple/end",
+	colors = {
+		background = UIHudSettings.color_tint_0,
+		ghost = { 255, 220, 100, 100 },
+		health_max = { 200, 255, 255, 255 },
+		bar = { 255, 220, 20, 20 },
+		shield = { 255, 255, 255, 255 },
+		cap = { 255, 255, 255, 255 },
+	},
+}
+
+template.get_bar_style = function()
+	return BAR_STYLE
+end
+
+local size = { BAR_WIDTH, BAR_HEIGHT }
 template.size = size
 template.name = "custom_healthbar"
 template.unit_node = "j_head"
@@ -118,7 +151,7 @@ template.damage_number_settings = {
 
 template.bar_settings = {
 	animate_on_health_increase = true,
-	bar_spacing = 2,
+	bar_spacing = BAR_STYLE.spacing,
 	duration_health_ghost = 0.2,
 	health_animation_threshold = 0.1,
 	alpha_fade_delay = 0.3,
@@ -263,7 +296,6 @@ local COLOR_RED = { 255, 255, 0, 0 }
 local COLOR_MAGENTA = { 255, 255, 0, 255 }
 local COLOR_STAGGER = { 255, 95, 152, 180 }
 local DEFAULT_STATUS_TEXT_COLOR = COLOR_YELLOW
-local SHIELD_BAR_HEIGHT = 2
 
 local SLOT_CACHE = {}
 local DEFAULT_SLOT_BASE_Y = -((template.size[2] * 0.5) + BAR_TO_DEBUFF_MARGIN_Y + (ICON_SIZE * 0.5))
@@ -337,6 +369,21 @@ local function _debuff_signature(debuffs)
 		end
 	end
 	return table.concat(parts, "|")
+end
+
+-- The unit's own max health, read once while it is alive and kept in the marker. It is set when
+-- the unit spawns and never changes afterwards; the breed's base value from the difficulty
+-- manager is wrong under Havoc and other health modifiers, and on a client every read is a
+-- game-session field (scripts/extension_systems/health/husk_health_extension.lua:81-83).
+local function _unit_max_health(content, health_extension, is_dead)
+	local max_health = content.unit_max_health
+
+	if max_health == nil and health_extension and not is_dead then
+		max_health = health_extension:max_health()
+		content.unit_max_health = max_health
+	end
+
+	return max_health or Managers.state.difficulty:get_minion_max_health(content.breed.name)
 end
 
 local function get_minion_shield_health(unit)
@@ -514,18 +561,15 @@ local function _draw_damage_numbers(template, ui_renderer, ui_style, ui_content,
 		end
 	end
 
-	-- DPS (only drawn when dead in the original logic)
+	-- DPS report, shown after death. Its time span is set in the update when the unit dies.
 	if show_dps then
-		if not ui_content.damage_has_started_timer then
-			ui_content.damage_has_started_timer = dt
-		elseif not ui_content.dead then
-			ui_content.damage_has_started_timer = ui_content.damage_has_started_timer + dt
-		end
-
 		if ui_content.dead and not advance_dt then
 			local dps_pos = Vector3(x0, y0 - settings.dps_y_offset, z0)
 			local elapsed = ui_content.damage_has_started_timer
-			local dps = (elapsed and elapsed > 1) and (ui_content.damage_taken / elapsed) or ui_content.damage_taken
+			-- Never below 0, should the damage at death come from the breed's base health
+			-- (see _unit_max_health).
+			local dealt = math_max(ui_content.damage_taken - (ui_content.damage_taken_at_enter or 0), 0)
+			local dps = (elapsed and elapsed > 1) and (dealt / elapsed) or dealt
 			local text = string_format("%d DPS", dps)
 
 			UIRenderer_draw_text(ui_renderer, text, dps_font_size, font_type, dps_pos, ui_style.size, ui_style
@@ -653,8 +697,10 @@ template.create_widget_defintion = function(template, scenegraph_id)
 	local header_font_settings = UIFontSettings[header_font_setting_name]
 	local header_font_color = header_font_settings.text_color
 
-	local bar_size = { template.size[1], template.size[2] }
-	local bar_offset = { -template.size[1] * 0.5, 0, 0 }
+	local bar_style = template.get_bar_style()
+	local colors = bar_style.colors
+	local bar_size = { bar_style.width, bar_style.height }
+	local bar_offset = { -bar_style.width * 0.5, 0, 0 }
 
 	local passes = {
 		{
@@ -683,7 +729,7 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				vertical_alignment = "center",
 				offset = bar_offset,
 				size = bar_size,
-				color = UIHudSettings.color_tint_0,
+				color = colors.background,
 			},
 		},
 		{
@@ -694,7 +740,7 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				vertical_alignment = "center",
 				offset = { bar_offset[1], bar_offset[2], 2 },
 				size = bar_size,
-				color = { 255, 220, 100, 100 },
+				color = colors.ghost,
 			},
 		},
 		{
@@ -706,7 +752,7 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				horizontal_alignment = "center",
 				offset = { bar_offset[1], bar_offset[2], 1 },
 				size = bar_size,
-				color = { 200, 255, 255, 255 },
+				color = colors.health_max,
 			},
 		},
 		{
@@ -717,7 +763,7 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				vertical_alignment = "center",
 				offset = { bar_offset[1], bar_offset[2], 3 },
 				size = bar_size,
-				color = { 255, 220, 20, 20 },
+				color = colors.bar,
 			},
 		},
 		{
@@ -728,24 +774,24 @@ template.create_widget_defintion = function(template, scenegraph_id)
 				vertical_alignment = "center",
 				offset = {
 					bar_offset[1],
-					bar_offset[2] - (bar_size[2] - SHIELD_BAR_HEIGHT) * 0.5,
+					bar_offset[2] - (bar_size[2] - bar_style.shield_height) * 0.5,
 					5,
 				},
-				size = { bar_size[1], SHIELD_BAR_HEIGHT },
-				color = COLOR_WHITE,
+				size = { bar_size[1], bar_style.shield_height },
+				color = colors.shield,
 				visible = false,
 			},
 		},
 		{
-			value = "content/ui/materials/bars/simple/end",
+			value = bar_style.cap_material,
 			style_id = "bar_end",
 			pass_type = "texture",
 			style = {
 				vertical_alignment = "center",
 				horizontal_alignment = "right",
 				offset = { bar_offset[1], bar_offset[2], 4 },
-				size = { 12, bar_size[2] + 12 },
-				color = COLOR_WHITE,
+				size = { bar_style.cap_size[1], bar_style.cap_size[2] },
+				color = colors.cap,
 			},
 		},
 	}
@@ -811,8 +857,18 @@ end
 
 template.on_enter = function(widget, marker, template)
 	local content = widget.content
+	local existing_health_extension = HEALTH_ALIVE[marker.unit] and ScriptUnit_has_extension(marker.unit, "health_system")
+	local damage_before_marker = existing_health_extension and existing_health_extension:total_damage_taken() or 0
+
 	content.spawn_progress_timer = 0
-	content.damage_taken = 0
+	content.damage_taken = damage_before_marker
+	-- The DPS report counts only damage dealt while this marker existed.
+	content.damage_taken_at_enter = damage_before_marker
+	-- A marker created inside the health extension's own init sees no extension yet, so its
+	-- first update takes over damage the unit got right after spawning (the Karnak twins come
+	-- back already damaged) instead of showing it as one hit.
+	content.seed_damage_on_update = not existing_health_extension or nil
+	content.unit_max_health = existing_health_extension and existing_health_extension:max_health() or nil
 	content.damage_numbers = {}
 	content.has_active_debuff = false
 	content.shield_health = nil
@@ -2252,11 +2308,23 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 
 	local health_extension = ScriptUnit_has_extension(unit, "health_system")
 	local is_dead = not health_extension or not health_extension:is_alive()
-	local health_percent = is_dead and 0 or health_extension:current_health_percent()
+	local max_health = _unit_max_health(content, health_extension, is_dead)
+	-- One health read per frame. On a client every health getter reads game-session fields, two
+	-- for the percentage and two for the capped total
+	-- (scripts/extension_systems/health/husk_health_extension.lua:6-11, 47-55, 75-79). With the
+	-- unit's own max health kept, damage_taken() gives both, computed as those getters do.
+	local damage_taken = is_dead and max_health or math_min(max_health, health_extension:damage_taken())
+	local health_percent = is_dead and 0 or max_health > 0 and math_max(0, 1 - damage_taken / max_health) or 0
 	local shield_health, _, shield_fraction = get_minion_shield_health(unit)
 
-	local max_health = Managers.state.difficulty:get_minion_max_health(content.breed.name)
-	local damage_taken
+	if content.seed_damage_on_update then
+		content.seed_damage_on_update = nil
+
+		if not is_dead then
+			content.damage_taken = damage_taken
+			content.damage_taken_at_enter = damage_taken
+		end
+	end
 
 	if shield_health ~= nil then
 		local old_shield_health = content.shield_health
@@ -2466,12 +2534,6 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 	-- ----------------------------
 	-- Damage & hit info
 	-- ----------------------------
-	if not is_dead then
-		damage_taken = health_extension:total_damage_taken()
-	else
-		damage_taken = max_health
-	end
-
 	if health_extension and (needs_last_hit_zone or needs_hit_reaction_data) then
 		local last_damaging_unit = health_extension:last_damaging_unit()
 		local replicated_critical_hit = mod._last_hit_was_critical[unit]
@@ -2552,12 +2614,20 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 			end
 		end
 
-		content.damage_has_started = content.damage_has_started or true
+		if not content.damage_has_started then
+			content.damage_has_started = true
+			-- The DPS report spans the first damage to death. It is measured in main time,
+			-- which also runs while the HUD hides the world markers (tactical overlay, menus,
+			-- cutscenes, spectating) and this update isn't called.
+			content.damage_started_t = t - dt
+		end
+
 		content.last_damage_taken_time = t
 		mod._last_hit_time[unit] = nil
 		mod._last_hit_weakspot[unit] = nil
 		mod._last_hit_was_critical[unit] = nil
 	end
+
 
 	-- ----------------------------
 	-- Health bar animation/layout
@@ -2632,6 +2702,8 @@ template.update_function = function(parent, ui_renderer, widget, marker, templat
 			content.dead = true
 
 			if content.damage_has_started then
+				content.damage_has_started_timer = t - (content.damage_started_t or t)
+
 				local post_kill_display_duration = _post_kill_display_duration()
 				local dps_report_duration = show_dps and _dps_report_duration() or 0
 				local remove_duration = math_max(post_kill_display_duration, dps_report_duration)

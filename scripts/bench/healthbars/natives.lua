@@ -167,11 +167,16 @@ Vector3Box = setmetatable({
 	unbox = boxmt.unbox,
 	store = boxmt.store,
 }, {
+	-- The constructor's own store is part of the one call: its count is taken back. Without a value
+	-- nothing is stored, as for the box the world markers' element makes for every unit marker it
+	-- adds (scripts/ui/hud/elements/world_markers/hud_element_world_markers.lua:113).
 	__call = function(_, x, y, z)
 		if M.counting then counts["Vector3Box()"] = (counts["Vector3Box()"] or 0) + 1 end
 		local box = setmetatable({ 0, 0, 0 }, boxmt)
-		if x then boxmt.store(box, x, y, z) end
-		if M.counting then counts["Vector3Box.store"] = counts["Vector3Box.store"] - (x and 1 or 0) end
+		if x then
+			boxmt.store(box, x, y, z)
+			if M.counting then counts["Vector3Box.store"] = counts["Vector3Box.store"] - 1 end
+		end
 		return box
 	end,
 })
@@ -249,6 +254,8 @@ Camera = {
 		return (depth > 0.1 and x >= 0 and x <= M.screen_w and y >= 0 and y <= M.screen_h) and 1 or -1
 	end),
 	vertical_fov = native("Camera.vertical_fov", function() return 1.0 end),
+	-- The near plane inside_frustum above tests against.
+	near_range = native("Camera.near_range", function() return 0.1 end),
 }
 
 -- Units ------------------------------------------------------------------------------------------
@@ -322,6 +329,10 @@ Gui = gui_table("Gui", {
 	Pixels = 64,
 	ForceSuperSampling = 128,
 	ClipLines = 256,
+	-- A text's render flag with a render pass flag: UIRenderer.script_draw_text adds it to the font's
+	-- flags with + (scripts/managers/ui/ui_renderer.lua:423-425), so it must be a number. The value is
+	-- a stand-in that no other flag here has.
+	RenderPass = 0x10000,
 })
 
 Gui2 = gui_table("Gui2", {
