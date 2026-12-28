@@ -128,10 +128,9 @@ left out for a Healthbars without the counters, and while the status engine is.
 - Run `{ op = "remove" }` before any mod reload. A swapped field left in place during a reload confuses DMF's hook
   records.
 - Never in a public mission. In a private Mission Board mission, only a passive capture as a client: no `spawn`, `despawn`, `despawn_all`, boss-bar or enemy-loop commands. Spawning and despawning work only as host, in the Psykhanium.
-  A match through the Mission Board's queue is a public mission on a dedicated server, also for a tester alone: R4's
-  session's first mission was one, and a passive capture ran there by mistake; its numbers were not used. A private
-  mission needs a strike team of at least two players, so a client run needs a second player; alone, a solo-play mod
-  makes the tester the host (2026-12-20).
+  A match through the Mission Board's queue is a public mission on a dedicated server, also for a tester alone, so the
+  harness stays out of it. A private mission needs a strike team of at least two players, so a client run needs a
+  second player; alone, a solo-play mod makes the tester the host (2026-12-20).
 - Use a minimal load order: DMF, Healthbars, LuaExec. UIThrottle throttles marker updates, and other mods hook the
   world markers. Run one extra set with UIThrottle on if real-world numbers are wanted.
 - Turn frame generation off and keep the resolution fixed. Frame generation changes the game's own frame rate, the `dt`

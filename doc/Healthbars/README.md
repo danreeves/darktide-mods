@@ -372,7 +372,7 @@ The [changelog](../../Healthbars/CHANGELOG.md) has the full list, with everythin
 | [Regression tests](healthbars-regression-tests.md) | What was tested, with which result, and what never ran |
 | [Unit tests](../../tests/Healthbars/README.md) | How to run and extend the tests that need no game |
 
-The first four are short. Each links to its long version, written during the work. Section numbers in tests and commit messages, such as "performance report 7.21", mean the long versions.
+The first four are summaries. Each links to its long version, written during the work. Section numbers in tests and commit messages, such as "performance report 7.21", mean the long versions.
 
 - **After a game patch,** run `HB_GAME_SOURCE=<game source> luajit tests/Healthbars/run.lua` with a copy of the new game source. The tests name changed durations, stack limits and renewals, and effects that are new. `luajit tests/Healthbars/tools/status_values.lua <game source>` lists every effect with its values, and what no longer counts. The tests can't tell whether the game still has the function that **Stagger** needs in missions: turn **Show Stagger** on and look for a warning of Healthbars in the log.
 - **Settings,** defaults and ranges are in `Healthbars_data.lua`, their texts in the game's 12 languages in `Healthbars_localization.lua`.

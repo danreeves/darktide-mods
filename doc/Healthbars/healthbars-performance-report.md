@@ -138,7 +138,7 @@ The new element alone with standing enemies, healthbars alone, µs a frame [meas
 | A feature that is off costs close to nothing | **Met** for texts, icons and **Outlined numbers** [measured on their builds]. For `Time (s)`, the warning, the fade and the text sizes and colors only [source; measured, offline] |
 | Any slowdown above 5 % has a reason | In the game 80 visible healthbars took 5 % more than on 20 December, within the scatter between sessions [measured]. Since then the offline fights run 4 to 5 % more instructions with healthbars alone and 7 % more with the defaults. With the defaults about 3.5 points are **Warn before effects end**, 2 the new order of overlapping healthbars, the rest widths, sizes and colors; with healthbars alone about four fifths are the order [measured, offline]. The warning and the order are on for everyone by the maintainer's decision |
 
-The targets come from a benchmark that another modder published on 2026-11-18: Healthbars 144, 577 and 1,765 µs with 8, 30 and 80 enemies, on another PC, in fights whose details are not known. The local scene gave 26.10.24 3.5 times as much with 80 enemies, so only the relative goal compares. No other healthbar mod was measured here, so this report does not rank mods.
+The targets come from a benchmark that another modder shared on 2026-11-18: Healthbars 144, 577 and 1,765 µs with 8, 30 and 80 enemies, on another PC, in fights whose details are not known. The local scene gave 26.10.24 3.5 times as much with 80 enemies, so only the relative goal compares. No other healthbar mod was measured here, so this report does not rank mods.
 
 ## Method
 

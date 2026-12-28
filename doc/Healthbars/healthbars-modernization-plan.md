@@ -1,5 +1,7 @@
 # Healthbars modernization plan
 
+**In short:** the healthbars above enemies are now drawn by a HUD element of the mod's own, damage numbers and effect times are corrected, and #157 to #160, #191, #192 and #370 are built. Every step ran in the game, some of them only in part. The version number, the changelog and the release are still to come. [Increments](#increments) lists every step with its commits, and [What is open](#what-is-open) what is left.
+
 What was done to Healthbars after version 26.10.24, why, and what is left. State: 2026-12-28, after the final session in the Psykhanium, a recorded mission as a client, two changes that came after both and were looked at in the game, and two additions that ran in the Psykhanium and in a second recorded mission as a client: Healthbars' own listener for stagger animations and the boss numbers. The digits, the default of the boss numbers since 2026-12-28, were right the same day, in the Psykhanium and in a mission hosted for them with up to five bosses at once. The release is still to come.
 
 **The final code is `8010269`.** The final session ran on `d016d17`, the "final build" below, and the mission on `38833b4`. "The mission" always means that one, not the second one on `4d19273`. What came after the session:
@@ -27,7 +29,7 @@ Companions: [performance](healthbars-performance-report.md), [compatibility](hea
 
 In order: (1) no crash and nothing left over after reloads, deaths, HUD rebuilds or turning the mod off; (2) less CPU time and garbage, so that players pay only for the features they use; (3) Darktide 1.14; (4) correct health, damage, DPS, DoT and debuff values; (5) no feature or setting lost; (6) the issues that were open then: #252 (closed on 2026-12-27 with #361), #157, #158, #159, #160, #191 and #192; (7) easy to keep up with game patches.
 
-Targets with healthbars alone, in µs a frame. They come from a benchmark that another mod's author published on 2026-11-18, from another PC and fights whose details are not known. The local numbers are from the Psykhanium as host with passive enemies [measured]. "Idle": nobody was hit yet, so no healthbar shows. "Shown": every healthbar was forced visible.
+Targets with healthbars alone, in µs a frame. They come from a benchmark that another mod's author shared on 2026-11-18, from another PC and fights whose details are not known. The local numbers are from the Psykhanium as host with passive enemies [measured]. "Idle": nobody was hit yet, so no healthbar shows. "Shown": every healthbar was forced visible.
 
 | Enemies | Published: 26.10.24 | Target (stretch) | Here: 26.10.24, idle / shown | Here: `f902fb5` of 2026-12-20, idle / shown | Final build, 2026-12-27, idle / shown |
 |---:|---:|---:|---:|---:|---|
@@ -158,7 +160,7 @@ All by the maintainer. "Brief" is the project's written assignment.
 | 19b | A client's **Stagger** without the mod Animation Events | #366 | in the game 2026-12-27: the lookup, the listener with messages fed in as a server sends them, and then as a client in the second mission. Right, but the icon can go early on an enemy on the ground | `06683ad` |
 | 19c | Numbers on the boss bars and on the bosses' enemy tags; then a second font for the Greek letters on the bars | #370 | in the game in part 2026-12-27: right, but for the Greek letters on the bars; these right the same day in their second font. As a client in the second mission, one boss at a time: right. As host in the boss mission, 2026-12-28, up to five at once: right | `d49cedc`, `4d19273` |
 | 19d | The digits `1` to `8` as a third style of the boss numbers and as their default; the Greek letters on the tags two units higher | #370 | in the game 2026-12-28: in the Psykhanium with two and with eight bosses, then in the boss mission with one to five: right | `7c64ba2` |
-| 20 | Release: main merged into the branch, checksums in the tests where code of the game stood; then version, changelog, pull request | | begun 2026-12-28; no code of the mod changed | the last commits |
+| 20 | Release: main merged into the branch, checksums in the tests where code of the game stood; then the pull request, and after it version and changelog in one of their own | | begun 2026-12-28; no code of the mod changed | the last commits |
 
 **What depended on what:** 1 came first, as the choice of the renderer needed measurements. 11, 13 and 14 build on 6 and 7; 14b on 14 and on the attack reports that 9 reads; 17 on the times of 14 and 14b; 18 and 18b on 9 to 12.
 

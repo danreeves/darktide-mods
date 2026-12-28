@@ -3958,6 +3958,8 @@ local function width_case(t, name, client, percent, sources, own)
 end
 
 tests[#tests + 1] = { "at every width the bars, texts and indicators are the marker's built that wide", function(t)
+	t.need_game_source()
+
 	-- The scripted fight, a host's (a client sees its heal, which comes without a report, a little later than
 	-- the marker). 83: a typed value, between the slider's steps.
 	for _, percent in ipairs({ 50, 75, 83, 125, 150 }) do
@@ -3984,6 +3986,8 @@ tests[#tests + 1] = { "at every width the bars, texts and indicators are the mar
 end }
 
 tests[#tests + 1] = { "a width that changes in a fight leaves nothing of the old one, whatever the enemy is doing", function(t)
+	t.need_game_source()
+
 	for _, name in ipairs({ "settled", "ghost", "sliver", "fade_out", "dead", "quiet", "everything" }) do
 		for _, percent in ipairs({ 50, 83, 150 }) do
 			for _, client in ipairs({ false, true }) do
@@ -3998,6 +4002,8 @@ tests[#tests + 1] = { "a width that changes in a fight leaves nothing of the old
 end }
 
 tests[#tests + 1] = { "an enemy's own width: the marker's built that wide, from the start and after a change in a fight, beside another width for the rest", function(t)
+	t.need_game_source()
+
 	for _, percent in ipairs({ 50, 83, 150 }) do
 		for _, client in ipairs({ false, true }) do
 			local where = percent .. " %" .. (client and ", client" or ", host")
