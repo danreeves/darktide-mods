@@ -4,6 +4,9 @@ local medical_crate_config = require("scripts/settings/deployables/templates/med
 local decal_unit_name = "content/levels/training_grounds/fx/decal_aoe_indicator"
 local package_name = "content/levels/training_grounds/missions/mission_tg_basic_combat_01"
 
+--- Draws the healing radius around a Medical Crate, once the decal's package has loaded.
+-- param: unit Medical Crate unit
+-- bool: dont_load_package whether to skip loading the package
 local function unit_spawned(unit, dont_load_package)
 	if not mod:get("show_medical_crate_radius") then
 		return
@@ -41,6 +44,8 @@ local function unit_spawned(unit, dont_load_package)
 	decals[unit] = decal_unit
 end
 
+--- Removes the radius of a Medical Crate that is about to be destroyed.
+-- param: unit Medical Crate unit
 local function pre_unit_destroyed(unit)
 	local world = Unit.world(unit)
 	local decal_unit = decals[unit]

@@ -12,7 +12,7 @@ mod:hook_safe("EndView", "_load_portrait_icon", function(_self, widget, _profile
 	local player_info = widget_content.player_info
 
 	mod.load_profile_image(player_info, function(texture)
-		-- Panels are rebuilt when the slots are reassigned, so a late callback may belong to another player
+		-- Only a safeguard, as vanilla builds a new widget for every panel
 		if widget_content.player_info ~= player_info then
 			return
 		end
@@ -23,7 +23,7 @@ mod:hook_safe("EndView", "_load_portrait_icon", function(_self, widget, _profile
 	end)
 end)
 
--- Vanilla replaces the icon slot with the character render target once it finishes loading
+--- Vanilla replaces the icon slot with the character render target once it finishes loading.
 mod:hook_safe("EndView", "_cb_set_player_icon", function(_self, widget)
 	local texture = widget.content.profile_picture_texture
 
@@ -32,7 +32,7 @@ mod:hook_safe("EndView", "_cb_set_player_icon", function(_self, widget)
 	end
 end)
 
--- Runs when a panel drops its portrait, so a rebuilt panel never keeps the previous player's picture
+--- Runs when the view closes and vanilla drops the panels' portraits.
 mod:hook_safe("EndView", "_unload_portrait_icon", function(_self, widget)
 	widget.content.profile_picture_texture = nil
 end)

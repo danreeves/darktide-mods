@@ -1,5 +1,39 @@
 # NumericUI Changelog
 
+## 26.12.22
+
+Added a timer for the Skitarius' Medicae Servo-Skull to `Show Blitz duration while active`: counts down the seconds until the ally it is rescuing is back up.
+Added `Purgator Servo-Skull text colour` (orange by default) and `Medicae Servo-Skull text colour` (green by default) to the `Blitz Cooldown HUD`.
+Added translations of the two new settings for every language the game supports. They are partially AI-generated, because the game only has text for the Servo-Skulls' names.
+Changed `Show Blitz duration while active` to show the timers of all active Servo-Skulls next to each other: Noospheric Command, Medicae and Purgator.
+Fixed `Show Blitz duration while active` not showing Noospheric Command's timer with the Purgator or Medicae Servo-Skull equipped.
+
+## 26.12.20
+
+Added `Show team's Whip Into Frenzy stacks` to the `Team HUD`, off by default: shows how many Whip Into Frenzy stacks each teammate has, next to the buff's icon, which runs down the time until the next stack drops. "~2" is an estimate, exact ("2") only when your own game hosts the mission, as with SoloPlay, and "?" means some whips may have been missed, for example after joining a mission in progress. Suggested by MaxxJubblies.
+Added `Show pickup Stimm duration while active` to the `Stimm Cooldown HUD`, off by default: for every class, the Stimm slot counts down the Combat, Celerity, Concentration and Med Stimms injected into you, each in its own colour, and shows the running Stimm's icon while the slot is empty. Each Stimm's colour and the timer's size and position can be changed. Suggested by Conceptual69.
+Added `Show Stimm ready notification` to the `Stimm Cooldown HUD`, on by default: shows a "Cartel Special is ready!" notification when your Cartel Special has recharged. Suggested by Lenser.
+Added `Show Gilded Health text` to the `Team HUD`: teammates' Gilded Health ("+N") no longer needs `Show health text`. Your `Show health text` setting is copied to it. Suggested by r4ul0r.
+Added `Show proportional Gilded Health bar` to the `Team HUD`, off by default: a bar over the top half of your own and your teammates' health bars shows how much Gilded Health is left, instead of colouring the whole bar gold. Its `Gilded Health colour`, also used for the Gilded Health text, can be the game's gold, a darker gold, a warm gold (default) or a custom colour. Suggested by r4ul0r.
+Added `Hide unused Acts of Faith` to the `Ability Cooldown HUD`, on by default: when you play a Sister Novitiate, hides your empty Ability or Blitz slot. Suggested by r4ul0r.
+Added translations of the new settings and the Stimm ready notification for every language the game supports. They are partially AI-generated, because the game has no text for most of them.
+Fixed the team panels' coherency icon staying out of place after turning off both `Show health text` and `Show toughness text`, until the game was restarted.
+Fixed possible errors in other mods while NumericUI rebuilds the HUD, for example after a mods reload or a settings change.
+
+## 26.12.09.1
+
+Changed the Acts of Faith half circle on Sister Novitiate teammates' panels to light the Act in her Ability slot yellow, like her Faith bar, and the one in her Blitz slot white.
+
+## 26.12.09
+
+Added a Faith bar and number to Sister Novitiate teammates' panels, in place of the ability cooldown bar and counter. The number shows her Faith as her own HUD does. Turn off `Show team's Faith as absolute value` to show it as a percentage of her max Faith.
+Added a half circle to Sister Novitiate teammates' panels that shows which Acts of Faith she has equipped, in place of the Blitz icon. Turn off `Show team's Acts of Faith` to keep the Blitz icon.
+Added duration timers for Shield of Aversion, the Sanctification Grenade's holy vapour and Icon of Purity to `Show ability duration while active` and `Show Blitz duration while active`.
+Added Gilded Health ("+N") to teammates' health text.
+Added `Show Sister Novitiate tag skull`. The Sister's tag skull no longer follows `Show Veteran tag skull`.
+Fixed "placeholder_text" showing over a Sister Novitiate's empty Ability or Blitz slot. Reported by nonamemaddox.
+Fixed the dodge reset bar starting part empty with talents that speed up dodge recovery.
+
 ## 26.12.08
 
 Fixed errors and missing boss health numbers when three or more bosses have health bars. Reported by gleve0112.

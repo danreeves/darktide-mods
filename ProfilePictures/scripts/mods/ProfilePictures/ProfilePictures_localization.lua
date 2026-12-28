@@ -318,7 +318,7 @@ return {
 			.. "utiliser le déploiement intégré.",
 	},
 	psn_worker_url_placeholder = {
-		-- The built-in deployment, a literal address so it reads the same in every language. Update it with DEFAULT_PSN_WORKER_URL.
+		-- The built-in deployment, the same in every language. Update it with DEFAULT_PSN_WORKER_URL.
 		en = "psnapi-workers.lucleto.workers.dev",
 	},
 	locations = {

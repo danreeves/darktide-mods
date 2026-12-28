@@ -45,6 +45,11 @@ local widget_definitions = {
 
 local HudElementMissionTimer = class("HudElementMissionTimer", "HudElementBase")
 
+--- Creates the element's widget.
+-- tab: self mission timer HUD element
+-- tab: parent player HUD
+-- int: draw_layer draw layer
+-- number: start_scale HUD scale
 HudElementMissionTimer.init = function(self, parent, draw_layer, start_scale)
 	HudElementMissionTimer.super.init(self, parent, draw_layer, start_scale, {
 		scenegraph_definition = scenegraph_definition,
@@ -54,12 +59,22 @@ HudElementMissionTimer.init = function(self, parent, draw_layer, start_scale)
 	self._is_in_hub = mod._is_in_hub()
 end
 
+--- Returns a time as minutes and seconds. It starts over after an hour.
+-- number: time seconds
+-- treturn: string
 HudElementMissionTimer._disp_time = function(time)
 	local minutes = math_floor(math_fmod(time, 3600) / 60)
 	local seconds = math_floor(math_fmod(time, 60))
 	return string_format("%02d:%02d", minutes, seconds)
 end
 
+--- Updates the timer once a second, or hides it.
+-- tab: self mission timer HUD element
+-- number: dt seconds since the last frame
+-- number: t HUD time
+-- param: ui_renderer UI renderer
+-- tab: render_settings render settings
+-- tab: input_service input service
 HudElementMissionTimer.update = function(self, dt, t, ui_renderer, render_settings, input_service)
 	HudElementMissionTimer.super.update(self, dt, t, ui_renderer, render_settings, input_service)
 

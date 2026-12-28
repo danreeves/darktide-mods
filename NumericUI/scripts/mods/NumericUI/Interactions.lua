@@ -16,6 +16,9 @@ local large_clip_data = Pickups.by_name["large_clip"]
 local SMALL_CLIP_DESCRIPTION = "loc_pickup_consumable_small_clip_01"
 local LARGE_CLIP_DESCRIPTION = "loc_pickup_consumable_large_clip_01"
 
+--- Adds the ammo an ammo pickup would give and waste to its description.
+-- tab: self interaction HUD element
+-- tab: interactor_extension local player's interactor extension
 local function _update_pickup_description(self, interactor_extension)
 	local description_widget = self._widgets_by_name.description_text
 	local base_text = self._numericui_pickup_base_text
@@ -77,6 +80,7 @@ local function _update_pickup_description(self, interactor_extension)
 	end
 end
 
+--- Keeps vanilla's description, so the ammo can be added again whenever the player's ammo changes.
 mod:hook_safe(
 	"HudElementInteraction",
 	"_setup_interaction_information",

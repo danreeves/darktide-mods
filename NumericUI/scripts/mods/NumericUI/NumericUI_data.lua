@@ -11,6 +11,8 @@ table.sort(color_options, function(a, b)
 	return a.text < b.text
 end)
 
+--- Returns a copy of the colour options, so no two dropdowns share a table.
+-- treturn: tab
 local function get_color_options()
 	return table.clone(color_options)
 end
@@ -30,6 +32,38 @@ return {
 						setting_id = "health_text",
 						type = "checkbox",
 						default_value = true,
+					},
+					{
+						setting_id = "golden_health_text",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
+						setting_id = "proportional_golden_health_bar",
+						type = "checkbox",
+						default_value = false,
+						sub_widgets = {
+							{
+								setting_id = "golden_health_bar_color",
+								type = "dropdown",
+								default_value = "warm",
+								options = {
+									{ text = "golden_health_bar_color_vanilla", value = "vanilla" },
+									{ text = "golden_health_bar_color_darker", value = "darker" },
+									{ text = "golden_health_bar_color_warm", value = "warm" },
+									{ text = "golden_health_bar_color_custom", value = "custom", show_widgets = { 1 } },
+								},
+								sub_widgets = {
+									{
+										-- no alpha, like the game's gold
+										setting_id = "golden_health_bar_custom_color",
+										type = "color",
+										default_value = { 255, 218, 165, 32 }, -- ARGB, golden_rod, the warm gold
+										has_alpha = false,
+									},
+								},
+							},
+						},
 					},
 					{
 						setting_id = "toughness_text",
@@ -72,12 +106,27 @@ return {
 						default_value = true,
 					},
 					{
+						setting_id = "faith_as_absolute",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
 						setting_id = "blitz_charges_text",
 						type = "checkbox",
 						default_value = true,
 					},
 					{
 						setting_id = "blitz_hud_icon",
+						type = "checkbox",
+						default_value = false,
+					},
+					{
+						setting_id = "acts_of_faith_arc",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
+						setting_id = "team_whip_into_frenzy_stacks",
 						type = "checkbox",
 						default_value = false,
 					},
@@ -320,6 +369,11 @@ return {
 						default_value = true,
 					},
 					{
+						setting_id = "hide_empty_faith_abilities",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
 						setting_id = "ability_cooldown_font_size",
 						type = "numeric",
 						default_value = 30,
@@ -404,6 +458,19 @@ return {
 						has_alpha = true,
 					},
 					{
+						-- no alpha: the text markup that colours each of these timers only takes the other channels
+						setting_id = "blitz_purgator_text_color",
+						type = "color",
+						default_value = { 255, 255, 165, 0 }, -- ARGB
+						has_alpha = false,
+					},
+					{
+						setting_id = "blitz_medicae_text_color",
+						type = "color",
+						default_value = { 255, 38, 205, 26 }, -- ARGB, the Med Stimm's
+						has_alpha = false,
+					},
+					{
 						setting_id = "blitz_cooldown_text_color",
 						type = "color",
 						default_value = { 255, 216, 237, 190 }, -- ARGB, the game's HUD text colour
@@ -434,6 +501,11 @@ return {
 						setting_id = "disable_stimm_background_progress",
 						type = "checkbox",
 						default_value = false,
+					},
+					{
+						setting_id = "show_stimm_ready_notification",
+						type = "checkbox",
+						default_value = true,
 					},
 					{
 						setting_id = "stimm_cooldown_font_size",
@@ -490,6 +562,59 @@ return {
 						type = "color",
 						default_value = { 255, 246, 69, 69 },
 						has_alpha = false,
+					},
+					{
+						setting_id = "show_pickup_stimm_active_timer",
+						type = "checkbox",
+						default_value = false,
+						sub_widgets = {
+							{
+								setting_id = "pickup_stimm_font_size",
+								type = "numeric",
+								default_value = 30,
+								range = { 20, 50 },
+								step_size_value = 1,
+							},
+							{
+								setting_id = "pickup_stimm_x_offset",
+								type = "numeric",
+								default_value = -80,
+								range = { -2000, 2000 },
+								step_size_value = 1,
+							},
+							{
+								setting_id = "pickup_stimm_y_offset",
+								type = "numeric",
+								default_value = 0,
+								range = { -2000, 2000 },
+								step_size_value = 1,
+							},
+							{
+								-- no alpha: the colours tint the recreated Stimm slot's icon, whose alpha the game owns
+								setting_id = "pickup_stimm_combat_color",
+								type = "color",
+								default_value = { 255, 205, 51, 26 }, -- ARGB, StimmsPickupIcon's
+								has_alpha = false,
+							},
+							{
+								setting_id = "pickup_stimm_celerity_color",
+								type = "color",
+								default_value = { 255, 0, 127, 218 }, -- ARGB, StimmsPickupIcon's
+								has_alpha = false,
+							},
+							{
+								setting_id = "pickup_stimm_concentration_color",
+								type = "color",
+								default_value = { 255, 230, 192, 13 }, -- ARGB, StimmsPickupIcon's
+								has_alpha = false,
+							},
+							{
+								setting_id = "pickup_stimm_med_color",
+								type = "color",
+								default_value = { 255, 38, 205, 26 }, -- ARGB, StimmsPickupIcon's
+								has_alpha = false,
+							},
+						},
 					},
 				},
 			},
@@ -633,6 +758,11 @@ return {
 					},
 					{
 						setting_id = "show_skit_ping_skull",
+						type = "checkbox",
+						default_value = true,
+					},
+					{
+						setting_id = "show_dauntless_ping_skull",
 						type = "checkbox",
 						default_value = true,
 					},
