@@ -128,7 +128,7 @@ All by the maintainer. "Brief" is the project's written assignment.
 
 ## Increments
 
-"In the game" means the Psykhanium as host unless it says more, on the build of that day. On 2026-12-27 the final build ran much of it again (row 19). Every step has unit tests: 865 at `8010269`, 886 with row 19b, 930 with row 19c, 931 with row 19d, none failing [measured, offline].
+"In the game" means the Psykhanium as host unless it says more, on the build of that day. On 2026-12-27 the final build ran much of it again (row 19). Every step has unit tests: 865 at `8010269`, 886 with row 19b, 930 with row 19c, 931 with row 19d and 932 with the preparation of the release, none failing [measured, offline].
 
 | # | What | Issue or pull request | State | Main commits |
 |---|---|---|---|---|
@@ -158,7 +158,7 @@ All by the maintainer. "Brief" is the project's written assignment.
 | 19b | A client's **Stagger** without the mod Animation Events | #366 | in the game 2026-12-27: the lookup, the listener with messages fed in as a server sends them, and then as a client in the second mission. Right, but the icon can go early on an enemy on the ground | `06683ad` |
 | 19c | Numbers on the boss bars and on the bosses' enemy tags; then a second font for the Greek letters on the bars | #370 | in the game in part 2026-12-27: right, but for the Greek letters on the bars; these right the same day in their second font. As a client in the second mission, one boss at a time: right. As host in the boss mission, 2026-12-28, up to five at once: right | `d49cedc`, `4d19273` |
 | 19d | The digits `1` to `8` as a third style of the boss numbers and as their default; the Greek letters on the tags two units higher | #370 | in the game 2026-12-28: in the Psykhanium with two and with eight bosses, then in the boss mission with one to five: right | `7c64ba2` |
-| 20 | Release: version, changelog, pull request | | planned | waits for the release |
+| 20 | Release: main merged into the branch, checksums in the tests where code of the game stood; then version, changelog, pull request | | begun 2026-12-28; no code of the mod changed | the last commits |
 
 **What depended on what:** 1 came first, as the choice of the renderer needed measurements. 11, 13 and 14 build on 6 and 7; 14b on 14 and on the attack reports that 9 reads; 17 on the times of 14 and 14b; 18 and 18b on 9 to 12.
 
@@ -171,7 +171,7 @@ All by the maintainer. "Brief" is the project's written assignment.
 | A client's times against the server's, joining a mission in progress, a client's cost, a rescue as a client | needs a second player in a private mission |
 | Never measured: more than 35 attacking enemies at once, more than 150 standing ones, a fight like those in Havoc, memory over a mission or several. Never run: screens other than 16:9 | open; nothing is claimed about them. The mission was a Havoc one without a Healthbars error, but no cost was measured in it |
 | #157 and #158: close or keep open? | not decided. #157 asks for exact times or none and got marked estimates; #158 is met only with a setting that is off by default |
-| #366: **Stagger** as a client without the mod Animation Events | decided and built (row 19b), right in the Psykhanium and as a client in the second mission. Open: to close the pull request, with credit to its author |
+| #366: **Stagger** as a client without the mod Animation Events | decided and built (row 19b), right in the Psykhanium and as a client in the second mission. The pull request was closed on 2026-12-28 with a comment that names what was built and credits its author |
 | A client's **Stagger** icon goes too early on some enemies. Twice in the second mission it went while an enemy still lay on the ground, once about 1 s after the throw [measured, recording], most likely because the enemy's animation changes then [inferred]. And its limit of 5 s is shorter than the stagger of an explosion, which lasts 5.5 to 8.3 s on most human-sized enemies [source] | not decided. The README says it. The icon could end only with the game's own event for the end of a stagger, which Healthbars already follows. That needs a test with an explosion in the Psykhanium, with the estimate beside the host's real time |
 | #370: the boss numbers | decided and built (rows 19c and 19d). All three styles were right in the Psykhanium and in a mission hosted with a solo-play mod, with up to five bosses at once, and `Roman` as a client in the second mission, with one boss at a time. Open: two or more bosses at once as a client, a boss that loses its bar to a Twin, one that gets its bar while a dead one's is still there, a mod reload, and the Greek letters in a game in another language. No run is planned |
 | 15 damage-over-time sources without an indicator, such as burning ground | not decided. They have no duration or stacks, or belong to the ground |

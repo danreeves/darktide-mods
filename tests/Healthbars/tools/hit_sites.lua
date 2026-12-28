@@ -13,9 +13,15 @@
 --   <file> code <definition> | <line>  a line of an applier's definition (Sites.APPLIERS) that says what
 --                                      applies which buff when (TELLING), each once
 --
+-- The fixture holds no code of the game: Sites.digest makes one string of a definition's lines,
+--   <file> code <definition> <n> lines <checksum>
+--
 -- As a script, from the repository root:
 --   luajit tests/Healthbars/tools/hit_sites.lua <game source folder>
--- prints the list in the fixture's form.
+-- prints the list in the fixture's form. With `code` after the folder it prints every line instead: run it
+-- so on the source of the version the fixture was made from and on the new one, and compare the two.
+
+local bit = require("bit")
 
 local Sites = {}
 
@@ -269,6 +275,52 @@ function Sites.scan_texts(files, profiles, names, appliers)
 	return sites
 end
 
+-- The 32-bit FNV-1a checksum of `text`, as eight hex digits.
+local function checksum(text)
+	local hash = bit.tobit(0x811c9dc5)
+
+	for i = 1, #text do
+		hash = bit.bxor(hash, text:byte(i))
+		-- Times the prime 2^24 + 403, in two parts, as the product would not fit a double.
+		hash = bit.tobit(hash * 403 + bit.lshift(hash, 24))
+	end
+
+	return bit.tohex(hash)
+end
+
+-- The sites of scan_texts with a definition's lines as one string: how many there are and their checksum. A
+-- definition that was not found stays as it is.
+function Sites.digest(sites)
+	local digest, last, lines = {}, nil, nil
+
+	local function close()
+		if last then
+			digest[#digest + 1] = string.format("%s %d lines %s", last, #lines, checksum(table.concat(lines, "\n")))
+		end
+
+		last, lines = nil, nil
+	end
+
+	for i = 1, #sites do
+		local definition, line = sites[i]:match("^(%S+ code %S+) | (.*)$")
+
+		if definition ~= last then
+			close()
+		end
+
+		if not definition or line == "not found" then
+			digest[#digest + 1] = sites[i]
+		else
+			last, lines = definition, lines or {}
+			lines[#lines + 1] = line
+		end
+	end
+
+	close()
+
+	return digest
+end
+
 -- What the mod's rules (Renewals.SOURCES, OWN_HITS, OTHER_HITS) name, each once, sorted: the damage
 -- profiles, the exceptions among them, and the profile flags, the talents', companions' and players' buffs and the
 -- special rules with Sites.BUFFS and Sites.UNUSED.
@@ -328,13 +380,14 @@ end
 
 local HEADER = [[
 -- The game code behind the hits that restart a client's Time (s), as tools/hit_sites.lua finds it in
--- the game source (1.14.3); test_audit.lua pins its scan to this list. A difference is a game patch
--- that uses one of the damage profiles or talents elsewhere or changes an applier: check the rules of
--- HealthbarsRenewals.lua against it, then write the list again:
+-- the game source (1.14.3): where it is, not what it says, with a checksum of the lines that matter.
+-- test_audit.lua pins its scan to this list. A difference is a game patch that uses one of the damage
+-- profiles or talents elsewhere or changes an applier: check the rules of HealthbarsRenewals.lua against it
+-- (the tool prints the code of a game version with `code` after the folder), then write the list again:
 --   luajit tests/Healthbars/tools/hit_sites.lua <game source> > tests/Healthbars/fixtures/hit_sites.lua
 ]]
 
--- The fixture's text for a list of sites.
+-- The fixture's text for a list of strings.
 function Sites.fixture(sites)
 	local lines = { HEADER .. "\nreturn {" }
 
@@ -357,8 +410,10 @@ if arg and arg[0] and arg[0]:match("hit_sites%.lua$") and arg[1] then
 	local Renewals = dofile(root .. "Healthbars/scripts/mods/Healthbars/HealthbarsRenewals.lua")
 	local files = dofile(root .. "tests/Healthbars/tools/renewal_sites.lua").files(arg[1])
 
+	local sites = Sites.scan_texts(files, Sites.names(Renewals))
+
 	io.stdout:setvbuf("full")
-	io.write(Sites.fixture(Sites.scan_texts(files, Sites.names(Renewals))))
+	io.write(arg[2] == "code" and table.concat(sites, "\n") .. "\n" or Sites.fixture(Sites.digest(sites)))
 end
 
 return Sites

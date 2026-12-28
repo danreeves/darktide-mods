@@ -379,7 +379,7 @@ return {
 			"saw_p1_coating_poison_bleed_plus_brittleness", "saw_p1_coating_poison_burn_plus_brittleness",
 			"shotgun_p3_m1_ads_special", "shotgun_p3_m1_hip_special", "veteran_consecutive_hits_apply_rending",
 			"veteran_crits_apply_rending" })
-		t.eq(table.concat(Sites.scan_texts(files, profiles, others), "\n"), table.concat(pinned, "\n"),
+		t.eq(table.concat(Sites.digest(Sites.scan_texts(files, profiles, others)), "\n"), table.concat(pinned, "\n"),
 			"the game's appliers changed; check the rules of HealthbarsRenewals.lua, then write " ..
 			"fixtures/hit_sites.lua again")
 
@@ -664,6 +664,39 @@ return {
 			"c.lua text attack_types.arc x2",
 			"c.lua text attack_types.push x1",
 		})
+	end },
+
+	{ "the list of the hits' appliers holds a checksum of a definition's lines, and one changed line changes it", function(t)
+		local Sites = dofile(t.root .. "tests/Healthbars/tools/hit_sites.lua")
+
+		-- FNV-1a's published values for "a" and "foobar".
+		t.same(Sites.digest({ "a.lua code one | a", "a.lua code two | foobar" }),
+			{ "a.lua code one 1 lines e40c292c", "a.lua code two 1 lines bf9cf968" })
+
+		local sites = { "a.lua code f | if x then", "a.lua code f | return", "a.lua code g | not found", "a.lua code h | return",
+			"a.lua name f x2", "b.lua code f | return" }
+		local digest = Sites.digest(sites)
+
+		t.eq(#digest, 5)
+		t.ok(digest[1]:find("^a%.lua code f 2 lines %x%x%x%x%x%x%x%x$"), digest[1])
+		t.eq(digest[2], "a.lua code g | not found")
+		t.eq(digest[4], "a.lua name f x2")
+		t.eq(digest[3]:match("%x+$"), digest[5]:match("%x+$"), "the same line")
+
+		sites[1] = "a.lua code f | if y then"
+
+		local changed = Sites.digest(sites)
+
+		t.ok(changed[1] ~= digest[1], "a changed line")
+
+		for i = 2, 5 do
+			t.eq(changed[i], digest[i])
+		end
+
+		-- The fixture has a checksum for every definition and none of its lines.
+		for _, site in ipairs(dofile(t.root .. "tests/Healthbars/fixtures/hit_sites.lua")) do
+			t.ok(not site:find(" code ", 1, true) or site:find("^%S+ code %S+ %d+ lines %x%x%x%x%x%x%x%x$"), site)
+		end
 	end },
 
 	-- Increment 14: the appliers that renew a timed template without telling a client (UT-12).
