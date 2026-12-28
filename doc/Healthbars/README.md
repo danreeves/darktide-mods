@@ -81,6 +81,10 @@ These settings count for healthbars and boss health bars alike.
 | **Warn before effects end** | On | See [The warning before an effect ends](#the-warning-before-an-effect-ends). |
 | &emsp;**Seconds before the end** | `2` | `2-4`, in steps of `0.1`. Most of these effects last 5 seconds after the last hit, so with a high value the icons also pulse while you keep attacking. |
 
+The three choices of **Outlined numbers**, and below them healthbars at 50, 100 and 150 % of the normal width (**Own width** under [Enemies](#enemies)):
+
+![The same four debuff icons with Outlined numbers Off, Soft shadow and Full edge, and three enemies with a narrow, a normal and a wide healthbar](images/outlines_and_width.png)
+
 Each effect has a switch and, where it can show more than its icon, a display setting. The default comes first:
 
 | DoTs | Display |
@@ -127,6 +131,10 @@ The first four also need their switch in **General**. While that is off, the ene
 
 ### Damage numbers, DPS report and info label
 
+The same hits twice: at the default settings, and with the settings for [a calmer screen](#getting-started):
+
+![Damage numbers on a Crusher: a long row with a large newest number at the default settings, and three small numbers with the calmer settings](images/damage_numbers.gif)
+
 - **Damage numbers** show everyone's damage to the enemy, not only yours. Each number shows for 3 seconds after its last hit, and that time also runs while you look away. The newest number stays a little larger than the older ones.
 - **Hits that add up:** hits within 0.2 seconds of each other become one number; a critical hit starts a new one. A critical hit on a weakspot counts as a critical hit. The number takes the color of its last hit, so a yellow one can turn white when a normal hit is added.
 - **The DPS report** shows after the enemy's death: all damage it took, from everyone, divided by the time from the first hit to its death. A faster kill than one second shows the damage itself.
@@ -140,6 +148,8 @@ The first four also need their switch in **General**. While that is off, the ene
 
 With **Fade healthbars behind other enemies** on, the healthbar of an enemy that nearer enemies cover to about three quarters becomes fainter, with its numbers, label and indicators.
 
+![A crowd of enemies with the setting off and on: with it on, the healthbars of enemies that stand behind others are fainter](images/crowds.png)
+
 - An enemy you hit with a melee or ranged attack comes back at once and stays fully visible for 3 seconds. Explosions, damage over time and companions' attacks don't count.
 - Tagged enemies, monsters, captains and other bosses never fade, and boss health bars don't change.
 - Enemies without a healthbar cover others too: an elite behind a horde fades even if the horde shows no healthbars.
@@ -150,6 +160,8 @@ With **Fade healthbars behind other enemies** on, the healthbar of an enemy that
 **Above an enemy:** rows of up to eight icons from the healthbar's left end, debuffs next to the healthbar and DoTs above them. Without debuffs the DoTs take the lower row. More than four icons reach past the end of a healthbar of normal width. There is no room for a ninth debuff, so with all nine at once the last one in the order below is not shown.
 
 **On boss health bars:**
+
+![Four boss health bars at once, each with rows of DoT and debuff icons above it and the name of its boss below](images/boss_bars.png)
 
 - Each of the game's up to six bars shows the effects of its own boss, in two rows right above it: debuffs in the lower row and DoTs in the upper one, or DoTs in the lower row while there is no debuff. On a captain's bar they sit above the Toughness bar.
 - No effect is ever left out. When a row is longer than the bar (more than 10 icons with two bars side by side, more than 8 on the smaller bars from the third boss on), its icons and numbers get smaller until all fit.
@@ -162,6 +174,8 @@ With **Fade healthbars behind other enemies** on, the healthbar of an enemy that
 ### Boss numbers
 
 With **Boss healthbar numbering** every boss that has a boss health bar gets a number or letter. It stands in front of the name on the bar, and it replaces the icon of the enemy tag on that boss. So when somebody tags a boss, you see which bar is its own, even with three Plague Ogryns at once.
+
+![Three Plague Ogryns with the numbers 1, 2 and 3 on their boss health bars and on their enemy tags](images/boss_numbers.gif)
 
 | Setting | In front of the name on the bar | On the tag | Goes up to |
 |---|---|---|---|
@@ -199,6 +213,8 @@ On Fatshark's servers all DoTs show estimates. **Skullcrusher** and **Thunderstr
 ### The warning before an effect ends
 
 With **Warn before effects end** on, the icons of **Brittleness**, **Skullcrusher**, **Thunderstrike**, **Empyric Shock** and **Phosphor Burn** get darker and brighter once a second shortly before the effect ends. These lose everything at once, and a stack number doesn't tell when. It works with every display, `Icon only` included. The other DoTs lose their stacks one by one, which their number shows.
+
+![Icons with their time in seconds above two enemies: in the last 2 seconds they get darker and brighter](images/effect_ending.gif)
 
 - Brittleness from several sources warns only when at least half of its percentage is about to go.
 - On Fatshark's servers the warning follows the same estimates as `Time (s)`, so it can come too early, too late or not at all. There is none while the time is `?`.
@@ -338,6 +354,8 @@ Your settings are kept. This looks different without changing any:
 - The options are sorted into groups, every enemy has its own heading, and switches that have no effect are hidden.
 - Healthbars needs much less CPU time. With healthbars only, no texts or indicators, 80 of them on screen took about 0.23 ms per frame, instead of about 6 ms with 26.10.24. Damage numbers, labels and icons cost more: with all of them and six debuffs on each of the 80 enemies it was about 2.6 ms. All of this was measured as host in the Psykhanium on the test PC. Missions you don't host were not measured.
 
+![Time per frame with only healthbars on: 80 healthbars in view took 5.9 ms with 26.10.24 and take 0.23 ms now, 80 enemies without a healthbar in view took 6.1 ms and take 0.01 ms now](images/performance.png)
+
 These are new and change nothing until you use them: **Healthbar width (%)** and **Own width**, sizes and colors for the texts, **Animation of new damage numbers**, **Damage numbers per enemy**, **Fade healthbars behind other enemies**, **Outlined numbers**, and `Time (s)` for **Bleed**, **Burn**, **Toxin** and **Warpfire**.
 
 If you use **Stagger**: in missions you don't host it no longer needs the mod Animation Events. If you installed that mod only for Healthbars, you can remove it. The icon can show less often than before, as a hit that only makes an enemy flinch no longer counts.
@@ -364,3 +382,4 @@ The first four are short. Each links to its long version, written during the wor
 - **Safety switch:** the element's `update` and `draw` each run in one protected call per frame (`HudElementHealthbarsOverhead.lua`). After an error the healthbars above enemies are off until the next HUD, with one error message, and the call stack in the log. It catches Lua errors only: the engine can still stop the game, for example over an icon that is gone (inferred). The two calls take 0.005 µs a frame and make no garbage (measured in the game). An error caused on purpose in the Psykhanium did what is described here, and the next HUD had its healthbars back.
 - **Packages:** Healthbars holds those of its icons for the whole game session, so that a mod reload never unloads an icon the HUD may still draw.
 - **Boss names:** the function that moves them stays in the game's definition until a restart. It does nothing while Healthbars is off.
+- **The pictures** on this page are in `images/`. The scenes were staged in the Psykhanium with a test script, which also showed the boss health bars there.
