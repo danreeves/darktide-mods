@@ -37,8 +37,8 @@ local HELD_PACKAGES = {
 	"packages/ui/material_sets/circumstances",
 	-- Sanctification's icon is only in this one, and the spectator HUD doesn't load it
 	"packages/ui/hud/world_markers/world_markers",
-	-- The soft shadow of Outlined numbers and the Greek letters of the boss numbers. A mission's HUD loads it, the
-	-- Psykhanium's doesn't
+	-- The soft shadow of Outlined numbers, and the digits and Greek letters of the boss numbers. A mission's HUD loads
+	-- it, the Psykhanium's doesn't
 	"packages/ui/hud/player_compass/player_compass",
 }
 local held_packages = mod:persistent_table("held_packages")

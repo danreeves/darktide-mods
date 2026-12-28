@@ -9,12 +9,17 @@
 local MOD_DIR = "Healthbars/scripts/mods/Healthbars/"
 local BOSS_NUMBERS = MOD_DIR .. "HealthbarsBossNumbers"
 -- The game's skull and space (hud_element_boss_health.lua:174).
-local SKULL = "\238\128\158 "
+local SKULL_LETTER = "\238\128\158"
+local SKULL = SKULL_LETTER .. " "
 local PRESET = "content/ui/materials/icons/presets/preset_"
-local SCANNER = "content/ui/materials/backgrounds/scanner/scanner_map_greek_"
+local DIGIT = "content/ui/materials/backgrounds/scanner/scanner_map_"
+local SCANNER = DIGIT .. "greek_"
 local TAG = "content/ui/materials/hud/tagging/"
 local GREEK = { "Α", "Β", "Γ", "Δ", "Ε", "Ζ", "Η", "Θ", "Ι", "Κ", "Λ", "Μ", "Ν", "Ξ", "Ο", "Π", "Ρ", "Σ", "Τ", "Υ", "Φ", "Χ",
 	"Ψ", "Ω" }
+-- The styles, and what they are changed between.
+local STYLES = { digits = true, roman = true, greek = true }
+local CHANGES = { "greek", "off", "digits", "roman", "digits", "greek", "roman", "off" }
 -- What the game draws on an enemy tag that has been there for a frame, by the tag's template.
 local GAME_ICONS = {
 	enemy_over_here = TAG .. "tag_enemy",
@@ -32,6 +37,9 @@ local function symbol(style, number)
 		return text, text and PRESET .. 20 + number
 	elseif style == "greek" then
 		return GREEK[number], GREEK[number] and SCANNER .. ("%02d"):format(number)
+	elseif style == "digits" and number and number <= 8 then
+		-- The skull stays in front of a digit on the bar, but not on the tag.
+		return SKULL_LETTER .. number, DIGIT .. number
 	end
 end
 
@@ -191,7 +199,8 @@ local function check(t, w, style, label, missing)
 			if style ~= "off" or w.G.HEALTH_ALIVE[unit] then
 				t.eq(bars[unit], (text and text .. " " or SKULL) .. w.names[unit], label .. ": the bar of " .. unit)
 			else
-				t.ok(not bars[unit]:find("^[IV]+ ") and not bars[unit]:find("^\206[\145-\169] "),
+				t.ok(not bars[unit]:find("^[IV]+ ") and not bars[unit]:find("^\206[\145-\169] ") and
+					not bars[unit]:find("^" .. SKULL_LETTER .. "%d"),
 					label .. ": the bar of " .. unit .. " shows " .. bars[unit])
 			end
 		end
@@ -316,8 +325,8 @@ test("a lone boss is I; three of a kind are I, II and III, and a new one takes t
 	check(t, w, "roman", "after the death")
 end)
 
-test("the symbols: Roman I to V with the presets 21 to 25, all 24 Greek capitals with their scanner icons; the skull after the last", function(t)
-	for style, count in pairs({ roman = 5, greek = 24 }) do
+test("the symbols: 1 to 8 with the skull on the bar and the scanner's digits, Roman I to V with the presets 21 to 25, all 24 Greek capitals with their scanner icons; the skull after the last", function(t)
+	for style, count in pairs({ digits = 8, roman = 5, greek = 24 }) do
 		local w = new_world(t, { style = style, max_bars = 26 })
 		local tags = {}
 
@@ -349,7 +358,7 @@ end)
 
 test("tagged first, bar later: the tag changes from the game's icon to the number when the bar comes, on all enemy tags", function(t)
 	for name, game_icon in pairs(GAME_ICONS) do
-		for style in pairs({ roman = true, greek = true }) do
+		for style in pairs(STYLES) do
 			local w = new_world(t, { style = style })
 			local other = w:started("other")
 			local boss = w:boss("boss")
@@ -413,7 +422,7 @@ test("apart from its icon a numbered tag is drawn as the game draws one: place, 
 end)
 
 test("only a boss's first tag has the number; when it ends, the next one takes it over", function(t)
-	for style in pairs({ roman = true, greek = true }) do
+	for style in pairs(STYLES) do
 		local w = new_world(t, { style = style })
 		local boss = w:started("boss")
 		local names = { "enemy_over_here_veteran", "enemy_companion_target", "servo_skull_enemy_companion_target",
@@ -439,7 +448,7 @@ test("only a boss's first tag has the number; when it ends, the next one takes i
 	end
 end)
 
-test("a passive Daemonhost's tag: the game's ! without a bar, the number with one", function(t)
+test("a passive Daemonhost's tag: the game's eye without a bar, the number with one", function(t)
 	local w = new_world(t)
 	local host = w:boss("host")
 	local tag = w.tags:tag(host)
@@ -457,63 +466,86 @@ test("a passive Daemonhost's tag: the game's ! without a bar, the number with on
 		"the game's color for a passive one")
 end)
 
-test("a Greek letter is as tall as the game's skull and in its place at every distance, while it appears and beside other tags", function(t)
-	-- The letter's middle and height in shares of its square, from the pictures behind issue #370; and
-	-- the skull's height in shares of its own.
-	local LETTER_X, LETTER_Y, LETTER_HEIGHT, SKULL_HEIGHT = -0.13, -0.09, 0.41, 0.62
-	local w = new_world(t, { style = "greek" })
-	local boss, enemy = w:started("boss"), w:boss("enemy")
-	local pairs_of_tags = { { w.tags:tag(boss), w.tags:tag(enemy) } }
+test("digits and Greek letters are equally tall and where the game's icon was at every distance, while they appear and beside other tags", function(t)
+	-- Where a symbol's middle is from that of its square, and its height, in shares of the square: the mean
+	-- of the digits 1 to 8 and of all letters, measured in a picture of the icons side by side. In the game
+	-- a letter was 49 of 98 units tall.
+	local ICONS = {
+		-- `middle` is how far that is from the middle of the game's icon then, in units.
+		digits = { x = 0.189, y = 0.119, height = 0.438, size = 112, middle = 0, first = DIGIT .. "1" },
+		greek = { x = -0.149, y = -0.116, height = 0.5, size = 98, middle = -1.5, first = SCANNER .. "01" },
+	}
 
-	local function compare(label)
-		for _, pair in ipairs(pairs_of_tags) do
-			for pass = 1, 2 do
-				local letter, skull = pair[1].shown[pass], pair[2].shown[pass]
+	for style, icon in pairs(ICONS) do
+		local w = new_world(t, { style = style })
+		local boss, enemy = w:started("boss"), w:boss("enemy")
+		local pairs_of_tags = { { w.tags:tag(boss), w.tags:tag(enemy) } }
 
-				if letter.value ~= skull.value then
-					local unit = skull.w / 64
+		local function compare(label)
+			label = style .. ", " .. label
 
-					t.near(letter.x + letter.w * LETTER_X, skull.x, 0.5 * unit, label .. ": x, pass " .. pass)
-					t.near(letter.y + letter.h * LETTER_Y, skull.y, 0.5 * unit, label .. ": y, pass " .. pass)
-					t.near(letter.h * LETTER_HEIGHT, skull.h * SKULL_HEIGHT, 1 * unit, label .. ": height, pass " .. pass)
-					t.near(letter.w, 98 * unit, 1e-9, label)
-					t.eq(letter.z, skull.z, label .. ": layer")
-				else
-					t.same(letter, skull, label .. ": a further tag")
+			for _, pair in ipairs(pairs_of_tags) do
+				for pass = 1, 2 do
+					local symbol_icon, game_icon = pair[1].shown[pass], pair[2].shown[pass]
+
+					if symbol_icon.value ~= game_icon.value then
+						local unit = game_icon.w / 64
+
+						t.near(symbol_icon.w, icon.size * unit, 1e-9, label)
+						t.near(symbol_icon.h, icon.size * unit, 1e-9, label)
+						t.near(symbol_icon.h * icon.height, 49 * unit, 0.5 * unit, label .. ": height, pass " .. pass)
+						t.near(symbol_icon.x + symbol_icon.w * icon.x, game_icon.x + icon.middle * unit, 0.5 * unit,
+							label .. ": x, pass " .. pass)
+						-- Both a little above the middle, so the distance below stays free.
+						t.near(symbol_icon.y + symbol_icon.h * icon.y, game_icon.y - 4.5 * unit, 0.5 * unit,
+							label .. ": y, pass " .. pass)
+						t.eq(symbol_icon.z, game_icon.z, label .. ": layer")
+					else
+						t.same(symbol_icon, game_icon, label .. ": a further tag")
+					end
 				end
 			end
 		end
-	end
 
-	for i, distance in ipairs({ 5, 10, 60, 25 }) do
-		w.tags.place[boss], w.tags.place[enemy] = { distance, 0, 0 }, { distance, 0, 0 }
+		for i, distance in ipairs({ 5, 10, 60, 25 }) do
+			w.tags.place[boss], w.tags.place[enemy] = { distance, 0, 0 }, { distance, 0, 0 }
 
-		if i == 3 then
-			pairs_of_tags[2] = { w.tags:tag(boss, "enemy_companion_target"), w.tags:tag(enemy, "enemy_companion_target") }
-		elseif i == 4 then
-			-- A mod that puts the icon on another layer.
-			for _, tag in ipairs(pairs_of_tags[1]) do
-				tag.marker.widget.style.icon.offset[3] = 4
+			if i == 3 then
+				pairs_of_tags[2] = { w.tags:tag(boss, "enemy_companion_target"), w.tags:tag(enemy, "enemy_companion_target") }
+			elseif i == 4 then
+				-- A mod that puts the icon on another layer.
+				for _, tag in ipairs(pairs_of_tags[1]) do
+					tag.marker.widget.style.icon.offset[3] = 4
+				end
+			end
+
+			for frame = 1, 90 do
+				w:step()
+				compare(distance .. " m, frame " .. frame)
 			end
 		end
 
-		for frame = 1, 90 do
-			w:step()
-			compare(distance .. " m, frame " .. frame)
-		end
-	end
+		-- The first tag ends, so the second, at its own size so far, gets the symbol.
+		w.tags:untag(pairs_of_tags[1][1])
+		w.tags:untag(pairs_of_tags[1][2])
+		table.remove(pairs_of_tags, 1)
+		w:step()
+		t.eq(pairs_of_tags[1][1].shown[1].value, icon.first)
+		compare("the second alone")
 
-	-- The first tag ends, so the second, at its own size so far, gets the letter.
-	w.tags:untag(pairs_of_tags[1][1])
-	w.tags:untag(pairs_of_tags[1][2])
-	table.remove(pairs_of_tags, 1)
-	w:step()
-	t.eq(pairs_of_tags[1][1].shown[1].value, SCANNER .. "01")
-	compare("the second alone")
+		-- From one style to the other the size changes with the icon.
+		local other = style == "digits" and "greek" or "digits"
+
+		w:set("boss_healthbar_numbering", other)
+		w:step()
+		t.eq(pairs_of_tags[1][1].shown[1].value, ICONS[other].first)
+		style, icon = other, ICONS[other]
+		compare("changed")
+	end
 end)
 
 test("NumericUI's hidden tag skull hides the number too", function(t)
-	for style in pairs({ roman = true, greek = true }) do
+	for style in pairs(STYLES) do
 		local w = new_world(t, { style = style })
 		local template = w.tags.element._marker_templates.unit_threat
 		local create = template.create_widget_defintion
@@ -671,6 +703,7 @@ test("a dying boss's bar never shows another boss's number, though the game leav
 		return wrong
 	end
 
+	t.eq(run("digits"), 0)
 	t.eq(run("roman"), 0)
 	t.eq(run("greek"), 0)
 	t.ok(run("off") > 0, "the game's own flaw, without the numbers")
@@ -814,7 +847,7 @@ test("the setting changes live bars and tags at once and renumbers nobody; off g
 
 	local untouched = widget_shape(w.tags:tag(w:boss("nobody")).marker.widget)
 
-	for _, style in ipairs({ "greek", "off", "roman", "greek", "roman", "off" }) do
+	for _, style in ipairs(CHANGES) do
 		w:set("boss_healthbar_numbering", style)
 
 		if style == "off" then
@@ -874,7 +907,7 @@ test("the setting changes live bars and tags at once and renumbers nobody; off g
 end)
 
 test("Healthbars off and on, and a mods reload: the game's names and icons in between, the same numbers after", function(t)
-	for style in pairs({ roman = true, greek = true }) do
+	for style in pairs(STYLES) do
 		local w = new_world(t, { style = style, spectator = true })
 		local a, b, c = w:started("a"), w:started("b"), w:started("c")
 
@@ -960,7 +993,7 @@ test("an icon the game doesn't have: skull on bar and tag for that number alone;
 	local can_get = w.G.Application.can_get_resource
 
 	w.G.Application.can_get_resource = function(kind, name)
-		if name:find("preset_2%d") or name:find("scanner_map_greek", 1, true) then
+		if name:find("preset_2%d") or name:find("scanner_map_", 1, true) then
 			t.eq(kind, "material")
 			asked[name] = (asked[name] or 0) + 1
 			asked.n = (asked.n or 0) + 1
@@ -970,6 +1003,7 @@ test("an icon the game doesn't have: skull on bar and tag for that number alone;
 	end
 	w.env.missing_resources[PRESET .. "22"] = true
 	w.env.missing_resources[SCANNER .. "03"] = true
+	w.env.missing_resources[DIGIT .. "4"] = true
 
 	-- A mods reload loads the files again; nothing is asked for until a boss has a bar.
 	w:reload()
@@ -991,7 +1025,10 @@ test("an icon the game doesn't have: skull on bar and tag for that number alone;
 	w:set("boss_healthbar_numbering", "roman")
 	w:step()
 	check(t, w, "roman", "Roman again", { [2] = true })
-	t.eq(asked.n, 5 + 24)
+	w:set("boss_healthbar_numbering", "digits")
+	w:step()
+	check(t, w, "digits", "digits", { [4] = true })
+	t.eq(asked.n, 5 + 24 + 8)
 	asked.n = nil
 
 	-- And each is in a package that Healthbars holds (test_packages.lua).
@@ -1072,7 +1109,7 @@ test("in Russian the game has the bold font there itself, and it stays", functio
 	w:started("a")
 	t.eq(name_fonts(w), game)
 
-	for _, style in ipairs({ "roman", "greek", "off" }) do
+	for _, style in ipairs({ "roman", "greek", "digits", "off" }) do
 		w:set("boss_healthbar_numbering", style)
 		t.eq(name_fonts(w), game, style)
 	end
@@ -1214,7 +1251,7 @@ test("a mod that puts its function over ours on a tag can call it after every ch
 	}
 
 	for name, change in pairs(changes) do
-		for style in pairs({ roman = true, greek = true }) do
+		for style in pairs(STYLES) do
 			for _, passes_style in ipairs({ true, false }) do
 				local label = name .. ", " .. style .. (passes_style and "" or ", without the pass's style")
 				local w = new_world(t, { style = style })
@@ -1260,7 +1297,7 @@ end)
 
 test("a tag whose functions another mod replaced before the first frame looks as the game draws it", function(t)
 	-- The engine stops the game over a pass without a material.
-	for style in pairs({ roman = true, greek = true }) do
+	for style in pairs(STYLES) do
 		local w = new_world(t, { style = style })
 		local tag, plain = w.tags:tag(w:started("boss")), w.tags:tag(w:boss("enemy"))
 
@@ -1294,7 +1331,7 @@ test("a tag's icon without a size or a place, and a pass of another kind with th
 		return definition
 	end
 
-	for style in pairs({ roman = true, greek = true }) do
+	for style in pairs(STYLES) do
 		w:set("boss_healthbar_numbering", style)
 
 		local tag = w.tags:tag(w:started(style))
@@ -1409,7 +1446,7 @@ test("markers of every other kind keep the game's widget, and a deleted object a
 end)
 
 test("no tag leaves a material behind, and an ended tag leaves nothing", function(t)
-	for style in pairs({ roman = true, greek = true }) do
+	for style in pairs(STYLES) do
 		local w = new_world(t, { style = style })
 		local boss = w:started("boss")
 
@@ -1461,10 +1498,34 @@ test("a name without the skull, or one that another mod changed, is left as it i
 	w:set("boss_healthbar_numbering", "roman")
 	w:step()
 	t.eq(w:bars()[a], "* The Twin")
+
+	-- The skull without its space is not the game's either, as in front of a digit.
+	for _, name in ipairs({ SKULL_LETTER .. "The Twin", SKULL_LETTER .. "3 The Twin" }) do
+		target.localized_display_name = name
+
+		for _, style in ipairs({ "digits", "roman" }) do
+			w:set("boss_healthbar_numbering", style)
+			w:step()
+			t.eq(w:bars()[a], name, style)
+		end
+	end
+
 	target.localized_display_name = 5
 	w:set("boss_healthbar_numbering", "greek")
 	w:step()
 	t.eq(w:bars()[a], 5)
+end)
+
+test("a value of the setting that this version doesn't know turns the numbers off", function(t)
+	local w = new_world(t, { style = "digits" })
+
+	w.tags:tag(w:started("a"))
+	w:step()
+	check(t, w, "digits", "before")
+	w:set("boss_healthbar_numbering", "a later style")
+	check_clean(t, w, "unknown")
+	w:step()
+	check(t, w, "off", "unknown")
 end)
 
 test("only the bar's own string changes: not the breed, the boss extension or what Localize gives", function(t)
@@ -1599,7 +1660,7 @@ test("off, a boss, a tag and their frames never reach the numbers' code", functi
 end)
 
 test("a frame with numbered bars and tags, one boss dying, makes no table and no string", function(t)
-	for style in pairs({ roman = true, greek = true }) do
+	for style in pairs(STYLES) do
 		local w = new_world(t, { style = style })
 		local a, b = w:started("a"), w:started("b")
 		local tags = { w.tags:tag(a), w.tags:tag(a, "enemy_companion_target"), w.tags:tag(b) }
@@ -1693,7 +1754,7 @@ test("off, disabled, or reloaded with it off: the bar of a dying boss that moves
 	}
 
 	for way, turn_off in pairs(ways) do
-		for style in pairs({ roman = true, greek = true }) do
+		for style in pairs(STYLES) do
 			local label = way .. ", " .. style
 			local w = new_world(t, { style = style, spectator = true, tags = false })
 			local a = w:started("a")
@@ -1780,7 +1841,7 @@ test("a name that is no text, a bar without one, and an element without the game
 	for _, name in ipairs({ false, true, 5, {} }) do
 		target.localized_display_name = name
 
-		for _, style in ipairs({ "greek", "off", "roman" }) do
+		for _, style in ipairs({ "greek", "off", "digits", "roman" }) do
 			w:set("boss_healthbar_numbering", style)
 			t.eq(target.localized_display_name, name, style)
 		end
@@ -1792,7 +1853,7 @@ test("a name that is no text, a bar without one, and an element without the game
 
 		element[field] = nil
 
-		for _, style in ipairs({ "greek", "off", "roman" }) do
+		for _, style in ipairs({ "greek", "off", "digits", "roman" }) do
 			w:set("boss_healthbar_numbering", style)
 			w.tags:frame()
 			t.eq(tag.shown[1].value, (select(2, symbol(style, 1))) or TAG .. "tag_enemy", field .. ", " .. style)
@@ -1806,7 +1867,7 @@ test("a name that is no text, a bar without one, and an element without the game
 
 	element._widget_groups = { false, {}, { health = {} }, { health = { content = {} } } }
 
-	for _, style in ipairs({ "greek", "off", "roman" }) do
+	for _, style in ipairs({ "greek", "off", "digits", "roman" }) do
 		w:set("boss_healthbar_numbering", style)
 	end
 
@@ -1889,7 +1950,7 @@ end)
 -- number again, if nobody took it meanwhile.
 local function fuzz(t, seed, steps)
 	local random = math.random
-	local STYLES = { "roman", "greek", "off" }
+	local styles = { "digits", "roman", "greek", "off" }
 
 	math.randomseed(seed)
 
@@ -2078,7 +2139,7 @@ local function fuzz(t, seed, steps)
 				w.tags:tag(unit, w.tags.ENEMY_TAGS[random(5)])
 			end
 		elseif r < 0.93 then
-			style = STYLES[random(3)]
+			style = styles[random(4)]
 			w:set("boss_healthbar_numbering", style)
 			follow(label .. ": " .. style)
 		elseif r < 0.95 then
@@ -2126,7 +2187,7 @@ test("random fights against a model: every bar and tag shows its own boss's numb
 	t.ok(total.over > 0 and total.ghosts > 0, "over six " .. total.over .. ", ghosts " .. total.ghosts)
 end)
 
-test("the setting: Roman by default, below the boss bars' indicators and not under them, with its texts in 12 languages", function(t)
+test("the setting: digits by default, below the boss bars' indicators and not under them, with its texts in 12 languages", function(t)
 	local env = t.Env.new()
 	local localization = env:load(MOD_DIR .. "Healthbars_localization.lua")
 	local data = env:load(MOD_DIR .. "Healthbars_data.lua")
@@ -2146,12 +2207,12 @@ test("the setting: Roman by default, below the boss bars' indicators and not und
 
 	walk(data.options.widgets)
 	t.eq(found.type, "dropdown")
-	t.eq(found.default_value, "roman")
-	t.same({ found.options[1].value, found.options[2].value, found.options[3].value, found.options[4] },
-		{ "roman", "greek", "off" })
+	t.eq(found.default_value, "digits")
+	t.same({ found.options[1].value, found.options[2].value, found.options[3].value, found.options[4].value,
+		found.options[5] }, { "digits", "roman", "greek", "off" })
 
 	for _, id in ipairs({ found.setting_id, found.tooltip, found.options[1].text, found.options[2].text,
-		found.options[3].text }) do
+		found.options[3].text, found.options[4].text }) do
 		for _, language in ipairs(languages) do
 			local text = localization[id] and localization[id][language]
 
@@ -2161,10 +2222,16 @@ test("the setting: Roman by default, below the boss bars' indicators and not und
 	end
 
 	for _, language in ipairs(languages) do
-		t.ok(localization[found.options[1].text][language]:find("I", 1, true))
+		-- The numbers in the tooltip are the last digit and the last Roman numeral.
+		local tooltip = localization[found.tooltip][language]
+
+		t.ok(tooltip:find("8%D+5"), language)
 
 		for i = 1, 3 do
-			t.ok(localization[found.options[2].text][language]:find(GREEK[i], 1, true), language .. ": " .. GREEK[i])
+			for option, symbol_text in ipairs({ tostring(i), ("I"):rep(i), GREEK[i] }) do
+				t.ok(localization[found.options[option].text][language]:find(symbol_text, 1, true),
+					language .. ": " .. symbol_text)
+			end
 		end
 	end
 end)

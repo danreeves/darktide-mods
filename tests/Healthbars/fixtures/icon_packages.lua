@@ -12,8 +12,10 @@
 -- the spectator HUD does not.
 --
 -- The boss numbers' icons (#370), looked up the same way: the presets 21 to 25 are only in
--- inventory_background_view, the scanner's Greek letters 01 to 24 in player_compass and in
--- packages/ui/views/scanner_display_view/scanner_display_view.
+-- inventory_background_view, the scanner's Greek letters 01 to 24 and its digits 1 and 2 in player_compass
+-- and in packages/ui/views/scanner_display_view/scanner_display_view. The digits 3 to 8 were not looked
+-- up. The compass, whose HUD element loads player_compass, draws all from 0 to 8
+-- (scripts/ui/hud/elements/player_compass/hud_element_player_compass.lua:140).
 local packages = {
 	["content/ui/materials/hud/interactions/icons/penances"] = "packages/ui/hud/world_markers/world_markers",
 }
@@ -21,6 +23,11 @@ local packages = {
 for i = 21, 25 do
 	packages["content/ui/materials/icons/presets/preset_" .. i] =
 		"packages/ui/views/inventory_background_view/inventory_background_view"
+end
+
+for i = 1, 8 do
+	packages["content/ui/materials/backgrounds/scanner/scanner_map_" .. i] =
+		"packages/ui/hud/player_compass/player_compass"
 end
 
 for i = 1, 24 do

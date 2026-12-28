@@ -51,7 +51,7 @@ The options page has three parts, **General**, **DoT & Debuffs** and **Enemies**
 | **Fade healthbars behind other enemies** | Off | See [Fading in crowds](#fading-in-crowds). |
 | &emsp;**Opacity (%)** | `40` | `0-90`: how visible a faded healthbar stays. At `0` it is hidden. |
 | **Show DoT/debuff markers on vanilla boss health bars** | On | The only switch for the indicators on boss health bars. The **Enemies** settings don't change them. |
-| **Boss healthbar numbering** | `Roman (I, II, III)` | Or `Greek (Α, Β, Γ)`, or `Off`. See [Boss numbers](#boss-numbers). |
+| **Boss healthbar numbering** | `Numbers (1, 2, 3)` | Or `Roman (I, II, III)`, `Greek (Α, Β, Γ)` or `Off`. See [Boss numbers](#boss-numbers). |
 | **Post-kill display duration (s)** | `0` | `0-10`: how long everything but the DPS report stays after a kill. |
 
 | Damage Numbers, DPS & Info Label | Default | |
@@ -161,14 +161,23 @@ With **Fade healthbars behind other enemies** on, the healthbar of an enemy that
 
 ### Boss numbers
 
-With **Boss healthbar numbering** every boss that has a boss health bar gets a number or letter. It stands in front of the name on the bar, where the game has a skull, and it replaces the icon of the enemy tag on that boss. So when somebody tags a boss, you see which bar is its own, even with three Plague Ogryns at once.
+With **Boss healthbar numbering** every boss that has a boss health bar gets a number or letter. It stands in front of the name on the bar, and it replaces the icon of the enemy tag on that boss. So when somebody tags a boss, you see which bar is its own, even with three Plague Ogryns at once.
 
-- **Which number:** a new boss gets the lowest free one, so a boss that is alone is `I`. It keeps its number as long as it lives. After its death the next boss can get it.
-- **When the tag shows it:** as soon as the boss has its bar. Most monsters and the Twins get theirs with the first damage, other captains and Daemonhosts when they notice a player. Until then the tag shows the game's own icon, and then it changes. If a Daemonhost has its bar while it is still passive, its tag shows the number instead of the game's eye icon.
-- **Several tags on one boss:** only the first one shows the number, as two `I` side by side would look like `II`. The others keep the game's icons. When the first tag ends, the next one shows the number. The color of a tag is always the game's.
-- **More bosses than numbers:** there are five Roman ones. With `Roman`, a sixth boss and any after it keep the skull, on the bar and on the tag. There are 24 Greek letters. On the bars they come from another of the game's fonts, so they are a bit wider and thinner than the name.
+| Setting | In front of the name on the bar | On the tag | Goes up to |
+|---|---|---|---|
+| `Numbers (1, 2, 3)` | The game's skull, then the number | The number | `8` |
+| `Roman (I, II, III)` | The numeral instead of the skull | The numeral | `V` |
+| `Greek (Α, Β, Γ)` | The letter instead of the skull | The letter | `Ω`, the 24th |
+| `Off` | The game's skull | The game's icon | |
+
+With `Numbers` the skull stays on the bar, as "3 Plague Ogryn" would read like three of them. The Greek letters on the bars come from another of the game's fonts, so they are a bit wider and thinner than the name.
+
+- **Which number:** a new boss gets the lowest free one, so the first boss is `1`. It keeps its number as long as it lives. Once it is dead and its bar is gone, the next boss can get it.
+- **When the tag shows it:** as soon as the boss has its bar. Most monsters and the Twins get theirs with the first damage, other captains and Daemonhosts when they notice a player. Until then the tag shows the game's own icon, and then it changes. If a Daemonhost has its bar while it is still passive, its tag shows the number instead of the game's eye icon. The Psykhanium has no boss health bars, so there are no numbers there unless a mod adds such bars.
+- **Several tags on one boss:** only the first one shows the number, as two `1` side by side would look like `11`. The others keep the game's icons. When the first tag ends, the next one shows the number. The color of a tag is always the game's.
+- **More bosses than numbers:** any further boss has only the game's skull on the bar and the game's icon on the tag. With `Roman` that begins with the sixth boss. The game itself shows up to six boss health bars at once.
 - **A boss can lose its bar** to one of the Twins while six bars are full. Its tag still shows its number, and it has the same one when its bar comes back.
-- **Every player's game counts for itself,** in the order in which the bars appeared there. Your `II` can be a teammate's `III`, so use the boss's name in the chat, not its number.
+- **What other players see:** players with Healthbars usually see the same number, as each game counts the bosses in the order in which the server starts their bars. `3`, `III` and `Γ` are the same number. A boss's number can differ for a player who joined or turned the numbers on during the fight, when two bosses get their bars at almost the same moment, and with more than six bosses. Once no boss with a number is left, everyone starts at `1` again. Players without Healthbars see no numbers, so add the boss's name in the chat.
 
 A change of the setting shows at once, and every boss keeps its number.
 
@@ -289,6 +298,7 @@ The game shows other things at the top of the screen. With many bosses, or while
 - At a small HUD scale, damage numbers, DPS report and info label look large beside the healthbar (see [Damage numbers, DPS report and info label](#damage-numbers-dps-report-and-info-label)).
 - In the Psykhanium and in games you host, the **Stagger** icon can show without a time at first, until the enemy goes into its stagger: for up to 0.9 seconds in a test. On a Beast of Nurgle it can stay without one: the game counts a stagger there that this boss does not carry out. Both were the same in 26.10.24.
 - In missions you don't host, the **Stagger** icon is an estimate, so it can show on an enemy that hardly looks staggered. It can also go too early: on an enemy that was knocked to the ground and still lies there, and after an explosion, as that stagger can last longer than the icon's five seconds. Hounds don't show it for some staggers, such as those by electricity or by a chain weapon that saws into them: the game uses the same animations for a short flinch at a normal hit.
+- The numbers `1` to `8` on boss health bars and enemy tags have not run in the game yet. If one looks wrong, use `Roman` and please [report it](#reporting-a-problem).
 - With **Outlined numbers** off, percentages can be hard to read on light icons and bright backgrounds.
 - Some effects have no indicator: fire on the ground, such as a fire grenade's, and three effects of Mortis Trials boons, two that bleed without an end and a toxin that spreads by itself.
 - With many effects and enemies turned on, big fights put a lot on the screen at once (see [a calmer screen](#getting-started)).
@@ -320,7 +330,7 @@ Your settings are kept. This looks different without changing any:
 
 - There is an indicator for **Sanctification**, and icons pulse shortly before some effects end.
 - Boss health bars 3 to 6 have indicators too. The boss's name and grudge marks now sit under the top bars, and the bars make room for the Expedition compass and the "Awaiting Rescue" banner.
-- Bosses have a number. It replaces the skull in front of the name on the boss health bar and the icon of the first enemy tag on the boss, also when there is only one boss. With **Boss healthbar numbering** at `Off` both are the game's again.
+- Bosses have a number, also when there is only one boss. It stands between the skull and the name on the boss health bar, and it replaces the icon of the first enemy tag on the boss. **Boss healthbar numbering** also offers Roman numerals and Greek letters. At `Off` bar and tag are the game's again.
 - `Time (s)` counts until the effect is really gone. In missions it is often an estimate (`~8`).
 - Where healthbars overlap, the nearest enemy's lies on top, and no healthbar covers a number.
 - A healthbar stays steady until it goes. Before, it could fade out and jump back when the last effect on the enemy ended.
@@ -350,7 +360,7 @@ The first four are short. Each links to its long version, written during the wor
 - **After a game patch,** run `HB_GAME_SOURCE=<game source> luajit tests/Healthbars/run.lua` with a copy of the new game source. The tests name changed durations, stack limits and renewals, and effects that are new. `luajit tests/Healthbars/tools/status_values.lua <game source>` lists every effect with its values, and what no longer counts. The tests can't tell whether the game still has the function that **Stagger** needs in missions: turn **Show Stagger** on and look for a warning of Healthbars in the log.
 - **Settings,** defaults and ranges are in `Healthbars_data.lua`, their texts in the game's 12 languages in `Healthbars_localization.lua`.
 - **What each indicator reads,** how it is combined and its colors: `REGISTRY` in `HealthbarsStatus.lua`. Values, stack limits and durations come from the game's buff templates at load. A source the game no longer has only turns itself off.
-- **Boss numbers** are in `HealthbarsBossNumbers.lua`, with the symbols of both styles and the second font for the Greek letters on the bars (`GREEK_FONT`) at its top. The size and the place of the Greek icons on a tag are three constants there (`GREEK_ICON_SIZE`, `GREEK_SHIFT_X`, `GREEK_SHIFT_Y`), worked out from pictures and right in the game.
+- **Boss numbers** are in `HealthbarsBossNumbers.lua`. `STYLES` at its top has the text for the bar and the icon for the tag of every number, in all three styles. The digits and the Greek letters are icons of the game's scanner. They are small and not in the middle of their square, so each of these two styles has a size and a place of its own on the tag, `DIGIT_FIT` and `GREEK_FIT`, worked out from pictures. The Greek letters were right in the game and stand two units higher since; the digits have not run there yet. The scanner has no icon for 9 and the game's presets have none for VI, so the digits end at 8 and the Roman numerals at V. The font of the bosses' names has only two of the Greek letters, so `Greek` adds a second font of the game to it (`GREEK_FONT`).
 - **The healthbars** are drawn by a HUD element of the mod's own, not with the game's world markers. In the Psykhanium Healthbars takes the game's healthbars away from the enemies it draws, and gives them back when it is turned off.
 - **Safety switch:** the element's `update` and `draw` each run in one protected call per frame (`HudElementHealthbarsOverhead.lua`). After an error the healthbars above enemies are off until the next HUD, with one error message, and the call stack in the log. It catches Lua errors only: the engine can still stop the game, for example over an icon that is gone (inferred). The two calls take 0.005 µs a frame and make no garbage (measured in the game). An error caused on purpose in the Psykhanium did what is described here, and the next HUD had its healthbars back.
 - **Packages:** Healthbars holds those of its icons for the whole game session, so that a mod reload never unloads an icon the HUD may still draw.

@@ -20,16 +20,17 @@ local BossNumbers = {
 }
 
 --- What the game puts in front of a boss's name: its skull (U+E01E) and a space.
-local SKULL = "\238\128\158 "
+local SKULL_LETTER = "\238\128\158"
+local SKULL = SKULL_LETTER .. " "
 local SKULL_LENGTH = #SKULL
 
 --- Side of the game's tag icon at full size, in UI units.
 local TAG_ICON_SIZE = 64
---- A Greek icon on a tag at full size, in UI units: the side of its square, and how far that moves right and down.
--- The letter is small and sits up and left in its square. This makes it as tall as the skull and puts it in the middle.
-local GREEK_ICON_SIZE = 98
-local GREEK_SHIFT_X = 13
-local GREEK_SHIFT_Y = 9
+--- The scanner's icons on a tag at full size, in UI units: the side of the square, and how far that moves right and
+-- down. The symbols are small in their squares, the digits at the lower right and the Greek letters at the upper left.
+-- This makes both equally tall and puts them where the skull was, just above the distance.
+local DIGIT_FIT = { size = 112, shift_x = -21, shift_y = -18 }
+local GREEK_FIT = { size = 98, shift_x = 13, shift_y = 7 }
 
 --- The font of the bosses' names, and the game's bold font. The first has only two of the Greek capitals and draws the
 -- others as a box, the second has them all.
@@ -37,15 +38,26 @@ local NAME_FONT = "machine_medium"
 local GREEK_FONT = "content/ui/fonts/proxima_nova_bold"
 
 --- By setting value, a style's symbols by number: `prefix` in front of the name and `icon` on the tag.
--- `fitted` marks a style whose icons need the size and place above.
--- `extra_font` marks one whose letters the font of the names lacks.
+-- `fit` has the size and place of icons that need their own.
+-- `extra_font` marks a style whose letters the font of the names lacks.
 local STYLES = {
+	digits = { fit = DIGIT_FIT },
 	roman = {},
-	greek = { fitted = true, extra_font = true },
+	greek = { fit = GREEK_FIT, extra_font = true },
 }
+--- The scanner has no icon for 9.
+local NUM_DIGITS = 8
 --- The presets have no icon for VI.
 local ROMAN_NUMERALS = { "I", "II", "III", "IV", "V" }
 local NUM_GREEK_LETTERS = 24
+
+for i = 1, NUM_DIGITS do
+	STYLES.digits[i] = {
+		-- With the skull, as "3 Plague Ogryn" alone reads like three of them
+		prefix = SKULL_LETTER .. i .. " ",
+		icon = "content/ui/materials/backgrounds/scanner/scanner_map_" .. i,
+	}
+end
 
 for i = 1, #ROMAN_NUMERALS do
 	STYLES.roman[i] = {
@@ -195,7 +207,7 @@ local function give_number(element, unit)
 	return true
 end
 
---- Puts a symbol in front of a bar's name instead of the skull, or gives the game's name back.
+--- Puts a symbol's prefix in front of a bar's name in place of the game's skull, or gives the game's name back.
 -- A name that another mod changed since stays as it is, and one without the skull gets no symbol.
 -- tab: target boss element's target
 -- ?tab: symbol
@@ -324,7 +336,7 @@ end
 --- The same for a fitted icon, whose size and place follow those of the game's icon.
 -- tab: content tag widget's content
 -- ?tab: own_style style made by fitted_style, or the game's when a mod that wrapped this function still calls it on a
--- tag that has no letter any more
+-- tag that has no such icon any more
 local function pick_fitted_icon(content, own_style)
 	local numbered = pick_icon(content)
 	local game_style = own_style and own_style.healthbars_game_style
@@ -343,11 +355,12 @@ local function pick_fitted_icon(content, own_style)
 	local width, height = game_size[1], game_size[2]
 
 	if numbered then
+		local fit = own_style.healthbars_fit
 		local scale_x, scale_y = width / TAG_ICON_SIZE, height / TAG_ICON_SIZE
 
-		size[1], size[2] = GREEK_ICON_SIZE * scale_x, GREEK_ICON_SIZE * scale_y
-		offset[1] = game_offset[1] + GREEK_SHIFT_X * scale_x
-		offset[2] = game_offset[2] + GREEK_SHIFT_Y * scale_y
+		size[1], size[2] = fit.size * scale_x, fit.size * scale_y
+		offset[1] = game_offset[1] + fit.shift_x * scale_x
+		offset[2] = game_offset[2] + fit.shift_y * scale_y
 	else
 		size[1], size[2] = width, height
 		offset[1], offset[2] = game_offset[1], game_offset[2]
@@ -356,14 +369,17 @@ local function pick_fitted_icon(content, own_style)
 	offset[3] = game_offset[3]
 end
 
---- Returns a pass style with its own size and offset, at first the game's. Everything else is read from the game's style.
+--- Returns a pass style with its own size and offset, at first the game's. Everything else is read from the game's
+-- style.
 -- tab: game_style
+-- tab: fit size and place of the icons
 -- treturn: tab
-local function fitted_style(game_style)
+local function fitted_style(game_style, fit)
 	local size, offset = game_style.size, game_style.offset
 
 	return setmetatable({
 		healthbars_game_style = game_style,
+		healthbars_fit = fit,
 		size = size and { size[1], size[2] } or { 0, 0 },
 		offset = offset and { offset[1], offset[2], offset[3] } or { 0, 0, 0 },
 	}, { __index = game_style })
@@ -407,10 +423,10 @@ local function set_tag_symbol(widget, symbol)
 			pass.value_id = "healthbars_icon"
 			pass.change_function = pick_icon
 
-			if style.fitted and game_style then
+			if style.fit and game_style then
 				local style_id = "healthbars_" .. pass.style_id
 
-				styles[style_id] = fitted_style(game_style)
+				styles[style_id] = fitted_style(game_style, style.fit)
 				pass.healthbars_style_id = pass.style_id
 				pass.style_id = style_id
 				pass.change_function = pick_fitted_icon
