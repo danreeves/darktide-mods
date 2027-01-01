@@ -226,8 +226,8 @@ mod.on_setting_changed = function(setting_id)
 		mod.rescan_pickup_stimms()
 	end
 
-	-- counts seen before are dropped either way, and turned on it starts tracking
-	if setting_id == "team_whip_into_frenzy_stacks" then
+	-- the first of the two turned on starts tracking, and the second one takes over the counts
+	if setting_id == "team_whip_into_frenzy_stacks" or setting_id == "nameplate_whip_into_frenzy_stacks" then
 		mod.on_whip_setting_changed()
 	end
 

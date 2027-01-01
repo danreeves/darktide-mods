@@ -1,10 +1,11 @@
 local mod = get_mod("NumericUI")
 
---- Tracks teammates' Whip Into Frenzy stacks for the team panel (#359).
+--- Tracks teammates' Whip Into Frenzy stacks for the team panels (#359) and the nameplates (#400).
 -- A client never gets a teammate's buffs, so their count is rebuilt from the particle, sound and hit reaction of each
 -- whip and shown as "~2". The server reads the real buffs and shows "2". "?" means stacks may have been missed.
 
-local SETTING_ID = "team_whip_into_frenzy_stacks"
+local TEAM_PANEL_SETTING_ID = "team_whip_into_frenzy_stacks"
+local NAMEPLATE_SETTING_ID = "nameplate_whip_into_frenzy_stacks"
 local BUFF_NAME = "dauntless_ally_hit_by_whip"
 local ALLY_BOOST_EVENT = "wwise/events/player/play_dauntless_ability_whip_ally_boost"
 local ALLY_PARTICLE = "content/fx/particles/weapons/whip/whip_holy_impact_effect_allies"
@@ -26,6 +27,8 @@ local pairs = pairs
 local rawget = rawget
 local table_clear = table.clear
 
+--- Whether the team panels or the nameplates show the stacks.
+local tracking = false
 local resolved = false
 local ready = false
 local ally_boost_event_id = nil
@@ -198,7 +201,7 @@ local function credit(caster, unit, guessed)
 		return
 	end
 
-	-- a hit can arrive before any panel has asked since tracking (re)started
+	-- a hit can arrive before any panel or nameplate has asked since tracking (re)started
 	if not mission_known then
 		start_mission(now)
 	end
@@ -288,7 +291,7 @@ local function on_particles(
 	_link,
 	position_offset
 )
-	if not mod.setting(SETTING_ID) then
+	if not tracking then
 		return
 	end
 
@@ -310,7 +313,7 @@ end
 -- int: event_id network id of the sound
 -- param: sound_position position of the sound
 local function on_sound(self, _channel_id, _game_object_id, event_id, sound_position)
-	if not mod.setting(SETTING_ID) then
+	if not tracking then
 		return
 	end
 
@@ -372,7 +375,7 @@ end
 
 local hooks_installed = false
 
---- Installs the hooks once, when the setting is first turned on.
+--- Installs the hooks once, when tracking is first turned on.
 local function install_hooks()
 	if hooks_installed then
 		return
@@ -398,13 +401,17 @@ mod.reset_whip_tracker = function()
 	awaiting_caster = nil
 end
 
---- Starts counting over when the setting changes, and installs the hooks when it is turned on.
+--- Turns tracking on while the team panels or the nameplates show the stacks.
+-- Only starts counting over when it was off before, so the second of the two takes over the counts.
 mod.on_whip_setting_changed = function()
-	if mod.setting(SETTING_ID) then
-		install_hooks()
-	end
+	local was_tracking = tracking
 
-	mod.reset_whip_tracker()
+	tracking = mod.setting(TEAM_PANEL_SETTING_ID) or mod.setting(NAMEPLATE_SETTING_ID) ~= "off"
+
+	if tracking and not was_tracking then
+		install_hooks()
+		mod.reset_whip_tracker()
+	end
 end
 
 --- Returns whether a Sister with the talent is or was in the mission, checked once a second.
@@ -431,7 +438,7 @@ local function update_whip_present(now)
 	return whip_present
 end
 
---- Returns the buff's icon and gradient map for the team panel.
+--- Returns the buff's icon and gradient map for the team panels and the nameplates.
 -- treturn: ?string icon
 -- treturn: ?string gradient map
 mod.whip_buff_icon = function()
@@ -442,13 +449,17 @@ mod.whip_buff_icon = function()
 	return buff_icon, buff_icon_gradient_map
 end
 
---- Returns the text and timer a teammate's panel shows for their stacks.
+--- Returns what a teammate's panel and nameplate show for their stacks.
 -- param: unit teammate's unit
 -- ?tab: buff_extension teammate's buff extension, only read on the server
--- treturn: ?string "~2" counted, "2" read on the server, "?" if stacks may have been missed, nil for none
+-- bool: show_symbol whether to mark counted stacks with "~"
+-- treturn: ?string "~2" counted, "2" read on the server or without show_symbol, "?" if stacks may have been missed, nil
+-- for none
 -- treturn: ?number share of the current stack's time left, nil while the stacks are unknown
-mod.whip_stacks_text = function(unit, buff_extension)
-	if not mod.setting(SETTING_ID) then
+-- treturn: ?int number of stacks, nil while they are unknown
+-- treturn: ?bool whether to mark the stacks with "~"
+mod.whip_stacks_text = function(unit, buff_extension, show_symbol)
+	if not tracking then
 		return nil
 	end
 
@@ -482,7 +493,9 @@ mod.whip_stacks_text = function(unit, buff_extension)
 			return nil
 		end
 
-		return exact_texts[buff:stack_count()], buff:duration_progress()
+		local stack_count = buff:stack_count()
+
+		return exact_texts[stack_count], buff:duration_progress(), stack_count, false
 	end
 
 	check_pairing_timeout()
@@ -506,13 +519,11 @@ mod.whip_stacks_text = function(unit, buff_extension)
 		return nil
 	end
 
-	-- current_count has dropped the stacks whose time is up, so this is between 0 and 1
-	return estimate_texts[count], (starts[unit] + duration - now) / duration
+	local text = show_symbol and estimate_texts[count] or exact_texts[count]
+
+	-- current_count has dropped the stacks whose time is up, so the share is between 0 and 1
+	return text, (starts[unit] + duration - now) / duration, count, show_symbol
 end
 
 -- a mods reload starts tracking here, in the middle of a mission
-mod.reset_whip_tracker()
-
-if mod:get(SETTING_ID) then
-	install_hooks()
-end
+mod.on_whip_setting_changed()

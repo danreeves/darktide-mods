@@ -2005,8 +2005,13 @@ end
 local function update_numericui_whip_stacks(self, extensions, widget, ui_renderer)
 	local text, progress = nil, nil
 
-	if extensions and not self._show_as_dead then
-		text, progress = mod.whip_stacks_text(extensions.unit, extensions.buff)
+	-- the nameplates can show the stacks while the team panels don't
+	if extensions and not self._show_as_dead and mod.setting("team_whip_into_frenzy_stacks") then
+		text, progress = mod.whip_stacks_text(
+			extensions.unit,
+			extensions.buff,
+			mod.setting("team_whip_into_frenzy_estimate_symbol")
+		)
 	end
 
 	local visible = text ~= nil
