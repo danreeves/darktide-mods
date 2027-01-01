@@ -129,6 +129,15 @@ return {
 						setting_id = "team_whip_into_frenzy_stacks",
 						type = "checkbox",
 						default_value = false,
+						sub_widgets = {
+							{
+								setting_id = "team_whip_into_frenzy_estimate_symbol",
+								type = "checkbox",
+								default_value = true,
+								title = "whip_into_frenzy_estimate_symbol",
+								tooltip = "whip_into_frenzy_estimate_symbol_tooltip",
+							},
+						},
 					},
 					{
 						-- no alpha: the percent after the ammo count is coloured with RGB-only text markup
@@ -648,6 +657,65 @@ return {
 						setting_id = "color_nameplate",
 						type = "checkbox",
 						default_value = false,
+					},
+					{
+						setting_id = "nameplate_whip_into_frenzy_stacks",
+						type = "dropdown",
+						default_value = "off",
+						options = {
+							{ text = "nameplate_whip_into_frenzy_stacks_off", value = "off" },
+							{
+								text = "nameplate_whip_into_frenzy_stacks_above",
+								value = "above",
+								show_widgets = { 1, 2 },
+							},
+							{
+								text = "nameplate_whip_into_frenzy_stacks_before",
+								value = "before",
+								show_widgets = { 1, 2 },
+							},
+							{
+								text = "nameplate_whip_into_frenzy_stacks_after",
+								value = "after",
+								show_widgets = { 1, 2 },
+							},
+						},
+						sub_widgets = {
+							{
+								setting_id = "nameplate_whip_into_frenzy_style",
+								type = "dropdown",
+								default_value = "icon",
+								options = {
+									{ text = "nameplate_whip_into_frenzy_style_icon", value = "icon" },
+									{
+										text = "nameplate_whip_into_frenzy_style_marks",
+										value = "marks",
+										show_widgets = { 1, 2 },
+									},
+								},
+								sub_widgets = {
+									{
+										setting_id = "nameplate_whip_into_frenzy_mark_color",
+										type = "color",
+										default_value = { 255, 216, 237, 190 }, -- ARGB, the game's HUD text colour
+										has_alpha = true,
+									},
+									{
+										setting_id = "nameplate_whip_into_frenzy_mark_background_color",
+										type = "color",
+										default_value = { 200, 91, 121, 82 }, -- ARGB, ui_hud_green_light
+										has_alpha = true,
+									},
+								},
+							},
+							{
+								setting_id = "nameplate_whip_into_frenzy_estimate_symbol",
+								type = "checkbox",
+								default_value = true,
+								title = "whip_into_frenzy_estimate_symbol",
+								tooltip = "whip_into_frenzy_estimate_symbol_tooltip",
+							},
+						},
 					},
 					{
 						setting_id = "companion_nameplates_icon",
